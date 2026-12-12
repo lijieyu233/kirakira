@@ -1299,6 +1299,59 @@ ipcMain.handle('browser:view-nav', (_e, cmd) => {
     else if (cmd === 'focus') wc.focus();
   } catch {}
 });
+ipcMain.handle('browser:pause-media', async (event, tabId) => {
+  if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+    return { ok: false, error: '窗口不可用' };
+  }
+  const view = (typeof tabId === 'string' && tabId ? browserTabViews.get(tabId) : null) || bwView || browserTabViews.active;
+  const wc = view?.webContents;
+  if (!view || !isWcAlive(wc)) return { ok: true, pausedCount: 0 };
+  const pauseScript = `(() => {
+    let count = 0;
+    const seen = new Set();
+    const visitRoot = (root) => {
+      if (!root || seen.has(root)) return;
+      seen.add(root);
+      try {
+        root.querySelectorAll(${JSON.stringify(BILI_MEDIA_SELECTOR + ', video, bwp-video, audio')}).forEach((el) => {
+          try {
+            if (typeof el.pause === 'function') {
+              const wasPlaying = el.paused === false;
+              el.pause();
+              if (wasPlaying) count++;
+            }
+          } catch {}
+        });
+      } catch {}
+      try {
+        root.querySelectorAll('*').forEach((node) => {
+          if (node && node.shadowRoot) visitRoot(node.shadowRoot);
+        });
+      } catch {}
+    };
+    visitRoot(document);
+    return count;
+  })()`;
+  let pausedCount = 0;
+  try {
+    const frames = Array.isArray(wc.mainFrame?.framesInSubtree) && wc.mainFrame.framesInSubtree.length
+      ? wc.mainFrame.framesInSubtree
+      : null;
+    if (frames) {
+      for (const frame of frames) {
+        if (!frame || frame.isDestroyed?.()) continue;
+        try {
+          const n = await frame.executeJavaScript(pauseScript, false);
+          if (Number.isFinite(Number(n))) pausedCount += Number(n);
+        } catch {}
+      }
+    } else {
+      const n = await wc.executeJavaScript(pauseScript, false);
+      if (Number.isFinite(Number(n))) pausedCount += Number(n);
+    }
+  } catch {}
+  return { ok: true, pausedCount };
+});
 // 同时设置网站原生偏好与网页专属强制深色，写死白底的站点也能响应。
 ipcMain.handle('browser:color-scheme', async(e, mode) => {
   try {

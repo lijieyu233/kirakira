@@ -954,6 +954,74 @@ async function test(name, fn) {
     w.close();
   });
 
+  await test('9. 点击「+ 导入到学习」第一时间暂停浏览器当前标签页音视频，防止进入学习空间双声音', async () => {
+    const mainSrc = read('main.js');
+    assert(mainSrc.includes("ipcMain.handle('browser:pause-media'"), 'main.js 注册 browser:pause-media IPC');
+    assert(mainSrc.includes('event.senderFrame !== event.sender.mainFrame'), 'browser:pause-media 校验 mainFrame 安全性');
+    assert(mainSrc.includes('node.shadowRoot'), 'browser:pause-media 支持遍历 shadowRoot 内媒体元素');
+    const preloadSrc = read('preload.js');
+    assert(preloadSrc.includes("pauseMedia: (tabId) => ipcRenderer.invoke('browser:pause-media', tabId)"), 'preload.js 暴露 browser.pauseMedia');
+
+    const dom = new JSDOM(read('renderer/index.html'), {
+      url: 'https://import-pause.test/',
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
+    });
+    const w = dom.window;
+    const d = w.document;
+    const order = [];
+
+    w.MI = { activeRoot: 'D:/proj', toast() {}, log() {} };
+    w.App = {
+      root: 'D:/proj',
+      getSpaceMode: () => 'browser',
+      showTool() {},
+      switchTool() {},
+      setEditorCollapsed() {},
+      toggleSidebar() {},
+      toggleRightSidebar() {},
+      async enterStudySpace() { order.push({ step: 'enterStudySpace' }); },
+    };
+    w.StudyPanel = {
+      async openBilibiliUrl(url) { order.push({ step: 'openBilibiliUrl', url }); return { ok: true }; },
+    };
+    w.myIDE = {
+      win: { onZoom() {} },
+      browser: {
+        viewOpen: async () => ({ ok: true }),
+        viewHide: async () => ({ ok: true, detached: true }),
+        viewBounds() {},
+        viewNav() {},
+        selectTab() {},
+        setColorScheme: async () => ({ ok: true }),
+        pauseMedia: async (tabId) => { order.push({ step: 'pauseMedia', tabId }); return { ok: true, pausedCount: 1 }; },
+        onState() {},
+        onCmd() {},
+        onNewTab() {},
+        onTranslate() {},
+      },
+    };
+    w.eval(read('renderer/browser-tabs.js'));
+    w.eval(read('renderer/browser.js'));
+    w.BrowserPanel.init();
+    w.BrowserPanel.show();
+    w.BrowserPanel.go('https://www.bilibili.com/video/BV1GJ411x7h7');
+    await tick(20);
+
+    const activeTabId = w.BrowserPanel.activeTabId;
+    const importBtn = d.getElementById('bw-import-study');
+    assert(importBtn, '存在 #bw-import-study 按钮');
+    importBtn.click();
+    await tick(30);
+
+    assert.equal(order.length, 3, '依次触发 pauseMedia -> enterStudySpace -> openBilibiliUrl');
+    assert.deepEqual(order[0], { step: 'pauseMedia', tabId: activeTabId }, '第一步先暂停浏览器当前活动标签页媒体');
+    assert.deepEqual(order[1], { step: 'enterStudySpace' }, '第二步切入学习空间');
+    assert.deepEqual(order[2], { step: 'openBilibiliUrl', url: 'https://www.bilibili.com/video/BV1GJ411x7h7' }, '第三步导入 B 站视频到学习空间');
+
+    w.close();
+  });
+
   console.log(`\n全部通过 (${passed}/${passed})`);
 })().catch((err) => {
   console.error(err);

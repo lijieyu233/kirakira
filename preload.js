@@ -453,6 +453,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     viewBounds: (rect) => ipcRenderer.invoke('browser:view-bounds', rect),
     viewHide: (options) => ipcRenderer.invoke('browser:view-hide', options),
     viewNav: (cmd) => ipcRenderer.invoke('browser:view-nav', cmd), // back/forward/reload/focus
+    pauseMedia: (tabId) => ipcRenderer.invoke('browser:pause-media', tabId),
     fullscreen: (enabled) => ipcRenderer.invoke('browser:fullscreen', enabled),
     setImmersiveState: (enabled) => ipcRenderer.invoke('browser:immersive-state', !!enabled),
     openDefault: () => ipcRenderer.invoke('browser:open-default'),

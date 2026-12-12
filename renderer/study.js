@@ -4961,6 +4961,8 @@ const StudyPanel = (() => {
     const cleanTitle = (res.title || '').replace(/_哔哩哔哩_bilibili$/i, '').trim();
 
     if (!silent) {
+      // 从内置浏览器主动同步 B 站视频到学习台时，顺手暂停原浏览器标签页播放避免双声音
+      try { await window.myIDE?.browser?.pauseMedia?.(); } catch {}
       // 主动同步当前 B 站页：若尚未在清单则加入清单并激活
       const existing = playlist.videos.find((v) => v.mode === 'bilibili' && videoMatchKey(v) === ('bili:' + (newKey || res.url).toLowerCase()));
       if (!existing || playlist.activeId !== existing.id || state.mode !== 'bilibili') {

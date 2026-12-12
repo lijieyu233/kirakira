@@ -4240,6 +4240,8 @@ const BrowserPanel = (() => {
       importStudyBtn.onclick = async () => {
         if (!currentUrl) return;
         const urlToImport = currentUrl;
+        // 第一时间暂停当前浏览器标签页内的音视频播放，避免切入学习空间后后台继续出声/双音
+        try { await B()?.pauseMedia?.(tabStore?.active?.id); } catch {}
         if (window.App?.enterStudySpace) await window.App.enterStudySpace();
         if (window.StudyPanel?.openBilibiliUrl) {
           await window.StudyPanel.openBilibiliUrl(urlToImport);
