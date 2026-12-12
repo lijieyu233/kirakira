@@ -828,6 +828,132 @@ async function test(name, fn) {
     w.close();
   });
 
+  await test('8. 学习台播放器音量滑块与静音按钮同时支持 B 站与本地视频并正确持久化与透传', async () => {
+    const mainSrc = read('main.js');
+    assert(mainSrc.includes('async function controlBiliPlayer(event, { seconds, pause, rate, volume, muted, targetUrl } = {})'), 'main.js controlBiliPlayer 接受 volume 与 muted 参数');
+    assert(mainSrc.includes("ipcMain.handle('study:bili-control'"), 'main.js 注册 study:bili-control IPC');
+    assert(mainSrc.includes('v.volume = vol') && mainSrc.includes('v.muted = mut'), 'main.js controlBiliPlayer 注入脚本写入 v.volume 与 v.muted');
+    const preloadSrc = read('preload.js');
+    assert(preloadSrc.includes("biliControl: (opts) => ipcRenderer.invoke('study:bili-control', opts)"), 'preload.js 暴露 study.biliControl');
+
+    const dom = new JSDOM(read('renderer/index.html'), {
+      url: 'https://study-volume.test/',
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
+    });
+    const w = dom.window;
+    const d = w.document;
+    const biliCtrlCalls = [];
+    const popoutSyncCalls = [];
+
+    w.MI = { activeRoot: 'D:/proj', toast() {}, log() {}, copyText: async () => {} };
+    w.DocumentPaths = require('../renderer/document-paths.js');
+    w.App = {
+      root: 'D:/proj',
+      getSpaceMode: () => 'study',
+      getTool: () => 'study',
+      getStudyRoot: () => 'D:/study-root',
+      backToEditor() {},
+    };
+    w.Viewer = { openTabs: [], activeTab: null, async openFile() { return { ok: true }; } };
+    w.myIDE = {
+      fs: { readDir: async () => ({ ok: true, entries: [] }), onChanged() {} },
+      win: { onZoom() {} },
+      study: {
+        cacheRoot: async () => ({ ok: true, scopeId: 's', scopeDir: 'D:/cache/s' }),
+        cacheRead: async () => ({ ok: false }),
+        cacheWrite: async () => ({ ok: true }),
+        cacheDelete: async () => ({ ok: true }),
+        watchRoot: async () => ({ ok: true }),
+        onFsChanged() {},
+        onBiliDockKey() {},
+        onPopoutState() {},
+        onPopoutClosed() {},
+        popoutSync: async (p) => { popoutSyncCalls.push(p); return { ok: true }; },
+        biliOpenBackground: async (url) => ({ ok: true, url }),
+        biliState: async () => ({
+          ok: true,
+          url: 'https://www.bilibili.com/video/BV1GJ411x7h7',
+          title: 'B 站测试视频',
+          currentTime: 30,
+          duration: 300,
+          paused: false,
+          playbackRate: 1,
+          volume: 1,
+          muted: false,
+          hasVideo: true,
+          videoWidth: 1280,
+          videoHeight: 720,
+          hasCanvas: false,
+        }),
+        biliControl: async (opts) => {
+          biliCtrlCalls.push(opts);
+          return { ok: true, volume: opts.volume ?? 1, muted: !!opts.muted };
+        },
+        biliSeek: async () => ({ ok: true, currentTime: 30, duration: 300, paused: false, playbackRate: 1 }),
+        biliDockMount: async () => ({ ok: true }),
+        biliDockBounds: async () => ({ ok: true }),
+        biliDockHide: async () => ({ ok: true }),
+      },
+    };
+
+    w.eval(read('renderer/study.js'));
+    w.StudyPanel.init();
+    w.StudyPanel.syncVisible(true);
+
+    const muteBtn = d.getElementById('study-mute');
+    const volSlider = d.getElementById('study-volume');
+    const videoEl = d.getElementById('study-video');
+    assert(muteBtn && volSlider && videoEl, '存在 #study-mute、#study-volume 与 #study-video');
+    assert.equal(muteBtn.classList.contains('study-local-only'), false, '#study-mute 不再带 study-local-only 类');
+
+    // 1) B 站模式下 #study-mute 与 #study-volume 均可见且可调控音量与静音
+    await w.StudyPanel.openBilibiliUrl('https://www.bilibili.com/video/BV1GJ411x7h7');
+    await tick(30);
+    assert.equal(muteBtn.classList.contains('hidden'), false, 'B 站模式下 #study-mute 必须可见');
+    assert.equal(volSlider.classList.contains('hidden'), false, 'B 站模式下 #study-volume 必须可见');
+
+    biliCtrlCalls.length = 0;
+    volSlider.value = '65';
+    volSlider.dispatchEvent(new w.Event('input', { bubbles: true }));
+    await tick(80);
+    assert.equal(w.StudyPanel.getState().volume, 0.65, '拖动滑块更新 state.volume 为 0.65');
+    assert.equal(w.StudyPanel.getState().muted, false, '非零音量自动取消静音');
+    assert(biliCtrlCalls.some((c) => Math.abs(c.volume - 0.65) < 0.001 && c.muted === false), 'B 站模式通过 biliControl 下发 volume=0.65');
+    assert.equal(volSlider.style.getPropertyValue('--vol-pct'), '65%', '滑块 CSS 变量 --vol-pct 同步为 65%');
+
+    // 验证持久化到 localStorage
+    const saved1 = JSON.parse(w.localStorage.getItem('myide-study-audio:v1') || '{}');
+    assert.equal(saved1.volume, 0.65, 'localStorage 持久化 volume=0.65');
+
+    // 点击静音与恢复
+    biliCtrlCalls.length = 0;
+    muteBtn.click();
+    assert.equal(w.StudyPanel.getState().muted, true, '点击 #study-mute 进入静音');
+    assert.equal(volSlider.value, '0', '静音时滑块显示 0');
+    assert(biliCtrlCalls.some((c) => c.muted === true), 'B 站模式点击静音立即下发 muted:true');
+
+    biliCtrlCalls.length = 0;
+    muteBtn.click();
+    assert.equal(w.StudyPanel.getState().muted, false, '再次点击 #study-mute 取消静音');
+    assert.equal(w.StudyPanel.getState().volume, 0.65, '取消静音恢复静音前音量 0.65');
+    assert(biliCtrlCalls.some((c) => c.muted === false && Math.abs(c.volume - 0.65) < 0.001), '取消静音恢复下发 B 站音量');
+
+    // 2) 本地视频模式下同步控制 videoEl.volume / videoEl.muted
+    await w.StudyPanel.addVideosToPlaylist([{ mode: 'local', sourcePath: 'D:/study-root/demo.mp4', title: 'demo.mp4' }], { activateMode: 'first' });
+    await tick(20);
+    assert.equal(w.StudyPanel.getState().mode, 'local', '已切换到本地视频模式');
+    assert.equal(muteBtn.classList.contains('hidden'), false, '本地模式下 #study-mute 可见');
+    volSlider.value = '40';
+    volSlider.dispatchEvent(new w.Event('change', { bubbles: true }));
+    assert.equal(w.StudyPanel.getState().volume, 0.4, '本地模式拖动滑块更新 state.volume');
+    assert(Math.abs(videoEl.volume - 0.4) < 0.01, '本地模式同步更新 videoEl.volume');
+    muteBtn.click();
+    assert.equal(videoEl.muted, true, '本地模式点击静音同步 videoEl.muted = true');
+
+    w.close();
+  });
+
   console.log(`\n全部通过 (${passed}/${passed})`);
 })().catch((err) => {
   console.error(err);

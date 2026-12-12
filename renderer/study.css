@@ -602,6 +602,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  container-type: inline-size;
 }
 
 .study-timeline {
@@ -624,14 +625,100 @@
 .study-ctrl-right {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
+  flex-shrink: 0;
+}
+
+.study-ctrl-left {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.study-vol-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding-right: 3px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.study-vol-wrap.is-muted .study-vol-slider {
+  opacity: 0.55;
+}
+
+.study-vol-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 46px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+  flex-shrink: 0;
+  transition: width .14s ease, opacity .12s ease;
+}
+
+.study-vol-slider::-webkit-slider-runnable-track {
+  height: 3.5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--vol-pct, 100%),
+    color-mix(in srgb, var(--text) 20%, transparent) var(--vol-pct, 100%),
+    color-mix(in srgb, var(--text) 20%, transparent) 100%
+  );
+}
+
+.study-vol-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3.25px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--bg-panel);
+  transition: transform .1s ease;
+}
+
+.study-vol-slider:hover::-webkit-slider-thumb,
+.study-vol-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+.study-vol-slider:focus-visible {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+}
+
+@container (max-width: 295px) {
+  .study-vol-slider {
+    width: 34px;
+  }
+  .study-vol-wrap:hover .study-vol-slider,
+  .study-vol-wrap:focus-within .study-vol-slider {
+    width: 48px;
+  }
+  .study-time {
+    font-size: 0.76em;
+    padding: 0 1px;
+  }
 }
 
 .study-ctrl-row .study-ic-btn {
   width: 22px;
   height: 22px;
   min-width: 22px;
+}
+
+.study-ic-btn[hidden] {
+  display: none !important;
 }
 
 .study-time {
@@ -1565,6 +1652,15 @@
   background: var(--bg-title);
   border-top: 1px solid var(--border-pane);
   flex-shrink: 0;
+}
+
+#study-center-stage > .study-player-bar .study-vol-slider {
+  width: 74px;
+}
+
+#study-center-stage > .study-player-bar .study-vol-wrap {
+  gap: 5px;
+  padding-right: 6px;
 }
 
 .study-center-resizer {

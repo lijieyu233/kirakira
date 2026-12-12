@@ -232,6 +232,13 @@ const StudyPanel = (() => {
   let playBtn = null;
   let speedBtn = null;
   let muteBtn = null;
+  let volWrapEl = null;
+  let volumeEl = null;
+  let lastNonZeroVolume = 1;
+  let biliAudioAppliedKey = '';
+  let lastLocalAudioEditAt = 0;
+  let biliAudioTimer = null;
+  let biliAudioPending = null;
   let moreBtn = null;
   let quickNoteTsEl = null;
   let quickNoteInputEl = null;
@@ -790,6 +797,7 @@ const StudyPanel = (() => {
       if (raw) {
         const saved = JSON.parse(raw);
         if (Number.isFinite(saved.volume)) state.volume = Math.max(0, Math.min(1, Number(saved.volume)));
+        if (state.volume > 0) lastNonZeroVolume = state.volume;
         if (typeof saved.muted === 'boolean') state.muted = saved.muted;
       }
     } catch {}
@@ -823,6 +831,37 @@ const StudyPanel = (() => {
       videoEl.volume = state.volume;
       videoEl.muted = !!state.muted;
     } catch {}
+  }
+
+  function sendBiliAudioNow(vol, muted) {
+    if (state.mode !== 'bilibili' || !state.biliUrl) return;
+    if (typeof window.myIDE?.study?.biliControl === 'function') {
+      void window.myIDE.study.biliControl({
+        volume: vol,
+        muted: !!muted,
+        targetUrl: state.biliUrl,
+      }).catch(() => {});
+    }
+  }
+
+  function pushBiliAudio({ immediate = false } = {}) {
+    if (state.mode !== 'bilibili' || !state.biliUrl) return;
+    const payload = { volume: state.volume, muted: !!state.muted };
+    if (immediate) {
+      clearTimeout(biliAudioTimer);
+      biliAudioTimer = null;
+      biliAudioPending = null;
+      sendBiliAudioNow(payload.volume, payload.muted);
+      return;
+    }
+    biliAudioPending = payload;
+    if (biliAudioTimer) return;
+    biliAudioTimer = setTimeout(() => {
+      biliAudioTimer = null;
+      const next = biliAudioPending;
+      biliAudioPending = null;
+      if (next) sendBiliAudioNow(next.volume, next.muted);
+    }, 50);
   }
 
   function localScopeStorageKey(root = projectRoot()) {
@@ -3065,7 +3104,6 @@ const StudyPanel = (() => {
     }
     if (biliCardEl) biliCardEl.classList.toggle('hidden', !showBili);
     if (videoCornerEl) videoCornerEl.classList.toggle('hidden', !showLocal);
-    if (muteBtn) muteBtn.classList.toggle('hidden', !showLocal);
     syncPlayerBarPlacement();
 
     if (biliMiniSlotEl) {
@@ -3143,11 +3181,23 @@ const StudyPanel = (() => {
       playBtn.title = state.paused ? '播放 (Space)' : '暂停 (Space)';
     }
     if (speedBtn) speedBtn.textContent = formatSpeed(state.speed);
+    const isMuted = state.muted || state.volume <= 0;
+    const pct = isMuted ? 0 : Math.round(Math.max(0, Math.min(1, state.volume)) * 100);
     if (muteBtn) {
-      const isMuted = state.muted || state.volume <= 0;
       muteBtn.innerHTML = isMuted ? SVG.volOff : SVG.volOn;
       muteBtn.classList.toggle('active', isMuted);
-      muteBtn.title = isMuted ? '取消静音 (M)' : '静音 (M)';
+      muteBtn.title = isMuted ? '取消静音 (M)' : `静音 (M) · 当前 ${pct}%`;
+      muteBtn.setAttribute('aria-label', isMuted ? '取消静音' : '静音');
+      muteBtn.setAttribute('aria-pressed', String(isMuted));
+    }
+    if (volWrapEl) {
+      volWrapEl.classList.toggle('is-muted', isMuted);
+    }
+    if (volumeEl) {
+      if (Number(volumeEl.value) !== pct) volumeEl.value = String(pct);
+      volumeEl.style.setProperty('--vol-pct', `${pct}%`);
+      volumeEl.title = isMuted ? '已静音 (0%)' : `音量 ${pct}%`;
+      volumeEl.setAttribute('aria-valuetext', isMuted ? '已静音' : `${pct}%`);
     }
 
     if (quickNoteTsEl) quickNoteTsEl.textContent = formatTime(state.currentTime);
@@ -4525,6 +4575,27 @@ const StudyPanel = (() => {
       if (Number.isFinite(res.playbackRate) && res.playbackRate > 0) {
         state.speed = Math.round(res.playbackRate * 100) / 100;
       }
+      const curBiliAudioKey = newKey || state.biliUrl || 'default';
+      if (biliAudioAppliedKey !== curBiliAudioKey) {
+        // B 站视频首次就绪：把本地持久化的音量与静音偏好同步应用到播放器
+        biliAudioAppliedKey = curBiliAudioKey;
+        pushBiliAudio({ immediate: true });
+      } else if (Date.now() - lastLocalAudioEditAt > 1500) {
+        let audioSynced = false;
+        if (Number.isFinite(res.volume)) {
+          const rv = Math.round(Math.max(0, Math.min(1, Number(res.volume))) * 100) / 100;
+          if (Math.abs(rv - state.volume) >= 0.01) {
+            state.volume = rv;
+            if (rv > 0) lastNonZeroVolume = rv;
+            audioSynced = true;
+          }
+        }
+        if (typeof res.muted === 'boolean' && res.muted !== state.muted) {
+          state.muted = res.muted;
+          audioSynced = true;
+        }
+        if (audioSynced) saveAudioPrefs();
+      }
     }
     biliConnState = res.hasVideo === false ? 'no-video' : (state.paused ? 'paused' : 'linked');
     const isBlackWithAudio = res.hasVideo !== false
@@ -4943,9 +5014,22 @@ const StudyPanel = (() => {
   }
 
   function toggleMute() {
-    state.muted = !state.muted;
+    const currentlyMuted = state.muted || state.volume <= 0;
+    if (currentlyMuted) {
+      state.muted = false;
+      if (state.volume <= 0) {
+        state.volume = lastNonZeroVolume > 0 ? lastNonZeroVolume : 0.6;
+      }
+    } else {
+      if (state.volume > 0) lastNonZeroVolume = state.volume;
+      state.muted = true;
+    }
+    lastLocalAudioEditAt = Date.now();
     applyAudioToVideo();
-    if (popoutMode && state.mode === 'local') {
+    if (state.mode === 'bilibili') {
+      pushBiliAudio({ immediate: true });
+    }
+    if (popoutMode) {
       try { void window.myIDE?.study?.popoutSync?.({ source: 'main', muted: state.muted, volume: state.volume }); } catch {}
     }
     saveAudioPrefs();
@@ -4953,14 +5037,22 @@ const StudyPanel = (() => {
     return { ok: true, muted: state.muted, volume: state.volume };
   }
 
-  function setVolume(val) {
+  function setVolume(val, { immediate = false } = {}) {
     const v = Math.max(0, Math.min(1, Number(val)));
     if (!Number.isFinite(v)) return { ok: false };
     state.volume = Math.round(v * 100) / 100;
-    if (state.volume > 0 && state.muted) state.muted = false;
-    else if (state.volume === 0) state.muted = true;
+    if (state.volume > 0) {
+      lastNonZeroVolume = state.volume;
+      if (state.muted) state.muted = false;
+    } else {
+      state.muted = true;
+    }
+    lastLocalAudioEditAt = Date.now();
     applyAudioToVideo();
-    if (popoutMode && state.mode === 'local') {
+    if (state.mode === 'bilibili') {
+      pushBiliAudio({ immediate });
+    }
+    if (popoutMode) {
       try { void window.myIDE?.study?.popoutSync?.({ source: 'main', muted: state.muted, volume: state.volume }); } catch {}
     }
     saveAudioPrefs();
@@ -5681,7 +5773,7 @@ const StudyPanel = (() => {
           e.preventDefault();
           e.stopPropagation();
           void seekRelative(5);
-        } else if ((e.key === 'm' || e.key === 'M') && state.mode === 'local') {
+        } else if (e.key === 'm' || e.key === 'M') {
           e.preventDefault();
           e.stopPropagation();
           toggleMute();
@@ -5932,8 +6024,11 @@ const StudyPanel = (() => {
                 <span class="study-time" id="study-time">00:00 / 00:00</span>
               </div>
               <div class="study-ctrl-right">
+                <div class="study-vol-wrap" id="study-vol-wrap">
+                  <button type="button" class="study-ic-btn" id="study-mute" title="静音 (M)" aria-label="静音">${SVG.volOn}</button>
+                  <input type="range" class="study-vol-slider" id="study-volume" min="0" max="100" step="1" value="100" aria-label="音量" title="音量 100%">
+                </div>
                 <button type="button" class="study-speed-btn" id="study-speed" title="切换倍速">1.0x</button>
-                <button type="button" class="study-ic-btn study-local-only" id="study-mute" title="静音 (M)" aria-label="静音">${SVG.volOn}</button>
                 <button type="button" class="study-ic-btn" id="study-snap" title="截帧插入当前笔记" aria-label="截帧" hidden>${SVG.camera}</button>
                 <button type="button" class="study-ic-btn" id="study-more-btn" title="截帧 / 导入字幕 / 打开原网页 / 三栏布局" aria-label="更多操作" aria-expanded="false">${SVG.more}</button>
               </div>
@@ -6063,6 +6158,8 @@ const StudyPanel = (() => {
     playBtn = rootEl.querySelector('#study-play');
     speedBtn = rootEl.querySelector('#study-speed');
     muteBtn = rootEl.querySelector('#study-mute');
+    volWrapEl = rootEl.querySelector('#study-vol-wrap');
+    volumeEl = rootEl.querySelector('#study-volume');
     moreBtn = rootEl.querySelector('#study-more-btn');
     quickNoteTsEl = rootEl.querySelector('#study-note-ts');
     quickNoteInputEl = rootEl.querySelector('#study-quick-note');
@@ -6189,6 +6286,22 @@ const StudyPanel = (() => {
       void setPlaybackRate(SPEEDS[idx]);
     };
     muteBtn.onclick = () => { toggleMute(); };
+    if (volumeEl) {
+      volumeEl.addEventListener('input', () => {
+        setVolume((Number(volumeEl.value) || 0) / 100, { immediate: false });
+      });
+      volumeEl.addEventListener('change', () => {
+        setVolume((Number(volumeEl.value) || 0) / 100, { immediate: true });
+      });
+    }
+    if (volWrapEl) {
+      volWrapEl.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const base = (state.muted || state.volume <= 0) ? 0 : state.volume;
+        const step = e.deltaY < 0 ? 0.05 : -0.05;
+        setVolume(Math.max(0, Math.min(1, Math.round((base + step) * 20) / 20)), { immediate: false });
+      }, { passive: false });
+    }
     rootEl.querySelector('#study-snap').onclick = () => { void insertFrameIntoNotes(); };
     moreBtn.onclick = (e) => {
       e.stopPropagation();
@@ -6338,7 +6451,7 @@ const StudyPanel = (() => {
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         void toggleCenterStageMode();
-      } else if ((e.key === 'm' || e.key === 'M') && state.mode === 'local') {
+      } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         toggleMute();
       } else if ((e.key === 'p' || e.key === 'P') && state.mode === 'local') {

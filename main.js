@@ -2287,7 +2287,7 @@ ipcMain.handle('study:popout-sync', (event, payload) => {
   if (!fromMain && !fromPopout) return { ok: false, error: '窗口不可用' };
   return studyPopout.sync(payload, { fromMain, fromPopout });
 });
-async function controlBiliPlayer(event, { seconds, pause, rate, targetUrl } = {}) {
+async function controlBiliPlayer(event, { seconds, pause, rate, volume, muted, targetUrl } = {}) {
   if (event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不可用' };
   const view = getAliveStudyBiliView();
   const wc = view?.webContents;
@@ -2302,6 +2302,9 @@ async function controlBiliPlayer(event, { seconds, pause, rate, targetUrl } = {}
   const pauseArg = typeof pause === 'boolean' ? pause : null;
   const hasRate = rate !== undefined && rate !== null && Number.isFinite(Number(rate));
   const rateArg = hasRate ? Math.max(0.25, Math.min(4, Number(rate))) : null;
+  const hasVol = volume !== undefined && volume !== null && Number.isFinite(Number(volume));
+  const volArg = hasVol ? Math.max(0, Math.min(1, Number(volume))) : null;
+  const mutedArg = typeof muted === 'boolean' ? muted : null;
   if (pauseArg === false) {
     if ((activeAppSpace === 'bookshelf' || activeAppSpace === 'browser') && !studyPopout.isHostingView(view)) {
       pauseAndMuteStudyView(view);
@@ -2309,13 +2312,24 @@ async function controlBiliPlayer(event, { seconds, pause, rate, targetUrl } = {}
     }
     releaseStudyAutoPauseLock(view);
   }
+  // 仅当视图当前可见挂载或处于独立浮窗内，且用户主动取消静音/调大音量时，解除隐藏静音保护
+  if ((studyBiliDockMounted || studyPopout.isHostingView(view)) &&
+      (mutedArg === false || (volArg !== null && volArg > 0 && mutedArg !== true))) {
+    unmuteStudyViewIfHiddenMuted(view);
+  }
   try {
-    const res = await wc.executeJavaScript(`((sec, p, r) => {
+    const res = await wc.executeJavaScript(`((sec, p, r, vol, mut) => {
       const v = document.querySelector(${JSON.stringify(BILI_MEDIA_SELECTOR)});
       if (!v) return { ok: false, error: '页面中未检测到播放器' };
       const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (sec ?? 0);
       if (sec !== null) v.currentTime = Math.max(0, Math.min(dur, sec));
       if (r !== null) v.playbackRate = r;
+      if (vol !== null) {
+        try { v.volume = vol; } catch {}
+      }
+      if (mut !== null) {
+        try { v.muted = mut; } catch {}
+      }
       if (p === true) {
         v.pause();
       } else if (p === false) {
@@ -2328,8 +2342,10 @@ async function controlBiliPlayer(event, { seconds, pause, rate, targetUrl } = {}
         duration: dur,
         paused: !!v.paused,
         playbackRate: Number.isFinite(v.playbackRate) ? v.playbackRate : 1,
+        volume: Number.isFinite(v.volume) ? Math.max(0, Math.min(1, v.volume)) : 1,
+        muted: !!v.muted,
       };
-    })(${JSON.stringify(target)}, ${JSON.stringify(pauseArg)}, ${JSON.stringify(rateArg)})`, pauseArg === false);
+    })(${JSON.stringify(target)}, ${JSON.stringify(pauseArg)}, ${JSON.stringify(rateArg)}, ${JSON.stringify(volArg)}, ${JSON.stringify(mutedArg)})`, pauseArg === false);
     if (res?.ok) wakeStudyMiniView(view);
     return res;
   } catch (e) {
@@ -2460,6 +2476,8 @@ ipcMain.handle('study:bili-state', async (event, targetUrl, opts) => {
         duration: v && Number.isFinite(v.duration) ? v.duration : 0,
         paused,
         playbackRate: v && Number.isFinite(v.playbackRate) ? v.playbackRate : 1,
+        volume: v && Number.isFinite(v.volume) ? Math.max(0, Math.min(1, v.volume)) : 1,
+        muted: v ? !!v.muted : false,
         hasVideo: !!v,
         videoWidth,
         videoHeight,
@@ -2480,6 +2498,9 @@ ipcMain.handle('study:bili-seek', (event, seconds, pause, rate, targetUrl) => {
 ipcMain.handle('study:bili-rate', (event, rate, targetUrl) => {
   const targetRate = Math.max(0.25, Math.min(4, Number(rate) || 1));
   return controlBiliPlayer(event, { rate: targetRate, targetUrl });
+});
+ipcMain.handle('study:bili-control', (event, opts = {}) => {
+  return controlBiliPlayer(event, opts && typeof opts === 'object' ? opts : {});
 });
 ipcMain.handle('study:bili-subtitles', async (event, url, language) => {
   if (event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不可用' };

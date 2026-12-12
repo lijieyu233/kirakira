@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     biliState: (targetUrl, opts) => ipcRenderer.invoke('study:bili-state', targetUrl, opts),
     biliSeek: (seconds, pause, rate, targetUrl) => ipcRenderer.invoke('study:bili-seek', seconds, pause, rate, targetUrl),
     biliRate: (rate, targetUrl) => ipcRenderer.invoke('study:bili-rate', rate, targetUrl),
+    biliControl: (opts) => ipcRenderer.invoke('study:bili-control', opts),
     biliSubtitles: (url, language) => ipcRenderer.invoke('study:bili-subtitles', url, language),
     biliCapture: (targetUrl) => ipcRenderer.invoke('study:bili-capture', targetUrl),
     biliDockMount: (rect, targetUrl, seekSec) => ipcRenderer.invoke('study:bili-dock-mount', rect, targetUrl, seekSec),
