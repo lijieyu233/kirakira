@@ -207,6 +207,66 @@ function createDom() {
     w.close();
   });
 
+  await test('4. 离线画布交互加固：防裁切容器 CSS、左键/中键拖拽平移、平滑滚轮缩放、单击选中 Ctrl+C 复制与双击聚焦/复位', async () => {
+    const css = readRenderer('styles.css');
+    assert(css.includes('.drawio-editor {') && css.includes('min-width: 0;') && css.includes('max-width: 100%;'), 'styles.css 为 drawio 容器设置 min-width: 0 防 flex 撑宽裁切');
+    assert(css.includes('touch-action: none;'), 'styles.css 为 .drawio-viewport 设置 touch-action: none 避免手势被抢');
+
+    const dom = createDom();
+    const w = dom.window;
+    const { DrawioEditor } = w;
+
+    const xml = `<mxfile host="MyIDE"><diagram id="d2" name="交互测试"><mxGraphModel><root>
+      <mxCell id="0"/><mxCell id="1" parent="0"/>
+      <mxCell id="n1" value="美学原理核心节点" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+        <mxGeometry x="80" y="60" width="220" height="60" as="geometry"/>
+      </mxCell>
+      <mxCell id="n2" value="第二讲节点" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+        <mxGeometry x="600" y="60" width="220" height="60" as="geometry"/>
+      </mxCell>
+    </root></mxGraphModel></diagram></mxfile>`;
+
+    const host = w.document.getElementById('host');
+    const panel = DrawioEditor.mount(host, { getXml: () => xml, title: 'aesthetics.drawio' });
+    await panel.readyPromise;
+    await tick(20);
+
+    const vp = panel.querySelector('.drawio-viewport');
+    const stage = panel.querySelector('.drawio-stage');
+    const beforeTx = stage.getAttribute('transform');
+
+    // 1) 左键拖拽平移（位移超过 4px 阈值）
+    vp.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 200 }));
+    w.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 310, clientY: 270 }));
+    w.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true, clientX: 310, clientY: 270 }));
+    const afterDrag = stage.getAttribute('transform');
+    assert.notEqual(afterDrag, beforeTx, '左键拖拽平移真实更新 stage transform');
+
+    // 2) 平滑滚轮放大
+    const pctBefore = panel.querySelector('.drawio-zoom-pct').textContent;
+    vp.dispatchEvent(new w.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -120, clientX: 300, clientY: 220 }));
+    const pctAfter = panel.querySelector('.drawio-zoom-pct').textContent;
+    assert.notEqual(pctAfter, pctBefore, '滚轮向上滚动放大画布并更新缩放百分比');
+
+    // 3) 单击节点选中 + Ctrl+C 复制节点文字
+    const nodeEl = panel.querySelector('[data-cell-id="n1"]');
+    nodeEl.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 150, clientY: 90 }));
+    w.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true, clientX: 150, clientY: 90 }));
+    assert.equal(panel.querySelectorAll('.drawio-select-ring').length, 1, '单击节点渲染选中高亮环');
+    panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
+    assert.deepEqual(w.MI.copied, ['美学原理核心节点'], '选中节点后按 Ctrl+C 复制节点文字');
+
+    // 4) 双击节点放大聚焦，双击空白处复位 fitToView
+    const beforeDbl = stage.getAttribute('transform');
+    nodeEl.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
+    assert.notEqual(stage.getAttribute('transform'), beforeDbl, '双击节点放大并居中聚焦');
+    vp.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
+    assert.equal(stage.getAttribute('transform'), beforeTx, '双击空白处复位 fitToView');
+
+    panel.previewDispose();
+    w.close();
+  });
+
   console.log(`\n全部通过 (${passed}/${passed})`);
 })().catch((err) => {
   console.error(err);

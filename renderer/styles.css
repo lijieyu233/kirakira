@@ -1209,7 +1209,7 @@ body.theme-light-family .tab.active {
 }
 .tab.dragging { opacity: .45; }
 .tab .dirty-dot { color: var(--accent); }
-:is(#viewer,.editor-pane-view) { flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; min-height: 0; }
+:is(#viewer,.editor-pane-view) { flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; min-height: 0; min-width: 0; }
 /* 独占一行，避免被旧 CM6 搜索面板的层级盖住只读身份提示。 */
 .viewer-loading { flex-shrink: 0; padding: 8px 12px; background: var(--panel-strong); color: var(--text); border-bottom: 1px solid var(--border); }
 .drawio-editor {
@@ -1217,11 +1217,15 @@ body.theme-light-family .tab.active {
   display: flex;
   flex-direction: column;
   flex: 1;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 0;
+  overflow: hidden;
   background: var(--bg);
 }
 .drawio-editor iframe { display: block; width: 100%; flex: 1; min-height: 0; border: 0; }
-.drawio-offline { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.drawio-offline { display: flex; flex-direction: column; flex: 1; width: 100%; min-width: 0; max-width: 100%; min-height: 0; overflow: hidden; }
 .drawio-offline[hidden], .drawio-online-bar[hidden], .drawio-pages[hidden] { display: none; }
 .drawio-toolbar,
 .drawio-online-bar {
@@ -1231,6 +1235,10 @@ body.theme-light-family .tab.active {
   gap: 8px;
   padding: 5px 10px;
   min-height: 34px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -1359,10 +1367,14 @@ body.theme-light-family .tab.active {
 .drawio-viewport {
   position: relative;
   flex: 1;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 0;
   overflow: hidden;
   cursor: grab;
   user-select: none;
+  touch-action: none;
   outline: none;
   background-color: var(--bg);
   background-image: radial-gradient(color-mix(in srgb, var(--text-dim) 22%, transparent) 1px, transparent 1px);
@@ -1373,6 +1385,12 @@ body.theme-light-family .tab.active {
   display: block;
   width: 100%;
   height: 100%;
+}
+.drawio-select-ring {
+  fill: color-mix(in srgb, var(--accent) 8%, transparent);
+  stroke: var(--accent);
+  stroke-width: 2;
+  pointer-events: none;
 }
 .drawio-hit-ring {
   fill: color-mix(in srgb, var(--accent) 16%, transparent);

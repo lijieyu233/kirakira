@@ -1937,6 +1937,7 @@ window.DrawioEditor = (() => {
     let renderSeq = 0;
     let searchHits = [];
     let searchHitIdx = -1;
+    let selectedItem = null;
     let localCtxMenu = null;
 
     const send = (message) => frame?.contentWindow?.postMessage(JSON.stringify(message), origin);
@@ -2025,10 +2026,10 @@ window.DrawioEditor = (() => {
       }
     }
 
-    function centerOnBox(box) {
+    function centerOnBox(box, { minScale = 0.85, desiredScale = null } = {}) {
       if (!box || !currentRender) return;
       const { w, h } = viewportSize();
-      const targetScale = Math.max(scale, 0.85);
+      const targetScale = desiredScale != null ? desiredScale : Math.max(scale, minScale);
       scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetScale));
       tx = w / 2 - box.cx * scale;
       ty = h / 2 - box.cy * scale;
@@ -2036,9 +2037,49 @@ window.DrawioEditor = (() => {
       applyTransform();
     }
 
+    function findSearchableItemByEl(targetEl) {
+      if (!targetEl || !currentRender?.searchableItems?.length) return null;
+      const hitEl = targetEl.closest?.('[data-label-text]');
+      if (!hitEl) return null;
+      return currentRender.searchableItems.find((it) => it.el === hitEl) || null;
+    }
+
+    function focusNodeBox(item) {
+      if (!item?.box || !currentRender) return;
+      const { w, h } = viewportSize();
+      const targetW = Math.max(item.box.w, 120);
+      const targetH = Math.max(item.box.h, 60);
+      const fitNode = Math.min((w * 0.68) / targetW, (h * 0.68) / targetH);
+      const desired = Math.max(0.95, Math.min(1.8, fitNode));
+      centerOnBox(item.box, { desiredScale: desired });
+    }
+
+    function paintSelectionRing() {
+      if (!currentRender?.highlightLayer) return;
+      currentRender.highlightLayer.querySelectorAll('.drawio-select-ring').forEach((n) => n.remove());
+      if (!selectedItem?.box) return;
+      const pad = 4;
+      currentRender.highlightLayer.append(svgEl('rect', {
+        class: 'drawio-select-ring',
+        x: (selectedItem.box.x - pad).toFixed(1),
+        y: (selectedItem.box.y - pad).toFixed(1),
+        width: (selectedItem.box.w + pad * 2).toFixed(1),
+        height: (selectedItem.box.h + pad * 2).toFixed(1),
+        rx: '6',
+        ry: '6',
+      }));
+    }
+
+    function selectItem(item) {
+      selectedItem = item || null;
+      paintSelectionRing();
+    }
+
     function paintSearchHighlights({ center = true } = {}) {
       if (!currentRender) return;
-      if (currentRender.highlightLayer) currentRender.highlightLayer.innerHTML = '';
+      if (currentRender.highlightLayer) {
+        currentRender.highlightLayer.querySelectorAll('.drawio-hit-ring').forEach((n) => n.remove());
+      }
       for (const item of currentRender.searchableItems || []) {
         item.el?.classList?.remove('drawio-hit', 'drawio-hit-current');
       }
@@ -2120,7 +2161,7 @@ window.DrawioEditor = (() => {
       }
     }
 
-    function openContextMenu(clientX, clientY, labelText) {
+    function openContextMenu(clientX, clientY, labelText, hitItem = null) {
       closeContextMenu();
       const globalMenu = document.getElementById('ctx-menu');
       let menu = globalMenu;
@@ -2159,6 +2200,12 @@ window.DrawioEditor = (() => {
             navigator.clipboard.writeText(labelText).then(() => window.MI?.toast?.('已复制节点文字', 'ok')).catch(() => {});
           }
         });
+        if (hitItem?.box) {
+          addItem('放大聚焦此节点', () => {
+            selectItem(hitItem);
+            focusNodeBox(hitItem);
+          });
+        }
         addSep();
       }
       addItem('复制整图 PNG', () => { void copyDiagramPng(); });
@@ -2188,16 +2235,51 @@ window.DrawioEditor = (() => {
 
     function viewportSize() {
       const rect = viewport.getBoundingClientRect ? viewport.getBoundingClientRect() : null;
-      const w = (rect && rect.width > 40) ? rect.width : (viewport.clientWidth > 40 ? viewport.clientWidth : 960);
-      const h = (rect && rect.height > 40) ? rect.height : (viewport.clientHeight > 40 ? viewport.clientHeight : 560);
-      return { w, h };
+      const host = panel.parentElement;
+      const hostRect = host?.getBoundingClientRect ? host.getBoundingClientRect() : null;
+      const rawW = (rect && rect.width > 40) ? rect.width : (viewport.clientWidth > 40 ? viewport.clientWidth : 0);
+      const rawH = (rect && rect.height > 40) ? rect.height : (viewport.clientHeight > 40 ? viewport.clientHeight : 0);
+      const hostW = (hostRect && hostRect.width > 40) ? hostRect.width : 0;
+      const w = rawW > 40 ? (hostW > 40 ? Math.min(rawW, hostW) : rawW) : 960;
+      const h = rawH > 40 ? rawH : 560;
+      return { w, h, valid: rawW > 40 && rawH > 40 };
+    }
+
+    function measureEffectiveBounds() {
+      const base = currentRender?.bounds;
+      if (!base) return null;
+      let minX = base.minX;
+      let minY = base.minY;
+      let maxX = base.maxX;
+      let maxY = base.maxY;
+      try {
+        // 真实浏览器中合并 SVG 实际绘制包围盒，防止超长文字或标签在边缘被裁切
+        const stage = currentRender?.stage;
+        if (stage && typeof stage.getBBox === 'function') {
+          const bb = stage.getBBox();
+          if (bb && Number.isFinite(bb.x) && Number.isFinite(bb.width) && bb.width > 0 && bb.height > 0) {
+            minX = Math.min(minX, bb.x);
+            minY = Math.min(minY, bb.y);
+            maxX = Math.max(maxX, bb.x + bb.width);
+            maxY = Math.max(maxY, bb.y + bb.height);
+          }
+        }
+      } catch {}
+      return {
+        minX,
+        minY,
+        maxX,
+        maxY,
+        width: Math.max(1, maxX - minX),
+        height: Math.max(1, maxY - minY),
+      };
     }
 
     function fitToView() {
       if (!currentRender) return;
       const { w, h } = viewportSize();
-      const pad = 36;
-      const b = currentRender.bounds;
+      const pad = 32;
+      const b = measureEffectiveBounds() || currentRender.bounds;
       const contentW = b.width + pad * 2;
       const contentH = b.height + pad * 2;
       const nextScale = Math.max(MIN_ZOOM, Math.min(1.5, Math.min(w / contentW, h / contentH) * 0.94));
@@ -2241,6 +2323,7 @@ window.DrawioEditor = (() => {
 
       const rendered = renderSvg(page, { isDark: detectThemeDark() });
       currentRender = rendered;
+      selectedItem = null;
 
       if (!rendered.hasContent) {
         notice.hidden = false;
@@ -2366,17 +2449,87 @@ window.DrawioEditor = (() => {
     viewport.addEventListener('wheel', (e) => {
       if (!currentRender) return;
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+      e.stopPropagation();
+      const modeMult = e.deltaMode === 1 ? 32 : (e.deltaMode === 2 ? 240 : 1);
+      const dx = (Number(e.deltaX) || 0) * modeMult;
+      const dy = (Number(e.deltaY) || 0) * modeMult;
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        tx -= (dx || dy);
+        userTransformed = true;
+        applyTransform();
+        return;
+      }
+      if (!dy) return;
+      // 按幅度平滑指数缩放：普通滚轮一格约 1.2x，触摸板双指细腻跟手不抽风
+      const clamped = Math.max(-240, Math.min(240, dy));
+      const factor = Math.exp(-clamped * 0.0018);
       zoomAt(factor, e.clientX, e.clientY);
     }, { passive: false });
 
-    viewport.addEventListener('mousedown', (e) => {
+    const beginDrag = (e, pointerId = null) => {
       closeContextMenu();
-      if (e.button !== 0 || !currentRender) return;
+      if ((e.button !== 0 && e.button !== 1) || !currentRender) return;
+      e.preventDefault(); // 阻断 Chromium 原生 SVG 拖拽/文字选区，防止吞掉后续 move/up
       onFocus?.();
       try { viewport.focus({ preventScroll: true }); } catch {}
-      dragState = { startX: e.clientX, startY: e.clientY, startTx: tx, startTy: ty };
+      dragState = {
+        pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startTx: tx,
+        startTy: ty,
+        moved: false,
+        target: e.target,
+      };
+      if (pointerId != null && typeof viewport.setPointerCapture === 'function') {
+        try { viewport.setPointerCapture(pointerId); } catch {}
+      }
       viewport.classList.add('dragging');
+    };
+
+    const moveDrag = (e) => {
+      if (!dragState) return;
+      const dx = e.clientX - dragState.startX;
+      const dy = e.clientY - dragState.startY;
+      if (!dragState.moved && Math.hypot(dx, dy) > 4) {
+        dragState.moved = true;
+      }
+      if (!dragState.moved) return;
+      tx = dragState.startTx + dx;
+      ty = dragState.startTy + dy;
+      userTransformed = true;
+      applyTransform();
+    };
+
+    const endDrag = (e) => {
+      if (!dragState) return;
+      const finished = dragState;
+      dragState = null;
+      if (finished.pointerId != null && typeof viewport.releasePointerCapture === 'function') {
+        try { viewport.releasePointerCapture(finished.pointerId); } catch {}
+      }
+      viewport.classList.remove('dragging');
+      if (!finished.moved && e && e.type !== 'pointercancel') {
+        selectItem(findSearchableItemByEl(finished.target));
+      }
+    };
+
+    if (typeof window !== 'undefined' && 'PointerEvent' in window) {
+      viewport.addEventListener('pointerdown', (e) => beginDrag(e, e.pointerId));
+      viewport.addEventListener('pointermove', (e) => {
+        if (dragState && dragState.pointerId === e.pointerId) moveDrag(e);
+      });
+      viewport.addEventListener('pointerup', (e) => {
+        if (dragState && dragState.pointerId === e.pointerId) endDrag(e);
+      });
+      viewport.addEventListener('pointercancel', (e) => {
+        if (dragState && dragState.pointerId === e.pointerId) endDrag(e);
+      });
+    }
+    // 兼容仅派发 MouseEvent 的测试/旧环境
+    viewport.addEventListener('mousedown', (e) => {
+      if (dragState) return;
+      beginDrag(e, null);
     });
 
     viewport.addEventListener('contextmenu', (e) => {
@@ -2384,9 +2537,10 @@ window.DrawioEditor = (() => {
       e.preventDefault();
       e.stopPropagation();
       onFocus?.();
-      const hitEl = e.target?.closest?.('[data-label-text]');
-      const labelText = hitEl?.getAttribute('data-label-text') || '';
-      openContextMenu(e.clientX, e.clientY, labelText);
+      const hitItem = findSearchableItemByEl(e.target);
+      const labelText = hitItem?.text || e.target?.closest?.('[data-label-text]')?.getAttribute('data-label-text') || '';
+      if (hitItem) selectItem(hitItem);
+      openContextMenu(e.clientX, e.clientY, labelText, hitItem);
     });
 
     panel.addEventListener('keydown', (e) => {
@@ -2400,6 +2554,17 @@ window.DrawioEditor = (() => {
         return;
       }
       if (document.activeElement === searchInput) return;
+      if (mod && !e.altKey && k === 'c' && selectedItem?.text) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (window.MI?.copyText) {
+          window.MI.copyText(selectedItem.text);
+          window.MI?.toast?.('已复制节点文字', 'ok');
+        } else if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(selectedItem.text).then(() => window.MI?.toast?.('已复制节点文字', 'ok')).catch(() => {});
+        }
+        return;
+      }
       if (mod && !e.altKey && (k === '=' || k === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
         e.preventDefault();
         e.stopPropagation();
@@ -2412,10 +2577,16 @@ window.DrawioEditor = (() => {
         e.preventDefault();
         e.stopPropagation();
         fitToView();
-      } else if (e.key === 'Escape' && !searchBar.hidden) {
-        e.preventDefault();
-        e.stopPropagation();
-        closeSearchBar();
+      } else if (e.key === 'Escape') {
+        if (!searchBar.hidden) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeSearchBar();
+        } else if (selectedItem) {
+          e.preventDefault();
+          e.stopPropagation();
+          selectItem(null);
+        }
       }
     });
 
@@ -2424,19 +2595,21 @@ window.DrawioEditor = (() => {
     };
 
     const onWindowMouseMove = (e) => {
-      if (!dragState) return;
-      tx = dragState.startTx + (e.clientX - dragState.startX);
-      ty = dragState.startTy + (e.clientY - dragState.startY);
-      userTransformed = true;
-      applyTransform();
+      if (dragState && dragState.pointerId == null) moveDrag(e);
     };
-    const onWindowMouseUp = () => {
-      if (!dragState) return;
-      dragState = null;
-      viewport.classList.remove('dragging');
+    const onWindowMouseUp = (e) => {
+      if (dragState && dragState.pointerId == null) endDrag(e);
     };
-    viewport.addEventListener('dblclick', () => {
-      if (currentRender) fitToView();
+    viewport.addEventListener('dblclick', (e) => {
+      if (!currentRender) return;
+      const hitItem = findSearchableItemByEl(e.target);
+      if (hitItem?.box) {
+        selectItem(hitItem);
+        focusNodeBox(hitItem);
+      } else {
+        selectItem(null);
+        fitToView();
+      }
     });
 
     // 在线 draw.io iframe 流程（保持与原实现 100% 一致）
