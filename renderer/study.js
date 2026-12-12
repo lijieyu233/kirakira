@@ -5,6 +5,8 @@ const StudyPanel = (() => {
   const DOCK_LS_KEY = 'myide-study-bili-dock:v1';
   const CENTER_HEIGHT_LS_KEY = 'myide-study-center-height:v1';
   const POPOUT_PIN_LS_KEY = 'myide-study-popout-pin:v1';
+  const DOC_OUTLINE_HEIGHT_KEY = 'myide-study-doc-outline-height:v1';
+  const DOC_OUTLINE_COLLAPSED_KEY = 'myide-study-doc-outline-collapsed:v1';
   const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
   const STARTER_DRAWIO = `<mxfile host="MyIDE"><diagram id="study-arch" name="知识结构图"><mxGraphModel dx="1000" dy="620" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169"><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="n1" value="核心主题" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1"><mxGeometry x="280" y="60" width="180" height="50" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>`;
@@ -265,6 +267,32 @@ const StudyPanel = (() => {
   let fileNewDirBtn = null;
   let fileRefreshBtn = null;
   let fileRevealBtn = null;
+  let docOutlineResizerEl = null;
+  let docOutlineEl = null;
+  let docOutlineHeadEl = null;
+  let docOutlineChevEl = null;
+  let docOutlineFileEl = null;
+  let docOutlineCountEl = null;
+  let docOutlineFilterBtn = null;
+  let docOutlineToggleAllBtn = null;
+  let docOutlineFilterRowEl = null;
+  let docOutlineFilterEl = null;
+  let docOutlineFilterClearEl = null;
+  let docOutlineListEl = null;
+  let docOutlinePanelCollapsed = false;
+  let docOutlineHeightPx = 0;
+  const docOutlineState = {
+    tab: null,
+    docKey: '',
+    headings: [],
+    isMd: false,
+    isJson: false,
+    isDocx: false,
+    activeIdx: -1,
+    filter: '',
+    filterOpen: false,
+    collapsedNodes: new Set(),
+  };
   let langBarEl = null;
   let biliLangSelectEl = null;
   let subListEl = null;
@@ -813,6 +841,15 @@ const StudyPanel = (() => {
     try {
       const hRaw = parseFloat(localStorage.getItem(CENTER_HEIGHT_LS_KEY) || '');
       if (Number.isFinite(hRaw) && hRaw >= 120) centerHeightPx = Math.round(hRaw);
+    } catch {}
+    try {
+      const colRaw = localStorage.getItem(DOC_OUTLINE_COLLAPSED_KEY);
+      if (colRaw === '1' || colRaw === 'true') docOutlinePanelCollapsed = true;
+      else if (colRaw === '0' || colRaw === 'false') docOutlinePanelCollapsed = false;
+    } catch {}
+    try {
+      const dhRaw = parseFloat(localStorage.getItem(DOC_OUTLINE_HEIGHT_KEY) || '');
+      if (Number.isFinite(dhRaw) && dhRaw >= 120) docOutlineHeightPx = Math.round(dhRaw);
     } catch {}
   }
 
@@ -3247,6 +3284,7 @@ const StudyPanel = (() => {
     if (fileBarEl) {
       fileBarEl.classList.toggle('hidden', state.subView !== 'files' || !curStudyRoot);
     }
+    syncDocOutlineChrome();
     if (fileRootPathEl) {
       fileRootPathEl.textContent = curStudyRoot ? abbreviateStudyPath(curStudyRoot) : '';
       fileRootPathEl.title = curStudyRoot || '';
@@ -4355,10 +4393,388 @@ const StudyPanel = (() => {
     notify();
     if (state.subView === 'outline' && activePlaylistVideo()) {
       void refreshOutlineNow({ silent: true });
-    } else if (state.subView === 'files' && getStudyRoot()) {
-      void ensureFileDirLoaded(getStudyRoot());
+    } else if (state.subView === 'files') {
+      if (getStudyRoot()) void ensureFileDirLoaded(getStudyRoot());
+      pullDocOutlineFromHost();
     }
     return { ok: true, subView: state.subView };
+  }
+
+  /* ---------- 学习空间「文件」标签页内置实时「文档大纲」（VS Code 上下分栏） ---------- */
+  const docOutlineHeadingKey = (h) => h.key || `${h.line}|${h.text}`;
+
+  function docOutlineChildrenRange(i) {
+    const list = docOutlineState.headings;
+    const lv = list[i]?.level || 1;
+    let j = i + 1;
+    while (j < list.length && (list[j]?.level || 1) > lv) j++;
+    return [i + 1, j];
+  }
+
+  function docOutlineIsHidden(i) {
+    const list = docOutlineState.headings;
+    let lv = list[i]?.level || 1;
+    for (let k = i - 1; k >= 0; k--) {
+      const klv = list[k]?.level || 1;
+      if (klv < lv) {
+        if (docOutlineState.collapsedNodes.has(docOutlineHeadingKey(list[k]))) return true;
+        lv = klv;
+        if (lv <= 1) break;
+      }
+    }
+    return false;
+  }
+
+  function formatDocOutlinePlainText(text, isMd) {
+    const s = String(text || '');
+    if (!isMd) return s;
+    return s
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/~~(.+?)~~/g, '$1');
+  }
+
+  function applyDocOutlineHeight(px, { persist = false } = {}) {
+    if (!docOutlineEl) return;
+    if (docOutlinePanelCollapsed) {
+      docOutlineEl.style.flex = '';
+      docOutlineEl.style.height = '';
+      return;
+    }
+    if (px === null) {
+      docOutlineHeightPx = 0;
+      docOutlineEl.style.flex = '';
+      docOutlineEl.style.height = '';
+      if (persist) {
+        try { localStorage.removeItem(DOC_OUTLINE_HEIGHT_KEY); } catch {}
+      }
+      return;
+    }
+    const subH = subSectionEl?.clientHeight || 0;
+    const maxH = subH > 220 ? Math.max(140, Math.round(subH * 0.65)) : 460;
+    const clamped = Math.max(120, Math.min(maxH, Math.round(px)));
+    docOutlineHeightPx = clamped;
+    docOutlineEl.style.flex = `0 0 ${clamped}px`;
+    docOutlineEl.style.height = `${clamped}px`;
+    if (persist) {
+      try { localStorage.setItem(DOC_OUTLINE_HEIGHT_KEY, String(clamped)); } catch {}
+    }
+  }
+
+  function setDocOutlineCollapsed(collapsed, { persist = true } = {}) {
+    docOutlinePanelCollapsed = !!collapsed;
+    if (persist) {
+      try { localStorage.setItem(DOC_OUTLINE_COLLAPSED_KEY, docOutlinePanelCollapsed ? '1' : '0'); } catch {}
+    }
+    syncDocOutlineChrome();
+    if (!docOutlinePanelCollapsed) renderDocOutline();
+  }
+
+  function syncDocOutlineChrome() {
+    const inFiles = state.subView === 'files';
+    if (docOutlineEl) {
+      docOutlineEl.classList.toggle('hidden', !inFiles);
+      docOutlineEl.classList.toggle('is-collapsed', docOutlinePanelCollapsed);
+    }
+    if (docOutlineResizerEl) {
+      docOutlineResizerEl.classList.toggle('hidden', !inFiles || docOutlinePanelCollapsed);
+    }
+    if (docOutlineHeadEl) {
+      docOutlineHeadEl.setAttribute('aria-expanded', String(!docOutlinePanelCollapsed));
+    }
+    if (docOutlineFilterRowEl) {
+      const showFilter = inFiles && !docOutlinePanelCollapsed && docOutlineState.filterOpen && docOutlineState.headings.length > 0;
+      docOutlineFilterRowEl.classList.toggle('hidden', !showFilter);
+    }
+    if (docOutlineFilterBtn) {
+      docOutlineFilterBtn.classList.toggle('active', docOutlineState.filterOpen);
+      docOutlineFilterBtn.setAttribute('aria-pressed', String(docOutlineState.filterOpen));
+    }
+    if (inFiles && !docOutlinePanelCollapsed) {
+      if (docOutlineHeightPx > 0) applyDocOutlineHeight(docOutlineHeightPx, { persist: false });
+      else if (docOutlineEl) {
+        docOutlineEl.style.flex = '';
+        docOutlineEl.style.height = '';
+      }
+    } else if (docOutlineEl) {
+      docOutlineEl.style.flex = '';
+      docOutlineEl.style.height = '';
+    }
+  }
+
+  function jumpDocOutlineItem(index) {
+    const h = docOutlineState.headings[index];
+    if (!h) return;
+    docOutlineState.activeIdx = index;
+    updateDocOutlineActiveDom({ scroll: false });
+    if (typeof window.Outline?.controlJump === 'function') {
+      void Promise.resolve(window.Outline.controlJump(index)).then((res) => {
+        if (res && res.ok === false) fallbackJumpDocOutline(h, index);
+      }).catch(() => fallbackJumpDocOutline(h, index));
+      return;
+    }
+    fallbackJumpDocOutline(h, index);
+  }
+
+  function fallbackJumpDocOutline(h, index) {
+    const tab = docOutlineState.tab || window.Viewer?.activeTab;
+    if (h?.key?.startsWith('docx:') && h.docxEl?.isConnected) {
+      try { h.docxEl.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
+      return;
+    }
+    if (tab && typeof window.Viewer?.navigateTo === 'function') {
+      void window.Viewer.navigateTo({
+        documentId: tab.id,
+        path: tab.path,
+        revision: tab.editRevision,
+        line: h.line,
+        headingIndex: index,
+        ...(h.key ? { offset: h.from } : {}),
+      });
+    } else if (Number.isFinite(h?.line) && typeof window.Viewer?.revealLine === 'function') {
+      window.Viewer.revealLine(h.line);
+    }
+  }
+
+  function updateDocOutlineActiveDom({ scroll = true } = {}) {
+    if (!docOutlineListEl) return;
+    const rows = docOutlineListEl.querySelectorAll('.study-doc-ol-item');
+    let activeRow = null;
+    for (const row of rows) {
+      const idx = Number(row.dataset.idx);
+      const isAct = idx === docOutlineState.activeIdx;
+      row.classList.toggle('is-active', isAct);
+      row.setAttribute('aria-selected', String(isAct));
+      if (isAct) activeRow = row;
+    }
+    if (scroll && activeRow && state.subView === 'files' && !docOutlinePanelCollapsed) {
+      try { activeRow.scrollIntoView({ block: 'nearest' }); } catch {}
+    }
+  }
+
+  function toggleDocOutlineAll() {
+    const list = docOutlineState.headings;
+    if (!list.length) return;
+    const branchKeys = [];
+    for (let i = 0; i < list.length; i++) {
+      const [cs, ce] = docOutlineChildrenRange(i);
+      if (ce > cs) branchKeys.push(docOutlineHeadingKey(list[i]));
+    }
+    if (!branchKeys.length) return;
+    const allCollapsed = branchKeys.every((k) => docOutlineState.collapsedNodes.has(k));
+    if (allCollapsed) {
+      docOutlineState.collapsedNodes.clear();
+    } else {
+      branchKeys.forEach((k) => docOutlineState.collapsedNodes.add(k));
+    }
+    renderDocOutline();
+  }
+
+  function renderDocOutline() {
+    if (!docOutlineEl || !docOutlineListEl) return;
+    const { tab, headings, isMd, isJson, isDocx } = docOutlineState;
+    const fileName = tab?.name || (tab?.path ? baseName(tab.path) : '');
+    if (docOutlineFileEl) {
+      docOutlineFileEl.textContent = fileName;
+      docOutlineFileEl.title = tab?.path || fileName;
+      docOutlineFileEl.classList.toggle('hidden', !fileName);
+    }
+
+    const qRaw = String(docOutlineState.filter || '').trim();
+    const q = qRaw.toLowerCase();
+    if (docOutlineFilterClearEl) docOutlineFilterClearEl.classList.toggle('hidden', !docOutlineState.filter);
+
+    const hasBranches = headings.some((_h, i) => docOutlineChildrenRange(i)[1] > i + 1);
+    if (docOutlineToggleAllBtn) {
+      docOutlineToggleAllBtn.classList.toggle('hidden', !hasBranches);
+      if (hasBranches) {
+        const allCollapsed = headings.every((h, i) => docOutlineChildrenRange(i)[1] <= i + 1 || docOutlineState.collapsedNodes.has(docOutlineHeadingKey(h)));
+        docOutlineToggleAllBtn.innerHTML = allCollapsed ? SVG.chevronDown : SVG.chevronUp;
+        docOutlineToggleAllBtn.title = allCollapsed ? '展开全部章节' : '折叠全部章节';
+        docOutlineToggleAllBtn.setAttribute('aria-label', allCollapsed ? '展开全部章节' : '折叠全部章节');
+      }
+    }
+    if (docOutlineFilterBtn) {
+      docOutlineFilterBtn.classList.toggle('hidden', !headings.length);
+    }
+
+    syncDocOutlineChrome();
+    docOutlineListEl.replaceChildren();
+
+    if (!headings.length) {
+      if (docOutlineCountEl) {
+        docOutlineCountEl.textContent = '0';
+        docOutlineCountEl.dataset.zero = '1';
+      }
+      const empty = document.createElement('div');
+      empty.className = 'study-doc-ol-empty';
+      empty.textContent = (isMd || isJson || isDocx)
+        ? '当前文档暂无标题'
+        : '打开 Markdown / Word / JSON 笔记后显示文档大纲';
+      docOutlineListEl.appendChild(empty);
+      return;
+    }
+
+    const keep = q ? new Set() : null;
+    let directHits = 0;
+    if (q) {
+      headings.forEach((h, i) => {
+        const plain = formatDocOutlinePlainText(h.text, isMd);
+        if (!plain.toLowerCase().includes(q)) return;
+        directHits++;
+        keep.add(i);
+        let lv = h.level || 1;
+        for (let k = i - 1; k >= 0 && lv > 1; k--) {
+          if ((headings[k]?.level || 1) < lv) {
+            keep.add(k);
+            lv = headings[k].level || 1;
+          }
+        }
+      });
+    }
+
+    if (docOutlineCountEl) {
+      docOutlineCountEl.textContent = q ? `${directHits}/${headings.length}` : String(headings.length);
+      docOutlineCountEl.dataset.zero = (q ? directHits : headings.length) > 0 ? '0' : '1';
+    }
+
+    if (q && !keep.size) {
+      const empty = document.createElement('div');
+      empty.className = 'study-doc-ol-empty';
+      empty.textContent = `没有匹配「${qRaw}」的标题`;
+      docOutlineListEl.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    const ancestorLevels = [];
+    headings.forEach((h, i) => {
+      const lv = Math.max(1, Number(h.level) || 1);
+      while (ancestorLevels.length && ancestorLevels.at(-1) >= lv) ancestorLevels.pop();
+      const depth = ancestorLevels.length;
+      ancestorLevels.push(lv);
+
+      if (q && !keep.has(i)) return;
+      if (!q && docOutlineIsHidden(i)) return;
+
+      const [cs, ce] = docOutlineChildrenRange(i);
+      const hasKids = ce > cs;
+      const key = docOutlineHeadingKey(h);
+      const isCol = docOutlineState.collapsedNodes.has(key);
+
+      const row = document.createElement('div');
+      row.className = `study-doc-ol-item ol-lv-${Math.min(lv, 3)}${i === docOutlineState.activeIdx ? ' is-active' : ''}`;
+      row.style.setProperty('--ol-depth', String(depth));
+      row.dataset.idx = String(i);
+      row.dataset.line = String(h.line || 0);
+      row.setAttribute('role', 'treeitem');
+      row.setAttribute('aria-level', String(depth + 1));
+      row.setAttribute('aria-selected', String(i === docOutlineState.activeIdx));
+      if (hasKids) row.setAttribute('aria-expanded', String(!isCol));
+      const plain = formatDocOutlinePlainText(h.text, isMd);
+      row.title = h.line ? `${plain}（第 ${h.line} 行）` : plain;
+
+      const arrow = document.createElement('span');
+      arrow.className = 'study-doc-ol-arrow' + (hasKids ? (isCol ? ' is-closed' : '') : ' is-leaf');
+      if (hasKids) {
+        arrow.innerHTML = SVG.chevronDown;
+        arrow.title = isCol ? '展开子级' : '折叠子级';
+        arrow.onclick = (ev) => {
+          ev.stopPropagation();
+          if (docOutlineState.collapsedNodes.has(key)) docOutlineState.collapsedNodes.delete(key);
+          else docOutlineState.collapsedNodes.add(key);
+          renderDocOutline();
+        };
+      }
+      row.appendChild(arrow);
+
+      if (!isJson && lv) {
+        const badge = document.createElement('span');
+        badge.className = 'study-doc-ol-lv';
+        badge.textContent = `H${lv}`;
+        row.appendChild(badge);
+      }
+
+      const textEl = document.createElement('span');
+      textEl.className = 'study-doc-ol-txt';
+      appendHighlightedText(textEl, plain, qRaw);
+      row.appendChild(textEl);
+
+      row.onclick = () => jumpDocOutlineItem(i);
+      frag.appendChild(row);
+    });
+    docOutlineListEl.appendChild(frag);
+  }
+
+  function syncDocOutline(payload = {}) {
+    const tab = payload?.tab || null;
+    const nextDocKey = tab ? `${tab.id || ''}|${tab.path || tab.name || ''}` : '';
+    const sameDoc = nextDocKey && nextDocKey === docOutlineState.docKey;
+    if (!sameDoc) {
+      docOutlineState.filter = '';
+      docOutlineState.activeIdx = -1;
+      docOutlineState.collapsedNodes.clear();
+      if (docOutlineFilterEl) docOutlineFilterEl.value = '';
+    }
+    docOutlineState.tab = tab;
+    docOutlineState.docKey = nextDocKey;
+    docOutlineState.headings = Array.isArray(payload?.headings) ? payload.headings.slice() : [];
+    docOutlineState.isMd = !!payload?.isMd;
+    docOutlineState.isJson = !!payload?.isJson;
+    docOutlineState.isDocx = !!payload?.isDocx;
+
+    // 清理失效折叠节点 key
+    if (sameDoc && docOutlineState.collapsedNodes.size) {
+      const valid = new Set(docOutlineState.headings.map(docOutlineHeadingKey));
+      for (const k of [...docOutlineState.collapsedNodes]) {
+        if (!valid.has(k)) docOutlineState.collapsedNodes.delete(k);
+      }
+    }
+    if (docOutlineState.activeIdx >= docOutlineState.headings.length) {
+      docOutlineState.activeIdx = -1;
+    }
+    renderDocOutline();
+    return { ok: true, count: docOutlineState.headings.length };
+  }
+
+  function followDocOutline(line) {
+    const list = docOutlineState.headings;
+    const numLine = Number(line);
+    if (!list.length || !Number.isFinite(numLine)) return false;
+    let lo = 0, hi = list.length - 1, idx = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if ((Number(list[mid]?.line) || 0) <= numLine) { idx = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    if (idx < 0 || idx === docOutlineState.activeIdx) return false;
+    docOutlineState.activeIdx = idx;
+    updateDocOutlineActiveDom({ scroll: true });
+    return true;
+  }
+
+  function pullDocOutlineFromHost() {
+    if (typeof window.Outline?.getSnapshot === 'function') {
+      const snap = window.Outline.getSnapshot();
+      if (snap && (snap.headings.length || !snap.isMd || !snap.tab?.content)) {
+        syncDocOutline(snap);
+        return;
+      }
+    }
+    const tab = window.Viewer?.activeTab || null;
+    if (!tab) {
+      syncDocOutline({ tab: null, headings: [], isMd: false, isJson: false, isDocx: false });
+      return;
+    }
+    const name = tab.name || '';
+    const isMd = /\.(md|markdown)$/i.test(name);
+    const isJson = /\.json$/i.test(name);
+    const isDocx = /\.docx$/i.test(name);
+    let list = Array.isArray(window.Outline?.headings) ? window.Outline.headings.slice() : [];
+    if (!list.length && isMd && tab.content && typeof window.Outline?.parse === 'function') {
+      list = window.Outline.parse(tab.content);
+    }
+    syncDocOutline({ tab, headings: list, isMd, isJson, isDocx });
   }
 
   async function generateQuickOutline() {
@@ -5088,11 +5504,25 @@ const StudyPanel = (() => {
     if (window.App?.showTool && window.App.getTool?.() !== 'study') {
       window.App.showTool('study');
     }
+    const tryRefreshActiveNoteBinding = async () => {
+      const activeTab = window.Viewer?.activeTab;
+      if (!activeTab || !isMarkdownFilePath(activeTab.path) || /^remote:\/\//i.test(activeTab.path || '') || activeTab.reader) {
+        return;
+      }
+      try { await onActiveFileChange(activeTab); } catch {}
+    };
     if (parsed.videoId) {
-      const targetVideo = playlist.videos.find((v) => v.id.toLowerCase() === parsed.videoId)
+      let targetVideo = playlist.videos.find((v) => v.id.toLowerCase() === parsed.videoId)
         || (boundNoteVideos.length ? boundNoteVideos : lastBoundVideos).find((v) => v.id.toLowerCase() === parsed.videoId);
       if (!targetVideo) {
+        await tryRefreshActiveNoteBinding();
+        targetVideo = playlist.videos.find((v) => v.id.toLowerCase() === parsed.videoId)
+          || (boundNoteVideos.length ? boundNoteVideos : lastBoundVideos).find((v) => v.id.toLowerCase() === parsed.videoId);
+      }
+      if (!targetVideo) {
+        const msg = `未找到对应视频源 ${parsed.videoId.toUpperCase()}，请先在学习台打开或绑定对应课程视频`;
         setStatus(`未找到对应视频源 ${parsed.videoId.toUpperCase()}`);
+        window.MI?.toast?.(msg, 'err');
         return { ok: false, error: `未找到视频源 ${parsed.videoId}` };
       }
       const curKey = videoMatchKey(buildCurrentVideoDescriptor());
@@ -5104,8 +5534,19 @@ const StudyPanel = (() => {
         }
         return switched;
       }
-    } else if (!hasCurrentVideo() && playlist.videos.length) {
-      return switchVideo(playlist.videos[0].id, { seekTo: parsed.seconds, pause: undefined });
+    } else if (!hasCurrentVideo()) {
+      if (!playlist.videos.length) {
+        await tryRefreshActiveNoteBinding();
+      }
+      if (playlist.videos.length) {
+        return switchVideo(playlist.videos[0].id, { seekTo: parsed.seconds, pause: undefined });
+      }
+      if (!hasCurrentVideo()) {
+        const msg = '当前学习台尚未加载视频';
+        setStatus(msg);
+        window.MI?.toast?.(msg, 'err');
+        return { ok: false, error: msg };
+      }
     }
     return seek(parsed.seconds);
   }
@@ -6108,6 +6549,28 @@ const StudyPanel = (() => {
 
         <div class="study-sub-list" id="study-sub-list"></div>
 
+        <div class="study-doc-outline-resizer hidden" id="study-doc-outline-resizer" title="拖动调整文档大纲高度（双击恢复默认）"></div>
+        <section class="study-doc-outline hidden" id="study-doc-outline" aria-label="文档大纲">
+          <div class="study-doc-outline-head" id="study-doc-outline-head" role="button" tabindex="0" aria-expanded="true">
+            <span class="study-doc-outline-chev" id="study-doc-outline-chev" aria-hidden="true">${SVG.chevronDown}</span>
+            <span class="study-doc-outline-title">文档大纲</span>
+            <span class="study-doc-outline-file hidden" id="study-doc-outline-file"></span>
+            <span class="study-doc-outline-count" id="study-doc-outline-count" data-zero="1">0</span>
+            <div class="study-doc-outline-acts">
+              <button type="button" class="study-ic-btn hidden" id="study-doc-outline-filter-btn" title="过滤标题" aria-label="过滤标题" aria-pressed="false">${SVG.search}</button>
+              <button type="button" class="study-ic-btn hidden" id="study-doc-outline-toggle-all" title="折叠全部章节" aria-label="折叠全部章节">${SVG.chevronUp}</button>
+            </div>
+          </div>
+          <div class="study-doc-outline-filter-row hidden" id="study-doc-outline-filter-row">
+            <span class="study-doc-outline-filter-wrap">
+              ${SVG.search}
+              <input type="text" class="study-doc-outline-filter" id="study-doc-outline-filter" placeholder="过滤文档标题…" aria-label="过滤文档标题" spellcheck="false" autocomplete="off">
+              <button type="button" class="study-sub-clear hidden" id="study-doc-outline-filter-clear" title="清空过滤 (Esc)" aria-label="清空过滤">${SVG.clear}</button>
+            </span>
+          </div>
+          <div class="study-doc-outline-list" id="study-doc-outline-list" role="tree" aria-label="文档大纲列表"></div>
+        </section>
+
         <button type="button" class="study-follow-pill hidden" id="study-follow-back" title="滚动回当前播放字幕句并恢复自动跟随">
           ${SVG.follow}<span>回到当前句</span>
         </button>
@@ -6198,6 +6661,18 @@ const StudyPanel = (() => {
     fileNewDirBtn = rootEl.querySelector('#study-file-new-dir');
     fileRefreshBtn = rootEl.querySelector('#study-file-refresh');
     fileRevealBtn = rootEl.querySelector('#study-file-reveal');
+    docOutlineResizerEl = rootEl.querySelector('#study-doc-outline-resizer');
+    docOutlineEl = rootEl.querySelector('#study-doc-outline');
+    docOutlineHeadEl = rootEl.querySelector('#study-doc-outline-head');
+    docOutlineChevEl = rootEl.querySelector('#study-doc-outline-chev');
+    docOutlineFileEl = rootEl.querySelector('#study-doc-outline-file');
+    docOutlineCountEl = rootEl.querySelector('#study-doc-outline-count');
+    docOutlineFilterBtn = rootEl.querySelector('#study-doc-outline-filter-btn');
+    docOutlineToggleAllBtn = rootEl.querySelector('#study-doc-outline-toggle-all');
+    docOutlineFilterRowEl = rootEl.querySelector('#study-doc-outline-filter-row');
+    docOutlineFilterEl = rootEl.querySelector('#study-doc-outline-filter');
+    docOutlineFilterClearEl = rootEl.querySelector('#study-doc-outline-filter-clear');
+    docOutlineListEl = rootEl.querySelector('#study-doc-outline-list');
     langBarEl = rootEl.querySelector('#study-lang-bar');
     biliLangSelectEl = rootEl.querySelector('#study-bili-lang');
     subListEl = rootEl.querySelector('#study-sub-list');
@@ -6363,6 +6838,97 @@ const StudyPanel = (() => {
       const studyRoot = getStudyRoot();
       if (studyRoot) window.myIDE?.shell?.showInFolder?.(studyRoot);
     };
+
+    if (docOutlineHeadEl) {
+      docOutlineHeadEl.onclick = (e) => {
+        if (e.target?.closest?.('.study-doc-outline-acts')) return;
+        setDocOutlineCollapsed(!docOutlinePanelCollapsed);
+      };
+      docOutlineHeadEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setDocOutlineCollapsed(!docOutlinePanelCollapsed);
+        }
+      });
+    }
+    if (docOutlineFilterBtn) {
+      docOutlineFilterBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (docOutlinePanelCollapsed) setDocOutlineCollapsed(false);
+        docOutlineState.filterOpen = !docOutlineState.filterOpen;
+        if (!docOutlineState.filterOpen && docOutlineState.filter) {
+          docOutlineState.filter = '';
+          if (docOutlineFilterEl) docOutlineFilterEl.value = '';
+        }
+        renderDocOutline();
+        if (docOutlineState.filterOpen) docOutlineFilterEl?.focus();
+      };
+    }
+    if (docOutlineToggleAllBtn) {
+      docOutlineToggleAllBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (docOutlinePanelCollapsed) setDocOutlineCollapsed(false);
+        toggleDocOutlineAll();
+      };
+    }
+    if (docOutlineFilterEl) {
+      docOutlineFilterEl.addEventListener('input', (e) => {
+        if (e.isComposing) return;
+        docOutlineState.filter = docOutlineFilterEl.value;
+        renderDocOutline();
+      });
+      docOutlineFilterEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (docOutlineState.filter) {
+            docOutlineState.filter = '';
+            docOutlineFilterEl.value = '';
+          } else {
+            docOutlineState.filterOpen = false;
+          }
+          renderDocOutline();
+        }
+      });
+    }
+    if (docOutlineFilterClearEl) {
+      docOutlineFilterClearEl.onclick = () => {
+        docOutlineState.filter = '';
+        if (docOutlineFilterEl) docOutlineFilterEl.value = '';
+        renderDocOutline();
+        docOutlineFilterEl?.focus();
+      };
+    }
+    if (docOutlineResizerEl) {
+      docOutlineResizerEl.addEventListener('dblclick', () => {
+        applyDocOutlineHeight(null, { persist: true });
+      });
+      docOutlineResizerEl.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || !subSectionEl || docOutlinePanelCollapsed) return;
+        e.preventDefault();
+        document.body.classList.add('study-doc-outline-resizing');
+        const overlay = document.createElement('div');
+        overlay.className = 'resize-drag-overlay';
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;cursor:ns-resize;';
+        document.body.appendChild(overlay);
+        const onMove = (ev) => {
+          const rect = subSectionEl.getBoundingClientRect();
+          const nextH = rect.bottom - ev.clientY;
+          applyDocOutlineHeight(nextH, { persist: false });
+        };
+        const finish = () => {
+          overlay.remove();
+          document.body.classList.remove('study-doc-outline-resizing');
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', finish);
+          window.removeEventListener('blur', finish);
+          if (docOutlineHeightPx > 0) applyDocOutlineHeight(docOutlineHeightPx, { persist: true });
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', finish);
+        window.addEventListener('blur', finish);
+      });
+    }
     biliLangSelectEl.onchange = () => {
       const lang = biliLangSelectEl.value;
       if (lang) void fetchBilibiliSubtitles(state.biliUrl, lang);
@@ -6618,6 +7184,7 @@ const StudyPanel = (() => {
     syncUi();
     renderSubList();
     void loadScopePlaylist();
+    pullDocOutlineFromHost();
 
     document.addEventListener('click', (e) => {
       const a = e.target?.closest?.('a[href]');
@@ -6703,6 +7270,15 @@ const StudyPanel = (() => {
     togglePopoutMode,
     setPopoutPinned,
     setSubView,
+    syncDocOutline,
+    followDocOutline,
+    getDocOutlineState: () => ({
+      docKey: docOutlineState.docKey,
+      count: docOutlineState.headings.length,
+      activeIdx: docOutlineState.activeIdx,
+      collapsed: docOutlinePanelCollapsed,
+      filter: docOutlineState.filter,
+    }),
     toggleAddBar,
     getPlaylist: () => ({
       scopeId: cacheScopeInfo.scopeId,

@@ -446,6 +446,9 @@ const Outline = (() => {
   // 反方向同步：编辑器滚到哪一节，大纲就把哪一行点亮（PyCharm Structure / VS Code Outline 的默认行为）。
   // 只改高亮 + 滚动，不重建树、不动 selKey 以外的状态，所以每次光标移动都能调。
   function followCursor(line) {
+    if (headings.length) {
+      try { window.StudyPanel?.followDocOutline?.(line); } catch {}
+    }
     if (!headings.length || !panel || panel.classList.contains('hidden')) return false;
     if (filterText.trim()) return false;                 // 过滤态下目标行可能被滤掉，别留个看不见的高亮
     if (document.activeElement === el) return false;      // 用户正在大纲里按 ↑↓ 浏览，别被编辑器拽回去
@@ -481,6 +484,18 @@ const Outline = (() => {
     el.appendChild(d);
   }
 
+  function notifyStudyDocOutline({ tab = null, headings: list = [], isMd = false, isJson = false, isDocx = false } = {}) {
+    try {
+      window.StudyPanel?.syncDocOutline?.({
+        tab: tab || null,
+        headings: Array.isArray(list) ? list.slice() : [],
+        isMd: !!isMd,
+        isJson: !!isJson,
+        isDocx: !!isDocx,
+      });
+    } catch {}
+  }
+
   async function refresh(tab) {
     // 打字时每 300ms 重建一次整棵树（viewer.js 的 cmOutlineTimer）；不把 scrollTop 接住，
     // 大纲就会被一次次弹回顶部 —— 正滚到下半段看结构的人等于被踹了一脚。
@@ -492,8 +507,8 @@ const Outline = (() => {
     el.removeAttribute('aria-activedescendant');
     headings = [];
     owner=tab?{documentId:tab.id,revision:tab.editRevision,path:tab.path}:null;
-    if(tab?.reader){owner=null;const title=document.querySelector('#panel-outline .panel-title');if(title?.firstChild?.nodeType===3)title.firstChild.textContent='阅读目录';setHeaderMeta('',false);document.querySelector('#outline-filter')?.setAttribute('hidden','');window.Reader?.renderOutline(el,tab);return;}
-    if(tab&&/\.pdf$/i.test(tab.name||'')&&window.Reader?.renderPdfOutline&&window.Reader?.getPdfState?.(tab.path)?.bookId){owner=null;const title=document.querySelector('#panel-outline .panel-title');if(title?.firstChild?.nodeType===3)title.firstChild.textContent='PDF 书签';setHeaderMeta('',false);document.querySelector('#outline-filter')?.setAttribute('hidden','');window.Reader.renderPdfOutline(el,tab);return;}
+    if(tab?.reader){owner=null;const title=document.querySelector('#panel-outline .panel-title');if(title?.firstChild?.nodeType===3)title.firstChild.textContent='阅读目录';setHeaderMeta('',false);document.querySelector('#outline-filter')?.setAttribute('hidden','');window.Reader?.renderOutline(el,tab);notifyStudyDocOutline({tab,headings:[],isMd:false,isJson:false,isDocx:false});return;}
+    if(tab&&/\.pdf$/i.test(tab.name||'')&&window.Reader?.renderPdfOutline&&window.Reader?.getPdfState?.(tab.path)?.bookId){owner=null;const title=document.querySelector('#panel-outline .panel-title');if(title?.firstChild?.nodeType===3)title.firstChild.textContent='PDF 书签';setHeaderMeta('',false);document.querySelector('#outline-filter')?.setAttribute('hidden','');window.Reader.renderPdfOutline(el,tab);notifyStudyDocOutline({tab,headings:[],isMd:false,isJson:false,isDocx:false});return;}
     const readerTitle=document.querySelector('#panel-outline .panel-title');if(readerTitle?.firstChild?.nodeType===3)readerTitle.firstChild.textContent='大纲';
     loadCollapsed();
     const filter = mountFilter();
@@ -503,6 +518,7 @@ const Outline = (() => {
       setHeaderMeta('', false);
       filter?.setAttribute('hidden','');
       renderEmpty(tab ? '当前文件没有大纲' : '打开 Markdown、Word 或 JSON 文件查看大纲');
+      notifyStudyDocOutline({ tab, headings: [], isMd: false, isJson: false, isDocx: false });
       return;
     }
     let docxLoading = false;
@@ -521,6 +537,7 @@ const Outline = (() => {
       setHeaderMeta('', false);
       filter?.setAttribute('hidden','');
       renderEmpty(docxLoading ? '正在解析文档目录…' : isJson ? '未找到可识别的 JSON 结构' : '未找到标题');
+      notifyStudyDocOutline({ tab, headings: [], isMd, isJson, isDocx });
       return;
     }
     setHeaderMeta(String(headings.length), true);
@@ -590,6 +607,7 @@ const Outline = (() => {
     if (keep >= 0 || document.activeElement === el) ensureVisibleSelection();
     applyFilter();   // 重建后按当前过滤词重裁一遍（编辑触发的 refresh 不该把过滤清掉）
     if (sameDoc && prevScroll) el.scrollTop = prevScroll;
+    notifyStudyDocOutline({ tab, headings, isMd, isJson, isDocx });
   }
 
   function select(i) {
@@ -711,6 +729,17 @@ const Outline = (() => {
     refresh, parse, copySection, sectionText, setAllCollapsed, foldItem, foldAll, setSync, syncFromEditor, controlFold, controlState, followCursor,
     async controlExpand(index,value){if(index==null){if(syncActive())controlFold(null,value,'all');else setAllCollapsed(!value);return;}if(!headings[index])throw Error('章节不存在');if(isJson()&&!canToggle(index))throw Object.assign(Error('此项没有可折叠的内部内容'),{code:'OUTLINE_NOT_FOLDABLE'});if(syncActive()||leafFold(index)){controlFold(index,value);return;}const k=hKey(headings[index]);if(value)collapsed.delete(k);else collapsed.add(k);saveCollapsed();await refresh(Viewer.activeTab);},
     async controlJump(index){const h=headings[index];if(!h||!owner)return {ok:false,error:'章节已失效'};for(let k=index-1,lv=h.level;k>=0;k--)if(headings[k].level<lv){collapsed.delete(hKey(headings[k]));lv=headings[k].level;}saveCollapsed();await refresh(Viewer.activeTab);select(index);if(h.key?.startsWith('docx:'))return {ok:jumpDocxHeading(h)};return await Viewer.navigateTo({...owner,line:h.line,headingIndex:index,...(h.key?{offset:h.from}:{})});},
+    getSnapshot() {
+      const tab = Viewer.activeTab || null;
+      const name = tab?.name || '';
+      return {
+        tab,
+        headings: headings.slice(),
+        isMd: !!(tab && /\.(md|markdown)$/i.test(name)),
+        isJson: !!(tab && /\.json$/i.test(name)),
+        isDocx: !!(tab && /\.docx$/i.test(name)),
+      };
+    },
     get headings() { return headings; },
   };
 })();

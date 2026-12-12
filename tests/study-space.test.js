@@ -426,7 +426,100 @@ function createSpaceFixture() {
     assert(browseCalls[1]?.url.startsWith('https://search.bilibili.com/all?keyword='));
   });
 
-  console.log(`\n全部通过 (${passed}/3)`);
+  await run('4. 学习空间「文件」标签页内置实时「文档大纲」：同步解析、视图显隐、跳转、光标跟随、折叠与过滤', async ({ w, d }) => {
+    const navCalls = [];
+    w.Viewer.navigateTo = async (req) => { navCalls.push(req); return { ok: true }; };
+    w.eval(read('renderer/outline.js'));
+
+    await w.App.enterStudySpace();
+    await w.App.openStudyProject('D:/study-a');
+    await tick(20);
+
+    const mdContent = [
+      '# 第一章 线性代数基础',
+      '引言内容',
+      '## 1.1 向量与矩阵',
+      '正文',
+      '### 1.1.1 矩阵乘法',
+      '细节',
+      '## 1.2 特征值与特征向量',
+      '正文',
+      '# 第二章 概率与统计',
+      '## 2.1 条件概率与贝叶斯',
+    ].join('\n');
+    const tab = {
+      id: 'tab-doc-1',
+      name: '测试.md',
+      path: 'D:/study-a/测试.md',
+      editRevision: 1,
+      content: mdContent,
+    };
+    w.Viewer.activeTab = tab;
+
+    // 1) Outline.refresh(tab) 自动同步刷新学习台文档大纲
+    await w.Outline.refresh(tab);
+    assert.equal(w.StudyPanel.getDocOutlineState().count, 6, '解析并同步 6 个多级标题');
+
+    const docOutlineEl = d.getElementById('study-doc-outline');
+    const resizerEl = d.getElementById('study-doc-outline-resizer');
+    const listEl = d.getElementById('study-doc-outline-list');
+    const countEl = d.getElementById('study-doc-outline-count');
+    const fileEl = d.getElementById('study-doc-outline-file');
+    assert(docOutlineEl && resizerEl && listEl, '渲染文档大纲容器与分隔条');
+
+    // 2) 视图显隐：videos / outline / cues 隐藏，files 显示
+    w.StudyPanel.setSubView('videos');
+    assert.equal(docOutlineEl.classList.contains('hidden'), true, 'videos 视图下隐藏文档大纲');
+    w.StudyPanel.setSubView('outline');
+    assert.equal(docOutlineEl.classList.contains('hidden'), true, 'outline（视频大纲）视图下隐藏文档大纲');
+    w.StudyPanel.setSubView('cues');
+    assert.equal(docOutlineEl.classList.contains('hidden'), true, 'cues 视图下隐藏文档大纲');
+
+    w.StudyPanel.setSubView('files');
+    await tick(20);
+    assert.equal(docOutlineEl.classList.contains('hidden'), false, 'files 视图下显示文档大纲');
+    assert.equal(resizerEl.classList.contains('hidden'), false, '展开态显示上下拖拽分隔条');
+    assert.equal(fileEl.textContent, '测试.md', '标题栏显示当前文档名');
+    assert.equal(countEl.textContent, '6', '计数徽标显示 6');
+
+    const items = [...listEl.querySelectorAll('.study-doc-ol-item')];
+    assert.equal(items.length, 6, '树形列表渲染全部 6 个标题');
+    assert.equal(items[0].style.getPropertyValue('--ol-depth'), '0', 'H1 缩进深度为 0');
+    assert.equal(items[1].style.getPropertyValue('--ol-depth'), '1', 'H2 缩进深度为 1');
+    assert.equal(items[2].style.getPropertyValue('--ol-depth'), '2', 'H3 缩进深度为 2');
+
+    // 3) 点击大纲条目触发 Outline.controlJump -> Viewer.navigateTo 跳转到对应行
+    items[3].click();
+    await tick(20);
+    assert(navCalls.length >= 1, '点击大纲项触发导航跳转');
+    assert.equal(navCalls.at(-1).line, 7, '跳转到「1.2 特征值与特征向量」所在第 7 行');
+    assert.equal(items[3].classList.contains('is-active'), true, '点击项高亮 is-active');
+
+    // 4) 光标跟随：即使开发空间 #panel-outline 隐藏，Outline.followCursor 仍同步高亮学习空间文档大纲
+    w.Outline.followCursor(10);
+    const afterFollow = [...listEl.querySelectorAll('.study-doc-ol-item')];
+    assert.equal(afterFollow[5].classList.contains('is-active'), true, '光标在第 10 行时高亮第 6 个标题（2.1 条件概率与贝叶斯）');
+
+    // 5) 关键词过滤（保留命中项及其祖先链）
+    d.getElementById('study-doc-outline-filter-btn').click();
+    const filterInput = d.getElementById('study-doc-outline-filter');
+    filterInput.value = '贝叶斯';
+    filterInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+    const filtered = [...listEl.querySelectorAll('.study-doc-ol-item')];
+    assert.equal(filtered.length, 2, '过滤「贝叶斯」保留命中项及其父级 H1');
+    assert.equal(countEl.textContent, '1/6', '过滤计数显示 1/6');
+
+    // 清空过滤并验证折叠/展开文档大纲面板
+    d.getElementById('study-doc-outline-filter-clear').click();
+    assert.equal(listEl.querySelectorAll('.study-doc-ol-item').length, 6, '清空过滤恢复 6 项');
+    d.getElementById('study-doc-outline-head').click();
+    assert.equal(docOutlineEl.classList.contains('is-collapsed'), true, '点击顶栏折叠文档大纲');
+    assert.equal(resizerEl.classList.contains('hidden'), true, '折叠后隐藏拖拽分隔条');
+    d.getElementById('study-doc-outline-head').click();
+    assert.equal(docOutlineEl.classList.contains('is-collapsed'), false, '再次点击展开文档大纲');
+  });
+
+  console.log(`\n全部通过 (${passed}/${passed})`);
 })().catch((err) => {
   console.error(err);
   process.exit(1);

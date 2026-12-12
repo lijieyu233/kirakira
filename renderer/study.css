@@ -1869,3 +1869,310 @@ body.study-center-resizing .study-center-resizer {
   font-size: 0.82em;
   color: var(--text-dim);
 }
+
+/* ---------- 学习空间「文件」标签页内置实时「文档大纲」（VS Code 上下分栏） ---------- */
+.study-doc-outline-resizer {
+  position: relative;
+  height: 5px;
+  margin: -2px 0 -3px;
+  flex-shrink: 0;
+  cursor: ns-resize;
+  z-index: 4;
+  background: transparent;
+  transition: background-color .12s ease;
+}
+
+.study-doc-outline-resizer.hidden {
+  display: none;
+}
+
+.study-doc-outline-resizer:hover,
+body.study-doc-outline-resizing .study-doc-outline-resizer {
+  background: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+body.study-doc-outline-resizing {
+  cursor: ns-resize;
+  user-select: none;
+}
+
+.study-doc-outline {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 42%;
+  min-height: 112px;
+  max-height: 68%;
+  border-top: 1px solid var(--border-pane);
+  background: color-mix(in srgb, var(--text) 1.6%, var(--bg-panel));
+  overflow: hidden;
+}
+
+.study-doc-outline.hidden {
+  display: none;
+}
+
+.study-doc-outline.is-collapsed {
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.study-doc-outline.is-collapsed .study-doc-outline-list,
+.study-doc-outline.is-collapsed .study-doc-outline-filter-row {
+  display: none;
+}
+
+.study-doc-outline-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px 0 6px;
+  flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-pane) 75%, transparent);
+  transition: background-color .12s ease;
+}
+
+.study-doc-outline.is-collapsed .study-doc-outline-head {
+  border-bottom-color: transparent;
+}
+
+.study-doc-outline-head:hover {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+}
+
+.study-doc-outline-chev {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  flex-shrink: 0;
+  transition: transform .14s ease;
+}
+
+.study-doc-outline-chev svg.ic {
+  width: 12px;
+  height: 12px;
+}
+
+.study-doc-outline.is-collapsed .study-doc-outline-chev {
+  transform: rotate(-90deg);
+}
+
+.study-doc-outline-title {
+  font-size: 0.8em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-bright);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.study-doc-outline-file {
+  font-size: 0.78em;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.study-doc-outline-file.hidden {
+  display: none;
+}
+
+.study-doc-outline-count {
+  margin-left: auto;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+  font-size: 0.74em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  flex-shrink: 0;
+}
+
+.study-doc-outline-count[data-zero="1"] {
+  opacity: 0.6;
+}
+
+.study-doc-outline-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.study-doc-outline-acts .study-ic-btn {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+}
+
+.study-doc-outline-acts .study-ic-btn.hidden {
+  display: none;
+}
+
+.study-doc-outline-acts .study-ic-btn svg.ic {
+  width: 12px;
+  height: 12px;
+}
+
+.study-doc-outline-filter-row {
+  padding: 4px 8px 3px;
+  flex-shrink: 0;
+}
+
+.study-doc-outline-filter-row.hidden {
+  display: none;
+}
+
+.study-doc-outline-filter-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text) 5%, var(--bg-input));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.study-doc-outline-filter-wrap:focus-within {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.study-doc-outline-filter-wrap > svg.ic {
+  width: 12px;
+  height: 12px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.study-doc-outline-filter {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-bright);
+  font: inherit;
+  font-size: 0.82em;
+  outline: none;
+}
+
+.study-doc-outline-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 6px 6px;
+}
+
+.study-doc-ol-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px 0 calc(4px + var(--ol-depth, 0) * 12px);
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 0.84em;
+  min-width: 0;
+  transition: background-color .1s ease, color .1s ease;
+}
+
+.study-doc-ol-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-bright);
+}
+
+.study-doc-ol-item.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text-bright);
+  font-weight: 500;
+}
+
+.study-doc-ol-item.ol-lv-1 {
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.study-doc-ol-item.ol-lv-2 {
+  font-weight: 500;
+}
+
+.study-doc-ol-item.ol-lv-3 {
+  color: var(--text-dim);
+}
+
+.study-doc-ol-item.ol-lv-3:hover,
+.study-doc-ol-item.ol-lv-3.is-active {
+  color: var(--text-bright);
+}
+
+.study-doc-ol-arrow {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  flex-shrink: 0;
+  border-radius: 3px;
+  transition: transform .12s ease, background-color .1s ease;
+}
+
+.study-doc-ol-arrow:not(.is-leaf):hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text-bright);
+}
+
+.study-doc-ol-arrow.is-closed {
+  transform: rotate(-90deg);
+}
+
+.study-doc-ol-arrow svg.ic {
+  width: 11px;
+  height: 11px;
+}
+
+.study-doc-ol-lv {
+  font-family: var(--font-mono);
+  font-size: 0.72em;
+  line-height: 1;
+  padding: 2px 3.5px;
+  border-radius: 3.5px;
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--text) 6.5%, transparent);
+  flex-shrink: 0;
+}
+
+.study-doc-ol-item.is-active .study-doc-ol-lv {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.study-doc-ol-txt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.study-doc-ol-empty {
+  padding: 12px 10px;
+  font-size: 0.8em;
+  color: var(--text-dim);
+  text-align: center;
+  line-height: 1.5;
+}
