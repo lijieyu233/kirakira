@@ -1,0 +1,214 @@
+// tests/drawio-viewer.test.js —— draw.io 离线查看器增强功能单元测试
+const assert = require('assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const readRenderer = (file) => fs.readFileSync(path.join(__dirname, '../renderer', file), 'utf8');
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+let passed = 0;
+
+async function test(name, fn) {
+  await fn();
+  passed++;
+  console.log(`PASS ${name}`);
+}
+
+// 1x1 透明蓝色像素 PNG base64
+const SAMPLE_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+function createDom() {
+  const dom = new JSDOM('<!doctype html><html><body class="theme-dark"><div id="host"></div><div id="ctx-menu" class="hidden"></div></body></html>', {
+    url: 'https://kirakira-drawio.test/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  const w = dom.window;
+  w.MI = {
+    toasts: [],
+    copied: [],
+    toast(msg, kind) { this.toasts.push({ msg, kind }); },
+    copyText(t) { this.copied.push(t); },
+  };
+  w.App = {
+    resetCtxMenu(extra = '') {
+      const m = w.document.getElementById('ctx-menu');
+      m.innerHTML = '';
+      m.className = extra ? `${extra} hidden` : 'hidden';
+    },
+  };
+  w.eval(readRenderer('drawio-editor.js'));
+  return dom;
+}
+
+(async () => {
+  await test('1. shape=image 安全白名单：还原 data:image/png;base64、支持 imageAspect=0 与下方标签，拦截 javascript:/http:/SVG script', async () => {
+    const dom = createDom();
+    const w = dom.window;
+    const { DrawioEditor } = w;
+
+    assert.equal(
+      DrawioEditor.resolveSafeImageHref(`data:image/png,${SAMPLE_PNG_B64}`),
+      `data:image/png;base64,${SAMPLE_PNG_B64}`,
+      '自动还原 parseStyle 替换后的 ;base64, 数据 URI'
+    );
+    assert.equal(DrawioEditor.resolveSafeImageHref('javascript:alert(1)'), null, '严格拦截 javascript: 协议');
+    assert.equal(DrawioEditor.resolveSafeImageHref('https://evil.example/a.png'), null, '严格拦截外链 URL');
+    assert.equal(DrawioEditor.resolveSafeImageHref('data:text/html,<script>alert(1)</script>'), null, '拦截非图片 data URI');
+    assert.equal(DrawioEditor.resolveSafeImageHref('data:image/svg+xml,<svg onload=alert(1)><script>1</script></svg>'), null, '拦截含脚本的 SVG data URI');
+
+    const xml = `<mxfile host="MyIDE"><diagram id="img1" name="图片测试"><mxGraphModel><root>
+      <mxCell id="0"/><mxCell id="1" parent="0"/>
+      <mxCell id="safeImg" value="服务架构图标" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;imageAspect=0;image=data:image/png;base64,${SAMPLE_PNG_B64};" vertex="1" parent="1">
+        <mxGeometry x="60" y="40" width="80" height="80" as="geometry"/>
+      </mxCell>
+      <mxCell id="badImg" value="恶意图" style="shape=image;image=javascript:alert(1);" vertex="1" parent="1">
+        <mxGeometry x="220" y="40" width="80" height="80" as="geometry"/>
+      </mxCell>
+    </root></mxGraphModel></diagram></mxfile>`;
+
+    const parsed = await DrawioEditor.parseDocument(xml);
+    assert.equal(parsed.ok, true);
+    const rendered = DrawioEditor.renderSvg(parsed.pages[0], { isDark: true });
+
+    const safeCell = rendered.svg.querySelector('[data-cell-id="safeImg"]');
+    const imgEl = safeCell.querySelector('image');
+    assert(imgEl, '合法 data:image/png 节点渲染出 <image>');
+    assert.equal(imgEl.getAttribute('href'), `data:image/png;base64,${SAMPLE_PNG_B64}`);
+    assert.equal(imgEl.getAttribute('preserveAspectRatio'), 'none', 'imageAspect=0 映射 preserveAspectRatio=none');
+
+    const labelText = safeCell.querySelector('text');
+    assert(labelText, '图片节点渲染文字标签');
+    assert(Number(labelText.getAttribute('y')) > 120, 'verticalLabelPosition=bottom 将标签排在图片底部(y>120)而非盖在中心');
+
+    const badCell = rendered.svg.querySelector('[data-cell-id="badImg"]');
+    assert.equal(badCell.querySelector('image'), null, '非法 javascript: 图片地址被彻底拦截，不渲染 <image>');
+
+    w.close();
+  });
+
+  await test('2. UML/ER/常用图形：partialRectangle 选择性边框、line 分隔线、callout、folder、cube、arcSize=50 胶囊圆角', async () => {
+    const dom = createDom();
+    const w = dom.window;
+    const { DrawioEditor } = w;
+
+    const xml = `<mxfile host="MyIDE"><diagram id="uml1" name="UML类图"><mxGraphModel><root>
+      <mxCell id="0"/><mxCell id="1" parent="0"/>
+      <mxCell id="row1" value="+ id: UUID (PK)" style="shape=partialRectangle;top=0;left=0;right=0;bottom=1;strokeColor=#64748b;align=left;" vertex="1" parent="1">
+        <mxGeometry x="40" y="40" width="200" height="28" as="geometry"/>
+      </mxCell>
+      <mxCell id="sep1" value="" style="line;strokeWidth=2;strokeColor=#94a3b8;" vertex="1" parent="1">
+        <mxGeometry x="40" y="80" width="200" height="8" as="geometry"/>
+      </mxCell>
+      <mxCell id="call1" value="关键备注" style="shape=callout;fillColor=#fef3c7;strokeColor=#d97706;" vertex="1" parent="1">
+        <mxGeometry x="280" y="40" width="140" height="76" as="geometry"/>
+      </mxCell>
+      <mxCell id="fold1" value="模块目录" style="shape=folder;fillColor=#dbeafe;strokeColor=#2563eb;" vertex="1" parent="1">
+        <mxGeometry x="460" y="40" width="120" height="80" as="geometry"/>
+      </mxCell>
+      <mxCell id="cube1" value="容器节点" style="shape=cube;fillColor=#dcfce7;strokeColor=#16a34a;" vertex="1" parent="1">
+        <mxGeometry x="620" y="40" width="120" height="80" as="geometry"/>
+      </mxCell>
+      <mxCell id="pill1" value="胶囊按钮" style="rounded=1;arcSize=50;fillColor=#ede9fe;strokeColor=#7c3aed;" vertex="1" parent="1">
+        <mxGeometry x="40" y="130" width="140" height="40" as="geometry"/>
+      </mxCell>
+    </root></mxGraphModel></diagram></mxfile>`;
+
+    const parsed = await DrawioEditor.parseDocument(xml);
+    assert.equal(parsed.ok, true);
+    const rendered = DrawioEditor.renderSvg(parsed.pages[0], { isDark: false });
+
+    // partialRectangle: top=0;left=0;right=0;bottom=1 -> 仅绘制 1 条底边 <line>
+    const rowCell = rendered.svg.querySelector('[data-cell-id="row1"]');
+    const rowLines = rowCell.querySelectorAll('line');
+    assert.equal(rowLines.length, 1, 'partialRectangle 按 top=0;left=0;right=0 仅画 1 条底边');
+    assert.equal(Number(rowLines[0].getAttribute('y1')), 68);
+    assert.equal(Number(rowLines[0].getAttribute('y2')), 68);
+
+    // line 分隔线绘制单条 <line> 而不是 <rect>
+    const sepCell = rendered.svg.querySelector('[data-cell-id="sep1"]');
+    assert.equal(sepCell.querySelectorAll('line').length, 1, 'line 形状绘制单条 <line>');
+    assert.equal(sepCell.querySelector('rect'), null, 'line 形状不再画成空心方框');
+
+    // callout / folder / cube / 胶囊圆角
+    assert(rendered.svg.querySelector('[data-cell-id="call1"] path'), 'callout 渲染气泡路径');
+    assert(rendered.svg.querySelector('[data-cell-id="fold1"] path'), 'folder 渲染文件夹路径');
+    assert.equal(rendered.svg.querySelectorAll('[data-cell-id="cube1"] polygon').length, 2, 'cube 渲染顶面与右侧面 2 个多边形');
+    const pillRect = rendered.svg.querySelector('[data-cell-id="pill1"] rect');
+    assert.equal(Number(pillRect.getAttribute('rx')), 20, 'arcSize=50 胶囊圆角 rx = min(w,h)*0.5 = 20');
+
+    w.close();
+  });
+
+  await test('3. 独立 SVG 导出、节点搜索高亮居中、快捷键与右键复制节点文字', async () => {
+    const dom = createDom();
+    const w = dom.window;
+    const { DrawioEditor } = w;
+
+    const xml = `<mxfile host="MyIDE"><diagram id="d1" name="架构图"><mxGraphModel><root>
+      <mxCell id="0"/><mxCell id="1" parent="0"/>
+      <mxCell id="a1" value="API 网关" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+        <mxGeometry x="60" y="60" width="140" height="50" as="geometry"/>
+      </mxCell>
+      <mxCell id="a2" value="认证网关" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+        <mxGeometry x="320" y="60" width="140" height="50" as="geometry"/>
+      </mxCell>
+      <mxCell id="e1" value="鉴权转发" style="edgeStyle=orthogonalEdgeStyle;endArrow=classic;" edge="1" parent="1" source="a1" target="a2">
+        <mxGeometry relative="1" as="geometry"/>
+      </mxCell>
+    </root></mxGraphModel></diagram></mxfile>`;
+
+    const host = w.document.getElementById('host');
+    const panel = DrawioEditor.mount(host, {
+      getXml: () => xml,
+      title: 'system-arch.drawio',
+    });
+    await panel.readyPromise;
+    await tick(20);
+
+    // 1) 独立 SVG 序列化包含 xmlns、viewBox 与背景底色
+    const standalone = panel.buildStandaloneSvg();
+    assert(standalone && standalone.svgText.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), '独立 SVG 带 XML 声明');
+    assert(standalone.svgText.includes('xmlns="http://www.w3.org/2000/svg"'), '独立 SVG 包含完整 xmlns');
+    assert(standalone.svgText.includes('viewBox="'), '独立 SVG 包含有效 viewBox');
+    assert(standalone.svgText.includes('class="drawio-export-bg"'), '独立 SVG 包含当前主题背景底色 rect');
+
+    // 2) Ctrl+F 打开节点搜索，输入「网关」匹配 2 项并切换当前高亮项
+    const viewport = panel.querySelector('.drawio-viewport');
+    panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+    const searchBar = panel.querySelector('.drawio-search-bar');
+    assert.equal(searchBar.hidden, false, 'Ctrl+F 展开内联搜索条');
+
+    const searchRes = panel.searchNodes('网关');
+    assert.equal(searchRes.count, 2, '搜索「网关」命中 2 个节点');
+    assert.equal(panel.querySelector('.drawio-search-count').textContent, '1/2', '计数显示 1/2');
+    assert.equal(panel.querySelectorAll('.drawio-hit-ring').length, 2, '渲染 2 个高亮框');
+    assert.equal(panel.querySelectorAll('.drawio-hit-ring.is-current').length, 1, '当前聚焦命中高亮 1 个');
+
+    panel.stepSearch(1);
+    assert.equal(panel.querySelector('.drawio-search-count').textContent, '2/2', '切换下一个命中计数为 2/2');
+
+    // Esc 关闭搜索条并清除高亮
+    panel.querySelector('.drawio-search-input').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.equal(searchBar.hidden, true, 'Esc 关闭搜索条');
+    assert.equal(panel.querySelectorAll('.drawio-hit-ring').length, 0, '关闭搜索条清除所有高亮框');
+
+    // 3) 右键节点弹出菜单并复制节点文字
+    const nodeEl = panel.querySelector('[data-cell-id="a1"]');
+    nodeEl.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 90 }));
+    const ctxMenu = w.document.getElementById('ctx-menu');
+    assert.equal(ctxMenu.classList.contains('hidden'), false, '右键节点弹出上下文菜单');
+    const copyTextItem = Array.from(ctxMenu.querySelectorAll('.ctx-item')).find((el) => el.textContent === '复制节点文字');
+    assert(copyTextItem, '右键菜单包含「复制节点文字」');
+    copyTextItem.click();
+    assert.deepEqual(w.MI.copied, ['API 网关'], '成功复制节点纯文本');
+
+    panel.previewDispose();
+    w.close();
+  });
+
+  console.log(`\n全部通过 (${passed}/${passed})`);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
