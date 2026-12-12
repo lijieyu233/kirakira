@@ -1490,7 +1490,6 @@ const AiPanel = (() => {
             '<button type="button" class="ai-perm-icbtn" data-standard-perm-action="settings" title="AI 助手设置" aria-label="AI 助手设置">' + cfgIcon + '</button>' +
           '</div>' +
           segHtml('unifiedPermission', unified, unifiedPermissionLabels) +
-          '<div class="ai-perm-note">切换档位将同步生效于普通助手、Codex 与 Antigravity</div>' +
         '</div>';
     } else if (isCodex(engine)) {
       html =
@@ -1500,7 +1499,6 @@ const AiPanel = (() => {
             '<button type="button" class="ai-perm-icbtn" data-standard-perm-action="settings" title="AI 助手设置" aria-label="AI 助手设置">' + cfgIcon + '</button>' +
           '</div>' +
           segHtml('codexPermission', codexPermissionMode(), codexPermissionLabels) +
-          '<div class="ai-perm-note">切换档位将同步生效于普通助手、Codex 与 Antigravity</div>' +
         '</div>';
     } else if (native) {
       html = '<div class="ai-native-permissions"></div>';
