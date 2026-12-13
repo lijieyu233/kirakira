@@ -5935,17 +5935,35 @@ const StudyPanel = (() => {
     const curSeekAnchor = formatSeekLink(sec, label);
     const fmtTarget = (abs, fallback) => `\`${abs || fallback}\``;
 
-    const prompts = {
-      explain: `请结合我当前学习视频「${state.title || sourceLabel}」在 ${curSeekAnchor} 附近的字幕${imageDataUrl ? '与附带的当前画面截图' : ''}，用通俗易懂的方式帮我讲透这一段的核心概念，并在引用视频位置时使用可点击时间戳格式 ${seekHint}。`,
-      summary: `请总结当前学习视频「${state.title || sourceLabel}」的完整知识脉络，直接整理写入笔记 ${fmtTarget(notesAbsPath, 'notes.md')}（包含分节要点、关键对比表与可点击时间戳 ${seekHint}）；如需完整字幕可读取 ${fmtTarget(transcriptAbsPath, 'transcript-' + vidId + '.json')} 或调用 \`study_transcript\` 工具分段查看。`,
-      outline: `请基于当前学习视频「${state.title || sourceLabel}」的完整字幕（可调用 \`study_transcript\` 或读取 ${fmtTarget(transcriptAbsPath, 'transcript-' + vidId + '.json')}），提炼 4–10 个带精确起止秒数的课程章节大纲，按标准 JSON 格式 \`{ "title": "${state.title || ''}", "generatedBy": "ai", "sections": [{ "from": 0, "to": 120, "title": "章节标题", "summary": "一句话要点", "keywords": ["关键词"] }] }\` 写入缓存文件 ${fmtTarget(outlineAbsPath, 'outline-' + vidId + '.json')}（写完后学习工作台会自动实时刷新大纲视图）。`,
-      drawio: `请基于当前视频「${state.title || sourceLabel}」的核心原理与步骤，生成一个清晰、可编辑的标准 draw.io XML 图表文件并写入 ${fmtTarget(diagramAbsPath, 'diagram.drawio')}，写完后调用 \`study_open_artifact\`（或在回复中告知路径）以便我直接在画板中查看与二次编辑。`,
-      html: `请围绕当前视频「${state.title || sourceLabel}」在 ${label} 讲解的核心原理，生成一个 100% 离线、单文件交互式原理演示页并保存为 ${fmtTarget(demoAbsPath, 'demo.html')}，写完后在编辑器预览打开。`,
-      quiz: `基于当前视频「${state.title || sourceLabel}」在 ${label} 之前已经讲过的内容，出 1 道费曼追问自测题考考我（先只出题不给答案，等我回答后再点评并标注对应时间戳 ${seekHint}）。`,
-      whisper: `请帮我把本地视频 \`${state.sourcePath || sourceLabel}\` 使用本机可用的语音转写工具（如 faster-whisper / whisper）提取带时间戳字幕，并按 \`{ "title": "${state.title || ''}", "cues": [{ "from": 0, "to": 5, "text": "..." }] }\` 格式写入缓存文件 ${fmtTarget(transcriptAbsPath, 'transcript-' + vidId + '.json')}（写完后学习工作台会自动实时加载同步字幕流）。`,
+    const promptVars = {
+      title: state.title || sourceLabel,
+      time: label,
+      seek_anchor: curSeekAnchor,
+      seek_hint: seekHint,
+      frame_hint: imageDataUrl ? '与附带的当前画面截图' : '',
+      notes_path: fmtTarget(notesAbsPath, 'notes.md'),
+      transcript_path: fmtTarget(transcriptAbsPath, 'transcript-' + vidId + '.json'),
+      outline_path: fmtTarget(outlineAbsPath, 'outline-' + vidId + '.json'),
+      diagram_path: fmtTarget(diagramAbsPath, 'diagram.drawio'),
+      demo_path: fmtTarget(demoAbsPath, 'demo.html'),
+      source: state.sourcePath || sourceLabel,
+      video_id: vidId,
     };
 
-    const prompt = customPrompt || prompts[kind] || prompts.explain;
+    const fallbackPrompts = {
+      explain: `请结合当前视频「${promptVars.title}」在 ${curSeekAnchor} 附近的字幕${promptVars.frame_hint}，讲解这一段的内容；引用视频位置时可用 ${seekHint}。`,
+      summary: `请结合当前视频「${promptVars.title}」的内容自由整理笔记并写入 ${promptVars.notes_path}（引用视频位置可用 ${seekHint}）；如需完整字幕可读取 ${promptVars.transcript_path} 或调用 \`study_transcript\` 工具查看。`,
+      outline: `请基于当前视频「${promptVars.title}」的完整字幕（可调用 \`study_transcript\` 或读取 ${promptVars.transcript_path}），按内容实际节奏划分章节大纲，并按 JSON 格式 \`{ "title": "${promptVars.title}", "generatedBy": "ai", "sections": [{ "from": 0, "to": 120, "title": "章节标题", "summary": "要点", "keywords": ["关键词"] }] }\` 写入 ${promptVars.outline_path}（写入后学习工作台会自动刷新大纲）。`,
+      drawio: `请围绕当前视频「${promptVars.title}」的内容生成清晰可读的标准 draw.io XML 图表并写入 ${promptVars.diagram_path}，完成后可调用 \`study_open_artifact\` 或告知文件路径以便打开查看。`,
+      html: `请围绕当前视频「${promptVars.title}」在 ${label} 附近讲解的内容，生成一个单文件交互式 HTML 演示并保存为 ${promptVars.demo_path}，完成后在编辑器预览打开。`,
+      quiz: `请基于当前视频「${promptVars.title}」在 ${label} 之前已讲的内容，出几道自测思考题考考我（先出题，等我回答后再点评，可附时间戳 ${seekHint}）。`,
+      whisper: `请将本地视频 \`${promptVars.source}\` 转写为带时间戳字幕，按 JSON 格式 \`{ "title": "${promptVars.title}", "cues": [{ "from": 0, "to": 5, "text": "..." }] }\` 写入 ${promptVars.transcript_path}（写入后学习工作台会自动加载同步字幕）。`,
+    };
+
+    const prompt = window.StudyPrompts
+      ? window.StudyPrompts.buildPrompt(kind, promptVars, customPrompt)
+      : (customPrompt || fallbackPrompts[kind] || fallbackPrompts.explain);
+    const autoSend = window.StudyPrompts ? window.StudyPrompts.getAutoSend() : true;
     const contextPayload = {
       projectRoot: projRoot,
       cacheScopeId: cacheScopeInfo.scopeId,
@@ -5988,9 +6006,11 @@ const StudyPanel = (() => {
         path: `study-context-${vidId}-${label.replace(/:/g, '-')}.json`,
         content: JSON.stringify(contextPayload, null, 2),
       },
-      autoSend: true,
+      autoSend,
     });
-    if (sent) setStatus(`已携带 ${label} 上下文发送给 AI`);
+    if (sent) {
+      setStatus(autoSend ? `已携带 ${label} 上下文发送给 AI` : '已填入 AI 输入框，可微调后发送');
+    }
     return { ok: !!sent };
   }
 
@@ -6043,15 +6063,32 @@ const StudyPanel = (() => {
 
   function openMoreAiMenu(anchorBtn) {
     const noteLabel = toRelPath(resolveTargetNotePath()) || 'notes.md';
-    showCtxMenuAt(anchorBtn, [
+    const items = [
       { label: '总结章节大纲（自动刷新）', act: () => askAi('outline') },
       { label: `一键总结写入 ${noteLabel}`, act: () => askAi('summary') },
       { label: '生成知识架构图 (.drawio)', act: () => askAi('drawio') },
       { label: '生成交互式演示 (.html)', act: () => askAi('html') },
-      { label: '出 1 道费曼自测题考考我', act: () => askAi('quiz') },
+      { label: '出自测思考题', act: () => askAi('quiz') },
       { sep: true },
       { label: '让 AI 调本地 Whisper 转写字幕', act: () => askAi('whisper') },
-    ]);
+    ];
+    const customList = window.StudyPrompts?.listCustomPrompts?.() || [];
+    if (customList.length) {
+      items.push({ sep: true });
+      for (const item of customList) {
+        items.push({ label: item.label, act: () => askAi(item.id) });
+      }
+    }
+    items.push(
+      { sep: true },
+      {
+        label: '配置提示词…',
+        act: () => window.StudyPrompts?.openPromptManagerModal?.({
+          onChanged: () => setStatus('已更新学习台 AI 提示词配置'),
+        }),
+      }
+    );
+    showCtxMenuAt(anchorBtn, items);
   }
 
   function openMorePlayerMenu(anchorBtn) {

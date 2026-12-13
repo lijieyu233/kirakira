@@ -2118,7 +2118,16 @@ window.MdEditor = (() => {
               } else if (name === 'InlineCode') {
                 decos.push(Decoration.mark({ class: 'cm-md-code' }).range(node.from, node.to));
               } else if (name === 'Link' && parentName !== 'Image') {
-                decos.push(Decoration.mark({ class: 'cm-md-link' }).range(node.from, node.to));
+                const linkRaw = doc.sliceString(node.from, node.to);
+                const linkHref = extractHref(linkRaw);
+                if (linkHref && isStudySeekHref(linkHref)) {
+                  decos.push(Decoration.mark({
+                    class: 'cm-md-link cm-md-link-seek',
+                    attributes: { title: '点击跳播到对应视频位置（Alt+点击编辑）' },
+                  }).range(node.from, node.to));
+                } else {
+                  decos.push(Decoration.mark({ class: 'cm-md-link' }).range(node.from, node.to));
+                }
               }
             }
           } catch (e) { /* 装饰构建失败不影响编辑 */ }
@@ -2170,18 +2179,31 @@ window.MdEditor = (() => {
     destroy() { clearTimeout(this._t); }
   }, {
     eventHandlers: {
-      // 链接点击（渲染态）：Ctrl/Cmd+点击 或 修饰键 → 打开；普通点击进入编辑
+      // 链接点击（渲染态）：
+      // - 学习时间戳链接（#study-seek= / study://seek/）：主左键单击直接跳播（Shift/Alt 放行选区与编辑）
+      // - 普通链接：Ctrl/Cmd+点击打开，普通点击进入编辑
       mousedown(e, view) {
-        if (!(e.ctrlKey || e.metaKey)) return false;
+        const modOpen = !!(e.ctrlKey || e.metaKey);
+        const plainStudyClick = e.button === 0 && !e.shiftKey && !e.altKey;
+        if (!modOpen && !plainStudyClick) return false;
         const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
         if (pos == null) return false;
-        const node = Language.syntaxTree(view.state).resolveInner(pos, -1);
-        let target = null;
-        for (let n = node; n; n = n.parent) {
-          if (n.name === 'Link' || n.name === 'Image' || n.name === 'Autolink') { target = n; break; }
+        const tree = Language.syntaxTree(view.state);
+        const resolveLinkTarget = (p, side) => {
+          const nd = tree.resolveInner(p, side);
+          for (let n = nd; n; n = n.parent) {
+            if (n.name === 'Link' || n.name === 'Image' || n.name === 'Autolink') return { node: nd, target: n };
+          }
+          return { node: nd, target: null };
+        };
+        let { node, target } = resolveLinkTarget(pos, -1);
+        if (!target) {
+          const right = resolveLinkTarget(pos, 1);
+          if (right.target) ({ node, target } = right);
         }
-        // 裸网址（URL 节点，无 Link 构造）：直接以 URL 文本为目标
+        // 裸网址（URL 节点，无 Link 构造）：仅 Ctrl/Cmd+点击打开
         if (!target && node && node.name === 'URL') {
+          if (!modOpen) return false;
           const raw = view.state.doc.sliceString(node.from, node.to);
           if (/^https?:\/\//i.test(raw) && contextOf(view).openLink) {
             e.preventDefault();
@@ -2194,7 +2216,16 @@ window.MdEditor = (() => {
         const raw = view.state.doc.sliceString(target.from, target.to);
         if (n_isWiki(raw)) return false;
         const href = extractHref(raw);
-        if (href && contextOf(view).openLink) {
+        if (!href) return false;
+        const isSeek = target.name === 'Link' && isStudySeekHref(href);
+        if (!shouldOpenLinkOnClick({ href, targetName: target.name, event: e, view })) return false;
+        if (isSeek && !modOpen && e.target && typeof e.target.closest === 'function'
+          && view.contentDOM && view.contentDOM.contains(e.target)
+          && !e.target.closest('.cm-md-link-seek')) {
+          // 防止点击行尾空白区域时因 posAtCoords 吸附到行末链接而误触跳播
+          return false;
+        }
+        if (contextOf(view).openLink) {
           e.preventDefault();
           contextOf(view).openLink(href);
           return true;
@@ -2331,6 +2362,19 @@ window.MdEditor = (() => {
   }
 
   // ---------- wiki 链接与 URL 提取 ----------
+  const STUDY_SEEK_HREF_RE = /^(?:#study-seek=|study:\/\/seek\/)/i;
+  function isStudySeekHref(href) {
+    return STUDY_SEEK_HREF_RE.test(String(href || '').trim());
+  }
+  function shouldOpenLinkOnClick({ href, targetName = 'Link', event }) {
+    if (!href || !event) return false;
+    const modOpen = !!(event.ctrlKey || event.metaKey);
+    if (targetName === 'Link' && isStudySeekHref(href)) {
+      if (event.altKey || event.shiftKey) return false;
+      return event.button === 0 || modOpen;
+    }
+    return modOpen;
+  }
   function n_isWiki(raw) { return /\[\[/.test(raw); }
   function extractHref(raw) {
     const m = /^!?\[([^\]]*)\]\(([^)]*)\)/.exec(raw);
@@ -2836,5 +2880,14 @@ window.MdEditor = (() => {
     return meta ? { icon: meta[0], title: meta[1], cls: CALLOUT_CLS[t] || 'co-note' } : null;
   };
 
-  return { create, insertion, lineMovePlan, resolveImgSrc, invalidateWikiIndex, loadWikiFiles };
+  return {
+    create,
+    insertion,
+    lineMovePlan,
+    resolveImgSrc,
+    invalidateWikiIndex,
+    loadWikiFiles,
+    isStudySeekHref,
+    shouldOpenLinkOnClick,
+  };
 })();

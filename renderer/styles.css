@@ -1554,6 +1554,21 @@ body.theme-light-family .tab.active {
 .drawio-notice { position: absolute; inset: 34px 0 0 0; z-index: 2; background: var(--bg); }
 .drawio-notice p { margin: 0 0 12px; }
 .drawio-notice[hidden], .drawio-notice button[hidden] { display: none; }
+
+/* 学习时间戳链接：支持单击直接跳播，强化可点击反馈且不改变行高 */
+.cm-md-link-seek {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-underline-offset: 2px;
+  border-radius: 3px;
+  padding: 0 2px;
+  transition: background-color .12s ease, text-decoration-color .12s ease;
+}
+.cm-md-link-seek:hover {
+  background-color: color-mix(in srgb, var(--accent) 15%, transparent);
+  text-decoration-color: var(--accent);
+}
 .diagram-canvas-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .diagram-canvas-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
