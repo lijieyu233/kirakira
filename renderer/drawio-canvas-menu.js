@@ -13,7 +13,11 @@ window.DrawioCanvasMenu = (() => {
       if (restore) focus();
     }
     const buttons = () => [...menu.querySelectorAll('button:not(:disabled)')];
-    const outside = event => { if (!menu.contains(event.target)) close(); };
+    // window.blur 事件的 target 是 window 而非 Node，直接传给 menu.contains 会抛 TypeError
+    const outside = event => {
+      const target = event?.target;
+      if (!(target instanceof Node) || !menu.contains(target)) close();
+    };
     menu.oncontextmenu = event => event.preventDefault();
     menu.onkeydown = event => {
       const available = buttons();

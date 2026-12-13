@@ -1624,14 +1624,210 @@ window.MdEditor = (() => {
   // Obsidian 核心行为：光标行保留渲染样式、只显示源码标记；
   // 非光标行隐藏标记。因此「样式 mark / 行类」对所有行生效，
   // 「标记隐藏 / URL 隐藏 / 图片 widget / task checkbox / 空行压缩」仅非光标行。
-  function buildDecorations(state, previousTables = new Map()) {
-    // 先序遍历会先 add 父节点内部范围、再 add 子节点标记 → 直接用 RangeSetBuilder
-    // 会因乱序抛 "Ranges must be added sorted"（异常被吞 → 装饰丢失，live 预览退化为源码）。
-    // 改为数组收集 + Decoration.set(…, true) 统一排序。
-    const decos = [];
+  // ---------- 文档 & 语法树结构缓存（不可变对象 WeakMap 绑定，光标移动零重算） ----------
+  const docMetaCache = new WeakMap();
+  const treeMetaCache = new WeakMap();
+  const decoTreeMap = new WeakMap();
+  const livePerfStats = { fullBuilds: 0, incrementalUpdates: 0, noopSelectionSkips: 0 };
+
+  function getDocMeta(doc) {
+    let cached = docMetaCache.get(doc);
+    if (cached) return cached;
+    // 用 iterLines 扫描脚注定义，避免每次 doc.toString() 拼接整篇大字符串
+    const fnIdx = new Map();
+    const defRe = /^ {0,3}\[\^([^\]]+)\]:/;
+    let seq = 0;
+    const iter = doc.iterLines();
+    while (!iter.next().done) {
+      const text = iter.value;
+      if (text.includes('[^')) {
+        const m = defRe.exec(text);
+        if (m) {
+          seq++;
+          if (!fnIdx.has(m[1])) fnIdx.set(m[1], seq);
+        }
+      }
+    }
+    cached = { fnIdx };
+    docMetaCache.set(doc, cached);
+    return cached;
+  }
+
+  function inRangesBinary(ranges, pos) {
+    let lo = 0, hi = ranges.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const r = ranges[mid];
+      if (pos < r[0]) hi = mid - 1;
+      else if (pos > r[1]) lo = mid + 1;
+      else return true;
+    }
+    return false;
+  }
+
+  function getTreeMeta(doc, tree) {
+    let cached = treeMetaCache.get(tree);
+    if (cached && cached.doc === doc) return cached;
+    const fenceRanges = [];
+    const multiLineBlocks = [];
+    const headingNodes = [];
+    try {
+      tree.iterate({
+        from: 0, to: doc.length,
+        enter: (node) => {
+          const name = node.name;
+          if (name === 'FencedCode') {
+            fenceRanges.push([node.from, node.to]);
+            multiLineBlocks.push([node.from, node.to]);
+            return false;
+          }
+          if (name === 'Table' || name === 'Blockquote') {
+            multiLineBlocks.push([node.from, node.to]);
+            return;
+          }
+          if (name.length === 11 && name.startsWith('ATXHeading')) {
+            const level = name.charCodeAt(10) - 48;
+            if (level >= 1 && level <= 6) {
+              const l = doc.lineAt(node.from);
+              if (l.from === node.from && /^(#{1,6})\s/.test(l.text)) {
+                headingNodes.push({ l, level });
+              }
+            }
+          }
+        },
+      });
+    } catch {}
+    // 单调栈 O(H) 计算每个 ATX 标题的折叠区间（取代 O(H²) 线性 findIndex + 向后扫描）
+    const headingFoldMap = new Map();
+    const stack = [];
+    const lastDocLine = doc.line(doc.lines);
+    for (let i = 0; i < headingNodes.length; i++) {
+      const cur = headingNodes[i];
+      while (stack.length && stack[stack.length - 1].level >= cur.level) {
+        const prev = stack.pop();
+        const endLine = doc.line(cur.l.number - 1);
+        if (endLine.number > prev.l.number) {
+          headingFoldMap.set(prev.l.from, { foldFrom: prev.l.to + 1, foldTo: endLine.to });
+        }
+      }
+      stack.push(cur);
+    }
+    while (stack.length) {
+      const prev = stack.pop();
+      if (lastDocLine.number > prev.l.number) {
+        headingFoldMap.set(prev.l.from, { foldFrom: prev.l.to + 1, foldTo: lastDocLine.to });
+      }
+    }
+    cached = { doc, fenceRanges, multiLineBlocks, headingFoldMap };
+    treeMetaCache.set(tree, cached);
+    return cached;
+  }
+
+  function mergeIntervals(intervals) {
+    if (intervals.length <= 1) return intervals;
+    intervals.sort((a, b) => a[0] - b[0]);
+    const out = [intervals[0].slice()];
+    for (let i = 1; i < intervals.length; i++) {
+      const cur = intervals[i];
+      const prev = out[out.length - 1];
+      if (cur[0] <= prev[1] + 1) {
+        if (cur[1] > prev[1]) prev[1] = cur[1];
+      } else {
+        out.push(cur.slice());
+      }
+    }
+    return out;
+  }
+
+  function expandSelectionDirtyRange(doc, tree, treeMeta, sel) {
+    const selFrom = Math.min(sel.from, sel.to);
+    const selTo = Math.max(sel.from, sel.to);
+    let rFrom = doc.lineAt(selFrom).from;
+    let rTo = doc.lineAt(selTo).to;
+    // 扩展到相交的多行块级结构（FencedCode / Table / Blockquote）
+    const blocks = treeMeta.multiLineBlocks;
+    if (blocks.length) {
+      // 二分找第一个 b[1] >= rFrom 附近的块，兼容嵌套 Blockquote，向左回退至包含 rFrom 的最外层块
+      let lo = 0, hi = blocks.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (blocks[mid][0] <= rTo) lo = mid + 1;
+        else hi = mid;
+      }
+      // blocks[0..lo-1] 的起点 <= rTo；向前扫到不可能再覆盖 rFrom（最多外层嵌套几层）
+      for (let i = lo - 1; i >= 0; i--) {
+        const b = blocks[i];
+        if (b[1] >= rFrom && b[0] <= rTo) {
+          const bf = doc.lineAt(b[0]).from;
+          const bt = doc.lineAt(b[1]).to;
+          if (bf < rFrom) rFrom = bf;
+          if (bt > rTo) rTo = bt;
+        } else if (b[1] < rFrom && !blocks.some((o, idx) => idx < i && o[1] >= rFrom)) {
+          break;
+        }
+      }
+    }
+    // 检查祖先链中的多行容器（ListItem / Blockquote / FencedCode / Table）
+    for (const probe of [selFrom, selTo]) {
+      let cur = tree.resolveInner(probe, 1);
+      for (; cur; cur = cur.parent) {
+        const n = cur.name;
+        if (n === 'FencedCode' || n === 'Table' || n === 'Blockquote' || n === 'ListItem') {
+          const bf = doc.lineAt(cur.from).from;
+          const bt = doc.lineAt(cur.to).to;
+          if (bf < rFrom) rFrom = bf;
+          if (bt > rTo) rTo = bt;
+        }
+      }
+    }
+    // 若末行以两个空格结尾，将紧随其后的续行纳入范围，保证列表续行装饰一致
+    const endLine = doc.lineAt(rTo);
+    if (endLine.number < doc.lines && / {2}$/.test(endLine.text)) {
+      rTo = doc.line(endLine.number + 1).to;
+    }
+    return [rFrom, rTo];
+  }
+
+  const INTERACTIVE_NODE_NAMES = new Set([
+    'FencedCode', 'Table', 'HorizontalRule', 'Blockquote', 'Image', 'Escape',
+    'HeaderMark', 'QuoteMark', 'EmphasisMark', 'StrikethroughMark', 'CodeMark', 'LinkMark', 'URL',
+  ]);
+
+  function rangeHasInteractiveSyntax(doc, tree, rFrom, rTo) {
+    let hit = false;
+    let pos = rFrom;
+    while (pos <= rTo && pos < doc.length) {
+      const l = doc.lineAt(pos);
+      const t = l.text;
+      if (t.includes('[[') || t.includes('==') || t.includes('[^')) return true;
+      pos = l.to + 1;
+    }
+    try {
+      tree.iterate({
+        from: rFrom, to: rTo,
+        enter: (node) => {
+          if (INTERACTIVE_NODE_NAMES.has(node.name)) { hit = true; return false; }
+        },
+      });
+    } catch { return true; }
+    return hit;
+  }
+
+  function overlapsAnyRange(from, to, ranges) {
+    for (let i = 0; i < ranges.length; i++) {
+      const r = ranges[i];
+      if (from <= r[1] && to >= r[0]) return true;
+    }
+    return false;
+  }
+
+  function collectDecorationsInRange(state, rangeFrom, rangeTo, docMeta, treeMeta, previousTables, decos) {
     const doc = state.doc;
-    // 脚注序号表（按定义行出现顺序）：一次构建只扫一遍全文，行内引用与定义行都用它
-    const fnIdx = footnoteIndex(doc.toString());
+    const tree = Language.syntaxTree(state);
+    const isPartial = rangeFrom > 0 || rangeTo < doc.length;
+    const fnIdx = docMeta.fnIdx;
+    const fenceRanges = treeMeta.fenceRanges;
+    const headingFoldMap = treeMeta.headingFoldMap;
     // Obsidian 式「标记粒度」显示模型（取代旧的行粒度"光标行=源码"）：
     //   1. 行级构造（标题#/引用>/围栏行/分隔线/表格分隔行）→ 光标落在该行才显示源码；
     //   2. 行内标记（** ~~ ` 等）→ 仅光标紧邻该标记（前后 1 字符内）或选区完整
@@ -1661,43 +1857,21 @@ window.MdEditor = (() => {
     const revealsConstruct = (from, to) =>
       isCursor ? (selFrom > from && selFrom < to) : (selFrom >= from && selTo <= to);
 
-    // 确保语法树解析到文档末尾（CM6 分片解析是异步的：初始/滚动后未解析区域的
-    // 装饰会缺失 → live 预览局部退化成源码）。给 30ms 预算：小文档同步补全，
-    // 大文档由 livePlugin 兜底刷新（解析推进后 dispatch 触发重建）。
-    try { Language.ensureSyntaxTree(state, doc.length, 30); } catch {}
-    // 装饰不依赖 visibleRanges（viewport）：全文档遍历（树已解析时遍历成本极低），
-    // 滚动零重建、视口外装饰常驻 —— 消除滚动时的"源码闪烁"。
-    // 先收集围栏代码块范围：块内空行不压缩（保持背景连续）、块内 "- " 不是列表
-    const fenceRanges = [];
-    try {
-      Language.syntaxTree(state).iterate({
-        from: 0, to: doc.length,
-        enter: (node) => {
-          if (node.name === 'FencedCode') { fenceRanges.push([node.from, node.to]); return false; }
-        },
-      });
-    } catch {}
-    const inFence = (pos) => fenceRanges.some(([a, b]) => pos >= a && pos <= b);
+    const inFence = (pos) => fenceRanges.length > 0 && inRangesBinary(fenceRanges, pos);
     {
-      const from = 0, to = doc.length;
-      // ---- 行级预处理：空行压缩 / task checkbox / 列表 bullet 圆点 / 标题行收集 ----
-      // （前四项不依赖语法树、与光标无关）
-      // Obsidian 行为：无序 bullet 渲染成 •、task 勾选框任何时候都是渲染态（可直接点击）——
-      // 不再随光标位置切换，消除光标扫过列表行时的源码/渲染跳变。
-      const headingLines = []; // [{l, level}] —— 标题折叠范围计算用（跳过围栏内 #）
-      let pos = from;
-      while (pos < to) {
+      // ---- 行级预处理：空行压缩 / task checkbox / 列表 bullet 圆点 / wiki / 高亮 / 脚注 ----
+      let pos = rangeFrom;
+      while (pos <= rangeTo && pos < doc.length) {
         const l = doc.lineAt(pos);
         if (!inFence(l.from)) {
-          const hm = /^(#{1,6})\s/.exec(l.text);
-          if (hm) headingLines.push({ l, level: hm[1].length });
-          if (!l.text.trim()) {
-            const previous=l.number>1 ? doc.line(l.number-1) : null;
-            const pendingListBreak=/^[ \t]+$/.test(l.text) && previous && / {2}$/.test(previous.text) && listItemContext(state,previous.to);
+          const text = l.text;
+          if (!text.trim()) {
+            const previous = l.number > 1 ? doc.line(l.number - 1) : null;
+            const pendingListBreak = /^[ \t]+$/.test(text) && previous && / {2}$/.test(previous.text) && listItemContext(state, previous.to);
             // 尚未输入的列表续行仍是正文行；空段的半字号会把缩进和光标一起缩小。
-            if(!pendingListBreak) decos.push(Decoration.line({ class: 'cm-md-blank' }).range(l.from));
+            if (!pendingListBreak) decos.push(Decoration.line({ class: 'cm-md-blank' }).range(l.from));
           } else {
-            const m = /^(\s*)([-*+]|\d+\.)( +)(?:(\[( |x|X)\])( |$))?/.exec(l.text);
+            const m = /^(\s*)([-*+]|\d+\.)( +)(?:(\[( |x|X)\])( |$))?/.exec(text);
             if (m) {
               const bFrom = l.from + m[1].length;
               const bTo = bFrom + m[2].length + m[3].length; // bullet + 尾随空格
@@ -1717,15 +1891,11 @@ window.MdEditor = (() => {
                 decos.push(Decoration.mark({ class: 'cm-md-listmark' }).range(bFrom, bFrom + m[2].length));
               }
             }
-            // wiki 链接（Obsidian 语法）：`[[目标]]` / `[[目标|别名]]` / `[[目标#标题]]` / `![[图片]]`。
-            // ⚠ 必须在**行级正则**里做，不能靠语法树：lezer 把 `[[alpha]]` 解析成
-            //   `Link` 节点只覆盖 `[alpha]`（外层方括号是普通文本，实测），按节点处理会
-            //   剩下 `[`/`]` 残留。渲染态只留别名（没别名用目标名），与预览侧
-            //   plugin-loader 的 wiki 预处理（→ `[别名](目标)`）视觉一致。
-            if (true) {
+            // wiki 链接（Obsidian 语法）：先用 includes('[[') 快路径过滤普通行
+            if (text.includes('[[')) {
               const wRe = /(!?)\[\[([^\]\n|#]+)(#[^\]\n|]*)?(\|([^\]\n]*))?\]\]/g;
               let wm2;
-              while ((wm2 = wRe.exec(l.text))) {
+              while ((wm2 = wRe.exec(text))) {
                 const wFrom = l.from + wm2.index;
                 const wTo = wFrom + wm2[0].length;
                 if (revealsConstruct(wFrom, wTo)) continue;
@@ -1735,21 +1905,20 @@ window.MdEditor = (() => {
                 const isEmbed = wm2[1] === '!';
                 // 嵌入图片 ![[x.png]] 交给图片渲染；这里只处理链接
                 if (isEmbed && /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(target)) {
-                  let context=Language.syntaxTree(state).resolveInner(wFrom+2,1),literal=false;
-                  for(;context;context=context.parent)if(context.name==='InlineCode'||context.name==='FencedCode')literal=true;
-                  if(literal)continue;
-                  const model=window.MarkdownImages?.parse(wm2[0]);
-                  decos.push(Decoration.replace({widget:new ImgWidget(target,model?.alt||target,wm2[0],wFrom,!state.readOnly&&state.facet(EditorView.editable),state.facet(documentContext).baseDir)}).range(wFrom,wTo));
+                  let context = tree.resolveInner(wFrom + 2, 1), literal = false;
+                  for (; context; context = context.parent) if (context.name === 'InlineCode' || context.name === 'FencedCode') literal = true;
+                  if (literal) continue;
+                  const model = window.MarkdownImages?.parse(wm2[0]);
+                  decos.push(Decoration.replace({ widget: new ImgWidget(target, model?.alt || target, wm2[0], wFrom, !state.readOnly && state.facet(EditorView.editable), state.facet(documentContext).baseDir) }).range(wFrom, wTo));
                   continue;
                 }
                 // 嵌入笔记 ![[笔记]] / ![[笔记#标题]]：整行就是它 → 块级 widget 内嵌渲染
-                // （不做的话会走图片分支变裂图，比不做还糟 —— 文档 046 §2.4）
                 if (isEmbed && !alias) {
-                  const only = /^\s*!\[\[[^\]\n]+\]\]\s*$/.test(l.text);
+                  const only = /^\s*!\[\[[^\]\n]+\]\]\s*$/.test(text);
                   if (only && !revealsConstruct(wFrom, wTo)) {
                     decos.push(Decoration.replace({
                       block: true,
-                      widget: new EmbedWidget(wm2[2].trim(), (wm2[3] || '').replace(/^#/, ''), (state.facet(documentContext).baseDir||'')+'|'+target),
+                      widget: new EmbedWidget(wm2[2].trim(), (wm2[3] || '').replace(/^#/, ''), (state.facet(documentContext).baseDir || '') + '|' + target),
                     }).range(l.from, l.to));
                     continue;
                   }
@@ -1763,47 +1932,47 @@ window.MdEditor = (() => {
                 if (labelEnd > labelStart) decos.push(Decoration.mark({ class: 'cm-md-link' }).range(labelStart, labelEnd));
               }
             }
-            // ==高亮==（Obsidian 扩展语法，lezer 无对应节点 → 行级正则处理）：
-            // 隐藏首尾 == 标记 + 内容加 cm-md-highlight 背景。光标紧邻时显示源码（标记粒度规则）。
-            const hRe = /==(?=\S)([\s\S]*?\S)==/g;
-            let hm;
-            while ((hm = hRe.exec(l.text))) {
-              const mFrom = l.from + hm.index;
-              const mTo = mFrom + hm[0].length;
-              if (!revealsMark(mFrom, mTo)) {
-                decos.push(Decoration.replace({}).range(mFrom, mFrom + 2));
-                decos.push(Decoration.replace({}).range(mTo - 2, mTo));
-                decos.push(Decoration.mark({ class: 'cm-md-highlight' }).range(mFrom + 2, mTo - 2));
+            // ==高亮==（Obsidian 扩展语法）：includes('==') 快路径过滤普通行
+            if (text.includes('==')) {
+              const hRe = /==(?=\S)([\s\S]*?\S)==/g;
+              let hm;
+              while ((hm = hRe.exec(text))) {
+                const mFrom = l.from + hm.index;
+                const mTo = mFrom + hm[0].length;
+                if (!revealsMark(mFrom, mTo)) {
+                  decos.push(Decoration.replace({}).range(mFrom, mFrom + 2));
+                  decos.push(Decoration.replace({}).range(mTo - 2, mTo));
+                  decos.push(Decoration.mark({ class: 'cm-md-highlight' }).range(mFrom + 2, mTo - 2));
+                }
               }
             }
-            // 脚注（Obsidian 的 [^1]）：lezer 无对应节点 → 行级正则。
-            // 定义行 `[^1]: 内容` → 标记换序号上标 + 正文弱化（与预览的 .md-footnotes 同源）；
-            // 行内 `[^1]` → 上标 widget。光标落在定义行时显示源码，方便改内容。
-            const fnDef = /^ {0,3}\[\^([^\]]+)\]:[ \t]*(.*)$/.exec(l.text);
-            if (fnDef) {
-              const label = fnDef[1];
-              const no = fnIdx.get(label) || label;
-              const markerFrom = l.from + l.text.indexOf('[^');
-              const markerTo = markerFrom + fnDef[0].length - fnDef[2].length;   // 含 `]:` 与空白
-              if (!onLine(l.from)) {
-                decos.push(Decoration.replace({}).range(markerFrom, markerTo));
-                decos.push(Decoration.widget({
-                  widget: new CalloutIconWidget('[' + no + ']', 'cm-md-fnno'), side: -1,
-                }).range(markerFrom));
-              }
-              decos.push(Decoration.line({ class: 'cm-md-fnline' }).range(l.from));
-            } else {
-              // 行内引用：跳过定义行与代码（代码块内容行在围栏内，fence 状态用 l.text 判断）
-              const fnRefRe = /\[\^([^\]]+)\]/g;
-              let fm2;
-              while ((fm2 = fnRefRe.exec(l.text))) {
-                const rFrom = l.from + fm2.index;
-                const rTo = rFrom + fm2[0].length;
-                if (revealsMark(rFrom, rTo)) continue;
-                const no = fnIdx.get(fm2[1]) || fm2[1];
-                decos.push(Decoration.replace({
-                  widget: new CalloutIconWidget('[' + no + ']', 'cm-md-fnref'),
-                }).range(rFrom, rTo));
+            // 脚注（Obsidian 的 [^1]）：includes('[^') 快路径过滤普通行
+            if (text.includes('[^')) {
+              const fnDef = /^ {0,3}\[\^([^\]]+)\]:[ \t]*(.*)$/.exec(text);
+              if (fnDef) {
+                const label = fnDef[1];
+                const no = fnIdx.get(label) || label;
+                const markerFrom = l.from + text.indexOf('[^');
+                const markerTo = markerFrom + fnDef[0].length - fnDef[2].length;   // 含 `]:` 与空白
+                if (!onLine(l.from)) {
+                  decos.push(Decoration.replace({}).range(markerFrom, markerTo));
+                  decos.push(Decoration.widget({
+                    widget: new CalloutIconWidget('[' + no + ']', 'cm-md-fnno'), side: -1,
+                  }).range(markerFrom));
+                }
+                decos.push(Decoration.line({ class: 'cm-md-fnline' }).range(l.from));
+              } else {
+                const fnRefRe = /\[\^([^\]]+)\]/g;
+                let fm2;
+                while ((fm2 = fnRefRe.exec(text))) {
+                  const rFrom = l.from + fm2.index;
+                  const rTo = rFrom + fm2[0].length;
+                  if (revealsMark(rFrom, rTo)) continue;
+                  const no = fnIdx.get(fm2[1]) || fm2[1];
+                  decos.push(Decoration.replace({
+                    widget: new CalloutIconWidget('[' + no + ']', 'cm-md-fnref'),
+                  }).range(rFrom, rTo));
+                }
               }
             }
           }
@@ -1814,27 +1983,29 @@ window.MdEditor = (() => {
       // 列表嵌套深度（按语法树数，比"猜前导空格几格 = 一级"可靠）：
       // 进入 BulletList/OrderedList 记 +1，离开 -1；ListItem 用它换算缩进宽度
       let listDepth = 0;
-      Language.syntaxTree(state).iterate({
-        from, to,
+      tree.iterate({
+        from: rangeFrom, to: rangeTo,
         enter: (node) => {
           const name = node.name;
           const parent = node.node.parent;
           const parentName = parent ? parent.name : '';
           try {
             if (name === 'BulletList' || name === 'OrderedList') { listDepth++; return; }
+            // 局部增量重建时，跨出脏区边界的外层祖先节点（如外层容器）跳过发装饰，防越界重复
+            if (isPartial && (node.from < rangeFrom || node.to > rangeTo)) return;
             if ((name === 'Paragraph' || name === 'Task') && parentName === 'ListItem') {
-              const context=listItemContext(state,node.from);
-              if(context) for(let n=doc.lineAt(node.from).number;n<=doc.lineAt(node.to).number;n++) {
-                const line=doc.line(n);
-                if(line.number===context.line.number) continue;
-                const prefix=/^[ \t]+/.exec(line.text)?.[0];
-                if(prefix) decos.push(Decoration.replace({widget:new ListContinuationWidget(context.depth-1,context.match[2],context.match[4]!==undefined,context.match[1])}).range(line.from,line.from+prefix.length));
+              const context = listItemContext(state, node.from);
+              if (context) for (let n = doc.lineAt(node.from).number; n <= doc.lineAt(node.to).number; n++) {
+                const line = doc.line(n);
+                if (line.number === context.line.number) continue;
+                const prefix = /^[ \t]+/.exec(line.text)?.[0];
+                if (prefix) decos.push(Decoration.replace({ widget: new ListContinuationWidget(context.depth - 1, context.match[2], context.match[4] !== undefined, context.match[1]) }).range(line.from, line.from + prefix.length));
               }
               // 解析器尚未把末尾空白行纳入段落；先画续行缩进，否则光标要等输入后才跳到正确位置。
-              const last=doc.lineAt(node.to);
-              if(context && last.number<doc.lines && / {2}$/.test(last.text)) {
-                const next=doc.line(last.number+1);
-                if(/^[ \t]+$/.test(next.text)) decos.push(Decoration.replace({widget:new ListContinuationWidget(context.depth-1,context.match[2],context.match[4]!==undefined,context.match[1])}).range(next.from,next.to));
+              const last = doc.lineAt(node.to);
+              if (context && last.number < doc.lines && / {2}$/.test(last.text)) {
+                const next = doc.line(last.number + 1);
+                if (/^[ \t]+$/.test(next.text)) decos.push(Decoration.replace({ widget: new ListContinuationWidget(context.depth - 1, context.match[2], context.match[4] !== undefined, context.match[1]) }).range(next.from, next.to));
               }
             }
             // 嵌套列表项：前导空白替换成与预览同宽的缩进（见 IndentWidget 注释）
@@ -1846,18 +2017,12 @@ window.MdEditor = (() => {
               }
             }
             // ---- 块级元素 ----
-            // 围栏代码块：围栏行 block replace（含换行符）真移除 —— CM6 高度模型精确
-            // 感知，点击不偏移。光标在代码块内任意行时围栏显示源码（Obsidian：光标
-            // 进代码块整块变源码态），内容行保持背景块样式。
             if (name === 'FencedCode') {
               const first = doc.lineAt(node.from), last = doc.lineAt(node.to);
               const cursorIn = !(last.to < selHeadLine.from || first.from > selHeadLine.to);
-              // mermaid 块（```mermaid）：光标不在 → 整块 block replace 渲染 SVG；
-              // 光标进入 → 走下方普通围栏源码模式（可编辑）。库缺失（测试环境）→ 源码模式
               const langM0 = /^\s*(```|~~~)\s*(\S+)/.exec(first.text);
               const isMermaid = langM0 && langM0[2].toLowerCase() === 'mermaid' && (window.mermaid || window.VendorLoader);
               if (isMermaid && !cursorIn) {
-                // 去掉首尾围栏行，只传图源码给 mermaid.render
                 let code = doc.sliceString(node.from, node.to);
                 code = code.replace(/^\s*(```|~~~)\s*\S*[^\n]*\n?/, '').replace(/\n?\s*(```|~~~)\s*$/, '');
                 decos.push(Decoration.replace({
@@ -1871,9 +2036,6 @@ window.MdEditor = (() => {
                 const l = doc.line(n);
                 if (/^\s*(```|~~~)/.test(l.text)) {
                   if (!cursorIn) {
-                    // 范围不含换行符：block 覆盖 [行首, 行尾]（合法行边界），
-                    // 行变空容器（高 0）且下一行行首的 line 装饰不受影响
-                    // （含换行符会吞掉下一行行首 → fence-line 等行类失效）
                     decos.push(Decoration.replace({ block: true }).range(l.from, l.to));
                   }
                 } else {
@@ -1892,7 +2054,6 @@ window.MdEditor = (() => {
                 decos.push(Decoration.line({ class: 'cm-md-fence-last' }).range(doc.line(n).from));
                 break;
               }
-              // 复制按钮 + 语言名（常显挂首内容行行首，hover 浮现右上角）
               if (firstContent && lastContent) {
                 const langM = /^\s*(```|~~~)\s*(\S+)/.exec(first.text);
                 const code = doc.sliceString(firstContent.from, lastContent.to);
@@ -1900,7 +2061,6 @@ window.MdEditor = (() => {
               }
               return;
             }
-            // 分隔线 ---：文本替换为 1px 线 widget（行高不变，光标落在该行显示源码）
             if (name === 'HorizontalRule') {
               const l = doc.lineAt(node.from);
               if (!onLine(l.from)) {
@@ -1909,11 +2069,8 @@ window.MdEditor = (() => {
               }
               return;
             }
-            // 表格保持网格；引用内无法安全重写的表格沿用逐行编辑。
-            // 表头行/数据行保持行样式（背景/边框/圆角），| 常显弱化，分隔行压缩成细线。
             if (name === 'Table') {
               const first = doc.lineAt(node.from), last = doc.lineAt(node.to);
-              // 引用内表格保留源码编辑，避免改写时丢掉引用前缀。
               if (!/^\s*>/.test(first.text)) {
                 const tsrc = doc.sliceString(node.from, node.to);
                 if (parseTable(tsrc)) {
@@ -1927,8 +2084,6 @@ window.MdEditor = (() => {
               for (let n = first.number; n <= last.number; n++) {
                 const l = doc.line(n);
                 if (SEP_RE.test(l.text)) {
-                  // 分隔行：内容替换为细线 widget（行保留 —— block replace 会吞行导致
-                  // line class 失效）+ line class 压高度，视觉上是表头下的分隔线
                   decos.push(Decoration.replace({ widget: new HrWidget(2) }).range(l.from, l.to));
                   decos.push(Decoration.line({ class: 'cm-md-tr-sep' }).range(l.from));
                   continue;
@@ -1936,7 +2091,6 @@ window.MdEditor = (() => {
                 const isHead = n === first.number || SEP_RE.test(doc.line(n + 1).text);
                 const cls = isHead ? 'cm-md-tr-head' : 'cm-md-tr-row';
                 decos.push(Decoration.line({ class: cls + (n === last.number ? ' cm-md-tr-last' : '') }).range(l.from));
-                // | 弱化（跳过 \| 转义）：视觉上是单元格分隔，不再是刺眼的源码竖线
                 for (let i = 0; i < l.text.length; i++) {
                   if (l.text[i] === '|' && (i === 0 || l.text[i - 1] !== '\\')) {
                     decos.push(Decoration.mark({ class: 'cm-md-tpipe' }).range(l.from + i, l.from + i + 1));
@@ -1945,8 +2099,6 @@ window.MdEditor = (() => {
               }
               return;
             }
-            // 引用块：行级左竖线（光标行也保留竖线 —— Obsidian 行为）
-            // 块首行是 `> [!type]` 时按 Callout 渲染：类型色竖线 + 淡底色 + 图标标题
             if (name === 'Blockquote') {
               const first = doc.lineAt(node.from), last = doc.lineAt(node.to);
               const co = parseCallout(first.text);
@@ -1957,8 +2109,6 @@ window.MdEditor = (() => {
                 }
                 decos.push(Decoration.line({ class: 'cm-md-callout-first' }).range(first.from));
                 decos.push(Decoration.line({ class: 'cm-md-callout-last' }).range(last.from));
-                // 首行的 `> [!type]` → 图标 + 标题样式（标题文本保留可编辑；
-                // 光标落在首行时整段源码显形，方便改类型/标题）
                 const m = /^(\s*>\s*)(\[![A-Za-z]+\][-+]?\s*)(.*)$/.exec(first.text);
                 if (m && !onLine(first.from)) {
                   const markerFrom = first.from + m[1].length;
@@ -1969,7 +2119,6 @@ window.MdEditor = (() => {
                   if (titleTo > titleFrom) {
                     decos.push(Decoration.mark({ class: 'cm-md-callout-title' }).range(titleFrom, titleTo));
                   } else {
-                    // 没写自定义标题 → 补类型默认名（Obsidian 行为：`> [!warning]` 显示 "⚠️ Warning"）
                     decos.push(Decoration.widget({
                       widget: new CalloutIconWidget(co.title, 'cm-md-callout-title cm-md-callout-ic'), side: 1,
                     }).range(markerTo));
@@ -1985,54 +2134,38 @@ window.MdEditor = (() => {
               decos.push(Decoration.line({ class: 'cm-md-quote-last' }).range(last.from));
               return;
             }
-            // 图片：整块替换为 img widget（构造粒度 —— 光标不在构造内部时）
             if (name === 'Image' && !revealsConstruct(node.from, node.to)) {
               const src = doc.sliceString(node.from, node.to);
-              const model=window.MarkdownImages?.parse(src);
+              const model = window.MarkdownImages?.parse(src);
               const m = /^!\[([^\]]*)\]\(([^)]*)\)/.exec(src);
               if (model || m) {
                 decos.push(Decoration.replace({
-                  widget: new ImgWidget(model?.src||m[2],model?.alt||m?.[1]||'',src,node.from,!state.readOnly&&state.facet(EditorView.editable)),
+                  widget: new ImgWidget(model?.src || m[2], model?.alt || m?.[1] || '', src, node.from, !state.readOnly && state.facet(EditorView.editable)),
                 }).range(node.from, node.to));
                 return;
               }
             }
-            // 转义 \x（Escape 节点）：渲染态隐藏反斜杠、显示字面字符（Obsidian 行为）。
-            // 光标紧邻时显示源码 \*（标记粒度规则）。
             if (name === 'Escape') {
               if (!revealsMark(node.from, node.to)) {
                 decos.push(Decoration.replace({}).range(node.from, node.from + 1));
               }
               return;
             }
-            // 标记隐藏：HeaderMark(#)/EmphasisMark(** *)/StrikethroughMark(~~)/
-            // CodeMark(` 围栏)/LinkMark([]())/QuoteMark(>)。
-            // 注意：lezer-markdown 中删除线标记节点名是 StrikethroughMark（非 EmphasisMark）。
-            // 显形规则（标记粒度显示模型）：
-            //   HeaderMark/QuoteMark → 行级：光标落在该行
-            //   EmphasisMark/StrikethroughMark/CodeMark → 标记级：光标紧邻该标记
-            //   LinkMark → 标记级 或 光标在所属 Link 构造内部（Obsidian：点进链接显示完整源码）
             if (/^(HeaderMark|EmphasisMark|StrikethroughMark|CodeMark|LinkMark|QuoteMark)$/.test(name)) {
-              // 围栏代码块内的 CodeMark：围栏行已被整行 replace 隐藏，跳过（防嵌套 replace 冲突）
               if (name === 'CodeMark' && parentName === 'FencedCode') return;
-              // 图片内部的 LinkMark 同样跳过（2026-10-29）：Image 已整段 replace 成 widget，
-              // 其内部 `![` `]` `(` `)` 标记再隐藏就是嵌套 replace，会与相邻图片的 widget 冲突
-              // （症状与 URL 那条完全相同：两张图相邻时后一张不显示）。
               if (name === 'LinkMark' && parentName === 'Image') return;
               let show;
               if (name === 'HeaderMark' || name === 'QuoteMark') {
-                show = onLine(node.from); // 行级构造
+                show = onLine(node.from);
               } else if (name === 'LinkMark') {
-                const pl = parent; // 所属 Link 构造
+                const pl = parent;
                 show = revealsMark(node.from, node.to) || (pl && pl.name === 'Link' && revealsConstruct(pl.from, pl.to));
               } else {
-                show = revealsMark(node.from, node.to); // 行内标记：仅紧邻显形
+                show = revealsMark(node.from, node.to);
               }
               if (!show) {
                 const text = doc.sliceString(node.from, node.to);
-                if (!text.trim()) return; // 空白不处理
-                // 标题/引用标记：连同后面的空格一起隐藏 ——
-                // 否则渲染态残留前导空格（" 标题"/" 引用"），视觉多一层缩进
+                if (!text.trim()) return;
                 let hideEnd = node.to;
                 if (name === 'HeaderMark' || name === 'QuoteMark') {
                   if (doc.sliceString(hideEnd, hideEnd + 1) === ' ') hideEnd += 1;
@@ -2041,65 +2174,39 @@ window.MdEditor = (() => {
               }
               return;
             }
-            // URL 节点分三类处理：
-            //   1) 裸网址 / <autolink>（parent 非 Link）：常显 + 链接样式（用户报告「网址消失」的根因：
-            //      旧逻辑对非 Link 的 URL 一律隐藏 → 裸网址被吞掉只剩两侧空格）
-            //   2) Link 内的目标 URL：光标进入构造时显示（可编辑目标），否则隐藏
-            //   3) 空文字链接 [](url)：URL 作为显示文字（Obsidian 行为）
             if (name === 'URL') {
               const pl = parent;
-              // ⚠ 图片内部的 URL 直接跳过，不生成任何装饰。
-              // 原因（2026-10-29，用户反馈「移动图片位置后图片消失」）：
-              //   Image 节点已被整段 Decoration.replace 成 ImgWidget，
-              //   它内部的 LinkMark/URL 子节点再叠加 mark/replace，就成了
-              //   「装饰落在被替换区间内」。单张图时 CM6 能容忍；一旦两张图相邻
-              //   （各自独占一行、只隔一个换行），后一张图的 widget 会被静默丢弃 ——
-              //   引用还在、文档也对，图就是不显示。语法树完全正常，所以极难定位。
               if (pl && pl.name === 'Image') return;
               if (!(pl && (pl.name === 'Link' || pl.name === 'Autolink'))) {
                 decos.push(Decoration.mark({ class: 'cm-md-link' }).range(node.from, node.to));
                 return;
               }
-              if (pl.name === 'Autolink') return; // <url>：URL 常显（尖括号由 Autolink 自身隐藏）
+              if (pl.name === 'Autolink') return;
               const emptyLabel = /^!?\[\s*\]\(/.test(doc.sliceString(pl.from, pl.to));
               if (!emptyLabel && !revealsConstruct(pl.from, pl.to)) {
                 decos.push(Decoration.replace({}).range(node.from, node.to));
               }
               return;
             }
-            // <autolink> 的尖括号（Autolink 内的 LinkMark）隐藏，只留 URL 本体
             if (name === 'LinkMark' && parentName === 'Autolink') {
               decos.push(Decoration.replace({}).range(node.from, node.to));
               return;
             }
-            // 内容样式：标题/加粗/斜体/删除线/行内代码/链接文字
-            // 所有行生效（光标行保留样式 —— Obsidian 行为）
             {
               if (/^ATXHeading[1-6]$/.test(name)) {
                 const h = name.slice(-1);
                 let start = node.from;
-                // 跳过 HeaderMark（已隐藏），从文本起加样式
                 const first = node.node.firstChild;
                 if (first && first.name === 'HeaderMark') start = first.to;
                 if (start < node.to) decos.push(Decoration.mark({ class: 'cm-md-h' + h }).range(start, node.to));
-                // 标题行高 + 边框（h1/h2 有下边框）
                 decos.push(Decoration.line({ class: 'cm-md-h' + h + '-line' }).range(doc.lineAt(node.from).from));
-                // 折叠箭头（Obsidian 式标题节收起）：范围 = 本标题下一行行首 → 下一
-                // 个同级/更高级标题前一行的行末；无内容节（标题紧跟标题）不显示箭头
-                const hIdx = headingLines.findIndex((x) => x.l.from === node.from);
-                if (hIdx >= 0) {
-                  const cur = headingLines[hIdx];
-                  let next = null;
-                  for (let k = hIdx + 1; k < headingLines.length; k++) {
-                    if (headingLines[k].level <= cur.level) { next = headingLines[k]; break; }
-                  }
-                  const endLine = next ? doc.line(next.l.number - 1) : doc.line(doc.lines);
-                  if (endLine.number > cur.l.number) {
-                    decos.push(Decoration.widget({
-                      widget: new FoldCtrlWidget(cur.l.to + 1, endLine.to),
-                      side: -1,
-                    }).range(cur.l.from));
-                  }
+                // O(1) 查表取标题折叠区间（预计算在 treeMeta.headingFoldMap）
+                const foldSpan = headingFoldMap.get(node.from);
+                if (foldSpan) {
+                  decos.push(Decoration.widget({
+                    widget: new FoldCtrlWidget(foldSpan.foldFrom, foldSpan.foldTo),
+                    side: -1,
+                  }).range(node.from));
                 }
               } else if (name === 'StrongEmphasis' || name === 'Emphasis') {
                 const cls = name === 'StrongEmphasis' ? 'cm-md-strong' : 'cm-md-em';
@@ -2109,7 +2216,6 @@ window.MdEditor = (() => {
                 if (l && l.name === 'EmphasisMark' && l.from > start) end = l.from;
                 if (start < end) decos.push(Decoration.mark({ class: cls }).range(start, end));
               } else if (name === 'Strikethrough') {
-                // mark 只覆盖内容（跳过首尾 ~~ 标记）—— 光标行标记可见时样式不覆盖标记
                 let start = node.from, end = node.to;
                 const f = node.node.firstChild, l = node.node.lastChild;
                 if (f && f.name === 'StrikethroughMark') start = f.to;
@@ -2132,13 +2238,28 @@ window.MdEditor = (() => {
             }
           } catch (e) { /* 装饰构建失败不影响编辑 */ }
         },
-        // 离开列表节点 → 深度回退（enter 里 return false 的分支不会进列表，无副作用）
         leave: (node) => {
           if (node.name === 'BulletList' || node.name === 'OrderedList') listDepth--;
         },
       });
     }
-    return Decoration.set(decos, true);
+  }
+
+  function buildDecorations(state, previousTables = new Map(), { ensureTree = true } = {}) {
+    livePerfStats.fullBuilds++;
+    const doc = state.doc;
+    // 确保语法树解析到文档末尾（仅全量构建/文档变更时给 30ms 预算，光标移动不再同步阻塞解析）
+    if (ensureTree) {
+      try { Language.ensureSyntaxTree(state, doc.length, 30); } catch {}
+    }
+    const tree = Language.syntaxTree(state);
+    const docMeta = getDocMeta(doc);
+    const treeMeta = getTreeMeta(doc, tree);
+    const decos = [];
+    collectDecorationsInRange(state, 0, doc.length, docMeta, treeMeta, previousTables, decos);
+    const set = Decoration.set(decos, true);
+    decoTreeMap.set(set, tree);
+    return set;
   }
 
   // ---------- 装饰载体：StateField（block 装饰的 CM6 硬性要求） ----------
@@ -2151,15 +2272,73 @@ window.MdEditor = (() => {
     update(value, tr) {
       // 折叠/展开也要重建：标题折叠箭头的 ▾/▸ 方向随折叠状态翻转
       const foldToggled = tr.effects.some((e) => e.is(Language.foldEffect) || e.is(Language.unfoldEffect));
-      if (tr.docChanged || tr.selection || foldToggled || tr.state.readOnly !== tr.startState.readOnly
-        || tr.state.facet(EditorView.editable) !== tr.startState.facet(EditorView.editable) || tr.effects.some((e) => e.is(liveRefresh))) {
+      const isLiveRefresh = tr.effects.some((e) => e.is(liveRefresh));
+      const editableChanged = tr.state.readOnly !== tr.startState.readOnly
+        || tr.state.facet(EditorView.editable) !== tr.startState.facet(EditorView.editable);
+      const fullNeeded = tr.docChanged || foldToggled || editableChanged || isLiveRefresh;
+      if (!fullNeeded && !tr.selection) return value;
+
+      if (fullNeeded) {
         const tables = new Map();
         value.between(0, tr.startState.doc.length, (from, _to, deco) => {
           if (deco.spec.widget instanceof TableWidget) tables.set(tr.changes.mapPos(from), deco.spec.widget);
         });
-        return buildDecorations(tr.state, tables);
+        return buildDecorations(tr.state, tables, { ensureTree: true });
       }
-      return value;
+
+      // 仅选区/光标移动：不调用 ensureSyntaxTree(30ms)，优先走零重算或局部脏区增量更新
+      const oldSel = tr.startState.selection.main;
+      const newSel = tr.state.selection.main;
+      if (oldSel.from === newSel.from && oldSel.to === newSel.to) {
+        livePerfStats.noopSelectionSkips++;
+        return value;
+      }
+      const doc = tr.state.doc;
+      const curTree = Language.syntaxTree(tr.state);
+      const prevTree = decoTreeMap.get(value);
+      if (prevTree && prevTree !== curTree) {
+        const tables = new Map();
+        value.between(0, doc.length, (from, _to, deco) => {
+          if (deco.spec.widget instanceof TableWidget) tables.set(from, deco.spec.widget);
+        });
+        return buildDecorations(tr.state, tables, { ensureTree: false });
+      }
+      const docMeta = getDocMeta(doc);
+      const treeMeta = getTreeMeta(doc, curTree);
+      const dirtyRanges = mergeIntervals([
+        expandSelectionDirtyRange(doc, curTree, treeMeta, oldSel),
+        expandSelectionDirtyRange(doc, curTree, treeMeta, newSel),
+      ]);
+      // 普通纯文本行间移动（新旧脏区均无光标敏感语法）：零装饰修改直接复用旧 DecorationSet
+      let hasInteractive = false;
+      for (let i = 0; i < dirtyRanges.length; i++) {
+        if (rangeHasInteractiveSyntax(doc, curTree, dirtyRanges[i][0], dirtyRanges[i][1])) {
+          hasInteractive = true;
+          break;
+        }
+      }
+      if (!hasInteractive) {
+        livePerfStats.noopSelectionSkips++;
+        return value;
+      }
+      // 仅对 1~2 个脏区局部收集表格引用并重建装饰，通过 DecorationSet.update 原地替换
+      const tables = new Map();
+      const patchDecos = [];
+      for (let i = 0; i < dirtyRanges.length; i++) {
+        const [rFrom, rTo] = dirtyRanges[i];
+        value.between(rFrom, rTo, (from, _to, deco) => {
+          if (deco.spec.widget instanceof TableWidget) tables.set(from, deco.spec.widget);
+        });
+        collectDecorationsInRange(tr.state, rFrom, rTo, docMeta, treeMeta, tables, patchDecos);
+      }
+      livePerfStats.incrementalUpdates++;
+      const next = value.update({
+        filter: (from, to) => !overlapsAnyRange(from, to, dirtyRanges),
+        add: patchDecos,
+        sort: true,
+      });
+      decoTreeMap.set(next, curTree);
+      return next;
     },
     provide: (f) => View.EditorView.decorations.from(f),
   });
@@ -2889,5 +3068,8 @@ window.MdEditor = (() => {
     loadWikiFiles,
     isStudySeekHref,
     shouldOpenLinkOnClick,
+    __perfStats: livePerfStats,
+    __liveField: liveField,
+    __buildDecorationsFull: (state) => buildDecorations(state, new Map(), { ensureTree: true }),
   };
 })();

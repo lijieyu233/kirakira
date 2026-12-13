@@ -559,7 +559,6 @@ const Viewer = (() => {
     tab.reader=options.reader===true||!!window.Reader?.archive(path);
     if(options.focusRequest)navigationFocus.set(tab.id,options.focusRequest);
     tabs.push(tab);
-    renderTabs();
     activate(tabs.length - 1,{history:false});
     // 树定位（打开文件后展开目录链并高亮）
     if (window.Tree) Tree.reveal(path);
@@ -612,7 +611,6 @@ const Viewer = (() => {
       pendingHighlight: highlightPath || '',
     };
     tabs.push(tab);
-    renderTabs();
     activate(tabs.length - 1, { history: false });
     return tab;
   }
@@ -694,20 +692,21 @@ const Viewer = (() => {
   }
 
   async function loadTab(tab, detached=false) {
+    tab.staleOnExternalChange = false;
     if(tab.dir){
       tab.binary=true;tab.content='';tab.mode='dir';tab.error=null;
-      if(!detached)renderTabs();if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
+      if(!detached)updateTabStateDom(tab);if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
     }
     if(tab.reader||window.Reader?.archive(tab.path)){
       tab.reader=true;tab.binary=true;tab.content='';tab.mode='reader';
       try{await Reader.load(tab);}catch(e){tab.error=e.message;}
-      if(!detached)renderTabs();if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
+      if(!detached)updateTabStateDom(tab);if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
     }
     // 图片 / 音视频 / Office 新格式：二进制无需读取文本，直接走预览渲染器
     if (IMG_EXTS.has(extOf(tab.name)) || MEDIA_EXTS.has(extOf(tab.name)) || OFFICE_EXTS.has(extOf(tab.name))) {
       tab.content = '';
       tab.mode = 'preview';
-      if(!detached)renderTabs();
+      if(!detached)updateTabStateDom(tab);
       if(tab===currentTab())renderView();else renderVisibleTab(tab);
       return;
     }
@@ -717,7 +716,7 @@ const Viewer = (() => {
       tab.binary = true;
       tab.officeOld = true;
       tab.mode = 'error';
-      if(!detached)renderTabs();
+      if(!detached)updateTabStateDom(tab);
       if(tab===currentTab())renderView();else renderVisibleTab(tab);
       return;
     }
@@ -742,7 +741,7 @@ const Viewer = (() => {
       tab.eol = r.textFormat ? r.textFormat.eol : r.content && r.content.includes('\r\n') ? 'CRLF' : null;
       tab.mode = defaultTextMode(tab.name);
     }
-    if(!detached)renderTabs();
+    if(!detached)updateTabStateDom(tab);
     if(tab===currentTab())renderView();else renderVisibleTab(tab);
   }
 
@@ -750,6 +749,7 @@ const Viewer = (() => {
     if(options.history===false)return activateRaw(i);
     const ticket=NavigationHistory.begin(),target=tabs[i];activateRaw(i);
     if(target&&target.mode==null&&target.loadPromise)return target.loadPromise.then(()=>{if(currentTab()===target)NavigationHistory.finish(ticket,captureLocation());});
+    if(target&&target.reloadPromise)return target.reloadPromise.then(()=>{if(currentTab()===target)NavigationHistory.finish(ticket,captureLocation());});
     NavigationHistory.finish(ticket,captureLocation());
   }
   function activateRaw(i) {
@@ -770,7 +770,7 @@ const Viewer = (() => {
     if(activePane.modes.has(target.id)&&target.mode!=null&&target.mode!=='error')target.mode=activePane.modes.get(target.id);
     activeTabId = target.id;
     focusedTabId=target.id;
-    renderTabs();
+    if (!syncActiveTabDom(target)) renderTabs();
     renderView();
     revealTab(target.id);
     // 状态栏文件大小：切文件后重新 stat（异步，不阻塞切换）
@@ -786,6 +786,12 @@ const Viewer = (() => {
         if (t === currentTab()) await restoreSessionPosition(t);
       });
       return; // 内容未载入（renderView 对 mode=null 直接返回）→ 常规跳行等加载完成
+    }
+    // 全量外部变更曾把非活动标签标为 stale：切回时按需校验重读
+    if (t && t.staleOnExternalChange) {
+      t.staleOnExternalChange = false;
+      const p = reloadSingleTab(t);
+      t.reloadPromise = p.finally(() => { if (t.reloadPromise === p) t.reloadPromise = null; });
     }
     if (t)restoreSessionPosition(t);
   }
@@ -1660,24 +1666,79 @@ const Viewer = (() => {
     focusedTabId=target.id;for(const button of (paneFor(target)?.strip||tabScroll).querySelectorAll('[role="tab"]'))button.tabIndex=Number(button.dataset.tabId)===target.id?0:-1;
     const button=tabButton(target.id);button?.focus({preventScroll:true});revealTab(target.id);
   }
+  // 复用单一持久化离屏 canvas 与字体缓存，消除每次 fitTabLabels 新建 canvas 与强制同步回流
+  let measureCanvas = null;
+  let measureCtx = undefined;
+  let cachedTabFonts = null;
+  const perfStats = { renderTabsCount: 0, canvasCreateCount: 0, tabStatePatchCount: 0, activeSwitchFastCount: 0 };
+  function getMeasureContext() {
+    if (measureCtx !== undefined) return measureCtx;
+    if (/jsdom/i.test(navigator.userAgent)) {
+      // jsdom 未安装 canvas 时调用 getContext('2d') 会输出控制台 Not implemented 警告；
+      // 仅在单测显式挂载 mock 时启用，否则直接走字符宽估算回退。
+      if (typeof HTMLCanvasElement !== 'undefined' && HTMLCanvasElement.prototype.getContext?.__mocked) {
+        try {
+          const probe = document.createElement('canvas');
+          const ctx = probe.getContext('2d');
+          if (ctx) {
+            measureCanvas = probe;
+            measureCtx = ctx;
+            perfStats.canvasCreateCount++;
+            return measureCtx;
+          }
+        } catch {}
+      }
+      measureCtx = null;
+      return null;
+    }
+    try {
+      measureCanvas = document.createElement('canvas');
+      measureCtx = measureCanvas.getContext('2d') || null;
+      if (measureCtx) perfStats.canvasCreateCount++;
+    } catch { measureCtx = null; }
+    return measureCtx;
+  }
+  function invalidateTabFontCache() { cachedTabFonts = null; }
+  if (typeof MutationObserver === 'function') {
+    const fontCacheObserver = new MutationObserver(invalidateTabFontCache);
+    try {
+      fontCacheObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+      if (document.body) fontCacheObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    } catch {}
+  }
+
   function fitTabLabels(){
-    if(!tabScroll.isConnected)return;
+    if(!tabScroll.isConnected || !tabs.length)return;
     const scope=paneLayout?.visible?document.getElementById('editor-panes'):tabScroll;
     const entries=TabDescriptions.describe(tabs,window.App?.root);
     // 方案 A：标签不挤压横向滚动，使用固定宽度预算避免“读自身已收缩宽度→再截短→更窄”的死亡循环。
     const nameWidth=paneLayout?.visible?132:168;
     const hintWidth=paneLayout?.visible?68:88;
-    let context=null;if(!/jsdom/i.test(navigator.userAgent)){try{context=document.createElement('canvas').getContext('2d');}catch{}}
-    const measure=(value,font)=>{if(context){context.font=font;return context.measureText(value).width;}return Array.from(value).reduce((sum,char)=>sum+(/[\u0000-\u00ff]/.test(char)?6:12),0);};
-    const fontOf=(el,fallback)=>{const cs=getComputedStyle(el);return cs.font||(cs.fontSize?cs.fontSize+' '+(cs.fontFamily||'sans-serif'):fallback);};
-    const nameFont=fontOf(scope.querySelector('.tname')||scope,'12px sans-serif'),pathFont=fontOf(scope.querySelector('.tpath')||scope,'10.5px sans-serif');
+    const context=getMeasureContext();
+    let lastFont='';
+    const measure=(value,font)=>{
+      if(context){
+        if(lastFont!==font){context.font=font;lastFont=font;}
+        return context.measureText(value).width;
+      }
+      return Array.from(value).reduce((sum,char)=>sum+(/[\u0000-\u00ff]/.test(char)?6:12),0);
+    };
+    if(!cachedTabFonts){
+      const fontOf=(el,fallback)=>{const cs=getComputedStyle(el);return cs.font||(cs.fontSize?cs.fontSize+' '+(cs.fontFamily||'sans-serif'):fallback);};
+      cachedTabFonts={
+        nameFont:fontOf(scope.querySelector('.tname')||scope,'12px sans-serif'),
+        pathFont:fontOf(scope.querySelector('.tpath')||scope,'10.5px sans-serif'),
+      };
+    }
+    const { nameFont, pathFont } = cachedTabFonts;
     const names=TabDescriptions.compact(entries.map(entry=>entry.name),nameWidth,value=>measure(value,nameFont));
     const hints=TabDescriptions.compact(entries.map(entry=>entry.pathHint),hintWidth,value=>measure(value,pathFont));
     entries.forEach((entry,i)=>{const row=scope.querySelector('.tab[data-tab-id="'+entry.id+'"]');if(!row)return;
-      row.querySelector('.tname').textContent=names[i];const path=row.querySelector('.tpath');if(path)path.textContent=hints[i];});
+      const tnameEl=row.querySelector('.tname');if(tnameEl&&tnameEl.textContent!==names[i])tnameEl.textContent=names[i];
+      const path=row.querySelector('.tpath');if(path&&path.textContent!==hints[i])path.textContent=hints[i];});
   }
   if(window.ResizeObserver)new ResizeObserver(fitTabLabels).observe(tabScroll);
-  window.addEventListener('resize',fitTabLabels);
+  window.addEventListener('resize',()=>{invalidateTabFontCache();fitTabLabels();});
   document.addEventListener('keydown',e=>{
     if(!e.target.closest?.('#tab-scroll,.editor-pane-tabs')||e.isComposing||e.keyCode===229||window.Modal?.stack.length||window.Shortcuts?.isCapturing())return;
     if(e.target.closest('.tclose')&&['Enter',' '].includes(e.key)){e.preventDefault();e.stopImmediatePropagation();e.target.closest('.tclose').click();return;}
@@ -1702,8 +1763,89 @@ const Viewer = (() => {
       }
     }
   }
+  // 单标签状态原地更新：loadTab 完成 / 首次变脏时不再整条重建 #tab-scroll DOM
+  function updateTabStateDom(tab) {
+    if (tabBatchDepth) { tabRenderPending = true; return; }
+    if (dragState) { renderTabs(); return; }
+    if (!tab || !tabs.includes(tab)) { renderTabs(); return; }
+    const scope = paneLayout?.visible ? document.getElementById('editor-panes') : tabScroll;
+    const rows = scope ? [...scope.querySelectorAll('.tab[data-tab-id="' + Number(tab.id) + '"]')] : [];
+    if (!rows.length) { renderTabs(); return; }
+    const descriptors = TabDescriptions.describe(tabs, window.App?.root);
+    const idx = tabs.indexOf(tab);
+    const description = descriptors[idx];
+    const stateText = tab.mode == null ? '…' : tab.error || tab.mode === 'error' ? '!' : tab.dirty ? '●' : '';
+    const stateTitle = tab.mode == null ? '加载中' : tab.error || tab.mode === 'error' ? '读取失败' : tab.dirty ? '未保存' : '';
+    const ariaLabel = description
+      ? description.name + '，' + description.path + (description.status ? '，' + description.status : '')
+      : null;
+    for (const row of rows) {
+      const stateEl = row.querySelector('.tab-state');
+      if (stateEl) {
+        if (stateEl.textContent !== stateText) stateEl.textContent = stateText;
+        if (stateEl.title !== stateTitle) stateEl.title = stateTitle;
+      }
+      if (ariaLabel) {
+        const btn = row.querySelector('[role="tab"]');
+        if (btn && btn.getAttribute('aria-label') !== ariaLabel) btn.setAttribute('aria-label', ariaLabel);
+      }
+    }
+    perfStats.tabStatePatchCount++;
+    if (tab === currentTab()) {
+      renderTabActions();
+      storePane();
+    } else if (paneLayout?.visible) {
+      const original = activePane;
+      for (const group of paneLayout.groups) {
+        if (group.tabId === tab.id) { usePane(group); renderTabActions(); }
+      }
+      usePane(original);
+    }
+    window.TabPicker?.refresh?.();
+    if (window.Session) Session.save();
+  }
+
+  // 已有标签切换快路径：标签集合未增删/重排时仅原地切 active/aria-selected/tabIndex，零 DOM 重建、零 fitTabLabels
+  function syncActiveTabDom(target) {
+    if (tabBatchDepth || paneLayout?.visible || !target || !tabScroll.isConnected) return false;
+    const domRows = [...tabScroll.querySelectorAll(':scope > .tab')];
+    if (domRows.length !== tabs.length) return false;
+    let foundTarget = false;
+    for (let i = 0; i < domRows.length; i++) {
+      const row = domRows[i];
+      const id = Number(row.dataset.tabId);
+      if (id !== tabs[i].id) return false;
+      if (id === target.id) foundTarget = true;
+    }
+    if (!foundTarget) return false;
+    cancelDrag(false);
+    const oldFocus = document.activeElement;
+    const wasTabFocus = !!oldFocus?.closest?.('.tab');
+    for (const row of domRows) {
+      const isAct = Number(row.dataset.tabId) === target.id;
+      row.classList.toggle('active', isAct);
+      const btn = row.querySelector('[role="tab"]');
+      if (btn) {
+        btn.setAttribute('aria-selected', String(isAct));
+        btn.tabIndex = isAct ? 0 : -1;
+      }
+    }
+    perfStats.activeSwitchFastCount++;
+    renderTabActions();
+    storePane();
+    refreshPanes();
+    activePane.view.setAttribute('aria-labelledby', 'file-tab-' + target.id);
+    window.TabPicker?.refresh?.();
+    if (wasTabFocus) focusTab(target.id);
+    syncEmptyState();
+    window.Tree?.syncOpenFiles?.();
+    if (window.Session) Session.save();
+    return true;
+  }
+
   function renderTabs() {
     if (tabBatchDepth) { tabRenderPending = true; return; }
+    perfStats.renderTabsCount++;
     cancelDrag(false);
     const oldFocus=document.activeElement,oldTab=oldFocus?.closest?.('.tab'),focusId=Number(oldTab?.dataset.tabId),wasTabFocus=!!oldTab,wasAll=oldFocus?.classList.contains('tab-all');
     const descriptors=TabDescriptions.describe(tabs,window.App?.root);
@@ -2883,7 +3025,7 @@ const Viewer = (() => {
     tab.eol = endings.length > 1 ? 'MIXED' : endings[0] === '\r\n' ? 'CRLF' : endings[0] === '\r' ? 'CR' : endings.length ? 'LF' : null;
     if (tab.textFormat) tab.textFormat.eol = tab.eol;
     updateFormatStatus(tab);
-    if (!tab.dirty) { tab.dirty = true; renderTabs(); }
+    if (!tab.dirty) { tab.dirty = true; updateTabStateDom(tab); }
   }
 
   function saveTab(i, quiet) {
@@ -3129,56 +3271,103 @@ const Viewer = (() => {
   // dirty（有未保存修改）的标签不动，防丢用户输入。CM 模式就地 setValue（保留撤销历史与光标），
   // __extLoading 抑制 onChange 把重载误判为用户编辑（防 dirty 闪烁与自动保存写回抖动）。
   let extReloadTimer = null;
+  let pendingFsFullReload = false;
+  const pendingFsDirs = new Set();
+  function parentDirKeyOf(filePath) {
+    const key = DocumentPaths.key(filePath);
+    const idx = key.lastIndexOf('/');
+    if (idx < 0) return '';
+    if (idx === 2 && /^[a-z]:/i.test(key)) return key.slice(0, 2);
+    return idx === 0 ? '' : key.slice(0, idx);
+  }
+  function isTabVisible(tab) {
+    if (!tab) return false;
+    if (paneLayout?.visible) return paneLayout.groups.some((g) => g.tabId === tab.id);
+    return tab === currentTab();
+  }
+  function canExternalReload(t) {
+    if (!t || t.dirty || t.error || t.binary || t.tooLarge || t.formatBusy || pathBusy(t.path) || saveQueues.has(DocumentPaths.key(t.path))) return false;
+    if (t.content == null || t.reader || t.dir) return false;
+    const ext = extOf(t.name);
+    if (IMG_EXTS.has(ext) || MEDIA_EXTS.has(ext) || OFFICE_EXTS.has(ext) || OFFICE_OLD_EXTS.has(ext)) return false;
+    return true;
+  }
   if (window.myIDE && window.myIDE.fs && window.myIDE.fs.onChanged) {
-    window.myIDE.fs.onChanged(() => {
+    window.myIDE.fs.onChanged((info) => {
+      if (info && Array.isArray(info.dirs) && info.dirs.length > 0) {
+        if (!pendingFsFullReload) {
+          for (const d of info.dirs) {
+            if (d) pendingFsDirs.add(DocumentPaths.key(d));
+          }
+        }
+      } else {
+        pendingFsFullReload = true;
+        pendingFsDirs.clear();
+      }
       clearTimeout(extReloadTimer);
       extReloadTimer = setTimeout(reloadExternal, 600); // 防抖：编辑器连续保存自身不触发（watcher 已过滤断言）
     });
   }
+  async function reloadSingleTab(t) {
+    if (!canExternalReload(t)) return;
+    t.staleOnExternalChange = false;
+    try {
+      const path = t.path, revision = t.editRevision, generation = t.pathGeneration || 0;
+      // 用户明确选过编码后，watcher不能再用启发式把无BOM纯中文UTF-16误读为GBK。
+      const r = await window.myIDE.fs.readFile(path, t.textFormat?.detection === 'selected' ? t.encoding : undefined);
+      if (!tabs.includes(t) || t.path !== path || t.dirty || t.editRevision !== revision || t.formatBusy || pathBusy(path) || (t.pathGeneration || 0) !== generation || saveQueues.has(DocumentPaths.key(path))) return;
+      if (r.error || r.tooLarge || r.binary || r.content == null) return;
+      if (r.version) t.diskVersion = r.version;
+      const sameContent = r.content === t.content;
+      const sameFormat = JSON.stringify(t.textFormat) === JSON.stringify(r.textFormat);
+      if (sameContent && sameFormat) return;
+      t.content = r.content;
+      if (t !== currentTab()) t.cmState = null;
+      t.encoding = r.encoding || t.encoding;
+      t.textFormat = r.textFormat || { encoding: t.encoding, bom: t.encoding.startsWith('utf16') };
+      t.eol = r.textFormat && r.textFormat.eol;
+      if (t === currentTab()) {
+        if (cmApi && cmApi.__tab === t) {
+          t.__extLoading = true;
+          try { cmApi.setValue(r.content); } finally { t.__extLoading = false; }
+        } else if (t.ta) {
+          t.__extLoading = true;
+          try {
+            const start = t.ta.selectionStart, end = t.ta.selectionEnd;
+            t.ta.value = r.content;
+            // 赋值会把 textarea 光标移到末尾，先保留原位置再选附近匹配，避免重载后跳到最后一项。
+            t.ta.setSelectionRange(start, end);
+            if (findState?.tab === t) findState.refresh();
+            t.ta.dispatchEvent(new Event('input', { bubbles: true }));
+          } finally { t.__extLoading = false; }
+        } else {
+          renderView();
+        }
+        updateFormatStatus(t);
+        if (window.App) App.refreshOutline(t);
+      }
+      syncPaneDocument(t);
+    } catch {}
+  }
   async function reloadExternal() {
+    const isFull = pendingFsFullReload || pendingFsDirs.size === 0;
+    const dirs = isFull ? null : new Set(pendingFsDirs);
+    pendingFsFullReload = false;
+    pendingFsDirs.clear();
     window.DirGrid?.refreshVisible?.();
     for (const t of tabs) {
-      if (t.dirty || t.error || t.binary || t.tooLarge || t.formatBusy || pathBusy(t.path) || saveQueues.has(DocumentPaths.key(t.path))) continue;
-      if (t.content == null) continue;
-      if(t.reader || t.dir)continue;
-      if (IMG_EXTS.has(extOf(t.name)) || MEDIA_EXTS.has(extOf(t.name)) || OFFICE_EXTS.has(extOf(t.name)) || OFFICE_OLD_EXTS.has(extOf(t.name))) continue;
-      try {
-        const path = t.path, revision = t.editRevision, generation = t.pathGeneration || 0;
-        // 用户明确选过编码后，watcher不能再用启发式把无BOM纯中文UTF-16误读为GBK。
-        const r = await window.myIDE.fs.readFile(path, t.textFormat?.detection === 'selected' ? t.encoding : undefined);
-        if (!tabs.includes(t) || t.path !== path || t.dirty || t.editRevision !== revision || t.formatBusy || pathBusy(path) || (t.pathGeneration || 0)!==generation || saveQueues.has(DocumentPaths.key(path))) continue;
-        if (r.error || r.tooLarge || r.binary || r.content == null) continue;
-        if (r.version) t.diskVersion = r.version;
-        const sameContent = r.content === t.content;
-        const sameFormat = JSON.stringify(t.textFormat) === JSON.stringify(r.textFormat);
-        if (sameContent && sameFormat) continue;
-        t.content = r.content;
-        if (t !== currentTab()) t.cmState = null;
-        t.encoding = r.encoding || t.encoding;
-        t.textFormat = r.textFormat || { encoding: t.encoding, bom: t.encoding.startsWith('utf16') };
-        t.eol = r.textFormat && r.textFormat.eol;
-        if (t === currentTab()) {
-          if (cmApi && cmApi.__tab === t) {
-            t.__extLoading = true;
-            try { cmApi.setValue(r.content); } finally { t.__extLoading = false; }
-          } else if (t.ta) {
-            t.__extLoading = true;
-            try {
-              const start=t.ta.selectionStart,end=t.ta.selectionEnd;
-              t.ta.value = r.content;
-              // 赋值会把 textarea 光标移到末尾，先保留原位置再选附近匹配，避免重载后跳到最后一项。
-              t.ta.setSelectionRange(start,end);
-              if(findState?.tab===t)findState.refresh();
-              t.ta.dispatchEvent(new Event('input', { bubbles: true }));
-            } finally { t.__extLoading = false; }
-          } else {
-            renderView();
-          }
-          updateFormatStatus(t);
-          if (window.App) App.refreshOutline(t);
-        }
-        syncPaneDocument(t);
-      } catch {}
+      if (!canExternalReload(t)) continue;
+      if (!isFull) {
+        // 精准目录变更：仅重读父目录命中 info.dirs 的标签
+        if (!dirs.has(parentDirKeyOf(t.path))) continue;
+        await reloadSingleTab(t);
+      } else if (isTabVisible(t)) {
+        // 全量变更：优先立即重读当前活动/分屏可见标签
+        await reloadSingleTab(t);
+      } else {
+        // 全量变更下的非活动标签延迟到实际切回时再按需校验重读
+        t.staleOnExternalChange = true;
+      }
     }
   }
 
@@ -3366,6 +3555,7 @@ const Viewer = (() => {
     getWorkspaceKey: () => currentWorkspaceKey,
     get activeTab() { return currentTab() || null; },
     get openTabs() { return tabs; },
+    __perfStats: perfStats,
   };
 })();
 window.Viewer = Viewer;

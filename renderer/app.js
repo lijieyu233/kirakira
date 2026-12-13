@@ -1,4 +1,10 @@
 // app.js —— 应用入口：工具栏、工具窗口（PyCharm 式）、弹窗（Modal）、状态管理
+// 软件渲染（--disable-gpu → URL 附带 ?nogpu=1）：首屏前立即标记，关闭高开销 backdrop-filter 模糊
+try {
+  if (new URLSearchParams(window.location.search).get('nogpu') === '1') {
+    document.documentElement.classList.add('software-render');
+  }
+} catch {}
 const App = (() => {
   let root = null;
   let devRoot = null;
@@ -2704,6 +2710,7 @@ const App = (() => {
   let gitRefreshDelay = 800;
   let gitScanTimer = null;
   async function refreshOutline(tab) {
+    // 学习面板不可见时由 StudyPanel.onActiveFileChange 内部记录 pendingActiveTab 并立即早退，零额外 I/O 与 DOM 开销
     window.StudyPanel?.onActiveFileChange?.(tab);
     if (activeTool === 'outline') await Outline.refresh(tab);
   }

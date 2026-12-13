@@ -143,6 +143,12 @@ const StudyPanel = (() => {
 
   let initialized = false;
   let visible = false;
+  let visibilityKnown = false;
+  let pendingFsTreeRefresh = false;
+  let pendingFsCacheReload = false;
+  let pendingActiveTab = null;
+  let hasPendingActiveTab = false;
+  let pendingDocOutlineRender = false;
   let biliPollTimer = null;
   let stateRevision = 0;
   let projectLoadSeq = 0;
@@ -1295,6 +1301,37 @@ const StudyPanel = (() => {
     }
   }
 
+  function isStudyHidden() {
+    if (visible || centerStageMode || popoutMode) return false;
+    if (window.App?.getSpaceMode?.() === 'study') return false;
+    // 真实运行时 App.renderToolStrip() 会同步 syncVisible；仅在明确处于隐藏态或非学习空间时延迟刷新
+    if (visibilityKnown) return true;
+    const space = window.App?.getSpaceMode?.();
+    return !!space && space !== 'study';
+  }
+
+  function flushPendingWhenVisible() {
+    if (isStudyHidden()) return;
+    if (pendingFsTreeRefresh) {
+      pendingFsTreeRefresh = false;
+      void refreshStudyFileTree({ silent: true, invalidateAll: true });
+    }
+    if (pendingFsCacheReload) {
+      pendingFsCacheReload = false;
+      void reloadCurrentCacheOnFsChange();
+    }
+    if (hasPendingActiveTab) {
+      const tabToSync = window.Viewer?.activeTab || pendingActiveTab;
+      pendingActiveTab = null;
+      hasPendingActiveTab = false;
+      void onActiveFileChange(tabToSync);
+    }
+    if (pendingDocOutlineRender) {
+      pendingDocOutlineRender = false;
+      renderDocOutline();
+    }
+  }
+
   function scheduleFsReload(info) {
     if (!info || typeof info !== 'object') return;
     if (info.source === 'cache') {
@@ -1319,16 +1356,29 @@ const StudyPanel = (() => {
         if (isAbsPath(rawPath) && !isPathInsideDir(rawPath, root)) return;
       }
     }
+    const isInternalMyIdeOnly = info.source !== 'cache'
+      && Array.isArray(info.dirs)
+      && info.dirs.length > 0
+      && info.dirs.every((d) => /[\\/]\.myide(?:[\\/]|$)/i.test(String(d || '')));
+    // 学习界面不可见时不再立刻刷文件树与缓存，避免开发空间保存/外部改动引发隐藏态无谓 I/O 与 DOM 重建
+    if (isStudyHidden()) {
+      if (info.source !== 'cache' && !isInternalMyIdeOnly) pendingFsTreeRefresh = true;
+      pendingFsCacheReload = true;
+      return;
+    }
     clearTimeout(fsChangeTimer);
     fsChangeTimer = setTimeout(() => {
       fsChangeTimer = null;
-      const isInternalMyIdeOnly = info.source !== 'cache'
-        && Array.isArray(info.dirs)
-        && info.dirs.length > 0
-        && info.dirs.every((d) => /[\\/]\.myide(?:[\\/]|$)/i.test(String(d || '')));
+      if (isStudyHidden()) {
+        if (info.source !== 'cache' && !isInternalMyIdeOnly) pendingFsTreeRefresh = true;
+        pendingFsCacheReload = true;
+        return;
+      }
       if (info.source !== 'cache' && !isInternalMyIdeOnly) {
+        pendingFsTreeRefresh = false;
         void refreshStudyFileTree({ silent: true, invalidateAll: true });
       }
+      pendingFsCacheReload = false;
       void reloadCurrentCacheOnFsChange();
     }, 260);
   }
@@ -2117,7 +2167,12 @@ const StudyPanel = (() => {
     await loadScopePlaylist();
   }
 
-  async function onActiveFileChange(tab) {
+  async function onActiveFileChange(tab, { force = false } = {}) {
+    if (!force && isStudyHidden()) {
+      pendingActiveTab = tab || null;
+      hasPendingActiveTab = true;
+      return { ok: true, deferred: true };
+    }
     if (!tab || !tab.path || /^remote:\/\//i.test(tab.path) || tab.reader || tab.mode === 'error') {
       return { ok: false, skipped: true };
     }
@@ -2718,6 +2773,7 @@ const StudyPanel = (() => {
 
     syncPlayerBarPlacement();
     syncUi();
+    if (centerStageMode) flushPendingWhenVisible();
     if (state.mode === 'bilibili') {
       await syncDockNow();
       if (typeof requestAnimationFrame === 'function') {
@@ -4538,6 +4594,10 @@ const StudyPanel = (() => {
 
   function updateDocOutlineActiveDom({ scroll = true } = {}) {
     if (!docOutlineListEl) return;
+    if (isStudyHidden()) {
+      pendingDocOutlineRender = true;
+      return;
+    }
     const rows = docOutlineListEl.querySelectorAll('.study-doc-ol-item');
     let activeRow = null;
     for (const row of rows) {
@@ -4572,6 +4632,11 @@ const StudyPanel = (() => {
 
   function renderDocOutline() {
     if (!docOutlineEl || !docOutlineListEl) return;
+    if (isStudyHidden()) {
+      pendingDocOutlineRender = true;
+      return;
+    }
+    pendingDocOutlineRender = false;
     const { tab, headings, isMd, isJson, isDocx } = docOutlineState;
     const fileName = tab?.name || (tab?.path ? baseName(tab.path) : '');
     if (docOutlineFileEl) {
@@ -5515,7 +5580,7 @@ const StudyPanel = (() => {
       if (!activeTab || !isMarkdownFilePath(activeTab.path) || /^remote:\/\//i.test(activeTab.path || '') || activeTab.reader) {
         return;
       }
-      try { await onActiveFileChange(activeTab); } catch {}
+      try { await onActiveFileChange(activeTab, { force: true }); } catch {}
     };
     if (parsed.videoId) {
       let targetVideo = playlist.videos.find((v) => v.id.toLowerCase() === parsed.videoId)
@@ -7140,6 +7205,7 @@ const StudyPanel = (() => {
   }
 
   function syncVisible(isVisible, { force = false } = {}) {
+    visibilityKnown = true;
     visible = !!isVisible;
     if (!visible) {
       if (force) {
@@ -7152,6 +7218,7 @@ const StudyPanel = (() => {
       }
     } else {
       syncUi();
+      flushPendingWhenVisible();
       scheduleDockSync();
     }
     syncBiliPolling();

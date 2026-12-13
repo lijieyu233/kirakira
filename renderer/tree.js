@@ -85,6 +85,8 @@ const Tree = (() => {
   let cutMode = false;  // 剪切态：Ctrl+X 后粘贴 = 移动而非复制
   const expanded = new Set();   // 展开的目录路径（根默认展开）
   const nodeCache = {};         // 目录路径 -> readDir 结果（懒加载缓存）
+  const nodeCacheLite = {};     // 目录路径 -> boolean（是否以 lite 模式加载，不含 stat）
+  const sortNeedsStat = () => sortMode === 'mtime' || sortMode === 'ctime' || sortMode === 'size';
   let gitStatus = {};           // 规范路径 -> git 状态（modified/added/deleted）
 
   const parentDirOf = (p) => {
@@ -132,7 +134,10 @@ const Tree = (() => {
     });
   }
   let visibleRows = [];         // 当前可见行（键盘导航用）
-  const VIRTUAL_THRESHOLD = 300;
+  const VIRTUAL_THRESHOLD = 200;
+  const DIR_LOAD_CONCURRENCY = 5;
+  const EXPAND_ALL_MAX_DIRS = 200;
+  let expandAllSeq = 0;
 
   // ---------- 只看 Git 跟踪的文件（视图过滤，全局设置，存 localStorage）----------
   // 语义 = 「被 git 管理的文件」：存在于 HEAD 或 index（等价 `git ls-files`），
@@ -295,6 +300,7 @@ const Tree = (() => {
   }
 
   function setRoot(p) {
+    expandAllSeq++;
     clearTimeout(searchDeb);
     searchState = null; fileIndex = null; searchIdx = 0;
     const input = document.getElementById('tree-search');
@@ -337,10 +343,19 @@ const Tree = (() => {
   }
 
   async function loadDir(p) {
-    if (!nodeCache[p]) {
+    const needStat = sortNeedsStat();
+    if (!nodeCache[p] || (needStat && nodeCacheLite[p])) {
       const includeHidden = showHidden || hideMode === 'all';
-      let items = await window.myIDE.fs.readDir(p, includeHidden);
-      if (includeHidden !== (showHidden || hideMode === 'all')) return loadDir(p);
+      const lite = !needStat;
+      // 配合主进程轻量 readDir 契约：按名称/类型排序时不依赖 mtime/ctime/size，传 { showHidden, lite: true } 跳过逐项 stat
+      const opts = { showHidden: includeHidden, lite };
+      let items = await window.myIDE.fs.readDir(p, opts);
+      if (includeHidden !== (showHidden || hideMode === 'all') || lite !== !sortNeedsStat()) return loadDir(p);
+      if (!Array.isArray(items)) items = [];
+      // 兼容旧主进程/mock（忽略对象内 showHidden 字段时）：前端兜底过滤隐藏点文件，保留 .env*
+      if (!includeHidden) {
+        items = items.filter((it) => !it?.name?.startsWith('.') || /^\.env($|\.)/.test(it.name));
+      }
       // 应用内隐藏过滤：
       //   normal → 去掉隐藏项（含被隐藏目录的子孙）
       //   hidden → 只留隐藏项 + 其祖先目录链（保证层级可读）
@@ -355,8 +370,30 @@ const Tree = (() => {
       // ⚠ 「只看 Git 文件」**不在这一层过滤**：过滤放视图层（buildRows），开关切换才不用
       //   失效全部目录缓存重读一遍（否则每次点开关 = N 个展开目录串行 IPC，肉眼可见的卡）
       nodeCache[p] = sortItems(items);
+      nodeCacheLite[p] = lite;
     }
     return nodeCache[p];
+  }
+
+  // 有界并发加载目录（浅层优先 + 切换项目即时中止），避免恢复大量展开目录或全量刷新时打爆 IPC/线程池
+  async function loadDirsBounded(dirs, expectedRoot, limit = DIR_LOAD_CONCURRENCY) {
+    if (!dirs.length) return;
+    const sorted = dirs.slice().sort((a, b) => {
+      if (a === expectedRoot) return -1;
+      if (b === expectedRoot) return 1;
+      return norm(a).split('/').length - norm(b).split('/').length;
+    });
+    let cursor = 0;
+    const workers = Math.min(limit, sorted.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (cursor < sorted.length) {
+        if (rootPath !== expectedRoot) return;
+        const dir = sorted[cursor++];
+        if (!nodeCache[dir] || (sortNeedsStat() && nodeCacheLite[dir])) {
+          await loadDir(dir);
+        }
+      }
+    }));
   }
   // 目录下是否有隐藏项（hidden 态下保留祖先链）
   function hasHiddenDescendant(dirPath) {
@@ -368,6 +405,7 @@ const Tree = (() => {
   // 文件操作成功后失效所有目录缓存（重建时重新懒加载）
   function invalidateAll() {
     for (const k in nodeCache) delete nodeCache[k];
+    for (const k in nodeCacheLite) delete nodeCacheLite[k];
     fileIndex = null;
     if (searchState) { searchState.files = null; searchState.loading = false; searchState.request = null; searchState.error = ''; }
   }
@@ -382,13 +420,16 @@ const Tree = (() => {
       const ck = DocumentPaths.key(cached);
       if (exactKeys.has(ck) || subKeys.some((k) => ck === k || ck.startsWith(k + '/'))) {
         delete nodeCache[cached];
+        delete nodeCacheLite[cached];
       }
     }
-    for (const iconPath of [...nativeIconCache.keys()]) {
-      const ik = DocumentPaths.key(iconPath);
-      const dirK = ik.replace(/\/[^/]+$/, '');
-      if (exactKeys.has(dirK) || subKeys.some((k) => dirK === k || dirK.startsWith(k + '/'))) {
-        nativeIconCache.delete(iconPath);
+    // 仅在路径自身/子树被改名、移动或删除（subKeys）时失效原生图标缓存，不因同目录其他文件增删误清
+    if (subKeys.length) {
+      for (const iconPath of [...nativeIconCache.keys()]) {
+        const ik = DocumentPaths.key(iconPath);
+        if (subKeys.some((k) => ik === k || ik.startsWith(k + '/'))) {
+          nativeIconCache.delete(iconPath);
+        }
       }
     }
     fileIndex = null;
@@ -455,21 +496,48 @@ const Tree = (() => {
     //   原来这里第一行就是 `el.innerHTML = ''`，然后 `await loadDir(...)` 一串异步 ——
     //   中间浏览器会把**空树**绘制一帧，看起来就是"切换文件时闪一下"。
     const renderingRoot = rootPath;
-    // 缓存失效后并发重载缺失的展开目录（避免串行 IPC 逐层等待）
+    // 缓存失效后有界并发重载缺失的展开目录（浅层优先，防止大量展开目录一次性打爆 IPC）
+    const needStat = sortNeedsStat();
     const dirsToLoad = new Set([renderingRoot, ...expanded]);
-    const missing = [...dirsToLoad].filter((d) => !nodeCache[d]);
-    if (missing.length) await Promise.all(missing.map((d) => loadDir(d)));
+    const missing = [...dirsToLoad].filter((d) => !nodeCache[d] || (needStat && nodeCacheLite[d]));
+    if (missing.length) await loadDirsBounded(missing, renderingRoot);
     if (rootPath !== renderingRoot || searchState || isOpenView()) return;
     const rows = buildRows();
     visibleRows = rows; // 键盘导航用（↑↓ 移动选中）
     // 重画会移除获得焦点的旧行，须按路径恢复，以免 Delete 落到页面正文。
     const focusedPath = focusedTreeRowPath();
-    el.innerHTML = '';
-    el.onscroll = null;
     // 「只看 Git 文件」下连根行都没有子项 → 明说一句，别让用户对着空面板猜
     const gitEmpty = gitActive() && rows.length <= 1;
     if (rows.length <= VIRTUAL_THRESHOLD) {
-      for (const r of rows) el.appendChild(makeRowEl(r));
+      el.onscroll = null;
+      const existingSpacer = el.querySelector(':scope > .tree-virtual-spacer');
+      if (existingSpacer) el.replaceChildren();
+      // 低行数态按 path 增量复用现有 .tree-row DOM 节点，避免展开/收起单个目录时全量销毁重建
+      const existingRows = new Map();
+      for (const child of [...el.children]) {
+        if (child.classList.contains('tree-row') && child.dataset.path && child.dataset.rowType) {
+          existingRows.set(child.dataset.path, child);
+        } else {
+          child.remove();
+        }
+      }
+      const keepPaths = new Set(rows.map((r) => r.item.path));
+      for (const [p, node] of existingRows) {
+        if (!keepPaths.has(p)) { node.remove(); existingRows.delete(p); }
+      }
+      let cursorNode = el.firstChild;
+      for (const r of rows) {
+        const old = existingRows.get(r.item.path);
+        const node = (old && old.dataset.rowType === r.item.type)
+          ? updateRowEl(old, r)
+          : makeRowEl(r);
+        if (old && old !== node) old.remove();
+        if (node === cursorNode) {
+          cursorNode = cursorNode.nextSibling;
+        } else {
+          el.insertBefore(node, cursorNode);
+        }
+      }
       if (gitEmpty) {
         const hint = document.createElement('div');
         hint.className = 'tree-search-empty';
@@ -480,29 +548,41 @@ const Tree = (() => {
         hint.textContent = noneHere ? '此文件夹不在 Git 跟踪范围内' : '没有 Git 跟踪的文件';
         el.appendChild(hint);
       }
-      if (focusedPath) rowElOf(focusedPath)?.focus({ preventScroll: true });
+      if (focusedPath && focusedTreeRowPath() !== focusedPath) rowElOf(focusedPath)?.focus({ preventScroll: true });
       return;
     }
     const RH = rowH();
+    el.innerHTML = '';
+    el.onscroll = null;
     const spacer = document.createElement('div');
+    spacer.className = 'tree-virtual-spacer';
     spacer.style.position = 'relative';
     spacer.style.height = rows.length * RH + 'px';
     el.appendChild(spacer);
+    // 虚拟滚动增量复用：仅增删进入/离开视口的行，不再每次滚动都整批销毁重建
+    const rendered = new Map();
     const paint = (path = focusedTreeRowPath()) => {
-      spacer.querySelectorAll('.tree-row').forEach((x) => x.remove());
       const top = el.scrollTop || 0;
       const viewH = el.clientHeight || RH * 20;
       const start = Math.max(0, Math.floor(top / RH) - 5);
       const end = Math.min(rows.length, start + Math.ceil(viewH / RH) + 10);
+      for (const [idx, node] of rendered) {
+        if (idx < start || idx >= end) {
+          node.remove();
+          rendered.delete(idx);
+        }
+      }
       for (let i = start; i < end; i++) {
+        if (rendered.has(i)) continue;
         const rowEl = makeRowEl(rows[i]);
         rowEl.style.position = 'absolute';
         rowEl.style.top = i * RH + 'px';
         rowEl.style.left = '0';
         rowEl.style.right = '0';
         spacer.appendChild(rowEl);
+        rendered.set(i, rowEl);
       }
-      if (path) rowElOf(path)?.focus({ preventScroll: true });
+      if (path && focusedTreeRowPath() !== path) rowElOf(path)?.focus({ preventScroll: true });
     };
     el.onscroll = () => paint();
     paint(focusedPath);
@@ -762,10 +842,42 @@ const Tree = (() => {
   const RUNNABLE = ['exe', 'html', 'htm', 'py', 'js', 'bat', 'cmd', 'ps1', 'sh'];
   function canRun(name) { return RUNNABLE.includes((name.split('.').pop() || '').toLowerCase()); }
 
+  function updateRowEl(rowEl, row) {
+    const item = row.item;
+    const depth = row.depth;
+    rowEl.__rowItem = item;
+    const isCut = cutMode && copiedPaths.some((p) => norm(p) === norm(item.path));
+    rowEl.classList.toggle('selected', isSelected(item.path));
+    rowEl.classList.toggle('cut-pending', isCut);
+    const depthStr = String(depth);
+    if (rowEl.dataset.depth !== depthStr) {
+      rowEl.dataset.depth = depthStr;
+      rowEl.style.paddingLeft = (depth * 14 + 4) + 'px';
+    }
+    if (item.type === 'dir') {
+      const expStr = String(expanded.has(item.path));
+      if (rowEl.dataset.expanded !== expStr) {
+        rowEl.dataset.expanded = expStr;
+        if (rowEl.__ic) {
+          rowEl.__ic.innerHTML = (window.App && App.dirIcon) ? App.dirIcon(expanded.has(item.path)) : (expanded.has(item.path) ? '▼' : '▶');
+        }
+      }
+    }
+    if (rowEl.__nm) {
+      if (rowEl.__nm.textContent !== item.name) rowEl.__nm.textContent = item.name;
+      if (rowEl.__nm.title !== item.path) rowEl.__nm.title = item.path;
+      const cls = gitClassFor(item.path);
+      for (const c of GIT_CLASSES) rowEl.__nm.classList.toggle(c, c === cls);
+    }
+    return rowEl;
+  }
+
   function makeRowEl(row) {
     const item = row.item;
     const depth = row.depth;
     const rowEl = document.createElement('div');
+    rowEl.__rowItem = item;
+    rowEl.dataset.rowType = item.type;
     // 剪切待粘贴项半透明显示（资源管理器剪切语义的视觉反馈）
     const isCut = cutMode && copiedPaths.some((p) => norm(p) === norm(item.path));
     rowEl.className = 'tree-row' + (isSelected(item.path) ? ' selected' : '') + (isCut ? ' cut-pending' : '');
@@ -777,12 +889,15 @@ const Tree = (() => {
     // 图标列：目录的折叠三角就是它的标志（与文件图标同列对齐），文件显示类型图标
     // 图标统一走 SVG（emoji 与 ▶▼ 字符在不同字号下宽度/基线都不一致，一列看下来就"乱"）
     if (item.type === 'dir') {
-      ic.innerHTML = (window.App && App.dirIcon) ? App.dirIcon(expanded.has(item.path)) : (expanded.has(item.path) ? '▼' : '▶');
+      const isExp = expanded.has(item.path);
+      rowEl.dataset.expanded = String(isExp);
+      ic.innerHTML = (window.App && App.dirIcon) ? App.dirIcon(isExp) : (isExp ? '▼' : '▶');
     } else {
       applyFileIcon(ic, item.path, item.name);
     }
     ic.classList.add(item.type === 'dir' ? 'ic-dir' : 'ic-file');
     rowEl.appendChild(ic);
+    rowEl.__ic = ic;
 
     const nm = document.createElement('span');
     nm.className = 'nm' + (item.type === 'dir' ? ' nm-dir' : '')
@@ -790,6 +905,7 @@ const Tree = (() => {
     nm.textContent = item.name;
     nm.title = item.path;
     rowEl.appendChild(nm);
+    rowEl.__nm = nm;
     // 根行只显示项目名（曾经在右侧再挂一遍完整绝对路径 —— 230px 宽的树里必然截断，
     // 而且项目名就在同一行左边、路径在编辑器工具条的 title 里也有，纯占地方）
     rowEl.dataset.path = item.path;
@@ -813,17 +929,18 @@ const Tree = (() => {
     rowEl.appendChild(cp);
 
     rowEl.addEventListener('click', async (e) => {
+      const curItem = rowEl.__rowItem;
       if (gridBtn && e.target.closest?.('.dir-grid-btn') === gridBtn) {
         e.stopPropagation();
-        window.Viewer?.openDir?.(item.path);
+        window.Viewer?.openDir?.(curItem.path);
         return;
       }
       // 悬停出现的「复制路径」：多选时复制整组（与右键菜单一致），
       // 否则选 10 个文件点它只得到 1 行，用户还得再走右键。
       if (e.target.closest?.('.path-copy') === cp) {
         e.stopPropagation();
-        const isMulti = isSelected(item.path) && selectedPaths.size > 1;
-        const ok = isMulti ? await copyPath(getSelection().join('\n')) : await copyPath(item.path);
+        const isMulti = isSelected(curItem.path) && selectedPaths.size > 1;
+        const ok = isMulti ? await copyPath(getSelection().join('\n')) : await copyPath(curItem.path);
         if (ok) flashPathCopied(cp, isMulti ? selectedPaths.size : 1);
         return;
       }
@@ -831,39 +948,41 @@ const Tree = (() => {
       // Ctrl+点击：增减多选；Shift+点击：范围选择（均不打开文件/切目录）
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        select(item.path, item.type, { toggle: true });
+        select(curItem.path, curItem.type, { toggle: true });
         return;
       }
       if (e.shiftKey) {
         e.preventDefault();
-        select(item.path, item.type, { range: true });
+        select(curItem.path, curItem.type, { range: true });
         return;
       }
-      select(item.path, item.type);
-      if (item.type === 'dir') { toggleDir(item); return; }
+      select(curItem.path, curItem.type);
+      if (curItem.type === 'dir') { toggleDir(curItem); return; }
       // 单击文件 = 打开（复制路径改为显式入口：悬停「复制路径」或 Ctrl+Shift+C）
       const openedRoot=rootPath;
-      Viewer.openFile(item.path,{intent:e.detail>=2?'regular':'browse'}).then(()=>setTimeout(()=>{if(norm(rootPath)!==norm(openedRoot)||norm(Viewer.activeTab?.path)!==norm(item.path)||Modal.stack.length)return;rowElOf(item.path)?.focus();},0));
-      select(item.path, item.type);
+      Viewer.openFile(curItem.path,{intent:e.detail>=2?'regular':'browse'}).then(()=>setTimeout(()=>{if(norm(rootPath)!==norm(openedRoot)||norm(Viewer.activeTab?.path)!==norm(curItem.path)||Modal.stack.length)return;rowElOf(curItem.path)?.focus();},0));
+      select(curItem.path, curItem.type);
     });
-    rowEl.addEventListener('dblclick',e=>{if(item.type==='file'&&e.target.closest?.('.path-copy')!==cp&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)Viewer.openFile(item.path,{intent:'regular'});});
+    rowEl.addEventListener('dblclick',e=>{const curItem=rowEl.__rowItem;if(curItem.type==='file'&&e.target.closest?.('.path-copy')!==cp&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)Viewer.openFile(curItem.path,{intent:'regular'});});
 
     rowEl.addEventListener('contextmenu', (e) => {
+      const curItem = rowEl.__rowItem;
       e.preventDefault();
       e.stopPropagation();
       // 右键的项不在多选集合中 → 右键重置为单选该项
-      if (!isSelected(item.path)) select(item.path, item.type);
-      showCtxMenu(e.clientX, e.clientY, item);
+      if (!isSelected(curItem.path)) select(curItem.path, curItem.type);
+      showCtxMenu(e.clientX, e.clientY, curItem);
     });
 
     // 树内拖拽移动：拖到目录行上 = 移动进去（支持多选拖拽）
     rowEl.draggable = true;
     rowEl.addEventListener('dragstart', (e) => {
+      const curItem = rowEl.__rowItem;
       // 拖拽源集合：被拖项在多选集合中 → 整组；否则仅该项
-      dragSrcPaths = isSelected(item.path) ? getSelection() : [item.path];
+      dragSrcPaths = isSelected(curItem.path) ? getSelection() : [curItem.path];
       try {
         e.dataTransfer.setData('text/myide-paths', JSON.stringify(dragSrcPaths));
-        e.dataTransfer.setData('text/myide-path', item.path);
+        e.dataTransfer.setData('text/myide-path', curItem.path);
       } catch {}
       e.dataTransfer.effectAllowed = 'move';
       rowEl.classList.add('dragging-src');
@@ -880,10 +999,11 @@ const Tree = (() => {
     };
     {
       rowEl.addEventListener('dragover', (e) => {
+        const curItem = rowEl.__rowItem;
         // 注意：dragover 里 dataTransfer.getData 恒为空（Chromium 安全限制），
         // 必须用 dragstart 时记录的模块级变量判断，否则 drop 永远不触发
         const srcs = readDragSources(e);
-        const dest = dropDirOf(item);
+        const dest = dropDirOf(curItem);
         // 外部文件（资源管理器拖入）：types 含 'Files'（Chromium 对外暴露完整列表，drop 时读）
         const isExternal = !srcs && [...(e.dataTransfer.types || [])].includes('Files');
         if (isExternal && dest) {
@@ -900,9 +1020,10 @@ const Tree = (() => {
       });
       rowEl.addEventListener('dragleave', () => rowEl.classList.remove('drop-target'));
       rowEl.addEventListener('drop', (e) => {
+        const curItem = rowEl.__rowItem;
         e.preventDefault();
         rowEl.classList.remove('drop-target');
-        const dest = dropDirOf(item);
+        const dest = dropDirOf(curItem);
         if (!dest) return;
         // 外部文件（资源管理器拖入）：Electron 32+ 必须通过 webUtils.getPathForFile 取路径
         if (!dragSrcPaths && (e.dataTransfer.files || []).length) {
@@ -934,6 +1055,7 @@ const Tree = (() => {
 
   // 一键收起全部目录（保留根目录展开，PyCharm Collapse All 行为）
   async function collapseAll() {
+    expandAllSeq++;
     if (!rootPath) return;
     const rootKey = rootPath;
     expanded.clear();
@@ -941,25 +1063,45 @@ const Tree = (() => {
     render();
     persistExpanded();
   }
-  // 一键展开全部目录（广度优先，逐层懒加载）
-  async function expandAll() {
-    if (!rootPath) return;
-    const queue = [rootPath];
-    const visited = new Set();
+  // 一键展开全部目录（广度优先 + 并发限流 + 最大目录数护栏，防大仓库卡死）
+  async function expandAll(opts = {}) {
+    if (!rootPath) return { expanded: 0, truncated: false };
+    const seq = ++expandAllSeq;
+    const startRoot = rootPath;
+    const maxDirs = Number.isFinite(opts?.maxDirs) && opts.maxDirs > 0 ? Math.floor(opts.maxDirs) : EXPAND_ALL_MAX_DIRS;
+    const queue = [startRoot];
+    const visited = new Set([startRoot]);
+    let expandedCount = 0;
+    let truncated = false;
     while (queue.length) {
-      const dir = queue.shift();
-      if (visited.has(dir)) continue;
-      visited.add(dir);
-      const items = await loadDir(dir);
-      for (const it of items) {
-        if (it.type === 'dir') {
+      if (seq !== expandAllSeq || rootPath !== startRoot) return { expanded: expandedCount, truncated: false, aborted: true };
+      const batch = queue.splice(0, DIR_LOAD_CONCURRENCY);
+      const lists = await Promise.all(batch.map((dir) => loadDir(dir)));
+      if (seq !== expandAllSeq || rootPath !== startRoot) return { expanded: expandedCount, truncated: false, aborted: true };
+      for (const items of lists) {
+        for (const it of (items || [])) {
+          if (it.type !== 'dir') continue;
+          if (visited.has(it.path)) continue;
+          if (expandedCount >= maxDirs) {
+            truncated = true;
+            break;
+          }
+          visited.add(it.path);
           expanded.add(it.path);
+          expandedCount++;
           queue.push(it.path);
         }
+        if (truncated) break;
       }
+      if (truncated) break;
     }
+    if (seq !== expandAllSeq || rootPath !== startRoot) return { expanded: expandedCount, truncated: false, aborted: true };
     render();
     persistExpanded();
+    if (truncated) {
+      MI.toast('目录数量较多，已展开前 ' + maxDirs + ' 个目录', 'ok');
+    }
+    return { expanded: expandedCount, truncated };
   }
 
   // 树定位：展开目录链 + 高亮目标文件（打开文件后调用）
@@ -2360,7 +2502,13 @@ const Tree = (() => {
       sortMode = m;
       saveSort();
       applySortBtn();
-      invalidateAll(); // 缓存重载（含时间/大小排序）
+      // 若切到需要 mtime/ctime/size 的模式且存在 lite 缓存，失效重拉完整元数据；否则原地重排零 IPC
+      const needReload = sortNeedsStat() && Object.keys(nodeCache).some((k) => nodeCacheLite[k]);
+      if (needReload) {
+        invalidateAll();
+      } else {
+        for (const k of Object.keys(nodeCache)) nodeCache[k] = sortItems(nodeCache[k]);
+      }
       if (rootPath) render();
     },
   };

@@ -1417,7 +1417,7 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
       await tick();
       assert.equal(w.document.activeElement, fileRow);
       await w.Tree.render();
-      assert(!fileRow.isConnected, '目录树确实重建了原文件行');
+      assert(fileRow.isConnected, '目录树增量渲染原地复用原文件行');
       assert.equal(w.document.activeElement.dataset.path, file, '刷新后同一文件行保留键盘焦点');
       w.document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
       for (let i = 0; i < 20 && !fileDeletes; i++) await tick();
@@ -9333,7 +9333,7 @@ assert_(panel, 'CM6 搜索面板出现');
     bridge.readFile=async(p,encoding)=>p===original.path?{content:'后台更新',encoding:'utf16le',textFormat:{encoding:'utf16le',bom:false,detection:'selected'}}:{content:viewer.activeTab.content,encoding:'utf8'};
     const read=bridge.readFile;bridge.readFile=async(p,encoding)=>{if(p===original.path)selected=encoding;return read(p,encoding);};
     callbacks.forEach(cb=>cb());await new Promise(r=>setTimeout(r,720));
-    viewer.activate(viewer.openTabs.indexOf(original));
+    await viewer.activate(viewer.openTabs.indexOf(original));await tick();
     assert_(selected==='utf16le' && original.content==='后台更新' && viewer.cm.getValue()==='后台更新','显式编码重载与后台state一致');
   });
   await saveCase('编码弹窗绑定原标签，取消/IME和GBK BOM行为可操作', async (d,viewer,bridge)=>{

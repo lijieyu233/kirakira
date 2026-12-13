@@ -12267,6 +12267,108 @@ body.theme-light-family .dg-sheet-fold {
 .dg-foot-btn:hover { background: var(--bg-hover); color: var(--text-bright); }
 .dg-foot-btn.danger:hover { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); }
 
+/* ---------- 软件渲染（--disable-gpu / ?nogpu=1）降级样式 ---------- */
+/* Skia CPU 软件渲染下 backdrop-filter: blur() 与大半径多层阴影会触发整块离屏回读重绘，
+   降级为不透明/高质感底色 + 1px 发丝线 + 收敛单层阴影，明暗双主题保持清晰分层且无透底乱叠。 */
+html.software-render body.chrome-autohide-top #toolbar,
+html.software-render body.chrome-autohide-left #tool-strip,
+html.software-render .md-table-btn,
+html.software-render .md-table-fullscreen,
+html.software-render .zoom-bar,
+html.software-render .mmd-seg,
+html.software-render .mmd-fs-btn,
+html.software-render .mmd-src-btn,
+html.software-render .docx-toolbar,
+html.software-render #cd-sync-status,
+html.software-render #sb-progress,
+html.software-render .lm-log-bar,
+html.software-render #launch-dialog::backdrop,
+html.software-render .dg-play,
+html.software-render .dg-dur {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.software-render body.chrome-autohide-top #toolbar {
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-pane);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .24);
+}
+html.software-render body.chrome-autohide-left #tool-strip {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-pane);
+  border-left: 0;
+  box-shadow: 3px 0 10px rgba(0, 0, 0, .24);
+}
+html.software-render .md-table-btn,
+html.software-render .mmd-seg,
+html.software-render .mmd-fs-btn,
+html.software-render .mmd-src-btn {
+  background: var(--bg-panel);
+  border-color: var(--border);
+}
+html.software-render .md-table-fullscreen {
+  background: rgba(0, 0, 0, .72);
+}
+html.software-render .zoom-bar {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-pane);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .24);
+}
+html.software-render .docx-toolbar {
+  background: var(--bg-tabbar);
+  border-bottom: 1px solid var(--border);
+}
+html.software-render #cd-sync-status,
+html.software-render #sb-progress {
+  background: var(--bg-panel);
+  border-color: var(--border-pane);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .26);
+}
+html.software-render .lm-log-bar {
+  background: var(--bg-panel);
+  border-color: var(--border-pane);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .20);
+}
+html.software-render #launch-dialog::backdrop {
+  background: rgba(0, 0, 0, .58);
+}
+html.software-render .dg-play {
+  background: rgba(12, 15, 22, .86);
+  border: 1px solid rgba(255, 255, 255, .14);
+}
+html.software-render .dg-dur {
+  background: rgba(10, 12, 18, .88);
+}
+html.software-render .modal-panel,
+html.software-render #ctx-menu,
+html.software-render #ctx-menu.project-picker,
+html.software-render .toast {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .28);
+}
+html.software-render body.theme-light-family .md-table-fullscreen {
+  background: rgba(15, 23, 42, .42);
+}
+html.software-render body.theme-light-family #launch-dialog::backdrop {
+  background: rgba(15, 23, 42, .30);
+}
+html.software-render body.theme-light-family .zoom-bar,
+html.software-render body.theme-light-family #cd-sync-status,
+html.software-render body.theme-light-family #sb-progress,
+html.software-render body.theme-light-family .lm-log-bar,
+html.software-render body.theme-light-family .modal-panel,
+html.software-render body.theme-light-family #ctx-menu,
+html.software-render body.theme-light-family #ctx-menu.project-picker,
+html.software-render body.theme-light-family .toast {
+  box-shadow: 0 3px 10px rgba(15, 23, 42, .14);
+}
+html.software-render body.theme-light-family.chrome-autohide-top #toolbar {
+  box-shadow: 0 3px 10px rgba(15, 23, 42, .14);
+}
+html.software-render body.theme-light-family.chrome-autohide-left #tool-strip {
+  box-shadow: 3px 0 10px rgba(15, 23, 42, .14);
+}
+
 /* ---------- Standard Agent 统一复接微调（复用原生主题变量） ---------- */
 .ai-ctx-pop-ft { gap: 6px; }
 .ai-confirm.ai-confirm-inline {
