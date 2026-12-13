@@ -685,6 +685,165 @@ async function test(name, fn) {
     }
   });
 
+  await test('5. 设置页自定义网关四步表单顺序、清除残留模型、拉取回填 /v1 与免保存测试连接', async () => {
+    const dom = new JSDOM('<div id="modal-mask" class="hidden"></div>', {
+      url: 'http://localhost',
+      runScripts: 'outside-only',
+    });
+    const w = dom.window;
+    let config = {
+      engine: 'standard',
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-ds-old',
+      model: 'deepseek-chat',
+      protocol: 'auto',
+      maxRounds: 30,
+    };
+    const providers = [
+      { id: 'deepseek', name: 'DeepSeek（深度求索）', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-chat', 'deepseek-reasoner'] },
+      { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', models: ['gpt-4o-mini', 'gpt-4o'] },
+      { id: 'custom', name: '自定义（手动填写）', baseUrl: '', models: [] },
+    ];
+    const calls = { models: [], test: [], toasts: [] };
+
+    w.App = { root: 'C:/work/kirakira-project' };
+    w.MI = { toast(msg, type) { calls.toasts.push({ msg, type }); } };
+    w.Modal = {
+      stack: [],
+      show(box) { this.stack.push(box); w.document.getElementById('modal-mask').replaceChildren(box); },
+      hide() { const box = this.stack.pop(); box?.onModalHide?.(); w.document.getElementById('modal-mask').replaceChildren(); },
+    };
+    w.Shortcuts = { cancelCapture() {}, onChanged: () => () => {} };
+    w.AiPanel = {
+      PROVIDERS: providers,
+      providerOf: cfg => providers.find(p => p.id === cfg.provider) || providers[providers.length - 1],
+      getConfig: () => ({ injectMyideRules: true, ...config }),
+      setConfig: async patch => { config = { ...config, ...patch }; return { ok: true }; },
+      loadPerms: () => ({}),
+    };
+    w.myIDE = {
+      fs: { pickFile: async () => '' },
+      ai: {
+        standard: {
+          models: async draft => {
+            calls.models.push({ ...draft });
+            return {
+              ok: true,
+              protocol: 'openai',
+              resolvedBaseUrl: 'http://134.175.67.86/workbuddy-gateway/v1',
+              models: [
+                { id: 'claude-sonnet-4', contextWindow: 200000, supportsReasoning: true },
+                { id: 'gpt-4.1', contextWindow: 1000000, supportsReasoning: false },
+              ],
+            };
+          },
+          test: async draft => {
+            calls.test.push({ ...draft });
+            return { ok: true, mode: 'chat', protocol: draft.protocol === 'anthropic' ? 'anthropic' : 'openai', text: 'OK' };
+          },
+          modelMeta: async cfg => ({
+            ok: true,
+            model: cfg.model,
+            protocol: cfg.protocol === 'anthropic' ? 'anthropic' : 'openai',
+            contextWindow: cfg.model.includes('claude') ? 200000 : 128000,
+            supportsReasoning: cfg.model.includes('claude-sonnet-4'),
+          }),
+        },
+      },
+    };
+
+    try {
+      w.eval(settingsSource);
+      w.Settings.open('ai');
+
+      const doc = w.document;
+      const provSel = doc.getElementById('ai-cfg-prov');
+      const protoSel = doc.getElementById('ai-cfg-standard-protocol');
+      const urlInput = doc.getElementById('ai-cfg-url');
+      const keyInput = doc.getElementById('ai-cfg-key');
+      const keyToggle = doc.getElementById('ai-cfg-key-toggle');
+      const modelInput = doc.getElementById('ai-cfg-model');
+      const advFold = doc.getElementById('ai-cfg-adv');
+      const fetchBtn = doc.getElementById('ai-cfg-fetch-models');
+      const testBtn = doc.getElementById('ai-cfg-test');
+
+      // 1) Base URL 直接在主表单可见，不再藏在高级选项折叠块内
+      assert.equal(advFold.contains(urlInput), false, 'Base URL 不应隐藏在高级选项折叠块内');
+      assert(!advFold.querySelector('summary').textContent.includes('Base URL'), '高级选项标题不应再包含 Base URL');
+      assert.equal(advFold.open, false, '无高级配置时高级选项默认保持折叠');
+
+      // 2) 严格四步 DOM 顺序：服务商/协议 -> Base URL -> API Key -> 模型 + 拉取模型
+      const isBefore = (a, b) => Boolean(a.compareDocumentPosition(b) & w.Node.DOCUMENT_POSITION_FOLLOWING);
+      assert(isBefore(provSel, urlInput), 'Base URL 应排在服务商之后');
+      assert(isBefore(protoSel, urlInput), 'Base URL 应排在接口协议之后');
+      assert(isBefore(urlInput, keyInput), 'API Key 应排在 Base URL 之后');
+      assert(isBefore(keyInput, modelInput), '模型应排在 API Key 之后');
+      assert(isBefore(keyInput, fetchBtn), '拉取模型按钮应排在 API Key 之后');
+
+      // 3) API Key 小眼睛显隐切换
+      assert.equal(keyInput.type, 'password');
+      keyToggle.click();
+      assert.equal(keyInput.type, 'text');
+      keyToggle.click();
+      assert.equal(keyInput.type, 'password');
+
+      // 4) 切换到「自定义（手动填写）」自动清空内置预设 URL 与残留 deepseek-chat，并聚焦 Base URL
+      provSel.value = 'custom';
+      provSel.dispatchEvent(new w.Event('change'));
+      assert.equal(urlInput.value, '', '切自定义时应清空内置预设 Base URL');
+      assert.equal(modelInput.value, '', '切自定义时应清空旧内置服务商残留模型');
+      assert.equal(doc.activeElement, urlInput, '切自定义后应自动聚焦 Base URL');
+
+      // 5) 在内置服务商下手动输入自建网关地址，自动同步服务商下拉为 custom，并保留输入
+      provSel.value = 'openai';
+      provSel.dispatchEvent(new w.Event('change'));
+      assert.equal(urlInput.value, 'https://api.openai.com/v1');
+      assert.equal(modelInput.value, 'gpt-4o-mini');
+      urlInput.value = 'http://134.175.67.86/workbuddy-gateway';
+      urlInput.dispatchEvent(new w.Event('input'));
+      assert.equal(provSel.value, 'custom', '输入自定义网关地址应自动切回 custom 服务商');
+      assert.equal(urlInput.value, 'http://134.175.67.86/workbuddy-gateway', '应保留用户输入的自定义网关地址');
+
+      // 6) 清空模型并直接点「测试连接」：免保存走草稿 + 无 model 时走 stdApi.models 校验并自动补全 /v1
+      modelInput.value = '';
+      keyInput.value = 'sk-draft-key';
+      testBtn.click();
+      await until(() => calls.models.length === 1);
+      await tick();
+      assert.equal(calls.models[0].baseUrl, 'http://134.175.67.86/workbuddy-gateway');
+      assert.equal(calls.models[0].apiKey, 'sk-draft-key');
+      assert.equal(urlInput.value, 'http://134.175.67.86/workbuddy-gateway/v1', '命中 resolvedBaseUrl 应自动更新 Base URL');
+      const connStatus = doc.getElementById('ai-cfg-conn-status');
+      assert.equal(connStatus.classList.contains('hidden'), false, '应显示内联连接状态');
+      assert(connStatus.classList.contains('is-ok'), '连接成功应显示绿态');
+
+      // 7) 模型快选列表已展开，支持搜索与点选填入
+      const picker = doc.getElementById('ai-cfg-model-picker');
+      assert.equal(picker.classList.contains('hidden'), false, '拉取模型后应展开快选面板');
+      assert.equal(doc.querySelectorAll('.ai-model-picker-item').length, 2);
+      const filterInput = doc.getElementById('ai-cfg-model-filter');
+      filterInput.value = 'claude';
+      filterInput.dispatchEvent(new w.Event('input'));
+      assert.equal(doc.querySelectorAll('.ai-model-picker-item').length, 1);
+      doc.querySelector('.ai-model-picker-item[data-model-id="claude-sonnet-4"]').click();
+      assert.equal(modelInput.value, 'claude-sonnet-4', '点选快选模型应写入模型框');
+      assert.equal(picker.classList.contains('hidden'), true, '选中后应收起快选面板');
+
+      // 8) 选中模型后点「测试连接」走 stdApi.test 且带上当前 protocol 草稿
+      protoSel.value = 'openai';
+      testBtn.click();
+      await until(() => calls.test.length === 1);
+      await tick();
+      assert.equal(calls.test[0].baseUrl, 'http://134.175.67.86/workbuddy-gateway/v1');
+      assert.equal(calls.test[0].model, 'claude-sonnet-4');
+      assert.equal(calls.test[0].protocol, 'openai');
+      assert.match(connStatus.textContent, /连接成功/);
+    } finally {
+      dom.window.close();
+    }
+  });
+
   console.log(`ai-standard-ui: ${passed} 通过 / 0 失败`);
 })().catch(err => {
   console.error(err.stack || err);

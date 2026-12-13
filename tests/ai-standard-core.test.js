@@ -85,7 +85,10 @@ async function test(name, fn) {
       assert.equal(AI.resolveProtocol({ protocol: 'anthropic', baseUrl: 'https://proxy.example', model: 'foo' }), 'anthropic');
       assert.equal(AI.resolveProtocol({ protocol: 'auto', baseUrl: 'https://api.anthropic.com', model: 'custom' }), 'anthropic');
       assert.equal(AI.resolveProtocol({ protocol: 'auto', baseUrl: 'https://proxy.example/v1/messages', model: 'custom' }), 'anthropic');
-      assert.equal(AI.resolveProtocol({ protocol: 'auto', baseUrl: 'https://proxy.example/v1', model: 'claude-sonnet-4' }), 'anthropic');
+      assert.equal(AI.resolveProtocol({ protocol: 'auto', baseUrl: 'https://proxy.example/messages', model: 'custom' }), 'anthropic');
+      // 自建 OpenAI 兼容网关跑 claude-* 模型在 auto 下保持 openai 协议，不被误判为 anthropic
+      assert.equal(AI.resolveProtocol({ protocol: 'auto', baseUrl: 'https://proxy.example/v1', model: 'claude-sonnet-4' }), 'openai');
+      assert.equal(AI.resolveProtocol({ protocol: 'auto', baseUrl: 'http://134.175.67.86/workbuddy-gateway', model: 'claude-sonnet-4' }), 'openai');
       assert.equal(AI.resolveProtocol({ protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'claude-sonnet-4' }), 'openai');
       assert.equal(AI.resolveEndpoint({ baseUrl: 'https://api.anthropic.com' }, 'anthropic', 'chat'), 'https://api.anthropic.com/v1/messages');
       assert.equal(AI.resolveEndpoint({ baseUrl: 'https://api.anthropic.com/v1' }, 'anthropic', 'chat'), 'https://api.anthropic.com/v1/messages');
@@ -445,6 +448,143 @@ async function test(name, fn) {
       assert.equal(anth.models[0].contextWindow, 200000);
       assert.equal(anth.models[0].supportsReasoning, true);
       assert.equal(anth.models[1].supportsReasoning, false);
+    });
+
+    await test('fetchModels / chatStream 裸网关自动回退 /v1、HTML 诊断、401 脱敏与 testConnection', async () => {
+      // 1) 裸网关 /models 404 -> 自动回退 /v1/models 并返回 resolvedBaseUrl，兼容嵌套 data.models
+      const urls1 = [];
+      AI.init({
+        fetch: async (url) => {
+          urls1.push(url);
+          if (url === 'http://134.175.67.86/workbuddy-gateway/models') {
+            return { ok: false, status: 404, headers: new Headers(), text: async () => 'Not Found' };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'Content-Type': 'application/json' }),
+            text: async () => JSON.stringify({ data: { models: [{ id: 'claude-sonnet-4' }, { id: 'gpt-4o' }] } }),
+          };
+        },
+      });
+      const r1 = await AI.fetchModels({ baseUrl: 'http://134.175.67.86/workbuddy-gateway', apiKey: 'sk-gw', protocol: 'auto' });
+      assert.equal(r1.ok, true);
+      assert.equal(r1.protocol, 'openai');
+      assert.deepEqual(urls1, [
+        'http://134.175.67.86/workbuddy-gateway/models',
+        'http://134.175.67.86/workbuddy-gateway/v1/models',
+      ]);
+      assert.equal(r1.resolvedBaseUrl, 'http://134.175.67.86/workbuddy-gateway/v1');
+      assert.deepEqual(r1.models.map(m => m.id), ['claude-sonnet-4', 'gpt-4o']);
+
+      // 2) 裸网关 /models 返回 200 HTML 登录/首页 -> 自动回退 /v1/models 成功
+      const urls2 = [];
+      AI.init({
+        fetch: async (url) => {
+          urls2.push(url);
+          if (url === 'http://127.0.0.1:8080/models') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'Content-Type': 'text/html; charset=utf-8' }),
+              text: async () => '<!doctype html><html><body>Gateway Home</body></html>',
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => JSON.stringify({ result: [{ id: 'qwen3-coder' }] }),
+          };
+        },
+      });
+      const r2 = await AI.fetchModels({ baseUrl: 'http://127.0.0.1:8080', protocol: 'auto' });
+      assert.equal(r2.ok, true);
+      assert.equal(r2.resolvedBaseUrl, 'http://127.0.0.1:8080/v1');
+      assert.deepEqual(r2.models.map(m => m.id), ['qwen3-coder']);
+      assert.equal(urls2.length, 2);
+
+      // 3) 全部候选均返回 HTML -> 清晰可读的 HTML 人话诊断（含 /v1 提示）
+      AI.init({
+        fetch: async () => ({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/html' }),
+          text: async () => '<html><title>Login</title></html>',
+        }),
+      });
+      const rHtml = await AI.fetchModels({ baseUrl: 'http://134.175.67.86/workbuddy-gateway', protocol: 'auto' });
+      assert.equal(rHtml.ok, false);
+      assert.match(rHtml.error, /HTML/);
+      assert.match(rHtml.error, /\/v1/);
+
+      // 4) HTTP 401 -> 清晰提示 API Key 无效且脱敏不泄漏 key
+      let calls401 = 0;
+      AI.init({
+        fetch: async () => {
+          calls401++;
+          return { ok: false, status: 401, headers: new Headers(), text: async () => JSON.stringify({ error: { message: 'invalid token sk-secret-123' } }) };
+        },
+      });
+      const r401 = await AI.fetchModels({ baseUrl: 'http://134.175.67.86/workbuddy-gateway', apiKey: 'sk-secret-123' });
+      assert.equal(r401.ok, false);
+      assert.equal(r401.httpStatus, 401);
+      assert.equal(calls401, 1);
+      assert.match(r401.error, /API Key 无效/);
+      assert(!r401.error.includes('sk-secret-123'));
+
+      // 5) 误粘贴完整端点 /v1/chat/completions -> 规范化为 /v1
+      let seenNorm = '';
+      AI.init({
+        fetch: async (url) => {
+          seenNorm = url;
+          return { ok: true, status: 200, headers: new Headers(), text: async () => JSON.stringify({ data: [{ id: 'gpt-4.1' }] }) };
+        },
+      });
+      const rNorm = await AI.fetchModels({ baseUrl: 'https://gw.example/v1/chat/completions' });
+      assert.equal(rNorm.ok, true);
+      assert.equal(seenNorm, 'https://gw.example/v1/models');
+      assert.equal(rNorm.resolvedBaseUrl, 'https://gw.example/v1');
+
+      // 6) chatStream 裸网关 404 自动回退 /v1/chat/completions 成功
+      const chatUrls = [];
+      AI.init({
+        fetch: async (url) => {
+          chatUrls.push(url);
+          if (url === 'http://134.175.67.86/workbuddy-gateway/chat/completions') {
+            return mockErrorResponse(404, 'Not Found');
+          }
+          return mockStreamResponse(
+            openaiFrame({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n'
+          );
+        },
+      });
+      const chatRes = await AI.chatStream(
+        { baseUrl: 'http://134.175.67.86/workbuddy-gateway', apiKey: 'sk-gw', model: 'claude-sonnet-4', protocol: 'auto' },
+        [{ role: 'user', content: 'hi' }],
+        null,
+        [],
+        { requestId: 'gw-fallback' }
+      );
+      assert.equal(chatRes.ok, true);
+      assert.equal(chatRes.protocol, 'openai');
+      assert.equal(chatRes.content, 'OK');
+      assert.equal(chatRes.resolvedBaseUrl, 'http://134.175.67.86/workbuddy-gateway/v1');
+      assert.deepEqual(chatUrls, [
+        'http://134.175.67.86/workbuddy-gateway/chat/completions',
+        'http://134.175.67.86/workbuddy-gateway/v1/chat/completions',
+      ]);
+
+      // 7) testConnection 无 model 走 models，有 model 走 chat
+      const connChat = await AI.testConnection({
+        baseUrl: 'http://134.175.67.86/workbuddy-gateway',
+        apiKey: 'sk-gw',
+        model: 'claude-sonnet-4',
+        protocol: 'auto',
+      });
+      assert.equal(connChat.ok, true);
+      assert.equal(connChat.mode, 'chat');
+      assert.equal(connChat.resolvedBaseUrl, 'http://134.175.67.86/workbuddy-gateway/v1');
     });
 
     // ── 6. search-service: 正则、非法正则、零宽防死循环、filePattern、contextLines ─

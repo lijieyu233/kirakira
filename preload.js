@@ -409,6 +409,7 @@ contextBridge.exposeInMainWorld('myIDE', {
       state: (sessionId) => ipcRenderer.invoke('ai:standard:state', sessionId),
       toolResult: (invokeId, result) => ipcRenderer.invoke('ai:standard:toolResult', invokeId, result),
       models: (cfg) => ipcRenderer.invoke('ai:standard:models', cfg),
+      test: (cfg) => ipcRenderer.invoke('ai:standard:test', cfg),
       modelMeta: (cfgOrModel, customWindow) => ipcRenderer.invoke('ai:standard:modelMeta', cfgOrModel, customWindow),
       checkpoints: (params) => ipcRenderer.invoke('ai:standard:checkpoints', params),
       rollbackFile: (params) => ipcRenderer.invoke('ai:standard:rollbackFile', params),

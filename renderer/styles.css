@@ -12095,3 +12095,88 @@ body.theme-light-family .dg-sheet-fold {
 .ai-std-subform {
   margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--ui-line);
 }
+#set-box .ai-key-eye-btn {
+  width: 32px; min-width: 32px; height: 32px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+}
+#set-box .ai-key-eye-btn svg.ic { width: 14px; height: 14px; }
+.ai-model-picker {
+  margin-top: 8px; border: 1px solid var(--ui-line); border-radius: 8px;
+  background: var(--bg-input); overflow: hidden;
+}
+.ai-model-picker-head {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+  border-bottom: 1px solid var(--ui-line);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+#set-box input.ai-model-picker-filter {
+  flex: 1; min-width: 0; height: 26px; padding: 0 8px; font-size: 12px;
+  background: var(--bg-elevated, var(--bg-panel)); border-radius: 6px;
+}
+.ai-model-picker-count {
+  flex: none; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums;
+}
+#set-box .ai-model-picker-close {
+  flex: none; min-height: 24px; height: 24px; padding: 0 8px; font-size: 11px;
+}
+.ai-model-picker-tip {
+  padding: 5px 10px; font-size: 11px; color: var(--text-dim);
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-line) 70%, transparent);
+}
+.ai-model-picker-list {
+  max-height: 186px; overflow-y: auto; padding: 4px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.ai-model-picker-item {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--text); font: inherit; font-size: 12px;
+  text-align: left; cursor: pointer; transition: background .1s, border-color .1s, color .1s;
+}
+.ai-model-picker-item:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text-bright);
+}
+.ai-model-picker-item.is-suggested {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.ai-model-picker-item.is-active {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text-bright); font-weight: 500;
+}
+.ai-model-picker-id {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 12px;
+}
+.ai-model-picker-meta { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.ai-model-picker-badge {
+  font-size: 10px; padding: 1px 5px; border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.ai-model-picker-badge.is-reason {
+  background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
+}
+.ai-model-picker-empty {
+  padding: 12px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;
+}
+.ai-std-conn-status {
+  margin-top: 10px; padding: 7px 10px; border-radius: 7px;
+  display: flex; align-items: flex-start; gap: 7px;
+  font-size: 12px; line-height: 1.5; color: var(--text);
+  border: 1px solid var(--ui-line);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.ai-std-conn-status .set-dot { margin-top: 6px; flex: none; }
+.ai-std-conn-status.is-ok {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 32%, transparent);
+  background: color-mix(in srgb, var(--green) 9%, transparent);
+}
+.ai-std-conn-status.is-err {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 35%, transparent);
+  background: color-mix(in srgb, var(--red) 9%, transparent);
+}
+.ai-std-conn-text { min-width: 0; overflow-wrap: anywhere; }

@@ -8,6 +8,8 @@ const Settings = (() => {
   const inlineIcon = (path, size = 12) => `<svg class="ic" style="display:inline-block;width:${size}px;height:${size}px;vertical-align:-2px;margin-right:4px" viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;
   const CHEV_SVG = '<svg class="ic set-fold-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
   const CHECK_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.2 6.5 11.5 12.8 4.8"/></svg>';
+  const EYE_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>';
+  const EYE_OFF_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2l12 12M6.5 4.2A6.9 6.9 0 0 1 8 4c4.1 0 6.5 4 6.5 4a11.7 11.7 0 0 1-2.1 2.5M9.5 11.8A6.9 6.9 0 0 1 8 12c-4.1 0-6.5-4-6.5-4a11.8 11.8 0 0 1 2.4-2.7"/></svg>';
 
   const AI_ENGINES = [
     { id: 'standard', name: '普通助手', badge: 'API', desc: '使用自定义服务商与 API Key 对话和补全' },
@@ -1492,25 +1494,38 @@ const Settings = (() => {
               </div>
             </div>
             <div class="set-field" style="margin-bottom:12px">
+              <label class="m-label" for="ai-cfg-url">服务地址（Base URL） <span class="set-field-hint">OpenAI 兼容可填含或不含 /v1 的网关地址</span></label>
+              <input id="ai-cfg-url" type="text" placeholder="例如 https://api.openai.com/v1 或 http://host/gateway" value="${esc(cfg.baseUrl || '')}" spellcheck="false">
+            </div>
+            <div class="set-field" style="margin-bottom:12px">
+              <label class="m-label" for="ai-cfg-key">API Key <span class="set-field-hint">Ollama 等本地服务可留空</span></label>
+              <div class="set-input-row">
+                <input id="ai-cfg-key" type="password" autocomplete="off" placeholder="sk-…" value="${esc(cfg.apiKey || '')}" spellcheck="false">
+                <button type="button" class="tb-btn set-ghost-btn ai-key-eye-btn" id="ai-cfg-key-toggle" aria-label="显示 API Key" aria-pressed="false" title="显示 / 隐藏 API Key">${EYE_SVG}</button>
+              </div>
+            </div>
+            <div class="set-field">
               <label class="m-label" for="ai-cfg-model">模型 <span class="set-field-hint" id="ai-cfg-model-meta"></span></label>
               <div class="set-input-row">
-                <input id="ai-cfg-model" type="text" list="ai-model-list" placeholder="从下拉选或手动输入" value="${esc(cfg.model || '')}" spellcheck="false">
+                <input id="ai-cfg-model" type="text" list="ai-model-list" placeholder="填完地址与 Key 后点击「拉取模型」，或手动输入" value="${esc(cfg.model || '')}" spellcheck="false">
                 <button type="button" class="tb-btn" id="ai-cfg-fetch-models">拉取模型</button>
               </div>
               <datalist id="ai-model-list"></datalist>
-            </div>
-            <div class="set-field">
-              <label class="m-label" for="ai-cfg-key">API Key <span class="set-field-hint">Ollama 等本地服务可留空</span></label>
-              <input id="ai-cfg-key" type="password" autocomplete="off" placeholder="sk-…" value="${esc(cfg.apiKey || '')}" spellcheck="false">
-            </div>
-          </div>
-          <details class="set-fold" id="ai-cfg-adv" ${(cfg.systemPrompt || cfg.inlineComplete || cfg.customContextWindow || (curProv && curProv.id === 'custom')) ? 'open' : ''}>
-            <summary>${CHEV_SVG} 高级选项（Base URL / 轮次 / 窗口 / 系统提示词） <span class="set-fold-meta">${esc((Number(cfg.maxRounds) || 30) + ' 轮' + (cfg.inlineComplete ? ' · 行内补全已开' : ''))}</span></summary>
-            <div class="set-fold-body">
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-url">服务地址（Base URL）</label>
-                <input id="ai-cfg-url" type="text" placeholder="https://api.openai.com/v1" value="${esc(cfg.baseUrl || '')}" spellcheck="false">
+              <div id="ai-cfg-model-picker" class="ai-model-picker hidden" role="region" aria-label="可用模型列表">
+                <div class="ai-model-picker-head">
+                  <input id="ai-cfg-model-filter" type="text" class="ai-model-picker-filter" placeholder="筛选模型名称…" spellcheck="false" autocomplete="off">
+                  <span id="ai-cfg-model-picker-count" class="ai-model-picker-count"></span>
+                  <button type="button" class="tb-btn set-ghost-btn set-btn-sm ai-model-picker-close" id="ai-cfg-model-picker-close" aria-label="收起模型列表">收起</button>
+                </div>
+                <div id="ai-cfg-model-picker-tip" class="ai-model-picker-tip hidden"></div>
+                <div id="ai-cfg-model-picker-list" class="ai-model-picker-list" role="listbox" aria-label="模型选项"></div>
               </div>
+            </div>
+            <div id="ai-cfg-conn-status" class="ai-std-conn-status hidden" role="status" aria-live="polite"></div>
+          </div>
+          <details class="set-fold" id="ai-cfg-adv" ${(cfg.systemPrompt || cfg.inlineComplete || cfg.customContextWindow) ? 'open' : ''}>
+            <summary>${CHEV_SVG} 高级选项（轮次 / 窗口 / 系统提示词 / 行内补全） <span class="set-fold-meta">${esc((Number(cfg.maxRounds) || 30) + ' 轮' + (cfg.inlineComplete ? ' · 行内补全已开' : ''))}</span></summary>
+            <div class="set-fold-body">
               <div class="set-grid-2" style="margin-bottom:12px">
                 <div class="set-field">
                   <label class="m-label" for="ai-cfg-standard-maxrounds">最大自主轮次 <span class="set-field-hint">5–100</span></label>
@@ -1727,23 +1742,124 @@ const Settings = (() => {
     document.getElementById('ai-dsh-detect').onclick = async () => { const status = document.getElementById('ai-dsh-status'); status.textContent = '正在检查…'; try { const result = await window.myIDE.ai.dshStatus(document.getElementById('ai-cfg-dsh').value.trim()); status.textContent = result.ok ? '已找到本机 DSH' : result.error; } catch (error) { status.textContent = error.message; } };
 
     const urlInput = document.getElementById('ai-cfg-url');
+    const keyInput = document.getElementById('ai-cfg-key');
+    const keyToggleBtn = document.getElementById('ai-cfg-key-toggle');
     const modelInput = document.getElementById('ai-cfg-model');
     const protocolSel = document.getElementById('ai-cfg-standard-protocol');
     const maxRoundsInput = document.getElementById('ai-cfg-standard-maxrounds');
     const ctxWindowInput = document.getElementById('ai-cfg-standard-ctxwindow');
     const modelMetaEl = document.getElementById('ai-cfg-model-meta');
+    const connStatusEl = document.getElementById('ai-cfg-conn-status');
     const dl = document.getElementById('ai-model-list');
-    const fillProv = (p, keepModel) => {
-      if (!keepModel || !urlInput.value) urlInput.value = p.baseUrl || '';
-      dl.innerHTML = (p.models || []).map((m) => '<option value="' + esc(m) + '">').join('');
-      if (!keepModel && p.models && p.models.length && !p.models.includes(modelInput.value)) modelInput.value = p.models[0];
+    const pickerEl = document.getElementById('ai-cfg-model-picker');
+    const pickerFilterEl = document.getElementById('ai-cfg-model-filter');
+    const pickerCountEl = document.getElementById('ai-cfg-model-picker-count');
+    const pickerTipEl = document.getElementById('ai-cfg-model-picker-tip');
+    const pickerListEl = document.getElementById('ai-cfg-model-picker-list');
+    const pickerCloseBtn = document.getElementById('ai-cfg-model-picker-close');
+
+    const normalizeUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
+    const presetProvs = provs.filter(x => x && x.id !== 'custom');
+    const findPresetByUrl = (u) => {
+      const n = normalizeUrl(u);
+      return n ? presetProvs.find(x => x.baseUrl && normalizeUrl(x.baseUrl) === n) || null : null;
     };
-    provSel.value = curProv ? curProv.id : 'custom';
-    fillProv(curProv, true);
-    provSel.onchange = () => { const p = provs.find((x) => x.id === provSel.value); if (p) fillProv(p, false); void refreshModelMetaHint(); };
+    const isPresetBaseUrl = (u) => Boolean(findPresetByUrl(u));
+    const isPresetModelOf = (m, prov) => {
+      const val = String(m || '').trim();
+      return Boolean(val && prov && prov.id !== 'custom' && Array.isArray(prov.models) && prov.models.includes(val));
+    };
+    const isAnyPresetModel = (m) => {
+      const val = String(m || '').trim();
+      return Boolean(val && presetProvs.some(x => Array.isArray(x.models) && x.models.includes(val)));
+    };
+
+    const setConnStatus = (text, tone = '') => {
+      if (!connStatusEl) return;
+      connStatusEl.classList.remove('hidden', 'is-ok', 'is-err', 'is-busy');
+      if (!text) {
+        connStatusEl.textContent = '';
+        connStatusEl.classList.add('hidden');
+        return;
+      }
+      if (tone) connStatusEl.classList.add('is-' + tone);
+      const dotClass = tone === 'err' ? 'set-dot err' : (tone === 'busy' ? 'set-dot warn' : 'set-dot');
+      connStatusEl.innerHTML = `<span class="${dotClass}" aria-hidden="true"></span><span class="ai-std-conn-text">${esc(text)}</span>`;
+    };
+
+    if (keyToggleBtn && keyInput) {
+      keyToggleBtn.onclick = () => {
+        const showing = keyInput.type === 'text';
+        keyInput.type = showing ? 'password' : 'text';
+        keyToggleBtn.setAttribute('aria-pressed', String(!showing));
+        keyToggleBtn.setAttribute('aria-label', showing ? '显示 API Key' : '隐藏 API Key');
+        keyToggleBtn.innerHTML = showing ? EYE_SVG : EYE_OFF_SVG;
+      };
+    }
 
     const stdApi = window.myIDE?.ai?.standard;
     const fmtWinK = (n) => (Number(n) >= 1000 ? Math.round(Number(n) / 1000) + 'K' : String(n || ''));
+    let fetchedModels = [];
+
+    const hideModelPicker = () => {
+      if (pickerEl) pickerEl.classList.add('hidden');
+    };
+
+    const renderModelPicker = (models, { open = true, tip = '' } = {}) => {
+      if (!pickerEl || !pickerListEl) return;
+      fetchedModels = Array.isArray(models) ? models : [];
+      if (!fetchedModels.length) {
+        pickerListEl.innerHTML = '';
+        hideModelPicker();
+        return;
+      }
+      const query = (pickerFilterEl?.value || '').trim().toLowerCase();
+      const filtered = query
+        ? fetchedModels.filter(m => m.id.toLowerCase().includes(query) || (m.label && m.label.toLowerCase().includes(query)))
+        : fetchedModels;
+      if (pickerCountEl) {
+        pickerCountEl.textContent = query
+          ? `${filtered.length}/${fetchedModels.length}`
+          : `共 ${fetchedModels.length} 个`;
+      }
+      const curModel = modelInput.value.trim();
+      const autoTip = tip || (!curModel
+        ? '点击下方模型即可填入'
+        : (!fetchedModels.some(m => m.id === curModel) && isAnyPresetModel(curModel)
+          ? '当前模型不在网关返回列表中，请点击下方模型替换'
+          : ''));
+      if (pickerTipEl) {
+        pickerTipEl.textContent = autoTip;
+        pickerTipEl.classList.toggle('hidden', !autoTip);
+      }
+      if (!filtered.length) {
+        pickerListEl.innerHTML = '<div class="ai-model-picker-empty">没有匹配的模型，可清空筛选词或直接手动输入</div>';
+      } else {
+        const highlightFirst = !curModel || (!fetchedModels.some(m => m.id === curModel) && isAnyPresetModel(curModel));
+        pickerListEl.innerHTML = filtered.map((m, idx) => {
+          const active = m.id === curModel;
+          const suggested = !active && highlightFirst && idx === 0;
+          const badges = [];
+          if (m.contextWindow) badges.push(`<span class="ai-model-picker-badge">${esc(fmtWinK(m.contextWindow))}</span>`);
+          if (m.supportsReasoning) badges.push('<span class="ai-model-picker-badge is-reason">推理</span>');
+          return `<button type="button" class="ai-model-picker-item${active ? ' is-active' : ''}${suggested ? ' is-suggested' : ''}" role="option" aria-selected="${active}" data-model-id="${esc(m.id)}"><span class="ai-model-picker-id">${esc(m.id)}</span><span class="ai-model-picker-meta">${badges.join('')}</span></button>`;
+        }).join('');
+        pickerListEl.querySelectorAll('.ai-model-picker-item').forEach(btn => {
+          btn.onclick = () => {
+            const picked = btn.dataset.modelId || '';
+            if (!picked) return;
+            modelInput.value = picked;
+            hideModelPicker();
+            void refreshModelMetaHint();
+          };
+        });
+      }
+      if (open) pickerEl.classList.remove('hidden');
+    };
+
+    pickerFilterEl?.addEventListener('input', () => renderModelPicker(fetchedModels, { open: true }));
+    pickerCloseBtn?.addEventListener('click', hideModelPicker);
+
     const refreshModelMetaHint = async () => {
       if (!modelMetaEl || typeof stdApi?.modelMeta !== 'function') return;
       const m = modelInput.value.trim();
@@ -1764,34 +1880,155 @@ const Settings = (() => {
         modelMetaEl.textContent = parts.join(' · ');
       } catch {}
     };
+
+    let lastProv = curProv || provs.find(x => x.id === 'custom') || null;
+    const syncProvFromUrl = () => {
+      const raw = normalizeUrl(urlInput.value);
+      if (!raw) return;
+      const matched = findPresetByUrl(raw);
+      if (matched) {
+        if (provSel.value !== matched.id) {
+          provSel.value = matched.id;
+          lastProv = matched;
+        }
+      } else if (provSel.value !== 'custom' && provs.some(x => x.id === 'custom')) {
+        provSel.value = 'custom';
+        lastProv = provs.find(x => x.id === 'custom') || null;
+      }
+    };
+
+    const fillProv = (p, keepModel, prevProv = null) => {
+      if (!p) return;
+      if (p.id === 'custom') {
+        if (!keepModel) {
+          const prevWasPresetUrl = isPresetBaseUrl(urlInput.value);
+          const curModelVal = modelInput.value.trim();
+          const prevWasPresetModel = isPresetModelOf(curModelVal, prevProv) || (prevWasPresetUrl && isAnyPresetModel(curModelVal));
+          if (prevWasPresetUrl) urlInput.value = '';
+          if (prevWasPresetModel) modelInput.value = '';
+          dl.innerHTML = '';
+          fetchedModels = [];
+          hideModelPicker();
+          setConnStatus('');
+          if (modelMetaEl) modelMetaEl.textContent = '';
+          urlInput.focus();
+        } else {
+          dl.innerHTML = (p.models || []).map((m) => '<option value="' + esc(m) + '">').join('');
+        }
+        lastProv = p;
+        return;
+      }
+      if (!keepModel || !urlInput.value) urlInput.value = p.baseUrl || '';
+      if (!keepModel && protocolSel) protocolSel.value = p.protocol || 'auto';
+      dl.innerHTML = (p.models || []).map((m) => '<option value="' + esc(m) + '">').join('');
+      if (!keepModel && p.models && p.models.length && !p.models.includes(modelInput.value)) modelInput.value = p.models[0];
+      if (!keepModel) {
+        fetchedModels = [];
+        hideModelPicker();
+        setConnStatus('');
+      }
+      lastProv = p;
+    };
+    provSel.value = curProv ? curProv.id : 'custom';
+    fillProv(curProv, true, null);
+    provSel.onchange = () => {
+      const prev = lastProv;
+      const p = provs.find((x) => x.id === provSel.value);
+      if (p) fillProv(p, false, prev);
+      void refreshModelMetaHint();
+    };
+    urlInput.addEventListener('input', syncProvFromUrl);
+    urlInput.addEventListener('change', () => { syncProvFromUrl(); void refreshModelMetaHint(); });
+
     modelInput.addEventListener('change', () => { void refreshModelMetaHint(); });
     protocolSel?.addEventListener('change', () => { void refreshModelMetaHint(); });
     ctxWindowInput?.addEventListener('change', () => { void refreshModelMetaHint(); });
     void refreshModelMetaHint();
 
+    const readStandardDraft = () => ({
+      baseUrl: urlInput.value.trim(),
+      apiKey: keyInput.value.trim(),
+      protocol: protocolSel?.value || 'auto',
+      model: modelInput.value.trim(),
+    });
+
+    const applyResolvedBaseUrl = (resolvedBaseUrl, rawInputBase, actionSuffix = '') => {
+      const nextBase = normalizeUrl(resolvedBaseUrl);
+      const curBase = normalizeUrl(rawInputBase);
+      if (!nextBase || nextBase === curBase) return '';
+      urlInput.value = nextBase;
+      syncProvFromUrl();
+      const addedV1 = nextBase === curBase + '/v1';
+      return addedV1
+        ? `已自动补全网关路径 /v1 ${actionSuffix ? '并' + actionSuffix : ''}`.trim()
+        : `已自动规范化网关地址${actionSuffix ? '并' + actionSuffix : ''}`;
+    };
+
+    const applyFetchedModels = (res, rawInputBase, { fromTest = false } = {}) => {
+      const rawList = Array.isArray(res?.models) ? res.models : [];
+      const normalized = rawList.map(item => (
+        typeof item === 'string'
+          ? { id: item, label: item }
+          : {
+            id: String(item?.id || item?.model || item?.name || '').trim(),
+            label: String(item?.label || item?.display_name || item?.name || item?.id || '').trim(),
+            contextWindow: item?.contextWindow,
+            supportsReasoning: Boolean(item?.supportsReasoning),
+          }
+      )).filter(item => item.id);
+      dl.innerHTML = normalized.map(item => '<option value="' + esc(item.id) + '">').join('');
+      if (pickerFilterEl) pickerFilterEl.value = '';
+      renderModelPicker(normalized, { open: normalized.length > 0 });
+      const actionMsg = normalized.length
+        ? `拉取到 ${normalized.length} 个模型`
+        : '连通网关（未返回模型列表，请手动填写模型名称）';
+      const resolvedNotice = applyResolvedBaseUrl(res?.resolvedBaseUrl, rawInputBase, actionMsg);
+      if (resolvedNotice) {
+        MI.toast(resolvedNotice, 'ok');
+        setConnStatus(resolvedNotice, 'ok');
+      } else if (fromTest) {
+        const msg = normalized.length
+          ? `网关连接成功，已拉取 ${normalized.length} 个模型${modelInput.value.trim() ? '' : '（请点选或输入模型名称）'}`
+          : '网关连接成功，但未返回模型列表，请手动输入模型名称';
+        MI.toast(msg, 'ok');
+        setConnStatus(msg, 'ok');
+      } else {
+        setConnStatus(normalized.length ? `已拉取 ${normalized.length} 个模型，点击下方列表即可选用` : '网关已连通，但未返回模型列表，请手动输入模型名称', 'ok');
+      }
+      if (modelMetaEl && !modelInput.value.trim()) {
+        modelMetaEl.textContent = normalized.length ? `已拉取 ${normalized.length} 个模型` : '';
+      }
+      void refreshModelMetaHint();
+      return normalized;
+    };
+
     const fetchModelsBtn = document.getElementById('ai-cfg-fetch-models');
     if (fetchModelsBtn) fetchModelsBtn.onclick = async () => {
-      if (typeof stdApi?.models !== 'function') { MI.toast('当前环境暂不支持拉取模型列表', 'err'); return; }
-      const draft = {
-        baseUrl: urlInput.value.trim(),
-        apiKey: document.getElementById('ai-cfg-key').value.trim(),
-        protocol: protocolSel?.value || 'auto',
-        model: modelInput.value.trim(),
-      };
-      if (!draft.baseUrl) { MI.toast('请先在高级选项中填写服务地址（Base URL）', 'err'); return; }
+      if (typeof stdApi?.models !== 'function') {
+        const msg = '当前环境暂不支持拉取模型列表';
+        setConnStatus(msg, 'err');
+        MI.toast(msg, 'err');
+        return;
+      }
+      const draft = readStandardDraft();
+      if (!draft.baseUrl) {
+        const msg = '请先填写服务地址（Base URL）';
+        setConnStatus(msg, 'err');
+        MI.toast(msg, 'err');
+        urlInput.focus();
+        return;
+      }
       fetchModelsBtn.disabled = true;
       fetchModelsBtn.textContent = '拉取中…';
+      setConnStatus('正在拉取模型列表…', 'busy');
       try {
         const res = await stdApi.models(draft);
         if (!res?.ok) throw Error(res?.error || '拉取模型失败');
-        const list2 = Array.isArray(res.models) ? res.models : [];
-        const ids = list2.map(item => (typeof item === 'string' ? item : (item?.id || item?.name || ''))).filter(Boolean);
-        dl.innerHTML = ids.map(id => '<option value="' + esc(id) + '">').join('');
-        if (ids.length && !modelInput.value.trim()) modelInput.value = ids[0];
-        if (modelMetaEl) modelMetaEl.textContent = '已拉取 ' + ids.length + ' 个模型';
-        void refreshModelMetaHint();
+        applyFetchedModels(res, draft.baseUrl, { fromTest: false });
       } catch (err) {
-        MI.toast('拉取模型失败：' + (err?.message || err), 'err');
+        const msg = '拉取模型失败：' + (err?.message || err);
+        setConnStatus(msg, 'err');
+        MI.toast(msg, 'err');
       } finally {
         if (fetchModelsBtn.isConnected) { fetchModelsBtn.disabled = false; fetchModelsBtn.textContent = '拉取模型'; }
       }
@@ -2157,15 +2394,55 @@ const Settings = (() => {
       } catch (error) { MI.toast(error.message || 'AI配置未保存', 'err'); } finally { button.disabled = false; }
     };
 
-    document.getElementById('ai-cfg-test').onclick = async () => {
+    document.getElementById('ai-cfg-test').onclick = async (event) => {
       if (engineSel.value === 'antigravity') { await checkAntigravity(true); return; }
       if (engineSel.value === 'codex' || engineSel.value === 'codex-cli') { await checkCodex(); return; }
       if (engineSel.value === 'dsh') { document.getElementById('ai-dsh-detect').click(); return; }
-      const c = { baseUrl: urlInput.value.trim(), apiKey: document.getElementById('ai-cfg-key').value.trim(), model: modelInput.value.trim() };
-      if (!c.baseUrl || !c.model) { MI.toast('请先填写服务地址和模型名称', 'err'); return; }
-      const r = await window.myIDE.ai.chat(c, [{ role: 'user', content: '回复"OK"两个字母即可' }]);
-      if (r && r.ok) MI.toast('连接成功：' + (r.text || '').slice(0, 40), 'ok');
-      else MI.toast('连接失败：' + ((r && r.error) || '未知错误'), 'err');
+      const testBtn = event?.currentTarget || document.getElementById('ai-cfg-test');
+      const draft = readStandardDraft();
+      if (!draft.baseUrl) {
+        const msg = '请先填写服务地址（Base URL）';
+        setConnStatus(msg, 'err');
+        MI.toast(msg, 'err');
+        urlInput.focus();
+        return;
+      }
+      if (testBtn?.disabled) return;
+      if (testBtn) { testBtn.disabled = true; testBtn.textContent = '测试中…'; }
+      setConnStatus(draft.model ? '正在测试网关与模型连通性…' : '未填写模型，正在校验网关与 Key 连通性…', 'busy');
+      try {
+        if (!draft.model) {
+          if (typeof stdApi?.models !== 'function') throw Error('请先填写模型名称');
+          const res = await stdApi.models(draft);
+          if (!res?.ok) throw Error(res?.error || '网关连接失败');
+          applyFetchedModels(res, draft.baseUrl, { fromTest: true });
+          return;
+        }
+        const r = typeof stdApi?.test === 'function'
+          ? await stdApi.test(draft)
+          : await window.myIDE?.ai?.chat?.(draft, [{ role: 'user', content: '回复"OK"两个字母即可' }]);
+        if (r && r.ok) {
+          const resolvedNotice = applyResolvedBaseUrl(r.resolvedBaseUrl, draft.baseUrl, '完成连接测试');
+          const protoLabel = r.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI';
+          const preview = String(r.text || r.content || '').trim().slice(0, 40);
+          const msg = resolvedNotice || ('连接成功（' + protoLabel + '）' + (preview ? '：' + preview : ''));
+          setConnStatus(msg, 'ok');
+          MI.toast(msg, 'ok');
+        } else {
+          const msg = '连接失败：' + ((r && r.error) || '未知错误');
+          setConnStatus(msg, 'err');
+          MI.toast(msg, 'err');
+        }
+      } catch (err) {
+        const msg = '连接失败：' + (err?.message || err);
+        setConnStatus(msg, 'err');
+        MI.toast(msg, 'err');
+      } finally {
+        if (testBtn?.isConnected) {
+          testBtn.disabled = false;
+          testBtn.textContent = engineSel.value === 'standard' ? '测试连接' : (engineSel.value === 'antigravity' ? '连接' : '检查安装');
+        }
+      }
     };
   }
 

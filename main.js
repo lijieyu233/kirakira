@@ -4041,6 +4041,7 @@ standardIpc('ai:standard:toolResult', (invokeId, result) => {
 
 // 模型 & 能力查询
 standardIpc('ai:standard:models', (cfg) => AI.fetchModels(cfg));
+standardIpc('ai:standard:test', (cfg) => AI.testConnection(cfg));
 standardIpc('ai:standard:modelMeta', (cfgOrModel, customWindow) => {
   const isObj = cfgOrModel && typeof cfgOrModel === 'object';
   const cfg = isObj ? cfgOrModel : { model: String(cfgOrModel || '') };

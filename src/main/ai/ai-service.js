@@ -49,13 +49,19 @@ function resolveProtocol(cfg) {
   const explicit = String((cfg && cfg.protocol) || '').trim().toLowerCase();
   if (explicit === 'anthropic' || explicit === 'anthropic-messages') return 'anthropic';
   if (explicit === 'openai' || explicit === 'chat-completions') return 'openai';
-  // auto 或未指定时按 URL / 模型特征自动判定
+  // auto 或未指定时仅按明确 URL 特征判定，避免自建 OpenAI 兼容网关跑 claude-* 模型被误切 Anthropic
   const base = normalizeBaseUrl(cfg).toLowerCase();
-  const model = String((cfg && cfg.model) || '').trim().toLowerCase();
-  if (base.includes('anthropic.com') || /\/v1\/messages$/i.test(base) || model.startsWith('claude-')) {
+  if (base.includes('anthropic.com') || /\/v1\/messages$/i.test(base) || /\/messages$/i.test(base)) {
     return 'anthropic';
   }
   return 'openai';
+}
+
+function hasExplicitEndpointOrVersion(base) {
+  const b = String(base || '').trim().replace(/\/+$/, '');
+  if (!b) return true;
+  return /(?:\/chat\/completions|\/models|\/messages|\/openai|\/v\d+)$/i.test(b)
+    || /\/v\d+(?:\/|$)/i.test(b);
 }
 
 function resolveEndpoint(cfg, protocol, kind = 'chat') {
@@ -63,22 +69,80 @@ function resolveEndpoint(cfg, protocol, kind = 'chat') {
   if (!base) return '';
   if (protocol === 'anthropic') {
     if (kind === 'models') {
-      if (/\/v1\/messages$/i.test(base)) return base.replace(/\/messages$/i, '/models');
-      if (/\/v1\/models$/i.test(base)) return base;
+      if (/\/v1\/messages$/i.test(base) || /\/messages$/i.test(base)) return base.replace(/\/messages$/i, '/models');
+      if (/\/models$/i.test(base)) return base;
       if (/\/v1$/i.test(base)) return base + '/models';
       return base + '/v1/models';
     }
-    if (/\/v1\/messages$/i.test(base)) return base;
+    if (/\/v1\/messages$/i.test(base) || /\/messages$/i.test(base)) return base;
+    if (/\/models$/i.test(base)) return base.replace(/\/models$/i, '/messages');
     if (/\/v1$/i.test(base)) return base + '/messages';
     return base + '/v1/messages';
   }
   if (kind === 'models') {
     if (/\/chat\/completions$/i.test(base)) return base.replace(/\/chat\/completions$/i, '/models');
+    if (/\/messages$/i.test(base)) return base.replace(/\/messages$/i, '/models');
     if (/\/models$/i.test(base)) return base;
     return base + '/models';
   }
   if (/\/chat\/completions$/i.test(base)) return base;
+  if (/\/models$/i.test(base)) return base.replace(/\/models$/i, '/chat/completions');
+  if (/\/messages$/i.test(base)) return base.replace(/\/messages$/i, '/chat/completions');
   return base + '/chat/completions';
+}
+
+function buildEndpointCandidates(cfg, protocol, kind = 'chat') {
+  const base = normalizeBaseUrl(cfg);
+  if (!base) return [];
+  const primary = resolveEndpoint(cfg, protocol, kind);
+  if (!primary) return [];
+  const list = [primary];
+  if (hasExplicitEndpointOrVersion(base)) return list;
+  if (protocol === 'anthropic') {
+    const fallback = kind === 'models' ? base + '/models' : base + '/messages';
+    if (fallback !== primary) list.push(fallback);
+    return list;
+  }
+  const fallback = kind === 'models' ? base + '/v1/models' : base + '/v1/chat/completions';
+  if (fallback !== primary) list.push(fallback);
+  return list;
+}
+
+function deriveBaseUrlFromEndpoint(endpoint, protocol, kind = 'chat') {
+  const ep = String(endpoint || '').trim().replace(/\/+$/, '');
+  if (!ep) return '';
+  if (protocol === 'anthropic') {
+    if (kind === 'models' && /\/models$/i.test(ep)) return ep.replace(/\/models$/i, '');
+    if (/\/messages$/i.test(ep)) return ep.replace(/\/messages$/i, '');
+    return ep;
+  }
+  if (kind === 'models' && /\/models$/i.test(ep)) return ep.replace(/\/models$/i, '');
+  if (/\/chat\/completions$/i.test(ep)) return ep.replace(/\/chat\/completions$/i, '');
+  return ep;
+}
+
+function isHtmlText(text) {
+  const s = String(text || '').trimStart();
+  if (!s) return false;
+  return /^(?:<!doctype\s+html\b|<html\b|<head\b|<body\b|<title\b|<script\b)/i.test(s);
+}
+
+function isHtmlContentType(res) {
+  const ct = typeof res?.headers?.get === 'function' ? String(res.headers.get('content-type') || '') : '';
+  return /\btext\/html\b|\bapplication\/xhtml\+xml\b/i.test(ct);
+}
+
+function extractModelItems(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== 'object') return null;
+  if (Array.isArray(payload.data)) return payload.data;
+  if (Array.isArray(payload.data?.models)) return payload.data.models;
+  if (Array.isArray(payload.data?.data)) return payload.data.data;
+  if (Array.isArray(payload.models)) return payload.models;
+  if (Array.isArray(payload.result)) return payload.result;
+  if (Array.isArray(payload.result?.models)) return payload.result.models;
+  if (Array.isArray(payload.result?.data)) return payload.result.data;
+  return null;
 }
 
 function normalizeEffort(cfg) {
@@ -476,7 +540,9 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
       'Content-Type': 'application/json',
       ...(key ? { Authorization: 'Bearer ' + key } : {}),
     };
-  const endpoint = resolveEndpoint(cfg, protocol, 'chat');
+  const endpointCandidates = buildEndpointCandidates(cfg, protocol, 'chat');
+  let candidateIndex = 0;
+  let endpoint = endpointCandidates[0] || resolveEndpoint(cfg, protocol, 'chat');
 
   const limit = (k, max) => Number.isSafeInteger(policy[k]) && policy[k] > 0 ? Math.min(policy[k], max) : max;
   const wireLimit = limit('wireBytes', 8 * 1024 * 1024), eventLimit = limit('eventBytes', 1024 * 1024);
@@ -565,6 +631,13 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
 
       if (!res.ok) {
         const raw = await readError(res, wait), structured = parseError(raw), e = structured || {};
+        const html = isHtmlContentType(res) || isHtmlText(raw);
+        // 裸网关缺少 /v1 路径常返回 404/405，自动回退探测带 /v1 的标准端点
+        if ((res.status === 404 || res.status === 405) && candidateIndex + 1 < endpointCandidates.length && !controller.signal.aborted) {
+          candidateIndex++;
+          endpoint = endpointCandidates[candidateIndex];
+          continue outer;
+        }
         // 429 / 5xx 指数退避重试
         if (RETRYABLE_HTTP_STATUSES.has(res.status) && retryCount < maxRetries && !controller.signal.aborted) {
           retryCount++;
@@ -583,10 +656,19 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
           capabilities.downgrades.push({ feature, reason: scrub(e.message), code: scrub(e.code), param: scrub(e.param) });
           continue outer;
         }
+        let errorText = 'HTTP ' + res.status + (e.message ? '：' + scrub(e.message) : '：服务返回错误，未自动降级');
+        if (html) {
+          errorText = 'HTTP ' + res.status + '：网关返回了 HTML 页面而非对话接口响应（请求地址：' + scrub(endpoint) + '），请检查 Base URL 是否缺少 /v1 或网关需先登录';
+        } else if (res.status === 401 && !e.message) {
+          errorText = 'HTTP 401：API Key 无效或未授权（请求地址：' + scrub(endpoint) + '）';
+        } else if (res.status === 403 && !e.message) {
+          errorText = 'HTTP 403：API Key 权限不足或被网关拒绝（请求地址：' + scrub(endpoint) + '）';
+        }
         return result('failed', {
-          error: 'HTTP ' + res.status + (e.message ? '：' + scrub(e.message) : '：服务返回错误，未自动降级'),
-          errorCode: 'AI_HTTP_ERROR',
+          error: errorText,
+          errorCode: html ? 'AI_HTML_RESPONSE' : 'AI_HTTP_ERROR',
           httpStatus: res.status,
+          endpoint: scrub(endpoint),
           serviceError: { code: scrub(e.code), type: scrub(e.type), param: scrub(e.param), message: scrub(e.message) },
           requestSummary: {
             model,
@@ -598,6 +680,20 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
             attempts: capabilities.attempts,
             retries: capabilities.retries,
           },
+        });
+      }
+
+      if (isHtmlContentType(res)) {
+        try { Promise.resolve(res.body?.cancel()).catch(() => {}); } catch {}
+        if (candidateIndex + 1 < endpointCandidates.length && !controller.signal.aborted) {
+          candidateIndex++;
+          endpoint = endpointCandidates[candidateIndex];
+          continue outer;
+        }
+        return result('failed', {
+          error: '网关返回了 HTML 页面而非对话接口响应（请求地址：' + scrub(endpoint) + '），请检查 Base URL 是否缺少 /v1 或网关需先登录',
+          errorCode: 'AI_HTML_RESPONSE',
+          endpoint: scrub(endpoint),
         });
       }
 
@@ -659,12 +755,16 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
           return result('incomplete', { errorCode: 'AI_INCOMPLETE_RESPONSE', message: '回复未完整完成（' + reason + '），未执行工具' });
         }
         const toolCalls = packToolCalls(tc, true);
-        return result('completed', { toolCalls });
+        return result('completed', {
+          toolCalls,
+          endpoint: scrub(endpoint),
+          resolvedBaseUrl: deriveBaseUrlFromEndpoint(endpoint, protocol, 'chat'),
+        });
       }
 
       // OpenAI-compatible SSE 流
       const dec = new TextDecoder('utf-8', { fatal: true });
-      let buf = '', data = [], eventBytes = 0, wireBytes = 0, ended = false;
+      let buf = '', data = [], eventBytes = 0, wireBytes = 0, ended = false, htmlProbeChecked = false;
       const collect = (j) => {
         if (!j || typeof j !== 'object' || Array.isArray(j) || j.error) fail('AI_INVALID_EVENT', 'AI流包含错误或无效事件');
         if (j && j.usage && typeof j.usage === 'object') {
@@ -771,6 +871,22 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
         wireBytes += value.byteLength;
         if (wireBytes > wireLimit) fail('AI_RESPONSE_LIMIT', 'AI回复超过8MiB预算');
         buf += dec.decode(value, { stream: true });
+        if (!htmlProbeChecked && !hasEmittedOutput && buf.trim()) {
+          htmlProbeChecked = true;
+          if (isHtmlText(buf)) {
+            releaseReader();
+            if (candidateIndex + 1 < endpointCandidates.length && !controller.signal.aborted) {
+              candidateIndex++;
+              endpoint = endpointCandidates[candidateIndex];
+              continue outer;
+            }
+            return result('failed', {
+              error: '网关返回了 HTML 页面而非对话接口响应（请求地址：' + scrub(endpoint) + '），请检查 Base URL 是否缺少 /v1 或网关需先登录',
+              errorCode: 'AI_HTML_RESPONSE',
+              endpoint: scrub(endpoint),
+            });
+          }
+        }
         let idx;
         while ((idx = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, idx).replace(/\r$/, '');
@@ -792,7 +908,11 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
           if (reasoning && !reasoningBlocks.length) {
             reasoningBlocks = [{ type: 'thinking', thinking: reasoning }];
           }
-          return result('completed', { toolCalls });
+          return result('completed', {
+            toolCalls,
+            endpoint: scrub(endpoint),
+            resolvedBaseUrl: deriveBaseUrlFromEndpoint(endpoint, protocol, 'chat'),
+          });
         }
       }
     }
@@ -1061,9 +1181,12 @@ async function fetchModels(cfg, policy = {}) {
   const scrub = value => {
     let s = String(value || '');
     if (key) s = s.split(key).join('[已隐藏]');
-    return s.replace(/Bearer\s+[^\s"']+/gi, 'Bearer [已隐藏]').slice(0, 400);
+    return s
+      .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [已隐藏]')
+      .replace(/x-api-key['":\s]+[^\s"',}]+/gi, 'x-api-key: [已隐藏]')
+      .slice(0, 400);
   };
-  const endpoint = resolveEndpoint(cfg, protocol, 'models');
+  const candidates = buildEndpointCandidates(cfg, protocol, 'models');
   const headers = protocol === 'anthropic'
     ? {
       'anthropic-version': '2023-06-01',
@@ -1076,47 +1199,183 @@ async function fetchModels(cfg, policy = {}) {
   const controller = new AbortController();
   const timeoutMs = Number.isSafeInteger(policy.timeoutMs) && policy.timeoutMs > 0 ? Math.min(policy.timeoutMs, 60000) : 15000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let lastEndpoint = candidates[0] || '';
   try {
-    const res = await fetcher(endpoint, { method: 'GET', headers, signal: controller.signal });
-    if (!res.ok) {
-      const raw = res.text ? await res.text() : '';
-      const e = parseError(raw);
+    let lastFailure = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const endpoint = candidates[i];
+      lastEndpoint = endpoint;
+      const hasNext = i + 1 < candidates.length;
+      const res = await fetcher(endpoint, { method: 'GET', headers, signal: controller.signal });
+      if (!res.ok) {
+        const raw = typeof res.text === 'function' ? await res.text() : '';
+        const html = isHtmlContentType(res) || isHtmlText(raw);
+        const e = html ? null : parseError(raw);
+        let errorText;
+        if (res.status === 401) {
+          errorText = 'HTTP 401：API Key 无效或未授权' + (e?.message ? '（' + scrub(e.message) + '）' : '') + '（请求地址：' + scrub(endpoint) + '）';
+        } else if (res.status === 403) {
+          errorText = 'HTTP 403：API Key 权限不足或被网关拒绝' + (e?.message ? '（' + scrub(e.message) + '）' : '') + '（请求地址：' + scrub(endpoint) + '）';
+        } else if (html) {
+          errorText = '网关返回了 HTML 页面而非模型列表 JSON（HTTP ' + res.status + '，请求地址：' + scrub(endpoint) + '），请检查 Base URL 是否缺少 /v1 或网关需先登录';
+        } else {
+          errorText = 'HTTP ' + res.status + (e?.message ? '：' + scrub(e.message) : '：拉取模型列表失败') + '（请求地址：' + scrub(endpoint) + '）';
+        }
+        const failure = {
+          ok: false,
+          protocol,
+          models: [],
+          httpStatus: res.status,
+          endpoint: scrub(endpoint),
+          error: errorText,
+        };
+        if (hasNext && (res.status === 404 || res.status === 405 || (html && res.status !== 401 && res.status !== 403))) {
+          lastFailure = failure;
+          continue;
+        }
+        return failure;
+      }
+
+      let payload;
+      if (typeof res.text === 'function') {
+        const rawText = await res.text();
+        if (isHtmlContentType(res) || isHtmlText(rawText)) {
+          const failure = {
+            ok: false,
+            protocol,
+            models: [],
+            httpStatus: res.status,
+            endpoint: scrub(endpoint),
+            error: '网关返回了 HTML 页面而非模型列表 JSON（请求地址：' + scrub(endpoint) + '），请检查 Base URL 是否缺少 /v1 或网关需先登录',
+          };
+          if (hasNext) {
+            lastFailure = failure;
+            continue;
+          }
+          return failure;
+        }
+        try {
+          payload = JSON.parse(rawText);
+        } catch {
+          const failure = {
+            ok: false,
+            protocol,
+            models: [],
+            httpStatus: res.status,
+            endpoint: scrub(endpoint),
+            error: '网关返回了非 JSON 响应（请求地址：' + scrub(endpoint) + '），请检查 Base URL 或接口协议是否正确',
+          };
+          if (hasNext) {
+            lastFailure = failure;
+            continue;
+          }
+          return failure;
+        }
+      } else if (typeof res.json === 'function') {
+        payload = await res.json();
+      } else {
+        return {
+          ok: false,
+          protocol,
+          models: [],
+          endpoint: scrub(endpoint),
+          error: '网关响应体为空（请求地址：' + scrub(endpoint) + '）',
+        };
+      }
+
+      const rawList = extractModelItems(payload);
+      if (rawList === null && payload && payload.error) {
+        const errMsg = typeof payload.error === 'string' ? payload.error : (payload.error.message || JSON.stringify(payload.error));
+        return {
+          ok: false,
+          protocol,
+          models: [],
+          endpoint: scrub(endpoint),
+          error: scrub(errMsg) + '（请求地址：' + scrub(endpoint) + '）',
+        };
+      }
+      const list = rawList || [];
+      const seen = new Set();
+      const models = [];
+      for (const item of list) {
+        const id = String((typeof item === 'string' ? item : (item?.id || item?.model || item?.name)) || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const customCtx = Number(item?.context_window || item?.context_length || item?.input_token_limit || 0) || undefined;
+        models.push({
+          id,
+          label: String((typeof item === 'object' && (item.display_name || item.label || item.name)) || id),
+          contextWindow: getModelContextWindow(id, customCtx),
+          supportsReasoning: supportsReasoning(id, protocol),
+        });
+      }
+      const resolvedBaseUrl = deriveBaseUrlFromEndpoint(endpoint, protocol, 'models');
+      return {
+        ok: true,
+        protocol,
+        models,
+        endpoint: scrub(endpoint),
+        resolvedBaseUrl,
+      };
+    }
+    return lastFailure || { ok: false, protocol, models: [], endpoint: scrub(lastEndpoint), error: '拉取模型列表失败' };
+  } catch (err) {
+    if (controller.signal.aborted || err?.name === 'AbortError') {
       return {
         ok: false,
         protocol,
         models: [],
-        httpStatus: res.status,
-        error: 'HTTP ' + res.status + (e?.message ? '：' + scrub(e.message) : '：拉取模型列表失败'),
+        endpoint: scrub(lastEndpoint),
+        error: '请求超时，请检查网关地址是否可达或网络代理设置（请求地址：' + scrub(lastEndpoint) + '）',
       };
     }
-    const payload = res.json ? await res.json() : JSON.parse(await res.text());
-    const list = Array.isArray(payload?.data)
-      ? payload.data
-      : Array.isArray(payload?.models)
-        ? payload.models
-        : Array.isArray(payload)
-          ? payload
-          : [];
-    const seen = new Set();
-    const models = [];
-    for (const item of list) {
-      const id = String((typeof item === 'string' ? item : (item?.id || item?.name)) || '').trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const customCtx = Number(item?.context_window || item?.context_length || item?.input_token_limit || 0) || undefined;
-      models.push({
-        id,
-        label: String((typeof item === 'object' && (item.display_name || item.label || item.name)) || id),
-        contextWindow: getModelContextWindow(id, customCtx),
-        supportsReasoning: supportsReasoning(id, protocol),
-      });
-    }
-    return { ok: true, protocol, models };
-  } catch (err) {
-    return { ok: false, protocol, models: [], error: scrub(err?.message || err) };
+    return {
+      ok: false,
+      protocol,
+      models: [],
+      endpoint: scrub(lastEndpoint),
+      error: scrub(err?.message || err) + (lastEndpoint ? '（请求地址：' + scrub(lastEndpoint) + '）' : ''),
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function testConnection(cfg, policy = {}) {
+  const protocol = resolveProtocol(cfg);
+  const base = normalizeBaseUrl(cfg);
+  if (!base) return { ok: false, protocol, error: '请先填写服务地址（Base URL）' };
+  const model = String((cfg && cfg.model) || '').trim();
+  if (!model) {
+    const res = await fetchModels(cfg, { timeoutMs: policy.timeoutMs || 15000 });
+    return { ...res, mode: 'models' };
+  }
+  const r = await chatStream(
+    cfg,
+    [{ role: 'user', content: '回复"OK"两个字母即可' }],
+    null,
+    [],
+    { requestId: 'conn-test-' + Date.now() + '-' + Math.random().toString(16).slice(2, 6) },
+    { timeoutMs: policy.timeoutMs || 20000, maxRetries: 0 }
+  );
+  if (r && r.ok) {
+    return {
+      ok: true,
+      mode: 'chat',
+      protocol: r.protocol || protocol,
+      text: r.text || r.content || '',
+      endpoint: r.endpoint || '',
+      resolvedBaseUrl: r.resolvedBaseUrl || '',
+    };
+  }
+  return {
+    ok: false,
+    mode: 'chat',
+    protocol: r?.protocol || protocol,
+    httpStatus: r?.httpStatus,
+    endpoint: r?.endpoint || '',
+    error: r?.error || r?.message || '连接失败',
+  };
 }
 
 function abortChat(requestId) {
@@ -1128,10 +1387,13 @@ module.exports = {
   chatStream,
   abortChat,
   fetchModels,
+  testConnection,
   getModelContextWindow,
   supportsReasoning,
   resolveProtocol,
   resolveEndpoint,
+  buildEndpointCandidates,
+  deriveBaseUrlFromEndpoint,
   convertMessagesToAnthropic,
   convertToolsToAnthropic,
   buildAnthropicRequestBody,
