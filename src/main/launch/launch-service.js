@@ -261,6 +261,11 @@ function followOutput(id, book, files) {
   }, finish() { if (ended) return; drain(); ended = true; timers.clearInterval(timer); streams.forEach(stream => stream.collector.end()); } };
 }
 
+let presetProvider = null;
+function setPresetProvider(fn) {
+  presetProvider = typeof fn === 'function' ? fn : null;
+}
+
 // ---------- 配置 ----------
 function emptyConfig() { return { apiOrigins: [DEFAULT_API_ORIGIN], entries: [] }; }
 
@@ -273,7 +278,16 @@ function loadConfig() {
       entries: Array.isArray(cfg.entries) ? cfg.entries : [],
       keepOnExit: cfg.keepOnExit === true,   // 后台保留开关（默认 false = 退出全停）
     };
-  } catch {
+  } catch (err) {
+    // 仅在首次未创建配置文件（ENOENT）时返回默认预设；用户主动清空或删除条目后不再复活预设。
+    if (err && err.code === 'ENOENT' && presetProvider) {
+      try {
+        const entries = presetProvider();
+        if (Array.isArray(entries) && entries.length) {
+          return { apiOrigins: [DEFAULT_API_ORIGIN], entries, keepOnExit: false };
+        }
+      } catch {}
+    }
     return emptyConfig();
   }
 }
@@ -955,7 +969,7 @@ function setKeepOnExit(v) {
 }
 
 module.exports = {
-  setConfigDir, paths, getKeepOnExit, setKeepOnExit,
+  setConfigDir, setPresetProvider, paths, getKeepOnExit, setKeepOnExit,
   loadConfig, saveConfig, addOrigin, removeOrigin, importFrom,
   startEntry, stopEntry, restartEntry, aliveEntry, statusOf,
   getLogs, clearLogs, checkPort,

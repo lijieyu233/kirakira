@@ -68,7 +68,13 @@ function createService(file, adapters = {}) {
   };
   function read() {
     const snapshot = FileWrite.readSnapshot(file, fs, 1024 * 1024);
-    if (snapshot.absent) return { ok: true, config: defaults(), version: snapshot.version, file };
+    if (snapshot.absent) {
+      let initial = defaults();
+      if (typeof adapters.defaultConfig === 'function') {
+        try { initial = validate(adapters.defaultConfig(initial)); } catch { initial = defaults(); }
+      }
+      return { ok: true, config: initial, version: snapshot.version, file };
+    }
     if (snapshot.tooLarge) throw fail('INVALID_CONFIG', '配置超过1MiB，未载入或覆盖');
     let raw;
     try { raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(snapshot.bytes)); } catch { throw fail('INVALID_CONFIG', '配置损坏，未清空原件；请修复后重新加载'); }

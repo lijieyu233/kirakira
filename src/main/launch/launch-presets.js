@@ -1,0 +1,199 @@
+// launch-presets.js —— 伴生应用默认启动预设发现（仅在尚无用户配置文件时提供开箱条目）
+// 设计要点：
+//   · Windows 上位于 D 盘项目目录的 Electron 35 二进制易受本机 WDAC / 策略影响秒退（0x80000003），
+//     而安装在 %LOCALAPPDATA%\Live2DStudio 的便携版/解压版可稳定无拦截拉起，且能被 taskkill /T /F 整树清理；
+//     因此检测顺序优先使用 %LOCALAPPDATA%\Live2DStudio，其次才回退到同级工作区工程。
+//   · 不写死用户名或机器私有路径，未检测到本机安装时返回空数组，避免给无此工具的环境注入死条目。
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const LIVE2D_STUDIO_LAUNCH_ID = 'live2d-studio01';
+const LIVE2D_STUDIO_QUICK_ID = 'qdev_live2d_studio';
+const LIVE2D_STUDIO_NAME = 'Live2D Studio';
+const LIVE2D_STUDIO_CATEGORY = '自研工具';
+const LIVE2D_STUDIO_GROUP_ID = 'group-dev-tools';
+
+function isFile(filePath, fsImpl = fs) {
+  try {
+    return !!filePath && fsImpl.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function findNewestExe(dir, pattern, fsImpl = fs) {
+  try {
+    const names = fsImpl.readdirSync(dir)
+      .filter((name) => pattern.test(name))
+      .map((name) => {
+        const full = path.join(dir, name);
+        let mtimeMs = 0;
+        try {
+          const st = fsImpl.statSync(full);
+          if (!st.isFile()) return null;
+          mtimeMs = st.mtimeMs || 0;
+        } catch {
+          return null;
+        }
+        return { name, full, mtimeMs };
+      })
+      .filter(Boolean);
+    if (!names.length) return '';
+    names.sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true, sensitivity: 'base' }) || b.mtimeMs - a.mtimeMs);
+    return names[0].full;
+  } catch {
+    return '';
+  }
+}
+
+function quoteCommand(executable) {
+  return '"' + String(executable).replace(/"/g, '') + '"';
+}
+
+function detectLive2DStudio(options = {}) {
+  const fsImpl = options.fs || fs;
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const homedir = options.homedir !== undefined ? options.homedir : os.homedir();
+
+  // 1. 显式环境变量覆盖（便于自定义安装位置或自动化验证）
+  const explicitExe = String(options.exeOverride || env.KIRAKIRA_LIVE2D_STUDIO_EXE || '').trim();
+  if (explicitExe && isFile(explicitExe, fsImpl)) {
+    return {
+      mode: 'exe',
+      exePath: path.normalize(explicitExe),
+      cwd: path.dirname(path.normalize(explicitExe)),
+      command: quoteCommand(path.normalize(explicitExe)),
+    };
+  }
+
+  // 2. 优先检测 %LOCALAPPDATA%\Live2DStudio（Windows 下可稳定绕过 D 盘二进制拦截）
+  if (platform === 'win32') {
+    const localAppData = options.localAppData !== undefined
+      ? options.localAppData
+      : (env.LOCALAPPDATA || (homedir ? path.join(homedir, 'AppData', 'Local') : ''));
+    if (localAppData) {
+      const installDir = path.join(localAppData, 'Live2DStudio');
+      const unpackedExe = path.join(installDir, 'Live2D Studio.exe');
+      if (isFile(unpackedExe, fsImpl)) {
+        return {
+          mode: 'exe',
+          exePath: unpackedExe,
+          cwd: installDir,
+          command: quoteCommand(unpackedExe),
+        };
+      }
+      const portableExe = findNewestExe(installDir, /^Live2DStudio-.*\.exe$/i, fsImpl);
+      if (portableExe) {
+        return {
+          mode: 'exe',
+          exePath: portableExe,
+          cwd: installDir,
+          command: quoteCommand(portableExe),
+        };
+      }
+    }
+  }
+
+  // 3. 回退到同级开发工程目录（无独立安装时的开发态兜底）
+  const repoDirs = Array.isArray(options.repoDirs)
+    ? options.repoDirs
+    : [path.resolve(__dirname, '..', '..', '..', '..', '..', 'ai_digital_man', 'live2d-studio')];
+  for (const dir of repoDirs) {
+    if (!dir) continue;
+    const releaseDir = path.join(dir, 'release');
+    const releasePortable = findNewestExe(releaseDir, /^Live2DStudio-.*\.exe$/i, fsImpl);
+    if (releasePortable) {
+      return {
+        mode: 'exe',
+        exePath: releasePortable,
+        cwd: releaseDir,
+        command: quoteCommand(releasePortable),
+      };
+    }
+    const releaseUnpacked = path.join(releaseDir, 'win-unpacked', 'Live2D Studio.exe');
+    if (isFile(releaseUnpacked, fsImpl)) {
+      return {
+        mode: 'exe',
+        exePath: releaseUnpacked,
+        cwd: path.dirname(releaseUnpacked),
+        command: quoteCommand(releaseUnpacked),
+      };
+    }
+    const runnerScript = path.join(dir, 'scripts', 'run-electron-app.mjs');
+    if (isFile(runnerScript, fsImpl)) {
+      return {
+        mode: 'node',
+        exePath: '',
+        cwd: dir,
+        command: 'node scripts/run-electron-app.mjs',
+      };
+    }
+  }
+
+  return null;
+}
+
+function buildLaunchPresets(options = {}) {
+  const target = detectLive2DStudio(options);
+  if (!target) return [];
+  return [
+    {
+      id: LIVE2D_STUDIO_LAUNCH_ID,
+      name: LIVE2D_STUDIO_NAME,
+      category: LIVE2D_STUDIO_CATEGORY,
+      cwd: target.cwd,
+      command: target.command,
+      port: 0,
+      apiOrigin: '',
+      openUrl: '',
+      kind: '',
+      python: 'python',
+      script: '',
+      readiness: {
+        mode: 'none',
+      },
+    },
+  ];
+}
+
+function buildQuickLaunchConfig(baseConfig, options = {}) {
+  const base = {
+    format: 2,
+    groups: Array.isArray(baseConfig?.groups) ? baseConfig.groups.map((g) => ({ ...g })) : [],
+    entries: Array.isArray(baseConfig?.entries) ? baseConfig.entries.map((e) => ({ ...e })) : [],
+  };
+  const target = detectLive2DStudio(options);
+  if (!target || !target.exePath) return base;
+
+  let group = base.groups.find((g) => g.name === LIVE2D_STUDIO_CATEGORY || g.id === LIVE2D_STUDIO_GROUP_ID);
+  if (!group) {
+    group = { id: LIVE2D_STUDIO_GROUP_ID, name: LIVE2D_STUDIO_CATEGORY };
+    base.groups.unshift(group);
+  }
+  const exists = base.entries.some((e) => e.id === LIVE2D_STUDIO_QUICK_ID
+    || (e.type === 'app' && String(e.target || '').toLowerCase() === target.exePath.toLowerCase()));
+  if (!exists) {
+    base.entries.push({
+      id: LIVE2D_STUDIO_QUICK_ID,
+      name: LIVE2D_STUDIO_NAME,
+      type: 'app',
+      target: target.exePath,
+      groupId: group.id,
+      cwd: target.cwd,
+    });
+  }
+  return base;
+}
+
+module.exports = {
+  LIVE2D_STUDIO_LAUNCH_ID,
+  LIVE2D_STUDIO_QUICK_ID,
+  LIVE2D_STUDIO_NAME,
+  LIVE2D_STUDIO_CATEGORY,
+  LIVE2D_STUDIO_GROUP_ID,
+  detectLive2DStudio,
+  buildLaunchPresets,
+  buildQuickLaunchConfig,
+};

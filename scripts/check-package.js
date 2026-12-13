@@ -14,7 +14,7 @@ const resources = ['package.json', 'build/icon.png', 'renderer/index.html',
 const developmentImports = new Set(['scripts/check-ui-steps.js', 'scripts/ui-fixtures.js', 'scripts/ai-approval-test-probe.js', 'scripts/ai-check-model-fixture.js']);
 runtimeFiles.push('src/main/reader/reader-service.js','src/main/reader/reader-worker.js');
 runtimeFiles.push('src/main/ai/ai-workbench-tools.js','src/main/db/ai-query-jobs.js','src/main/db/ai-query-worker.js');
-runtimeFiles.push('src/main/search/search-service.js', 'src/main/ai/ai-runs.js', 'src/main/launch/launch-exit.js', 'src/main/launch/launch-readiness.js');
+runtimeFiles.push('src/main/search/search-service.js', 'src/main/ai/ai-runs.js', 'src/main/launch/launch-exit.js', 'src/main/launch/launch-readiness.js', 'src/main/launch/launch-presets.js');
 runtimeFiles.push('src/main/ai/ai-tool-authority.js', 'src/main/ai/ai-permission-store.js', 'src/main/ai/ai-permission-bridge.js', 'src/main/ai/ai-approval-ui.js', 'src/main/ai/ai-approval-preload.js');
 resources.push('src/main/dsh/dsh-native-plugin.cjs', 'renderer/ai-approval.html', 'renderer/ai-approval.js', 'renderer/ai-approval.css');
 resources.push('src/main/codex/codex-desktop-bridge.cs');

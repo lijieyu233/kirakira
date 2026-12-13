@@ -4685,12 +4685,15 @@ for (const spec of GIT_OPS) {
   ipcMain.handle('git:'+spec.ch,(_e,...args)=>spec.writes?serializeGitIPC(args[0],()=>invoke(args)):invoke(args));
 }
 // 快速启动独立于终端执行器；只把已保存目标交给系统，不将路径拼成shell命令。
-const quickLaunch = require('./src/main/launch/quick-launch-service').createService(
+const quickLaunchService = require('./src/main/launch/quick-launch-service');
+const launchPresets = require('./src/main/launch/launch-presets');
+const quickLaunch = quickLaunchService.createService(
   path.join(UI_CHECK ? app.getPath('userData') : path.join(os.homedir(), '.myide'), 'quick-launch.json'), {
     openPath: target => shell.openPath(target),
     launchApp: entry => require('./src/main/launch/quick-launch-app').launch(entry),
     openExternal: target => shell.openExternal(target),
     getIcon: async target => (await app.getFileIcon(target, { size: 'normal' })).toDataURL(),
+    defaultConfig: UI_CHECK ? null : (base => launchPresets.buildQuickLaunchConfig(base)),
   });
 for (const operation of ['load', 'save', 'open', 'icon', 'applyImport', 'cancelImport']) {
   ipcMain.handle('quick-launch:' + operation, (_event, ...args) => quickLaunch[operation](...args));
@@ -4744,6 +4747,7 @@ ipcMain.handle('quick-launch:reveal', async (event, target) => {
 //   下次打开靠端口探测 / 落盘 PID 找回运行状态，仍然可以停止。
 const LAUNCH_OPS = require('./src/main/launch/launch-ops');
 const launchService = require('./src/main/launch/launch-service');
+if (!UI_CHECK) launchService.setPresetProvider(() => launchPresets.buildLaunchPresets());
 const aiLaunchTools = require('./src/main/ai/ai-launch-tools').createService({ service:launchService, canOperate:()=>!launchExit.isPending(),
   notify:change=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('launch:changed',change);} });
 ipcMain.handle('ai:launch',async(e,context,call)=>{
