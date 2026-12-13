@@ -641,6 +641,9 @@ function buildLongMarkdown(repeatBlocks = 140) {
       }
     }
     assert(css.includes('backdrop-filter: none;'), '包含 backdrop-filter: none 降级规则');
+    assert(css.includes('html.software-render .toast') && css.includes('html.software-render #pet-bubble'), '软件渲染降级覆盖 Toast 与桌面宠物气泡');
+    assert(css.includes('html.software-render body.theme-light-family .toast') && css.includes('html.software-render body.theme-light-family #pet-bubble'), '亮色主题软件渲染降级显式补齐 Toast 与宠物气泡实体底色');
+    assert(css.includes('background: var(--panel-strong, #ffffff);'), '亮色浮层具备纯实体底色兜底');
 
     // 验证 ?nogpu=1 检测逻辑
     const appSrc = readRenderer('app.js');

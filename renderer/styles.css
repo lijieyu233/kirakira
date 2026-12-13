@@ -12269,7 +12269,7 @@ body.theme-light-family .dg-sheet-fold {
 
 /* ---------- 软件渲染（--disable-gpu / ?nogpu=1）降级样式 ---------- */
 /* Skia CPU 软件渲染下 backdrop-filter: blur() 与大半径多层阴影会触发整块离屏回读重绘，
-   降级为不透明/高质感底色 + 1px 发丝线 + 收敛单层阴影，明暗双主题保持清晰分层且无透底乱叠。 */
+   降级为纯实体不透明底色 + 清晰 1px 边框 + 收敛单层阴影，明暗双主题保持清晰分层且零透底。 */
 html.software-render body.chrome-autohide-top #toolbar,
 html.software-render body.chrome-autohide-left #tool-strip,
 html.software-render .md-table-btn,
@@ -12284,7 +12284,14 @@ html.software-render #sb-progress,
 html.software-render .lm-log-bar,
 html.software-render #launch-dialog::backdrop,
 html.software-render .dg-play,
-html.software-render .dg-dur {
+html.software-render .dg-dur,
+html.software-render .clip-group-head,
+html.software-render .shelf-cover.has-art .shelf-format,
+html.software-render .shelf-pin-badge,
+html.software-render .shelf-series-badge,
+html.software-render .set-sticky-foot,
+html.software-render .toast,
+html.software-render #pet-bubble {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -12304,15 +12311,15 @@ html.software-render .md-table-btn,
 html.software-render .mmd-seg,
 html.software-render .mmd-fs-btn,
 html.software-render .mmd-src-btn {
-  background: var(--bg-panel);
-  border-color: var(--border);
+  background: var(--panel-strong, var(--bg-panel));
+  border-color: var(--menu-border, var(--border-mid));
 }
 html.software-render .md-table-fullscreen {
   background: rgba(0, 0, 0, .72);
 }
 html.software-render .zoom-bar {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-pane);
+  background: var(--panel-strong, var(--bg-panel));
+  border: 1px solid var(--menu-border, var(--border-mid));
   box-shadow: 0 3px 10px rgba(0, 0, 0, .24);
 }
 html.software-render .docx-toolbar {
@@ -12321,30 +12328,83 @@ html.software-render .docx-toolbar {
 }
 html.software-render #cd-sync-status,
 html.software-render #sb-progress {
-  background: var(--bg-panel);
-  border-color: var(--border-pane);
+  background: var(--panel-strong, var(--bg-panel));
+  border-color: var(--menu-border, var(--border-mid));
   box-shadow: 0 4px 12px rgba(0, 0, 0, .26);
 }
+html.software-render #cd-sync-status {
+  border-left-color: var(--accent);
+}
+html.software-render #cd-sync-status[data-kind="ok"] {
+  border-left-color: var(--green);
+}
+html.software-render #cd-sync-status[data-kind="error"],
+html.software-render #cd-sync-status[data-kind="push-error"] {
+  border-left-color: var(--red);
+}
 html.software-render .lm-log-bar {
-  background: var(--bg-panel);
-  border-color: var(--border-pane);
+  background: var(--panel-strong, var(--bg-panel));
+  border-color: var(--menu-border, var(--border-mid));
   box-shadow: 0 2px 8px rgba(0, 0, 0, .20);
 }
 html.software-render #launch-dialog::backdrop {
   background: rgba(0, 0, 0, .58);
 }
 html.software-render .dg-play {
-  background: rgba(12, 15, 22, .86);
-  border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(12, 15, 22, .92);
+  border: 1px solid rgba(255, 255, 255, .18);
 }
 html.software-render .dg-dur {
-  background: rgba(10, 12, 18, .88);
+  background: rgba(10, 12, 18, .94);
+}
+html.software-render .clip-group-head {
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-pane);
+}
+html.software-render .set-sticky-foot {
+  background: var(--set-bg, var(--bg));
+  border-top: 1px solid var(--set-line, var(--border));
+}
+html.software-render .shelf-cover.has-art .shelf-format,
+html.software-render .shelf-pin-badge,
+html.software-render .shelf-series-badge {
+  background: var(--panel-strong, var(--bg-title));
+  box-shadow: inset 0 0 0 1px var(--menu-border, var(--border-mid));
 }
 html.software-render .modal-panel,
 html.software-render #ctx-menu,
-html.software-render #ctx-menu.project-picker,
-html.software-render .toast {
+html.software-render #ctx-menu.project-picker {
+  background: var(--panel-strong, var(--bg-panel));
+  border-color: var(--menu-border, var(--border-mid));
   box-shadow: 0 4px 14px rgba(0, 0, 0, .28);
+}
+html.software-render .toast {
+  background: var(--panel-strong, var(--bg-panel));
+  color: var(--text-bright);
+  border: 1px solid var(--menu-border, var(--border-mid));
+  border-left: 3px solid var(--accent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .30);
+}
+html.software-render .toast.ok {
+  border-left-color: var(--green);
+}
+html.software-render .toast.err {
+  border-left-color: var(--red);
+}
+html.software-render #pet-bubble {
+  background: var(--panel-strong, var(--bg-panel));
+  color: var(--text-bright);
+  border: 1px solid var(--menu-border, var(--border-mid));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .30);
+}
+html.software-render #pet-bubble.tone-approval {
+  border-color: var(--yellow);
+}
+html.software-render #pet-bubble.tone-error {
+  border-color: var(--red);
+}
+html.software-render #pet-bubble.tone-ok {
+  border-color: var(--green);
 }
 html.software-render body.theme-light-family .md-table-fullscreen {
   background: rgba(15, 23, 42, .42);
@@ -12359,13 +12419,50 @@ html.software-render body.theme-light-family .lm-log-bar,
 html.software-render body.theme-light-family .modal-panel,
 html.software-render body.theme-light-family #ctx-menu,
 html.software-render body.theme-light-family #ctx-menu.project-picker,
+html.software-render body.theme-light-family .toast,
+html.software-render body.theme-light-family #pet-bubble {
+  background: var(--panel-strong, #ffffff);
+  color: var(--text-bright);
+  border-color: var(--menu-border, var(--border-mid));
+  box-shadow: 0 3px 12px rgba(15, 23, 42, .16);
+}
 html.software-render body.theme-light-family .toast {
-  box-shadow: 0 3px 10px rgba(15, 23, 42, .14);
+  border-left: 3px solid var(--accent);
+}
+html.software-render body.theme-light-family .toast.ok {
+  border-left-color: var(--green);
+}
+html.software-render body.theme-light-family .toast.err {
+  border-left-color: var(--red);
+}
+html.software-render body.theme-light-family #cd-sync-status {
+  border-left-color: var(--accent);
+}
+html.software-render body.theme-light-family #cd-sync-status[data-kind="ok"] {
+  border-left-color: var(--green);
+}
+html.software-render body.theme-light-family #cd-sync-status[data-kind="error"],
+html.software-render body.theme-light-family #cd-sync-status[data-kind="push-error"] {
+  border-left-color: var(--red);
+}
+html.software-render body.theme-light-family #pet-bubble.tone-approval {
+  border-color: var(--yellow);
+}
+html.software-render body.theme-light-family #pet-bubble.tone-error {
+  border-color: var(--red);
+}
+html.software-render body.theme-light-family #pet-bubble.tone-ok {
+  border-color: var(--green);
 }
 html.software-render body.theme-light-family.chrome-autohide-top #toolbar {
+  background: var(--panel-strong, var(--bg-panel));
+  border-bottom: 1px solid var(--menu-border, var(--border-mid));
   box-shadow: 0 3px 10px rgba(15, 23, 42, .14);
 }
 html.software-render body.theme-light-family.chrome-autohide-left #tool-strip {
+  background: var(--panel-strong, var(--bg-panel));
+  border: 1px solid var(--menu-border, var(--border-mid));
+  border-left: 0;
   box-shadow: 3px 0 10px rgba(15, 23, 42, .14);
 }
 
