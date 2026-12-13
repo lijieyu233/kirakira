@@ -256,12 +256,179 @@ function createDom() {
     panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
     assert.deepEqual(w.MI.copied, ['美学原理核心节点'], '选中节点后按 Ctrl+C 复制节点文字');
 
-    // 4) 双击节点放大聚焦，双击空白处复位 fitToView
-    const beforeDbl = stage.getAttribute('transform');
+    // 4) 双击节点打开内联文字编辑器，右键「放大聚焦此节点」放大聚焦，双击空白处复位 fitToView
     nodeEl.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
-    assert.notEqual(stage.getAttribute('transform'), beforeDbl, '双击节点放大并居中聚焦');
+    const inlineTa = panel.querySelector('.drawio-inline-editor');
+    assert(inlineTa, '双击节点弹出原位内联文字编辑器');
+    inlineTa.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.equal(panel.querySelector('.drawio-inline-editor'), null, 'Esc 取消关闭内联文字编辑器');
+
+    const beforeFocus = stage.getAttribute('transform');
+    nodeEl.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 150, clientY: 90 }));
+    const focusItem = Array.from(w.document.getElementById('ctx-menu').querySelectorAll('.ctx-item')).find((el) => el.textContent === '放大聚焦此节点');
+    assert(focusItem, '右键菜单包含「放大聚焦此节点」');
+    focusItem.click();
+    assert.notEqual(stage.getAttribute('transform'), beforeFocus, '右键「放大聚焦此节点」放大并居中聚焦');
+
     vp.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
     assert.equal(stage.getAttribute('transform'), beforeTx, '双击空白处复位 fitToView');
+
+    panel.previewDispose();
+    w.close();
+  });
+
+  await test('5. 离线基础编辑闭环：拖拽移动（含泳道相对坐标）、8手柄调整大小、内联改文字（HTML转义与UserObject）、改样式、新增节点/连线、复制/删除与撤回重做', async () => {
+    const dom = createDom();
+    const w = dom.window;
+    const { DrawioEditor } = w;
+
+    const initialXml = `<mxfile host="MyIDE"><diagram id="edit1" name="编辑测试页"><mxGraphModel><root>
+      <mxCell id="0"/><mxCell id="1" parent="0"/>
+      <mxCell id="lane1" value="泳道容器" style="swimlane;startSize=28;fillColor=#f1f5f9;strokeColor=#64748b;" vertex="1" parent="1">
+        <mxGeometry x="100" y="40" width="320" height="220" as="geometry"/>
+      </mxCell>
+      <mxCell id="child1" value="泳道子节点" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="lane1">
+        <mxGeometry x="30" y="50" width="140" height="50" as="geometry"/>
+      </mxCell>
+      <UserObject label="用户对象节点" id="uo1" customAttr="keep-me">
+        <mxCell style="rounded=1;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="480" y="90" width="160" height="60" as="geometry"/>
+        </mxCell>
+      </UserObject>
+    </root></mxGraphModel></diagram></mxfile>`;
+
+    const changeCalls = [];
+    let latestXml = initialXml;
+    const host = w.document.getElementById('host');
+    const panel = DrawioEditor.mount(host, {
+      getXml: () => latestXml,
+      onChange: (nextXml, isSave) => {
+        latestXml = nextXml;
+        changeCalls.push({ xml: nextXml, isSave: !!isSave });
+      },
+      title: 'editable.drawio',
+    });
+    await panel.readyPromise;
+    await tick(20);
+
+    const vp = panel.querySelector('.drawio-viewport');
+    const parseXmlDoc = (xmlStr) => new w.DOMParser().parseFromString(xmlStr, 'text/xml');
+    const getGeo = (xmlStr, id) => {
+      const doc = parseXmlDoc(xmlStr);
+      const el = doc.querySelector(`mxCell[id="${id}"], UserObject[id="${id}"] > mxCell`);
+      const geo = el?.querySelector('mxGeometry');
+      return geo ? {
+        x: Number(geo.getAttribute('x')),
+        y: Number(geo.getAttribute('y')),
+        w: Number(geo.getAttribute('width')),
+        h: Number(geo.getAttribute('height')),
+      } : null;
+    };
+
+    // 1) 拖拽移动泳道内子节点 child1：验证 XML 写入的是相对泳道的坐标，同时视口 transform 保持不变
+    const txBeforeEdit = panel.querySelector('.drawio-stage').getAttribute('transform');
+    const childEl = panel.querySelector('[data-cell-id="child1"]');
+    assert(childEl, '找到泳道子节点 child1');
+    childEl.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 120 }));
+    w.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 260, clientY: 150 }));
+    w.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true, clientX: 260, clientY: 150 }));
+
+    assert(changeCalls.length >= 1, '拖拽移动节点后触发 onChange');
+    const geoMoved = getGeo(latestXml, 'child1');
+    assert(geoMoved.x > 30 && geoMoved.y > 50, `泳道子节点相对坐标增大 (${geoMoved.x}, ${geoMoved.y})`);
+    assert(geoMoved.x < 130, `写入相对父泳道坐标而非绝对坐标 (${geoMoved.x})`);
+    assert.equal(panel.querySelector('.drawio-stage').getAttribute('transform'), txBeforeEdit, '编辑重绘后视口缩放平移零跳动');
+    assert.equal(panel.querySelectorAll('.drawio-resize-handle').length, 8, '选中节点渲染 8 个 resize 手柄');
+    assert.equal(panel.querySelector('.drawio-prop-bar').hidden, false, '选中节点后显示浮动快捷样式条');
+
+    // 2) 拖拽右下角 resize 手柄调整宽高
+    const wBeforeResize = geoMoved.w;
+    const hBeforeResize = geoMoved.h;
+    const seHandle = panel.querySelector('[data-resize-handle="se"]');
+    assert(seHandle, '存在右下角 resize 手柄');
+    seHandle.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 200 }));
+    w.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 360, clientY: 240 }));
+    w.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true, clientX: 360, clientY: 240 }));
+    const geoResized = getGeo(latestXml, 'child1');
+    assert(geoResized.w > wBeforeResize && geoResized.h > hBeforeResize, `resize 手柄更新节点宽高 (${geoResized.w}x${geoResized.h})`);
+
+    // 3) 双击节点内联编辑多行文字（HTML 转义 + <br>）及 UserObject label 回写
+    const childEl2 = panel.querySelector('[data-cell-id="child1"]');
+    childEl2.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
+    const ta1 = panel.querySelector('.drawio-inline-editor');
+    assert(ta1, '双击节点弹出内联编辑器');
+    ta1.value = '美学基础\n第一讲 & <重点>';
+    ta1.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    const docAfterLabel1 = parseXmlDoc(latestXml);
+    const childVal = docAfterLabel1.querySelector('mxCell[id="child1"]').getAttribute('value');
+    assert.equal(childVal, '美学基础<br>第一讲 &amp; &lt;重点&gt;', 'html=1 节点安全转义并用 <br> 保留多行换行');
+
+    const uoEl = panel.querySelector('[data-cell-id="uo1"]');
+    uoEl.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
+    const ta2 = panel.querySelector('.drawio-inline-editor');
+    assert(ta2, '双击 UserObject 节点弹出内联编辑器');
+    ta2.value = '已更新用户节点';
+    ta2.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    const docAfterUo = parseXmlDoc(latestXml);
+    const uoNode = docAfterUo.querySelector('UserObject[id="uo1"]');
+    assert.equal(uoNode.getAttribute('label'), '已更新用户节点', 'UserObject 写回 label 属性');
+    assert.equal(uoNode.getAttribute('customAttr'), 'keep-me', '完整保留 UserObject 自定义属性');
+
+    // 4) 修改填充色、边框色、字号，验证增量 patch 不丢失原有 style
+    panel.selectCell('child1', 'vertex');
+    panel.patchSelectedStyle({ fillColor: '#ffe6cc', strokeColor: '#d79b00', fontSize: '16' });
+    const childStyle = parseXmlDoc(latestXml).querySelector('mxCell[id="child1"]').getAttribute('style');
+    assert(childStyle.includes('fillColor=#ffe6cc'), '更新 fillColor');
+    assert(childStyle.includes('strokeColor=#d79b00'), '更新 strokeColor');
+    assert(childStyle.includes('fontSize=16'), '更新 fontSize');
+    assert(childStyle.includes('rounded=1') && childStyle.includes('whiteSpace=wrap'), '保留原有其他 style 键');
+
+    // 5) 新增节点 + 连线模式添加连线
+    const beforeVertexCount = panel.querySelectorAll('.drawio-vertex').length;
+    panel.querySelector('.drawio-add-node-btn').click();
+    const addedId = panel.getSelectedCellId();
+    assert(addedId, '点击「+ 节点」创建并自动选中新节点');
+    assert.equal(panel.querySelectorAll('.drawio-vertex').length, beforeVertexCount + 1, '画布节点数 +1');
+
+    panel.querySelector('.drawio-connect-btn').click();
+    assert.equal(panel.querySelector('.drawio-connect-banner').hidden, false, '进入连线模式显示提示横幅');
+    panel.querySelector('[data-cell-id="child1"]').dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    panel.querySelector(`[data-cell-id="${addedId}"]`).dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    assert.equal(panel.querySelectorAll('.drawio-edge').length, 1, '连线模式成功添加 1 条连线');
+    const createdEdgeId = panel.getSelectedCellId();
+    assert(createdEdgeId, '新连线自动被选中');
+    const edgeXml = parseXmlDoc(latestXml).querySelector(`mxCell[id="${createdEdgeId}"]`);
+    assert.equal(edgeXml.getAttribute('source'), 'child1');
+    assert.equal(edgeXml.getAttribute('target'), addedId);
+    // Esc 退出连线模式
+    panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.equal(panel.querySelector('.drawio-connect-banner').hidden, true, 'Esc 退出连线模式');
+
+    // 6) 复制节点 (Ctrl+D) 与删除节点 (Delete 级联清理悬空连线)
+    panel.selectCell(addedId, 'vertex');
+    const countBeforeDup = panel.querySelectorAll('.drawio-vertex').length;
+    panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true, cancelable: true }));
+    assert.equal(panel.querySelectorAll('.drawio-vertex').length, countBeforeDup + 1, 'Ctrl+D 成功复制节点');
+
+    panel.selectCell(addedId, 'vertex');
+    panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+    assert.equal(panel.querySelector(`[data-cell-id="${addedId}"]`), null, 'Delete 删除选中节点');
+    assert.equal(panel.querySelectorAll('.drawio-edge').length, 0, '删除节点同时清理指向它的悬空连线');
+
+    // 7) Ctrl+Z 撤回 与 Ctrl+Y 重做
+    panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    await tick(30);
+    assert(panel.querySelector(`[data-cell-id="${addedId}"]`), 'Ctrl+Z 撤回恢复被删节点');
+    assert.equal(panel.querySelectorAll('.drawio-edge').length, 1, 'Ctrl+Z 撤回同时恢复连线');
+
+    panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
+    await tick(30);
+    assert.equal(panel.querySelector(`[data-cell-id="${addedId}"]`), null, 'Ctrl+Y 重做再次删除节点');
+
+    // 8) Ctrl+S 触发 save=true 保存回调
+    const saveBefore = changeCalls.filter((c) => c.isSave).length;
+    panel.dispatchEvent(new w.KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
+    assert.equal(changeCalls.filter((c) => c.isSave).length, saveBefore + 1, 'Ctrl+S 触发 onChange(xml, true) 保存落盘');
 
     panel.previewDispose();
     w.close();

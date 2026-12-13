@@ -559,6 +559,7 @@ window.DrawioEditor = (() => {
         rawPages.push({
           id,
           name,
+          diagramEl: diag,
           modelEl: directModel,
           compressed: directModel ? '' : (diag.textContent || '').trim(),
         });
@@ -614,6 +615,10 @@ window.DrawioEditor = (() => {
       pages.push({
         id: p.id,
         name: p.name,
+        diagramEl: p.diagramEl || null,
+        modelEl,
+        rootEl: Array.from(modelEl.children).find((el) => el.tagName === 'root') || null,
+        fromCompressed: !!p.compressed,
         ...parsed,
       });
     }
@@ -624,10 +629,313 @@ window.DrawioEditor = (() => {
         ok: false,
         empty: false,
         error: pages[0]?.error || '无法解析图表页面内容。',
+        xmlDoc: doc,
         pages,
       };
     }
-    return { ok: true, empty: false, pages };
+    return { ok: true, empty: false, xmlDoc: doc, pages };
+  }
+
+  // ---------- 无损 XML DOM 编辑引擎 ----------
+  function ensureEditablePageModel(xmlDoc, page) {
+    if (!xmlDoc || !page || !page.ok || !page.modelEl) return null;
+    if (page.fromCompressed && page.diagramEl) {
+      const imported = typeof xmlDoc.importNode === 'function'
+        ? xmlDoc.importNode(page.modelEl, true)
+        : page.modelEl.cloneNode(true);
+      while (page.diagramEl.firstChild) page.diagramEl.removeChild(page.diagramEl.firstChild);
+      page.diagramEl.appendChild(imported);
+      page.modelEl = imported;
+      page.rootEl = Array.from(imported.children).find((el) => el.tagName === 'root') || null;
+      page.fromCompressed = false;
+    }
+    if (!page.rootEl && page.modelEl) {
+      page.rootEl = Array.from(page.modelEl.children).find((el) => el.tagName === 'root') || null;
+    }
+    return page.rootEl;
+  }
+
+  function findCellDom(rootEl, cellId) {
+    if (!rootEl || !cellId) return null;
+    for (const child of Array.from(rootEl.children)) {
+      if (child.tagName === 'mxCell' && child.getAttribute('id') === cellId) {
+        return { containerEl: child, cellEl: child, wrapperEl: null };
+      }
+      if ((child.tagName === 'UserObject' || child.tagName === 'object') && child.getAttribute('id') === cellId) {
+        const inner = Array.from(child.children).find((el) => el.tagName === 'mxCell') || null;
+        if (inner) return { containerEl: child, cellEl: inner, wrapperEl: child };
+      }
+    }
+    return null;
+  }
+
+  function escapeXmlHtmlText(plainText) {
+    return String(plainText == null ? '' : plainText)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\n/g, '<br>');
+  }
+
+  function mergeStyleString(styleStr, patchMap) {
+    const token = '__DIO_B64_TOKEN__';
+    const raw = String(styleStr || '').replace(/;base64,/g, token);
+    const entries = [];
+    const keyIndex = new Map();
+    for (const part of raw.split(';')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq < 0) {
+        entries.push({ key: null, raw: trimmed });
+      } else {
+        const k = trimmed.slice(0, eq).trim();
+        const v = trimmed.slice(eq + 1).trim();
+        if (!k) continue;
+        if (keyIndex.has(k)) {
+          entries[keyIndex.get(k)] = { key: k, val: v };
+        } else {
+          keyIndex.set(k, entries.length);
+          entries.push({ key: k, val: v });
+        }
+      }
+    }
+    for (const [k, v] of Object.entries(patchMap || {})) {
+      if (v === null || v === undefined || v === '') {
+        if (keyIndex.has(k)) {
+          entries[keyIndex.get(k)] = null;
+          keyIndex.delete(k);
+        }
+      } else if (keyIndex.has(k)) {
+        entries[keyIndex.get(k)] = { key: k, val: String(v) };
+      } else {
+        keyIndex.set(k, entries.length);
+        entries.push({ key: k, val: String(v) });
+      }
+    }
+    const out = entries
+      .filter(Boolean)
+      .map((e) => (e.key == null ? e.raw : `${e.key}=${e.val}`))
+      .join(';');
+    const restored = out.replace(new RegExp(token, 'g'), ';base64,');
+    return restored ? (restored.endsWith(';') ? restored : restored + ';') : '';
+  }
+
+  function generateUniqueCellId(rootEl, prefix = 'node') {
+    const used = new Set();
+    if (rootEl) {
+      for (const child of Array.from(rootEl.children)) {
+        const id = child.getAttribute('id');
+        if (id) used.add(id);
+      }
+    }
+    let idx = 1;
+    while (used.has(`${prefix}-${idx}`)) idx++;
+    return `${prefix}-${idx}`;
+  }
+
+  function serializeXmlDoc(xmlDoc) {
+    if (!xmlDoc) return '';
+    return typeof XMLSerializer === 'function'
+      ? new XMLSerializer().serializeToString(xmlDoc)
+      : (xmlDoc.documentElement?.outerHTML || '');
+  }
+
+  function patchCellGeometry(xmlDoc, page, cellId, { x, y, width, height } = {}) {
+    const rootEl = ensureEditablePageModel(xmlDoc, page);
+    const found = findCellDom(rootEl, cellId);
+    if (!found) return false;
+    const { cellEl } = found;
+    let geoEl = Array.from(cellEl.children).find((el) => el.tagName === 'mxGeometry') || null;
+    if (!geoEl) {
+      geoEl = xmlDoc.createElement('mxGeometry');
+      geoEl.setAttribute('as', 'geometry');
+      cellEl.appendChild(geoEl);
+    }
+    const parentId = cellEl.getAttribute('parent') || '';
+    const parentVertex = (parentId && parentId !== '0' && parentId !== '1') ? page.vertexMap?.get(parentId) : null;
+    const parentX = parentVertex ? parentVertex.absX : 0;
+    const parentY = parentVertex ? parentVertex.absY : 0;
+
+    if (Number.isFinite(x)) {
+      geoEl.setAttribute('x', String(Math.round((x - parentX) * 10) / 10));
+    }
+    if (Number.isFinite(y)) {
+      geoEl.setAttribute('y', String(Math.round((y - parentY) * 10) / 10));
+    }
+    if (Number.isFinite(width)) {
+      geoEl.setAttribute('width', String(Math.max(24, Math.round(width * 10) / 10)));
+    }
+    if (Number.isFinite(height)) {
+      geoEl.setAttribute('height', String(Math.max(20, Math.round(height * 10) / 10)));
+    }
+    return true;
+  }
+
+  function patchCellLabel(xmlDoc, page, cellId, plainText) {
+    const rootEl = ensureEditablePageModel(xmlDoc, page);
+    const found = findCellDom(rootEl, cellId);
+    if (!found) return false;
+    const { cellEl, wrapperEl } = found;
+    const style = parseStyle(cellEl.getAttribute('style') || '');
+    const attrName = wrapperEl ? 'label' : 'value';
+    const targetEl = wrapperEl || cellEl;
+    const prevRaw = targetEl.getAttribute(attrName) || '';
+    const useHtml = style.map.get('html') === '1' || /<[a-z!/][^>]*>/i.test(prevRaw);
+    const nextVal = useHtml ? escapeXmlHtmlText(plainText) : String(plainText == null ? '' : plainText);
+    targetEl.setAttribute(attrName, nextVal);
+    return true;
+  }
+
+  function patchCellStyle(xmlDoc, page, cellId, patchMap) {
+    const rootEl = ensureEditablePageModel(xmlDoc, page);
+    const found = findCellDom(rootEl, cellId);
+    if (!found) return false;
+    const nextStyle = mergeStyleString(found.cellEl.getAttribute('style') || '', patchMap);
+    found.cellEl.setAttribute('style', nextStyle);
+    return true;
+  }
+
+  function addVertexCell(xmlDoc, page, { x = 120, y = 120, width = 160, height = 56, text = '新节点', kind = 'rect', style } = {}) {
+    const rootEl = ensureEditablePageModel(xmlDoc, page);
+    if (!rootEl) return null;
+    const id = generateUniqueCellId(rootEl, 'node');
+    const cellEl = xmlDoc.createElement('mxCell');
+    cellEl.setAttribute('id', id);
+    cellEl.setAttribute('value', escapeXmlHtmlText(text));
+    const defaultStyle = kind === 'text'
+      ? 'text;html=1;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=13;'
+      : 'rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1e293b;fontSize=13;';
+    cellEl.setAttribute('style', style || defaultStyle);
+    cellEl.setAttribute('vertex', '1');
+    cellEl.setAttribute('parent', '1');
+    const geoEl = xmlDoc.createElement('mxGeometry');
+    geoEl.setAttribute('x', String(Math.round(x)));
+    geoEl.setAttribute('y', String(Math.round(y)));
+    geoEl.setAttribute('width', String(Math.max(24, Math.round(width))));
+    geoEl.setAttribute('height', String(Math.max(20, Math.round(height))));
+    geoEl.setAttribute('as', 'geometry');
+    cellEl.appendChild(geoEl);
+    rootEl.appendChild(cellEl);
+    return id;
+  }
+
+  function addEdgeCell(xmlDoc, page, sourceId, targetId, { text = '' } = {}) {
+    const rootEl = ensureEditablePageModel(xmlDoc, page);
+    if (!rootEl || !sourceId || !targetId || sourceId === targetId) return null;
+    const id = generateUniqueCellId(rootEl, 'edge');
+    const cellEl = xmlDoc.createElement('mxCell');
+    cellEl.setAttribute('id', id);
+    cellEl.setAttribute('value', text ? escapeXmlHtmlText(text) : '');
+    cellEl.setAttribute('style', 'edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=classic;strokeWidth=1.6;');
+    cellEl.setAttribute('edge', '1');
+    cellEl.setAttribute('parent', '1');
+    cellEl.setAttribute('source', sourceId);
+    cellEl.setAttribute('target', targetId);
+    const geoEl = xmlDoc.createElement('mxGeometry');
+    geoEl.setAttribute('relative', '1');
+    geoEl.setAttribute('as', 'geometry');
+    cellEl.appendChild(geoEl);
+    rootEl.appendChild(cellEl);
+    return id;
+  }
+
+  function deleteCell(xmlDoc, page, cellId) {
+    const rootEl = ensureEditablePageModel(xmlDoc, page);
+    if (!rootEl || !cellId || cellId === '0' || cellId === '1') return false;
+    const found = findCellDom(rootEl, cellId);
+    if (!found) return false;
+
+    // 收集待删除集合：目标自身 + 其后代子节点 + 直接指向已删除节点的悬空连线
+    const toRemoveIds = new Set([cellId]);
+    let grew = true;
+    const allNodes = Array.from(rootEl.children).map((el) => {
+      if (el.tagName === 'mxCell') return { containerEl: el, cellEl: el, id: el.getAttribute('id') || '' };
+      if (el.tagName === 'UserObject' || el.tagName === 'object') {
+        const inner = Array.from(el.children).find((c) => c.tagName === 'mxCell');
+        if (inner) return { containerEl: el, cellEl: inner, id: el.getAttribute('id') || inner.getAttribute('id') || '' };
+      }
+      return null;
+    }).filter(Boolean);
+
+    while (grew) {
+      grew = false;
+      for (const item of allNodes) {
+        if (!item.id || toRemoveIds.has(item.id)) continue;
+        const p = item.cellEl.getAttribute('parent') || '';
+        const src = item.cellEl.getAttribute('source') || '';
+        const tgt = item.cellEl.getAttribute('target') || '';
+        if (toRemoveIds.has(p) || (item.cellEl.getAttribute('edge') === '1' && (toRemoveIds.has(src) || toRemoveIds.has(tgt)))) {
+          toRemoveIds.add(item.id);
+          grew = true;
+        }
+      }
+    }
+
+    let removed = 0;
+    for (const item of allNodes) {
+      if (toRemoveIds.has(item.id)) {
+        item.containerEl.remove();
+        removed++;
+      }
+    }
+    return removed > 0;
+  }
+
+  function duplicateCell(xmlDoc, page, cellId, offset = 24) {
+    const rootEl = ensureEditablePageModel(xmlDoc, page);
+    const found = findCellDom(rootEl, cellId);
+    if (!found) return null;
+    const cloneContainer = found.containerEl.cloneNode(true);
+    const cloneCell = found.wrapperEl
+      ? Array.from(cloneContainer.children).find((el) => el.tagName === 'mxCell')
+      : cloneContainer;
+    if (!cloneCell) return null;
+    const newId = generateUniqueCellId(rootEl, cloneCell.getAttribute('edge') === '1' ? 'edge' : 'node');
+    if (found.wrapperEl) cloneContainer.setAttribute('id', newId);
+    else cloneCell.setAttribute('id', newId);
+
+    const geoEl = Array.from(cloneCell.children).find((el) => el.tagName === 'mxGeometry');
+    if (geoEl) {
+      const gx = Number(geoEl.getAttribute('x'));
+      const gy = Number(geoEl.getAttribute('y'));
+      if (Number.isFinite(gx)) geoEl.setAttribute('x', String(Math.round((gx + offset) * 10) / 10));
+      if (Number.isFinite(gy)) geoEl.setAttribute('y', String(Math.round((gy + offset) * 10) / 10));
+    }
+    if (found.containerEl.nextSibling) rootEl.insertBefore(cloneContainer, found.containerEl.nextSibling);
+    else rootEl.appendChild(cloneContainer);
+    return newId;
+  }
+
+  function reorderCell(xmlDoc, page, cellId, dir) {
+    const rootEl = ensureEditablePageModel(xmlDoc, page);
+    const found = findCellDom(rootEl, cellId);
+    if (!found) return false;
+    const parentId = found.cellEl.getAttribute('parent') || '1';
+    const siblings = Array.from(rootEl.children).filter((el) => {
+      const cell = el.tagName === 'mxCell' ? el : Array.from(el.children).find((c) => c.tagName === 'mxCell');
+      if (!cell) return false;
+      const cid = el.getAttribute('id') || cell.getAttribute('id');
+      return cid !== '0' && cid !== '1' && (cell.getAttribute('parent') || '1') === parentId;
+    });
+    if (siblings.length <= 1) return false;
+    if (dir === 'front') {
+      const last = siblings[siblings.length - 1];
+      if (last === found.containerEl) return false;
+      if (last.nextSibling) rootEl.insertBefore(found.containerEl, last.nextSibling);
+      else rootEl.appendChild(found.containerEl);
+      return true;
+    }
+    if (dir === 'back') {
+      const first = siblings[0];
+      if (first === found.containerEl) return false;
+      rootEl.insertBefore(found.containerEl, first);
+      return true;
+    }
+    return false;
   }
 
   // ---------- 几何交点与路径计算 ----------
@@ -1478,6 +1786,7 @@ window.DrawioEditor = (() => {
       const edgeGroup = svgEl('g', {
         class: 'drawio-cell drawio-edge',
         'data-cell-id': edge.id,
+        'data-edge-id': edge.id,
       });
       const opacityRaw = edge.style.map.get('opacity');
       if (opacityRaw != null && Number.isFinite(Number(opacityRaw))) {
@@ -1485,7 +1794,18 @@ window.DrawioEditor = (() => {
         if (op < 1) edgeGroup.setAttribute('opacity', op.toFixed(2));
       }
 
+      // 透明宽命中路径，方便用户轻松单击选中细连线
       edgeGroup.append(svgEl('path', {
+        class: 'drawio-edge-hit',
+        d,
+        fill: 'none',
+        stroke: 'transparent',
+        'stroke-width': '14',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      }));
+      edgeGroup.append(svgEl('path', {
+        class: 'drawio-edge-line',
         d,
         fill: 'none',
         stroke,
@@ -1735,7 +2055,23 @@ window.DrawioEditor = (() => {
     up: '<path d="M4.5 9.8L8 6.2l3.5 3.6"/>',
     down: '<path d="M4.5 6.2L8 9.8l3.5-3.6"/>',
     close: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+    addNode: '<rect x="2.2" y="3.2" width="11.6" height="9.6" rx="2"/><path d="M8 5.6v4.8M5.6 8h4.8"/>',
+    connect: '<circle cx="3.6" cy="12.2" r="1.6"/><circle cx="12.4" cy="3.8" r="1.6"/><path d="M4.9 10.9L11.1 5.1M8.2 4.6h3.2v3.2"/>',
+    undo: '<path d="M5.4 4.2L2.4 7.2l3 3"/><path d="M2.8 7.2h6.8a3.8 3.8 0 0 1 0 7.6H7.5"/>',
+    redo: '<path d="M10.6 4.2l3 3-3 3"/><path d="M13.2 7.2H6.4a3.8 3.8 0 0 0 0 7.6h2.1"/>',
+    edit: '<path d="M11 2.8l2.2 2.2-6.8 6.8-2.6.4.4-2.6z"/><path d="M9.6 4.2l2.2 2.2"/>',
+    trash: '<path d="M3.2 4.6h9.6M6 4.6V3.2h4v1.4M4.8 4.6l.6 8.4h5.2l.6-8.4"/>',
+    front: '<rect x="5.5" y="2.5" width="8" height="8" rx="1.2"/><path d="M3.5 6.5H2.8a.8.8 0 0 0-.8.8v6a.8.8 0 0 0 .8.8h6a.8.8 0 0 0 .8-.8v-.8"/>',
   };
+
+  const QUICK_SWATCHES = [
+    { label: '蓝', fill: '#dae8fc', stroke: '#6c8ebf', font: '#1e293b' },
+    { label: '绿', fill: '#d5e8d4', stroke: '#82b366', font: '#14532d' },
+    { label: '黄', fill: '#fff2cc', stroke: '#d6b656', font: '#713f12' },
+    { label: '紫', fill: '#e1d5e7', stroke: '#9673a6', font: '#3b0764' },
+    { label: '红', fill: '#f8cecc', stroke: '#b85450', font: '#7f1d1d' },
+    { label: '深灰', fill: '#1e293b', stroke: '#475569', font: '#ffffff' },
+  ];
 
   function setBtnContent(btn, label, iconPath) {
     btn.innerHTML = iconPath
@@ -1767,6 +2103,39 @@ window.DrawioEditor = (() => {
 
     const rightGroup = document.createElement('div');
     rightGroup.className = 'drawio-toolbar-right';
+
+    const addNodeBtn = document.createElement('button');
+    addNodeBtn.type = 'button';
+    addNodeBtn.className = 'vt-btn drawio-add-node-btn';
+    addNodeBtn.title = '新增矩形节点到当前视口中心';
+    setBtnContent(addNodeBtn, '节点', ICON.addNode);
+
+    const connectBtn = document.createElement('button');
+    connectBtn.type = 'button';
+    connectBtn.className = 'vt-btn drawio-connect-btn';
+    connectBtn.title = '连线模式：依次点击源节点和目标节点创建箭头连线 (Esc 退出)';
+    connectBtn.setAttribute('aria-pressed', 'false');
+    setBtnContent(connectBtn, '连线', ICON.connect);
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'vt-btn drawio-icon-btn drawio-undo-btn';
+    undoBtn.title = '撤回 (Ctrl+Z)';
+    undoBtn.setAttribute('aria-label', '撤回');
+    undoBtn.disabled = true;
+    undoBtn.innerHTML = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${ICON.undo}</svg>`;
+
+    const redoBtn = document.createElement('button');
+    redoBtn.type = 'button';
+    redoBtn.className = 'vt-btn drawio-icon-btn drawio-redo-btn';
+    redoBtn.title = '重做 (Ctrl+Y / Ctrl+Shift+Z)';
+    redoBtn.setAttribute('aria-label', '重做');
+    redoBtn.disabled = true;
+    redoBtn.innerHTML = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${ICON.redo}</svg>`;
+
+    const sepEdit = document.createElement('span');
+    sepEdit.className = 'drawio-tb-sep';
+    sepEdit.setAttribute('aria-hidden', 'true');
 
     const searchToggleBtn = document.createElement('button');
     searchToggleBtn.type = 'button';
@@ -1841,12 +2210,106 @@ window.DrawioEditor = (() => {
     setBtnContent(onlineBtn, '打开在线 draw.io', ICON.globe);
 
     rightGroup.append(
+      addNodeBtn, connectBtn, undoBtn, redoBtn, sepEdit,
       searchToggleBtn, sep1,
       zoomOutBtn, zoomPctBtn, zoomInBtn, fitBtn, sep2,
       copyImgBtn, exportPngBtn, exportSvgBtn, sep3,
       onlineBtn
     );
     toolbar.append(leftGroup, rightGroup);
+
+    // 选中节点/连线时的紧凑浮动样式条（默认隐藏，不占常态空间）
+    const propBar = document.createElement('div');
+    propBar.className = 'drawio-prop-bar';
+    propBar.hidden = true;
+    propBar.setAttribute('role', 'toolbar');
+    propBar.setAttribute('aria-label', '选中元素快捷样式');
+
+    const swatchGroup = document.createElement('div');
+    swatchGroup.className = 'drawio-prop-group drawio-prop-swatches';
+    for (const sw of QUICK_SWATCHES) {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'drawio-swatch-dot';
+      dot.title = `配色：${sw.label}`;
+      dot.setAttribute('aria-label', `配色 ${sw.label}`);
+      dot.style.background = sw.fill;
+      dot.style.borderColor = sw.stroke;
+      dot.dataset.fill = sw.fill;
+      dot.dataset.stroke = sw.stroke;
+      dot.dataset.font = sw.font;
+      swatchGroup.append(dot);
+    }
+
+    const mkColorPicker = (propKey, labelText) => {
+      const wrap = document.createElement('label');
+      wrap.className = 'drawio-color-pick';
+      wrap.title = labelText;
+      const span = document.createElement('span');
+      span.textContent = labelText;
+      const inp = document.createElement('input');
+      inp.type = 'color';
+      inp.dataset.prop = propKey;
+      inp.setAttribute('aria-label', labelText);
+      wrap.append(span, inp);
+      return { wrap, inp };
+    };
+    const fillPicker = mkColorPicker('fillColor', '填充');
+    const strokePicker = mkColorPicker('strokeColor', '边框');
+    const fontPicker = mkColorPicker('fontColor', '文字');
+
+    const fontSizeGroup = document.createElement('div');
+    fontSizeGroup.className = 'drawio-prop-group drawio-prop-fontsize';
+    const fontDecBtn = document.createElement('button');
+    fontDecBtn.type = 'button';
+    fontDecBtn.className = 'vt-btn drawio-prop-mini';
+    fontDecBtn.title = '减小字号';
+    fontDecBtn.textContent = 'A-';
+    const fontSizeLabel = document.createElement('span');
+    fontSizeLabel.className = 'drawio-prop-fs-val';
+    fontSizeLabel.textContent = '12';
+    const fontIncBtn = document.createElement('button');
+    fontIncBtn.type = 'button';
+    fontIncBtn.className = 'vt-btn drawio-prop-mini';
+    fontIncBtn.title = '增大字号';
+    fontIncBtn.textContent = 'A+';
+    fontSizeGroup.append(fontDecBtn, fontSizeLabel, fontIncBtn);
+
+    const propActGroup = document.createElement('div');
+    propActGroup.className = 'drawio-prop-group drawio-prop-acts';
+    const propEditBtn = document.createElement('button');
+    propEditBtn.type = 'button';
+    propEditBtn.className = 'vt-btn drawio-icon-btn';
+    propEditBtn.title = '编辑文字 (双击节点)';
+    propEditBtn.setAttribute('aria-label', '编辑文字');
+    propEditBtn.innerHTML = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${ICON.edit}</svg>`;
+    const propDupBtn = document.createElement('button');
+    propDupBtn.type = 'button';
+    propDupBtn.className = 'vt-btn drawio-icon-btn';
+    propDupBtn.title = '复制节点 (Ctrl+D)';
+    propDupBtn.setAttribute('aria-label', '复制节点');
+    propDupBtn.innerHTML = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${ICON.copy}</svg>`;
+    const propFrontBtn = document.createElement('button');
+    propFrontBtn.type = 'button';
+    propFrontBtn.className = 'vt-btn drawio-icon-btn';
+    propFrontBtn.title = '置于顶层';
+    propFrontBtn.setAttribute('aria-label', '置于顶层');
+    propFrontBtn.innerHTML = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${ICON.front}</svg>`;
+    const propDelBtn = document.createElement('button');
+    propDelBtn.type = 'button';
+    propDelBtn.className = 'vt-btn drawio-icon-btn drawio-danger-btn';
+    propDelBtn.title = '删除 (Delete)';
+    propDelBtn.setAttribute('aria-label', '删除');
+    propDelBtn.innerHTML = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${ICON.trash}</svg>`;
+    propActGroup.append(propEditBtn, propDupBtn, propFrontBtn, propDelBtn);
+
+    propBar.append(swatchGroup, fillPicker.wrap, strokePicker.wrap, fontPicker.wrap, fontSizeGroup, propActGroup);
+
+    // 连线模式轻量提示胶囊（仅开启连线模式时显示）
+    const connectBanner = document.createElement('div');
+    connectBanner.className = 'drawio-connect-banner';
+    connectBanner.hidden = true;
+    connectBanner.textContent = '连线模式：点击源节点，再点击目标节点（Esc 退出）';
 
     // 内联浮动节点搜索条（默认隐藏）
     const searchBar = document.createElement('div');
@@ -1889,7 +2352,7 @@ window.DrawioEditor = (() => {
     viewport.setAttribute('role', 'region');
     viewport.setAttribute('aria-label', 'draw.io 离线预览画布');
 
-    offlineWrap.append(toolbar, searchBar, viewport);
+    offlineWrap.append(toolbar, propBar, connectBanner, searchBar, viewport);
 
     // 在线模式返回条（仅在用户主动打开在线 draw.io 时显示）
     const onlineBar = document.createElement('div');
@@ -1938,6 +2401,15 @@ window.DrawioEditor = (() => {
     let searchHits = [];
     let searchHitIdx = -1;
     let selectedItem = null;
+    let selectedCellId = '';
+    let selectedKind = ''; // 'vertex' | 'edge' | ''
+    let connectMode = false;
+    let connectSourceId = '';
+    let spacePanning = false;
+    let inlineEditorEl = null;
+    let historyStack = [];
+    let historyIdx = -1;
+    const MAX_HISTORY = 50;
     let localCtxMenu = null;
 
     const send = (message) => frame?.contentWindow?.postMessage(JSON.stringify(message), origin);
@@ -1945,6 +2417,122 @@ window.DrawioEditor = (() => {
     function currentActivePage() {
       if (!parsedDoc || !parsedDoc.ok) return null;
       return parsedDoc.pages[activePageIndex] || parsedDoc.pages[0] || null;
+    }
+
+    function updateHistoryButtons() {
+      undoBtn.disabled = historyIdx <= 0;
+      redoBtn.disabled = historyIdx < 0 || historyIdx >= historyStack.length - 1;
+    }
+
+    function resetHistory(xml) {
+      historyStack = xml ? [xml] : [];
+      historyIdx = historyStack.length ? 0 : -1;
+      updateHistoryButtons();
+    }
+
+    function pushHistory(xml) {
+      if (!xml) return;
+      if (historyIdx >= 0 && historyStack[historyIdx] === xml) {
+        updateHistoryButtons();
+        return;
+      }
+      if (historyIdx < historyStack.length - 1) {
+        historyStack = historyStack.slice(0, historyIdx + 1);
+      }
+      historyStack.push(xml);
+      if (historyStack.length > MAX_HISTORY) {
+        historyStack.shift();
+      }
+      historyIdx = historyStack.length - 1;
+      updateHistoryButtons();
+    }
+
+    function getCurrentXml() {
+      if (parsedDoc?.xmlDoc) return serializeXmlDoc(parsedDoc.xmlDoc);
+      return String(getXml?.() || '');
+    }
+
+    function setConnectMode(enabled) {
+      connectMode = !!enabled;
+      connectSourceId = '';
+      connectBtn.classList.toggle('active', connectMode);
+      connectBtn.setAttribute('aria-pressed', String(connectMode));
+      viewport.classList.toggle('is-connect-mode', connectMode);
+      connectBanner.hidden = !connectMode;
+      connectBanner.textContent = '连线模式：点击源节点，再点击目标节点（Esc 退出）';
+      paintSelectionRing();
+    }
+
+    function closeInlineEditor({ commit = false } = {}) {
+      const editor = inlineEditorEl;
+      if (!editor) return;
+      inlineEditorEl = null;
+      const cellId = editor.dataset.cellId || '';
+      const origText = editor.dataset.origText || '';
+      const nextText = editor.value;
+      editor.remove();
+      if (commit && cellId && nextText !== origText) {
+        commitEdit((xmlDoc, page) => patchCellLabel(xmlDoc, page, cellId, nextText), {
+          selectId: cellId,
+          selectKind: selectedKind || 'vertex',
+        });
+      }
+    }
+
+    function commitEdit(mutator, { selectId = undefined, selectKind = undefined, toastMsg = '' } = {}) {
+      const page = currentActivePage();
+      if (!parsedDoc?.xmlDoc || !page || !page.ok) return false;
+      closeInlineEditor({ commit: false });
+      const res = mutator(parsedDoc.xmlDoc, page);
+      if (!res) return false;
+      const nextXml = serializeXmlDoc(parsedDoc.xmlDoc);
+      pushHistory(nextXml);
+
+      // 仅原地重解析当前页，保持缩放平移视口零跳动
+      const reparsed = parseGraphModel(page.modelEl);
+      Object.assign(page, reparsed);
+      const nextSelId = selectId !== undefined ? selectId : selectedCellId;
+      const nextSelKind = selectKind !== undefined ? selectKind : selectedKind;
+      renderActivePage({ preserveViewport: true, restoreSelectId: nextSelId, restoreSelectKind: nextSelKind });
+      onChange?.(nextXml, false);
+      if (toastMsg) window.MI?.toast?.(toastMsg, 'ok');
+      return res;
+    }
+
+    async function applyHistoryXml(xml) {
+      if (!xml) return false;
+      closeInlineEditor({ commit: false });
+      const prevPageIdx = activePageIndex;
+      const result = await parseDocument(xml);
+      if (disposed || !result.ok) return false;
+      parsedDoc = result;
+      activePageIndex = Math.min(prevPageIdx, Math.max(0, result.pages.length - 1));
+      renderPageTabs();
+      renderActivePage({ preserveViewport: true, restoreSelectId: selectedCellId, restoreSelectKind: selectedKind });
+      updateHistoryButtons();
+      onChange?.(xml, false);
+      return true;
+    }
+
+    async function undo() {
+      if (historyIdx <= 0) return false;
+      historyIdx--;
+      return applyHistoryXml(historyStack[historyIdx]);
+    }
+
+    async function redo() {
+      if (historyIdx < 0 || historyIdx >= historyStack.length - 1) return false;
+      historyIdx++;
+      return applyHistoryXml(historyStack[historyIdx]);
+    }
+
+    function saveNow() {
+      closeInlineEditor({ commit: true });
+      const xml = getCurrentXml();
+      if (!xml) return false;
+      onChange?.(xml, true);
+      window.MI?.toast?.('已保存图表', 'ok');
+      return true;
     }
 
     function computeExportFilename(ext) {
@@ -2037,7 +2625,70 @@ window.DrawioEditor = (() => {
       applyTransform();
     }
 
+    const escAttr = (val) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(String(val))
+      : String(val).replace(/["\\]/g, '\\$&'));
+
+    function getCellInfoById(cellId, preferredKind = '') {
+      const page = currentActivePage();
+      if (!page || !cellId) return null;
+      const safeId = escAttr(cellId);
+      if (preferredKind !== 'edge') {
+        const v = page.vertexMap?.get(cellId);
+        if (v) {
+          const lines = extractPlainLines(v.value, v.style.map.get('html') === '1');
+          const el = currentRender?.svg?.querySelector?.(`.drawio-vertex[data-cell-id="${safeId}"]`) || null;
+          return {
+            id: v.id,
+            kind: 'vertex',
+            cell: v,
+            text: lines.join('\n'),
+            el,
+            box: { x: v.absX, y: v.absY, w: Math.max(v.w, 24), h: Math.max(v.h, 20), cx: v.cx, cy: v.cy },
+          };
+        }
+      }
+      const edge = page.edges?.find((ed) => ed.id === cellId);
+      if (edge) {
+        const lines = extractPlainLines(edge.value, edge.style.map.get('html') === '1');
+        const el = currentRender?.svg?.querySelector?.(`.drawio-edge[data-cell-id="${safeId}"]`) || null;
+        const pts = computeEdgePoints(edge, page.vertexMap);
+        const mid = pts.length >= 2 ? pointAlongPolyline(pts, 0.5) : { x: 200, y: 150 };
+        return {
+          id: edge.id,
+          kind: 'edge',
+          cell: edge,
+          text: lines.join('\n'),
+          el,
+          box: { x: mid.x - 70, y: mid.y - 18, w: 140, h: 36, cx: mid.x, cy: mid.y },
+        };
+      }
+      return null;
+    }
+
+    function findTargetCell(targetEl) {
+      if (!targetEl || !currentRender) return null;
+      const vEl = targetEl.closest?.('.drawio-vertex[data-cell-id]');
+      if (vEl) {
+        const info = getCellInfoById(vEl.getAttribute('data-cell-id'), 'vertex');
+        if (info) return info;
+      }
+      const lblEl = targetEl.closest?.('.drawio-edge-label[data-edge-id]');
+      if (lblEl) {
+        const info = getCellInfoById(lblEl.getAttribute('data-edge-id'), 'edge');
+        if (info) return info;
+      }
+      const eEl = targetEl.closest?.('.drawio-edge[data-cell-id]');
+      if (eEl) {
+        const info = getCellInfoById(eEl.getAttribute('data-cell-id'), 'edge');
+        if (info) return info;
+      }
+      return null;
+    }
+
     function findSearchableItemByEl(targetEl) {
+      const cellInfo = findTargetCell(targetEl);
+      if (cellInfo) return cellInfo;
       if (!targetEl || !currentRender?.searchableItems?.length) return null;
       const hitEl = targetEl.closest?.('[data-label-text]');
       if (!hitEl) return null;
@@ -2054,25 +2705,235 @@ window.DrawioEditor = (() => {
       centerOnBox(item.box, { desiredScale: desired });
     }
 
-    function paintSelectionRing() {
+    function syncPropBar() {
+      const info = selectedCellId ? getCellInfoById(selectedCellId, selectedKind) : null;
+      if (!info || onlineMode) {
+        propBar.hidden = true;
+        return;
+      }
+      propBar.hidden = false;
+      const isVertex = info.kind === 'vertex';
+      swatchGroup.hidden = !isVertex;
+      fillPicker.wrap.hidden = !isVertex;
+      fontPicker.wrap.hidden = !isVertex;
+      fontSizeGroup.hidden = !isVertex;
+      propDupBtn.hidden = !isVertex;
+      propFrontBtn.hidden = !isVertex;
+
+      const style = info.cell.style;
+      const fillHex = normalizeColor(style.map.get('fillColor'));
+      const strokeHex = normalizeColor(style.map.get('strokeColor'));
+      const fontHex = normalizeColor(style.map.get('fontColor'));
+      fillPicker.inp.value = (fillHex && fillHex.startsWith('#')) ? fillHex : (detectThemeDark() ? '#2a2d34' : '#ffffff');
+      strokePicker.inp.value = (strokeHex && strokeHex.startsWith('#')) ? strokeHex : '#6b7280';
+      fontPicker.inp.value = (fontHex && fontHex.startsWith('#')) ? fontHex : (detectThemeDark() ? '#e2e8f0' : '#1e293b');
+      const fs = Math.max(9, Math.min(64, Number(style.map.get('fontSize')) || 12));
+      fontSizeLabel.textContent = String(fs);
+    }
+
+    function paintSelectionRing(previewBox = null) {
       if (!currentRender?.highlightLayer) return;
-      currentRender.highlightLayer.querySelectorAll('.drawio-select-ring').forEach((n) => n.remove());
-      if (!selectedItem?.box) return;
-      const pad = 4;
+      currentRender.highlightLayer.querySelectorAll('.drawio-select-ring, .drawio-resize-handle, .drawio-connect-ring').forEach((n) => n.remove());
+      currentRender.svg?.querySelectorAll?.('.drawio-edge.is-selected').forEach((n) => n.classList.remove('is-selected'));
+
+      if (connectMode && connectSourceId) {
+        const srcInfo = getCellInfoById(connectSourceId, 'vertex');
+        if (srcInfo?.box) {
+          currentRender.highlightLayer.append(svgEl('rect', {
+            class: 'drawio-connect-ring',
+            x: (srcInfo.box.x - 5).toFixed(1),
+            y: (srcInfo.box.y - 5).toFixed(1),
+            width: (srcInfo.box.w + 10).toFixed(1),
+            height: (srcInfo.box.h + 10).toFixed(1),
+            rx: '7',
+            ry: '7',
+          }));
+        }
+      }
+
+      if (!selectedCellId) return;
+      const info = getCellInfoById(selectedCellId, selectedKind);
+      if (!info) return;
+      if (info.kind === 'edge') {
+        info.el?.classList?.add('is-selected');
+        return;
+      }
+      const box = previewBox || info.box;
+      if (!box) return;
+      const pad = 3;
+      const rx = box.x - pad;
+      const ry = box.y - pad;
+      const rw = box.w + pad * 2;
+      const rh = box.h + pad * 2;
       currentRender.highlightLayer.append(svgEl('rect', {
         class: 'drawio-select-ring',
-        x: (selectedItem.box.x - pad).toFixed(1),
-        y: (selectedItem.box.y - pad).toFixed(1),
-        width: (selectedItem.box.w + pad * 2).toFixed(1),
-        height: (selectedItem.box.h + pad * 2).toFixed(1),
-        rx: '6',
-        ry: '6',
+        x: rx.toFixed(1),
+        y: ry.toFixed(1),
+        width: rw.toFixed(1),
+        height: rh.toFixed(1),
+        rx: '5',
+        ry: '5',
       }));
+
+      // 8 个角/边 Resize 手柄（屏幕恒定 ~8px 大小，缩放不失真）
+      if (!connectMode) {
+        const hs = Math.max(5.5, Math.min(20, 8.5 / Math.max(MIN_ZOOM, scale)));
+        const half = hs / 2;
+        const handles = [
+          { dir: 'nw', x: rx, y: ry },
+          { dir: 'n', x: rx + rw / 2, y: ry },
+          { dir: 'ne', x: rx + rw, y: ry },
+          { dir: 'e', x: rx + rw, y: ry + rh / 2 },
+          { dir: 'se', x: rx + rw, y: ry + rh },
+          { dir: 's', x: rx + rw / 2, y: ry + rh },
+          { dir: 'sw', x: rx, y: ry + rh },
+          { dir: 'w', x: rx, y: ry + rh / 2 },
+        ];
+        for (const h of handles) {
+          currentRender.highlightLayer.append(svgEl('rect', {
+            class: `drawio-resize-handle handle-${h.dir}`,
+            'data-resize-handle': h.dir,
+            'data-cell-id': info.id,
+            x: (h.x - half).toFixed(1),
+            y: (h.y - half).toFixed(1),
+            width: hs.toFixed(1),
+            height: hs.toFixed(1),
+            rx: (hs * 0.22).toFixed(1),
+            ry: (hs * 0.22).toFixed(1),
+            'stroke-width': (1.4 / Math.max(MIN_ZOOM, scale)).toFixed(2),
+          }));
+        }
+      }
+    }
+
+    function selectCell(cellId, kind = '') {
+      const info = cellId ? getCellInfoById(cellId, kind) : null;
+      selectedCellId = info ? info.id : '';
+      selectedKind = info ? info.kind : '';
+      selectedItem = info || null;
+      paintSelectionRing();
+      syncPropBar();
+      return info;
     }
 
     function selectItem(item) {
-      selectedItem = item || null;
-      paintSelectionRing();
+      if (!item) return selectCell('', '');
+      return selectCell(item.id, item.kind || '');
+    }
+
+    function openInlineEditor(cellId) {
+      const info = getCellInfoById(cellId || selectedCellId, selectedKind);
+      if (!info) return false;
+      closeInlineEditor({ commit: true });
+      selectCell(info.id, info.kind);
+
+      const { w: vpW, h: vpH } = viewportSize();
+      const box = info.box;
+      const sx = box.x * scale + tx;
+      const sy = box.y * scale + ty;
+      const sw = Math.max(140, Math.min(vpW - 24, box.w * scale + 16));
+      const sh = Math.max(40, Math.min(vpH - 24, Math.max(box.h * scale + 8, 44)));
+      const left = Math.max(8, Math.min(vpW - sw - 8, sx - (sw - box.w * scale) / 2));
+      const top = Math.max(8, Math.min(vpH - sh - 8, sy - (sh - box.h * scale) / 2));
+
+      const ta = document.createElement('textarea');
+      ta.className = 'drawio-inline-editor';
+      ta.dataset.cellId = info.id;
+      ta.dataset.origText = info.text || '';
+      ta.value = info.text || '';
+      ta.style.left = `${Math.round(left)}px`;
+      ta.style.top = `${Math.round(top)}px`;
+      ta.style.width = `${Math.round(sw)}px`;
+      ta.style.height = `${Math.round(sh)}px`;
+      ta.setAttribute('aria-label', '编辑节点文字');
+      ta.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      ta.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      ta.addEventListener('dblclick', (ev) => ev.stopPropagation());
+      ta.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeInlineEditor({ commit: false });
+          try { viewport.focus({ preventScroll: true }); } catch {}
+        } else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeInlineEditor({ commit: true });
+          try { viewport.focus({ preventScroll: true }); } catch {}
+        }
+      });
+      ta.addEventListener('blur', () => {
+        if (inlineEditorEl === ta) closeInlineEditor({ commit: true });
+      });
+      inlineEditorEl = ta;
+      viewport.appendChild(ta);
+      ta.focus();
+      ta.select();
+      return true;
+    }
+
+    function addNewNodeAtCenter() {
+      const page = currentActivePage();
+      if (!page || !page.ok) return null;
+      const { w, h } = viewportSize();
+      const cx = (w / 2 - tx) / Math.max(MIN_ZOOM, scale);
+      const cy = (h / 2 - ty) / Math.max(MIN_ZOOM, scale);
+      const newW = 160;
+      const newH = 56;
+      let createdId = null;
+      commitEdit((xmlDoc, curPage) => {
+        createdId = addVertexCell(xmlDoc, curPage, {
+          x: cx - newW / 2,
+          y: cy - newH / 2,
+          width: newW,
+          height: newH,
+          text: '新节点',
+        });
+        return !!createdId;
+      }, { selectId: createdId, selectKind: 'vertex' });
+      if (createdId) selectCell(createdId, 'vertex');
+      return createdId;
+    }
+
+    function deleteSelectedCell() {
+      if (!selectedCellId) return false;
+      const targetId = selectedCellId;
+      return !!commitEdit((xmlDoc, page) => deleteCell(xmlDoc, page, targetId), {
+        selectId: '',
+        selectKind: '',
+      });
+    }
+
+    function duplicateSelectedCell() {
+      if (!selectedCellId || selectedKind !== 'vertex') return null;
+      let newId = null;
+      const targetId = selectedCellId;
+      commitEdit((xmlDoc, page) => {
+        newId = duplicateCell(xmlDoc, page, targetId, 24);
+        return !!newId;
+      }, { selectId: newId, selectKind: 'vertex' });
+      if (newId) selectCell(newId, 'vertex');
+      return newId;
+    }
+
+    function patchSelectedStyle(patchMap) {
+      if (!selectedCellId) return false;
+      const targetId = selectedCellId;
+      const targetKind = selectedKind;
+      return !!commitEdit((xmlDoc, page) => patchCellStyle(xmlDoc, page, targetId, patchMap), {
+        selectId: targetId,
+        selectKind: targetKind,
+      });
+    }
+
+    function nudgeSelected(dx, dy) {
+      if (!selectedCellId || selectedKind !== 'vertex') return false;
+      const info = getCellInfoById(selectedCellId, 'vertex');
+      if (!info) return false;
+      return !!commitEdit((xmlDoc, page) => patchCellGeometry(xmlDoc, page, info.id, {
+        x: info.box.x + dx,
+        y: info.box.y + dy,
+      }), { selectId: info.id, selectKind: 'vertex' });
     }
 
     function paintSearchHighlights({ center = true } = {}) {
@@ -2191,21 +3052,33 @@ window.DrawioEditor = (() => {
         menu.appendChild(sep);
       };
 
-      if (labelText) {
-        addItem('复制节点文字', () => {
-          if (window.MI?.copyText) {
-            window.MI.copyText(labelText);
-            window.MI?.toast?.('已复制节点文字', 'ok');
-          } else if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(labelText).then(() => window.MI?.toast?.('已复制节点文字', 'ok')).catch(() => {});
-          }
-        });
-        if (hitItem?.box) {
-          addItem('放大聚焦此节点', () => {
-            selectItem(hitItem);
-            focusNodeBox(hitItem);
+      if (hitItem) {
+        addItem('编辑文字 (双击)', () => openInlineEditor(hitItem.id));
+        if (labelText) {
+          addItem('复制节点文字', () => {
+            if (window.MI?.copyText) {
+              window.MI.copyText(labelText);
+              window.MI?.toast?.('已复制节点文字', 'ok');
+            } else if (navigator.clipboard?.writeText) {
+              navigator.clipboard.writeText(labelText).then(() => window.MI?.toast?.('已复制节点文字', 'ok')).catch(() => {});
+            }
           });
         }
+        if (hitItem.kind === 'vertex') {
+          addItem('复制节点 (Ctrl+D)', () => duplicateSelectedCell());
+          addItem('置于顶层', () => commitEdit((d, p) => reorderCell(d, p, hitItem.id, 'front'), { selectId: hitItem.id, selectKind: 'vertex' }));
+          addItem('置于底层', () => commitEdit((d, p) => reorderCell(d, p, hitItem.id, 'back'), { selectId: hitItem.id, selectKind: 'vertex' }));
+          if (hitItem.box) {
+            addItem('放大聚焦此节点', () => {
+              selectCell(hitItem.id, hitItem.kind);
+              focusNodeBox(hitItem);
+            });
+          }
+        }
+        addItem('删除 (Delete)', () => deleteSelectedCell());
+        addSep();
+      } else {
+        addItem('在此新增节点', () => addNewNodeAtCenter());
         addSep();
       }
       addItem('复制整图 PNG', () => { void copyDiagramPng(); });
@@ -2231,6 +3104,9 @@ window.DrawioEditor = (() => {
         `translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${scale.toFixed(4)})`
       );
       zoomPctBtn.textContent = `${Math.round(scale * 100)}%`;
+      if (selectedCellId && selectedKind === 'vertex' && !dragState) {
+        paintSelectionRing();
+      }
     }
 
     function viewportSize() {
@@ -2305,14 +3181,16 @@ window.DrawioEditor = (() => {
       applyTransform();
     }
 
-    function renderActivePage() {
+    function renderActivePage({ preserveViewport = false, restoreSelectId = '', restoreSelectKind = '' } = {}) {
       if (!parsedDoc || !parsedDoc.ok) return;
       const page = parsedDoc.pages[activePageIndex] || parsedDoc.pages[0];
       if (!page) return;
+      closeInlineEditor({ commit: false });
       viewport.innerHTML = '';
 
       if (!page.ok) {
         currentRender = null;
+        selectCell('', '');
         notice.hidden = false;
         status.textContent = page.error || '当前页面无法离线解析，可切换到「查看源码」或打开在线 draw.io。';
         setBtnContent(retry, '打开在线 draw.io', ICON.globe);
@@ -2323,11 +3201,11 @@ window.DrawioEditor = (() => {
 
       const rendered = renderSvg(page, { isDark: detectThemeDark() });
       currentRender = rendered;
-      selectedItem = null;
 
       if (!rendered.hasContent) {
+        selectCell('', '');
         notice.hidden = false;
-        status.textContent = '当前 draw.io 图表为空白，可切换到「查看源码」或打开在线 draw.io 编辑。';
+        status.textContent = '当前 draw.io 图表为空白，可点击上方「+ 节点」开始绘制或打开在线 draw.io。';
         setBtnContent(retry, '打开在线 draw.io', ICON.globe);
         retry.hidden = false;
         metaLabel.textContent = `${page.name} · 空图表`;
@@ -2338,11 +3216,20 @@ window.DrawioEditor = (() => {
       viewport.append(rendered.svg);
       const countText = `${rendered.stats.vertices} 节点 · ${rendered.stats.edges} 连线`;
       metaLabel.textContent = parsedDoc.pages.length > 1 ? countText : `${page.name || title || '图表'} · ${countText}`;
-      fitToView();
+      if (preserveViewport) {
+        applyTransform();
+      } else {
+        fitToView();
+      }
+      if (restoreSelectId) {
+        selectCell(restoreSelectId, restoreSelectKind);
+      } else {
+        selectCell('', '');
+      }
       if (!searchBar.hidden && searchInput.value.trim()) {
         runNodeSearch(searchInput.value, { jumpToFirst: false, center: false });
       }
-      if (typeof requestAnimationFrame === 'function') {
+      if (!preserveViewport && typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
           if (!disposed && !onlineMode && !userTransformed && currentRender === rendered) fitToView();
         });
@@ -2398,9 +3285,42 @@ window.DrawioEditor = (() => {
 
       renderPageTabs();
       renderActivePage();
+      resetHistory(xml);
     }
 
-    // 交互绑定：工具栏、节点搜索、复制导出、右键菜单、快捷键与画布拖拽/滚轮缩放
+    // 交互绑定：工具栏基础编辑、浮动样式条、节点搜索、复制导出、右键菜单、快捷键与画布拖拽/编辑
+    addNodeBtn.onclick = () => addNewNodeAtCenter();
+    connectBtn.onclick = () => setConnectMode(!connectMode);
+    undoBtn.onclick = () => { void undo(); };
+    redoBtn.onclick = () => { void redo(); };
+
+    swatchGroup.addEventListener('click', (e) => {
+      const dot = e.target?.closest?.('.drawio-swatch-dot');
+      if (!dot) return;
+      patchSelectedStyle({
+        fillColor: dot.dataset.fill,
+        strokeColor: dot.dataset.stroke,
+        fontColor: dot.dataset.font,
+      });
+    });
+    fillPicker.inp.addEventListener('change', () => patchSelectedStyle({ fillColor: fillPicker.inp.value }));
+    strokePicker.inp.addEventListener('change', () => patchSelectedStyle({ strokeColor: strokePicker.inp.value }));
+    fontPicker.inp.addEventListener('change', () => patchSelectedStyle({ fontColor: fontPicker.inp.value }));
+    const stepFontSize = (delta) => {
+      const cur = Number(fontSizeLabel.textContent) || 12;
+      const next = Math.max(9, Math.min(48, cur + delta));
+      patchSelectedStyle({ fontSize: String(next) });
+    };
+    fontDecBtn.onclick = () => stepFontSize(-2);
+    fontIncBtn.onclick = () => stepFontSize(2);
+    propEditBtn.onclick = () => openInlineEditor(selectedCellId);
+    propDupBtn.onclick = () => duplicateSelectedCell();
+    propFrontBtn.onclick = () => {
+      if (!selectedCellId || selectedKind !== 'vertex') return;
+      commitEdit((d, p) => reorderCell(d, p, selectedCellId, 'front'), { selectId: selectedCellId, selectKind: 'vertex' });
+    };
+    propDelBtn.onclick = () => deleteSelectedCell();
+
     searchToggleBtn.onclick = () => {
       if (searchBar.hidden) openSearchBar();
       else closeSearchBar();
@@ -2468,11 +3388,90 @@ window.DrawioEditor = (() => {
 
     const beginDrag = (e, pointerId = null) => {
       closeContextMenu();
+      if (inlineEditorEl && e.target === inlineEditorEl) return;
       if ((e.button !== 0 && e.button !== 1) || !currentRender) return;
+      closeInlineEditor({ commit: true });
       e.preventDefault(); // 阻断 Chromium 原生 SVG 拖拽/文字选区，防止吞掉后续 move/up
       onFocus?.();
       try { viewport.focus({ preventScroll: true }); } catch {}
+
+      const handleEl = e.button === 0 ? e.target?.closest?.('[data-resize-handle]') : null;
+      const hitCell = (e.button === 0 && !spacePanning && !handleEl) ? findTargetCell(e.target) : null;
+
+      // 连线模式：左键点击顶点依次选定源节点与目标节点
+      if (connectMode && e.button === 0 && !spacePanning) {
+        if (hitCell && hitCell.kind === 'vertex') {
+          if (!connectSourceId) {
+            connectSourceId = hitCell.id;
+            connectBanner.textContent = `已选起点「${(hitCell.text || hitCell.id).slice(0, 16)}」，请点击目标节点连线（Esc 取消）`;
+            paintSelectionRing();
+          } else if (connectSourceId === hitCell.id) {
+            connectSourceId = '';
+            connectBanner.textContent = '连线模式：点击源节点，再点击目标节点（Esc 退出）';
+            paintSelectionRing();
+          } else {
+            const srcId = connectSourceId;
+            const tgtId = hitCell.id;
+            connectSourceId = '';
+            let edgeId = null;
+            commitEdit((xmlDoc, page) => {
+              edgeId = addEdgeCell(xmlDoc, page, srcId, tgtId);
+              return !!edgeId;
+            }, { selectId: '', selectKind: '', toastMsg: '已添加连线' });
+            if (edgeId) selectCell(edgeId, 'edge');
+            connectBanner.textContent = '连线模式：可继续点击下一组节点，或按 Esc 退出';
+          }
+          return;
+        }
+      }
+
+      if (handleEl) {
+        const dir = handleEl.getAttribute('data-resize-handle') || 'se';
+        const cid = handleEl.getAttribute('data-cell-id') || selectedCellId;
+        const info = getCellInfoById(cid, 'vertex');
+        if (info) {
+          dragState = {
+            mode: 'resize',
+            dir,
+            cellId: info.id,
+            origBox: { ...info.box },
+            previewBox: { ...info.box },
+            pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            moved: false,
+            target: e.target,
+          };
+          if (pointerId != null && typeof viewport.setPointerCapture === 'function') {
+            try { viewport.setPointerCapture(pointerId); } catch {}
+          }
+          return;
+        }
+      }
+
+      if (hitCell && hitCell.kind === 'vertex') {
+        dragState = {
+          mode: 'move-vertex',
+          cellId: hitCell.id,
+          cellEl: hitCell.el,
+          origTransform: hitCell.el?.getAttribute('transform') || '',
+          origBox: { ...hitCell.box },
+          previewBox: { ...hitCell.box },
+          pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          moved: false,
+          target: e.target,
+        };
+        if (pointerId != null && typeof viewport.setPointerCapture === 'function') {
+          try { viewport.setPointerCapture(pointerId); } catch {}
+        }
+        return;
+      }
+
       dragState = {
+        mode: 'pan',
+        hitEdgeId: hitCell?.kind === 'edge' ? hitCell.id : '',
         pointerId,
         startX: e.clientX,
         startY: e.clientY,
@@ -2491,10 +3490,56 @@ window.DrawioEditor = (() => {
       if (!dragState) return;
       const dx = e.clientX - dragState.startX;
       const dy = e.clientY - dragState.startY;
-      if (!dragState.moved && Math.hypot(dx, dy) > 4) {
+      if (!dragState.moved && Math.hypot(dx, dy) > 3) {
         dragState.moved = true;
+        if (dragState.mode === 'move-vertex' && selectedCellId !== dragState.cellId) {
+          selectCell(dragState.cellId, 'vertex');
+        }
       }
       if (!dragState.moved) return;
+
+      if (dragState.mode === 'move-vertex') {
+        const sdx = dx / Math.max(MIN_ZOOM, scale);
+        const sdy = dy / Math.max(MIN_ZOOM, scale);
+        const nx = dragState.origBox.x + sdx;
+        const ny = dragState.origBox.y + sdy;
+        dragState.previewBox = { ...dragState.origBox, x: nx, y: ny, cx: nx + dragState.origBox.w / 2, cy: ny + dragState.origBox.h / 2 };
+        if (dragState.cellEl) {
+          const baseTf = dragState.origTransform ? ` ${dragState.origTransform}` : '';
+          dragState.cellEl.setAttribute('transform', `translate(${sdx.toFixed(1)}, ${sdy.toFixed(1)})${baseTf}`);
+        }
+        paintSelectionRing(dragState.previewBox);
+        return;
+      }
+
+      if (dragState.mode === 'resize') {
+        const sdx = dx / Math.max(MIN_ZOOM, scale);
+        const sdy = dy / Math.max(MIN_ZOOM, scale);
+        const ob = dragState.origBox;
+        let nx = ob.x;
+        let ny = ob.y;
+        let nw = ob.w;
+        let nh = ob.h;
+        const dir = dragState.dir;
+        if (dir.includes('e')) nw = Math.max(24, ob.w + sdx);
+        if (dir.includes('s')) nh = Math.max(20, ob.h + sdy);
+        if (dir.includes('w')) {
+          const maxShift = ob.w - 24;
+          const shift = Math.min(maxShift, sdx);
+          nx = ob.x + shift;
+          nw = ob.w - shift;
+        }
+        if (dir.includes('n')) {
+          const maxShift = ob.h - 20;
+          const shift = Math.min(maxShift, sdy);
+          ny = ob.y + shift;
+          nh = ob.h - shift;
+        }
+        dragState.previewBox = { x: nx, y: ny, w: nw, h: nh, cx: nx + nw / 2, cy: ny + nh / 2 };
+        paintSelectionRing(dragState.previewBox);
+        return;
+      }
+
       tx = dragState.startTx + dx;
       ty = dragState.startTy + dy;
       userTransformed = true;
@@ -2509,8 +3554,39 @@ window.DrawioEditor = (() => {
         try { viewport.releasePointerCapture(finished.pointerId); } catch {}
       }
       viewport.classList.remove('dragging');
-      if (!finished.moved && e && e.type !== 'pointercancel') {
-        selectItem(findSearchableItemByEl(finished.target));
+      if (e && e.type === 'pointercancel') {
+        if (finished.mode === 'move-vertex' && finished.cellEl) {
+          if (finished.origTransform) finished.cellEl.setAttribute('transform', finished.origTransform);
+          else finished.cellEl.removeAttribute('transform');
+        }
+        paintSelectionRing();
+        return;
+      }
+      if (finished.mode === 'move-vertex') {
+        if (finished.moved) {
+          commitEdit((xmlDoc, page) => patchCellGeometry(xmlDoc, page, finished.cellId, {
+            x: finished.previewBox.x,
+            y: finished.previewBox.y,
+          }), { selectId: finished.cellId, selectKind: 'vertex' });
+        } else {
+          selectCell(finished.cellId, 'vertex');
+        }
+        return;
+      }
+      if (finished.mode === 'resize') {
+        if (finished.moved) {
+          commitEdit((xmlDoc, page) => patchCellGeometry(xmlDoc, page, finished.cellId, {
+            x: finished.previewBox.x,
+            y: finished.previewBox.y,
+            width: finished.previewBox.w,
+            height: finished.previewBox.h,
+          }), { selectId: finished.cellId, selectKind: 'vertex' });
+        }
+        return;
+      }
+      if (!finished.moved) {
+        if (finished.hitEdgeId) selectCell(finished.hitEdgeId, 'edge');
+        else selectCell('', '');
       }
     };
 
@@ -2537,14 +3613,16 @@ window.DrawioEditor = (() => {
       e.preventDefault();
       e.stopPropagation();
       onFocus?.();
-      const hitItem = findSearchableItemByEl(e.target);
+      const hitItem = findTargetCell(e.target) || findSearchableItemByEl(e.target);
       const labelText = hitItem?.text || e.target?.closest?.('[data-label-text]')?.getAttribute('data-label-text') || '';
-      if (hitItem) selectItem(hitItem);
+      if (hitItem) selectCell(hitItem.id, hitItem.kind);
       openContextMenu(e.clientX, e.clientY, labelText, hitItem);
     });
 
     panel.addEventListener('keydown', (e) => {
       if (onlineMode || e.isComposing) return;
+      const activeTag = document.activeElement?.tagName;
+      const inInput = document.activeElement === searchInput || document.activeElement === inlineEditorEl || activeTag === 'INPUT' || activeTag === 'TEXTAREA';
       const mod = e.ctrlKey || e.metaKey;
       const k = (e.key || '').toLowerCase();
       if (mod && !e.altKey && k === 'f') {
@@ -2553,7 +3631,41 @@ window.DrawioEditor = (() => {
         openSearchBar();
         return;
       }
-      if (document.activeElement === searchInput) return;
+      if (mod && !e.altKey && k === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+        saveNow();
+        return;
+      }
+      if (inInput) return;
+
+      if (e.code === 'Space' && !mod && !e.altKey) {
+        if (!spacePanning) {
+          spacePanning = true;
+          viewport.classList.add('is-space-pan');
+        }
+        e.preventDefault();
+        return;
+      }
+      if (mod && !e.altKey && k === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) void redo();
+        else void undo();
+        return;
+      }
+      if (mod && !e.altKey && k === 'y') {
+        e.preventDefault();
+        e.stopPropagation();
+        void redo();
+        return;
+      }
+      if (mod && !e.altKey && k === 'd' && selectedCellId && selectedKind === 'vertex') {
+        e.preventDefault();
+        e.stopPropagation();
+        duplicateSelectedCell();
+        return;
+      }
       if (mod && !e.altKey && k === 'c' && selectedItem?.text) {
         e.preventDefault();
         e.stopPropagation();
@@ -2563,6 +3675,22 @@ window.DrawioEditor = (() => {
         } else if (navigator.clipboard?.writeText) {
           navigator.clipboard.writeText(selectedItem.text).then(() => window.MI?.toast?.('已复制节点文字', 'ok')).catch(() => {});
         }
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !mod && !e.altKey && selectedCellId) {
+        e.preventDefault();
+        e.stopPropagation();
+        deleteSelectedCell();
+        return;
+      }
+      if (!mod && !e.altKey && selectedCellId && selectedKind === 'vertex' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.shiftKey ? 10 : 2;
+        if (e.key === 'ArrowUp') nudgeSelected(0, -step);
+        else if (e.key === 'ArrowDown') nudgeSelected(0, step);
+        else if (e.key === 'ArrowLeft') nudgeSelected(-step, 0);
+        else if (e.key === 'ArrowRight') nudgeSelected(step, 0);
         return;
       }
       if (mod && !e.altKey && (k === '=' || k === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
@@ -2578,17 +3706,32 @@ window.DrawioEditor = (() => {
         e.stopPropagation();
         fitToView();
       } else if (e.key === 'Escape') {
-        if (!searchBar.hidden) {
+        if (connectMode) {
+          e.preventDefault();
+          e.stopPropagation();
+          setConnectMode(false);
+        } else if (inlineEditorEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeInlineEditor({ commit: false });
+        } else if (!searchBar.hidden) {
           e.preventDefault();
           e.stopPropagation();
           closeSearchBar();
-        } else if (selectedItem) {
+        } else if (selectedCellId) {
           e.preventDefault();
           e.stopPropagation();
-          selectItem(null);
+          selectCell('', '');
         }
       }
     });
+
+    const onWindowKeyUp = (e) => {
+      if (e.code === 'Space' && spacePanning) {
+        spacePanning = false;
+        viewport.classList.remove('is-space-pan');
+      }
+    };
 
     const onWindowPointerDown = (e) => {
       if (localCtxMenu && !localCtxMenu.contains(e.target)) closeContextMenu();
@@ -2602,12 +3745,12 @@ window.DrawioEditor = (() => {
     };
     viewport.addEventListener('dblclick', (e) => {
       if (!currentRender) return;
-      const hitItem = findSearchableItemByEl(e.target);
-      if (hitItem?.box) {
-        selectItem(hitItem);
-        focusNodeBox(hitItem);
+      if (e.target === inlineEditorEl) return;
+      const hitCell = findTargetCell(e.target);
+      if (hitCell) {
+        openInlineEditor(hitCell.id);
       } else {
-        selectItem(null);
+        selectCell('', '');
         fitToView();
       }
     });
@@ -2704,7 +3847,13 @@ window.DrawioEditor = (() => {
         const nextDark = detectThemeDark();
         if (nextDark !== lastDark) {
           lastDark = nextDark;
-          if (!disposed && !onlineMode && parsedDoc?.ok) renderActivePage();
+          if (!disposed && !onlineMode && parsedDoc?.ok) {
+            renderActivePage({
+              preserveViewport: userTransformed,
+              restoreSelectId: selectedCellId,
+              restoreSelectKind: selectedKind,
+            });
+          }
         }
       });
       themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -2715,6 +3864,7 @@ window.DrawioEditor = (() => {
     window.addEventListener('mousemove', onWindowMouseMove);
     window.addEventListener('mouseup', onWindowMouseUp);
     window.addEventListener('pointerdown', onWindowPointerDown);
+    window.addEventListener('keyup', onWindowKeyUp);
 
     onlineBtn.onclick = start;
     retry.onclick = start;
@@ -2722,6 +3872,7 @@ window.DrawioEditor = (() => {
 
     panel.previewDispose = () => {
       disposed = true;
+      closeInlineEditor({ commit: false });
       closeContextMenu();
       resetFrame();
       resizeObserver?.disconnect();
@@ -2731,6 +3882,7 @@ window.DrawioEditor = (() => {
       window.removeEventListener('mousemove', onWindowMouseMove);
       window.removeEventListener('mouseup', onWindowMouseUp);
       window.removeEventListener('pointerdown', onWindowPointerDown);
+      window.removeEventListener('keyup', onWindowKeyUp);
       onDispose?.();
     };
     panel.setSaveStatus = (message, modified) => {
@@ -2745,6 +3897,19 @@ window.DrawioEditor = (() => {
     panel.copyPng = copyDiagramPng;
     panel.exportPng = exportDiagramPng;
     panel.exportSvg = exportDiagramSvg;
+    panel.addNode = addNewNodeAtCenter;
+    panel.setConnectMode = setConnectMode;
+    panel.undo = undo;
+    panel.redo = redo;
+    panel.saveNow = saveNow;
+    panel.getCurrentXml = getCurrentXml;
+    panel.selectCell = selectCell;
+    panel.getSelectedCellId = () => selectedCellId;
+    panel.deleteSelected = deleteSelectedCell;
+    panel.duplicateSelected = duplicateSelectedCell;
+    panel.openInlineEditor = openInlineEditor;
+    panel.patchSelectedStyle = patchSelectedStyle;
+    panel.getHistoryInfo = () => ({ length: historyStack.length, index: historyIdx });
     panel.readyPromise = loadOffline();
 
     return panel;
@@ -2757,6 +3922,15 @@ window.DrawioEditor = (() => {
     buildStandaloneSvg,
     resolveSafeImageHref,
     searchItems,
+    patchCellGeometry,
+    patchCellLabel,
+    patchCellStyle,
+    addVertexCell,
+    addEdgeCell,
+    deleteCell,
+    duplicateCell,
+    reorderCell,
+    serializeXmlDoc,
     isDiagram,
   };
 })();
