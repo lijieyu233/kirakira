@@ -111,20 +111,41 @@ const test = async (name, run) => { await run(); passed++; console.log('  ok ' +
       f.api.status = async () => []; await f.poll(); assert.match(f.q('launch-summary-text').textContent, /状态暂不可用/); await f.q('launch-status-retry').onclick(); assert(f.toasts.some(([message,type])=>type==='err'&&message.includes('格式不完整')));
       f.api.status = async () => [running('a'), idle('b')]; f.q('launch-status-retry').click(); await tick(); assert(!f.q('lm-stop').disabled);
     });
-    await test('全部启动预留所有目标、连续点击去重、失败继续、逐项汇总并只重试失败项', async () => {
+    await test('全部启动预留所有目标、连续点击去重、失败继续、顶部不弹横幅并走 Toast 与单项重试', async () => {
       const f = await fixture(), hold = gate(); let attempts = [];
       f.api.start = e => { attempts.push(e.id); return e.id === 'a' ? hold.promise : Promise.resolve({ ok: true }); };
       f.q('launch-start-all').click(); f.q('launch-start-all').click(); f.q('lm-start').click(); await tick();
-      assert.deepEqual(attempts, ['a']); assert.match(f.q('launch-summary-text').textContent, /0\/2/);
+      assert.deepEqual(attempts, ['a']);
+      assert(f.q('launch-start-all').disabled, '批量进行中禁用批量按钮防重入');
+      assert(f.q('launch-operation-summary').hidden, '批量进行中不在顶部弹横幅挤占列表');
       hold.resolve({ ok: false, error: 'A失败' }); await tick(); assert.deepEqual(attempts, ['a', 'b']);
-      assert.match(f.q('launch-summary-text').textContent, /目标 2，已确认 1，失败 1，未执行 0/); assert.match(f.q('launch-batch-items').textContent, /终端A：失败：A失败/);
-      f.api.start = async e => { attempts.push(e.id); return { ok: true }; }; f.q('launch-batch-retry').click(); await tick(); assert.deepEqual(attempts, ['a', 'b', 'a']);
+      assert(f.q('launch-operation-summary').hidden, '批量结束后顶部仍保持干净隐藏');
+      assert.equal(f.q('launch-batch-retry'), null, '已彻底移除顶部重试失败项按钮');
+      assert.equal(f.q('launch-batch-details'), null, '已彻底移除顶部逐项结果折叠块');
+      assert(f.toasts.some(([msg, kind]) => kind === 'err' && msg.includes('部分启动失败') && msg.includes('终端A') && msg.includes('A失败')), '批量失败通过轻量 Toast 提示');
+      // 单项失败记录仍保留在对应进程详情区，可直接单独重试
+      await f.select('a');
+      assert.match(f.q('lm-operation-text').textContent, /A失败/);
+      assert(!f.q('lm-operation-retry').hidden);
+      f.api.start = async e => { attempts.push(e.id); return { ok: true }; };
+      f.q('lm-operation-retry').click(); await tick();
+      assert.deepEqual(attempts, ['a', 'b', 'a']);
     });
-    await test('批量明确列出未执行，不碰陌生端口；失败项配置变化后不执行旧请求', async () => {
+    await test('全部停止不碰陌生端口、顶部无横幅且给轻量提示；批量中途配置变化不执行旧请求', async () => {
       const f = await fixture(); f.statuses.a = { ...idle('a'), alive: true, by: 'port', portResponding: true, canStart: false }; await f.poll();
-      f.q('launch-stop-all').click(); await tick(); assert.equal(f.calls.length, 0); assert.match(f.q('launch-summary-text').textContent, /未执行 2/);
-      f.config().entries[0].command = 'echo changed'; await f.refresh(); f.q('launch-batch-retry').click(); await tick();
-      assert.match(f.q('launch-batch-items').textContent, /配置已变化/); assert.equal(f.calls.length, 0);
+      f.q('launch-stop-all').click(); await tick();
+      assert.equal(f.calls.length, 0);
+      assert(f.q('launch-operation-summary').hidden, '无受管进程可停止时顶部不弹横幅');
+      assert(f.toasts.some(([msg, kind]) => kind === 'info' && msg.includes('当前没有可停止的受管进程')), '无可执行项给出轻量 Toast');
+      // 验证批量中途配置变化不会按旧配置执行后续项
+      const hold = gate(), started = [];
+      f.statuses.a = idle('a'); await f.poll();
+      f.api.start = e => { started.push(e.id); return e.id === 'a' ? hold.promise : Promise.resolve({ ok: true }); };
+      f.q('launch-start-all').click(); await tick();
+      f.config().entries[1].command = 'echo changed';
+      hold.resolve({ ok: true }); await tick();
+      assert.deepEqual(started, ['a'], '中途配置已变化的后续项不得执行旧请求');
+      assert(f.q('launch-operation-summary').hidden);
     });
     await test('停止失败不保存删除；终端、日志与具体失败保留，取消确认不调用后端', async () => {
       const f = await fixture(); f.api.stop = async e => { f.calls.push(['stop', e.id]); return { ok: false, error: '仍有进程存活' }; };

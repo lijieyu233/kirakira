@@ -23,7 +23,7 @@ const LaunchPanel = (() => {
   let renderedEntryId = null;
   const operations = new Map(), outcomes = new Map();
   let statusSerial = 0, configSerial = 0, revision = 0, checkedAt = 0, statusError = '', configError = '';
-  let batch = null, batchReport = null, configBusy = false, configLoading = false;
+  let batch = null, configBusy = false, configLoading = false;
   const blockedConfig = () => configBusy || configLoading || !!configError;
   const labels = { start: '启动', stop: '停止', restart: '重启', delete: '删除' };
   const resolvedOpenUrl = e => e.openUrl || (e.port ? 'http://127.0.0.1:' + e.port : '');
@@ -213,7 +213,7 @@ const LaunchPanel = (() => {
     notice.innerHTML = '<span id="lm-operation-text" role="status"></span><button id="lm-operation-retry" class="lp-foot-btn" hidden>重试操作</button><button id="lm-operation-dismiss" type="button" class="lm-op-x" aria-label="收起提示" title="收起提示">×</button>';
     q('lm-meta').before(notice);
     const global = document.createElement('div'); global.id = 'launch-operation-summary'; global.className = 'launch-operation'; global.hidden = true;
-    global.innerHTML = '<span id="launch-summary-text" role="status"></span><button id="launch-status-retry" class="lp-foot-btn" hidden>重试读取</button><button id="launch-batch-retry" class="lp-foot-btn" hidden>重试失败项</button><details id="launch-batch-details" hidden><summary>逐项结果</summary><div id="launch-batch-items"></div></details>';
+    global.innerHTML = '<span id="launch-summary-text" role="status"></span><button id="launch-status-retry" class="lp-foot-btn" hidden>重试读取</button>';
     q('launch-body').before(global);
     const cfgBtn = document.createElement('button');
     cfgBtn.id = 'lm-config-toggle';
@@ -238,7 +238,6 @@ const LaunchPanel = (() => {
       await pollOnce();
       if (statusError && statusError === previous) toast('读取启动状态失败：' + statusError, 'err');
     };
-    q('launch-batch-retry').onclick = () => { if (batchReport) runBatch(batchReport.kind, batchReport.items.filter(item => !item.ok)); };
     const modeSlot = q('launch-ready-slot');
     const modeField = document.createElement('div');
     modeField.className = 'field';
@@ -301,15 +300,10 @@ const LaunchPanel = (() => {
     for (const id of ['launch-start-all', 'launch-stop-all']) if (q(id)) q(id).disabled = !!batch || blockedConfig() || !!operations.size || !!statusError;
     for (const id of ['launch-add', 'launch-import', 'launch-dialog-ok', 'lm-empty-add']) if (q(id)) q(id).disabled = blockedConfig() || !!operations.size;
     document.querySelectorAll('.lp-keep').forEach(k => { k.disabled = blockedConfig(); });
-    const parts = [configLoading && '正在读取配置，请等待', configError && '配置暂不可用', statusError && '状态暂不可用'];
-    if (batch) parts.push('全部' + labels[batch.kind] + '：' + batch.done + '/' + batch.items.length + '，请等待');
-    else if (batchReport) parts.push('全部' + labels[batchReport.kind] + '：目标 ' + batchReport.items.length + '，已确认 ' + batchReport.items.filter(item => item.ok).length + '，失败 ' + batchReport.items.filter(item => !item.ok && item.executed).length + '，未执行 ' + batchReport.items.filter(item => !item.executed).length);
-    setText('launch-summary-text', parts.filter(Boolean).join('；')); q('launch-operation-summary').hidden = !parts.some(Boolean);
+    // 顶部 #launch-operation-summary 仅在阻断性的配置/状态读取异常时出现；批量操作走 Toast 轻反馈，不挤占服务列表顶部空间
+    const parts = [configLoading && '正在读取配置，请等待', configError && '配置暂不可用', statusError && '状态暂不可用'].filter(Boolean);
+    setText('launch-summary-text', parts.join('；')); q('launch-operation-summary').hidden = !parts.length;
     q('launch-status-retry').hidden = !configError && !statusError;
-    q('launch-batch-retry').hidden = !batchReport || !batchReport.items.some(item => !item.ok);
-    q('launch-batch-retry').disabled = !!batch || blockedConfig() || !!operations.size;
-    q('launch-batch-details').hidden = !batchReport;
-    if (batchReport) setText('launch-batch-items', batchReport.items.map(item => item.name + '：' + (item.ok ? '已确认' : (item.executed ? '失败：' : '未执行：') + item.error)).join('\n'));
   }
 
   const stOf = (id) => status[id] || { alive: false, by: 'none', pid: 0 };
@@ -850,7 +844,7 @@ const LaunchPanel = (() => {
     return execute(e, kind, ticket);
   }
 
-  async function execute(e, kind, ticket, { quietOk = false } = {}) {
+  async function execute(e, kind, ticket, { quietOk = false, quietErr = false } = {}) {
     logReader.begin(e.id);
     let outcome;
     try {
@@ -858,7 +852,10 @@ const LaunchPanel = (() => {
       if (!confirmed(result, kind)) throw Error(result && result.error || '服务未明确确认' + labels[kind] + '成功' + (result && result.remainingOwned && result.remainingOwned.length ? '，仍有归属进程存活' : ''));
       outcome = { ok: true, kind, message: result.kind === 'usb-tunnel' ? '桥接' + labels[kind] + '脚本已成功返回：' + e.name + '（daemon状态未验证）'
         : kind === 'stop' ? '已确认停止：' + e.name : labels[kind] + '请求已接受：' + e.name + '（运行与就绪以状态为准）' };
-    } catch (error) { outcome = { ok: false, kind, error: reason(error) }; toast(labels[kind] + '失败：' + outcome.error, 'err'); }
+    } catch (error) {
+      outcome = { ok: false, kind, error: reason(error) };
+      if (!quietErr) toast(labels[kind] + '失败：' + outcome.error, 'err');
+    }
     finally {
       logReader.end(e.id);
       if (operations.get(e.id) === ticket) { operations.delete(e.id); outcomes.set(e.id, outcome); statusSerial++; refreshDots(); }
@@ -868,28 +865,49 @@ const LaunchPanel = (() => {
 
   async function runBatch(kind, retryItems) {
     if (batch || blockedConfig() || operations.size || !L()) return;
-    const targets = retryItems ? retryItems.map(item => ({ ...item, ok: false, executed: false }))
-      : cfg.entries.map(e => ({ id: e.id, name: e.name, fingerprint: fingerprint(e), ok: false, executed: false }));
-    const group = { kind, items: targets, done: 0 }; batch = group; batchReport = null;
+    const targets = retryItems ? retryItems.map(item => ({ ...item, ok: false, executed: false, changed: false }))
+      : cfg.entries.map(e => ({ id: e.id, name: e.name, fingerprint: fingerprint(e), ok: false, executed: false, changed: false }));
+    const group = { kind, items: targets, done: 0 }; batch = group;
     const tickets = new Map();
     for (const item of targets) { const ticket = { kind, queued: true }; tickets.set(item.id, ticket); operations.set(item.id, ticket); }
     statusSerial++; refreshDots();
     try {
       for (const item of targets) {
         const e = byId(item.id), ticket = tickets.get(item.id), caps = e && capabilities(e);
-        if (!e || fingerprint(e) !== item.fingerprint) item.error = '配置已变化，请核查后单独操作';
-        else if (!(kind === 'start' ? caps.start : caps.stop)) item.error = statusError ? '状态读取失败' : '当前状态无需此操作或归属未确认';
-        else {
+        if (!e || fingerprint(e) !== item.fingerprint) {
+          item.changed = true;
+          item.error = '配置已变化，请核查后单独操作';
+        } else if (!(kind === 'start' ? caps.start : caps.stop)) {
+          item.error = statusError ? '状态读取失败' : '当前状态无需此操作或归属未确认';
+        } else {
           ticket.queued = false; refreshDots(); item.executed = true;
-          const result = await execute(e, kind, ticket, { quietOk: true }); item.ok = result.ok; item.error = result.error || '';
+          const result = await execute(e, kind, ticket, { quietOk: true, quietErr: true }); item.ok = result.ok; item.error = result.error || '';
         }
         if (operations.get(item.id) === ticket) operations.delete(item.id);
         group.done++; refreshDots();
       }
     } finally {
       for (const [id, ticket] of tickets) if (operations.get(id) === ticket) operations.delete(id);
-      if (batch === group) { batchReport = group; batch = null; }
+      if (batch === group) batch = null;
       refreshDots(); await pollOnce();
+      const okItems = targets.filter(item => item.ok);
+      const failItems = targets.filter(item => item.executed && !item.ok);
+      const skippedItems = targets.filter(item => !item.executed);
+      const changedItems = skippedItems.filter(item => item.changed);
+      const verb = labels[kind];
+      if (failItems.length) {
+        const detail = failItems.slice(0, 2).map(item => item.name + '（' + (item.error || '失败') + '）').join('、');
+        const more = failItems.length > 2 ? ' 等 ' + failItems.length + ' 项' : '';
+        toast('部分' + verb + '失败：' + detail + more, 'err');
+      } else if (changedItems.length && !okItems.length) {
+        toast('配置已变化，请核查后单独' + verb, 'err');
+      } else if (!okItems.length) {
+        toast(kind === 'stop' ? '当前没有可停止的受管进程' : '当前没有可启动的服务', 'info');
+      } else if (skippedItems.length) {
+        toast('已' + verb + ' ' + okItems.length + ' 项（另有 ' + skippedItems.length + ' 项未执行）', 'ok');
+      } else {
+        toast('已全部' + verb + '（' + okItems.length + ' 项）', 'ok');
+      }
     }
   }
 

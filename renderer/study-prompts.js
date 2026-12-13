@@ -413,10 +413,15 @@
     style.id = STYLE_EL_ID;
     style.textContent = `
 .modal-panel.sp-modal {
-  width: min(740px, 94vw);
-  max-height: 84vh;
+  width: min(760px, 94vw);
+  height: min(650px, 86vh);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .sp-modal .m-head {
+  flex-shrink: 0;
   gap: 10px;
 }
 .sp-head-sub {
@@ -426,10 +431,10 @@
 }
 .sp-modal .m-body.sp-body {
   padding: 0;
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
-  min-height: 410px;
-  max-height: calc(84vh - 152px);
   overflow: hidden;
 }
 .sp-sidebar {
@@ -519,7 +524,7 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
   min-height: 0;
 }
@@ -527,6 +532,11 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex-shrink: 0;
+}
+.sp-field.sp-field-tpl {
+  flex: 1 1 auto;
+  min-height: 126px;
 }
 .sp-field-head {
   display: flex;
@@ -569,7 +579,11 @@
 .sp-desc {
   font-size: 11.5px;
   color: var(--text-dim);
-  line-height: 1.45;
+  line-height: 18px;
+  height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sp-vars {
   display: flex;
@@ -593,7 +607,8 @@
 }
 .sp-textarea {
   width: 100%;
-  min-height: 132px;
+  flex: 1 1 auto;
+  min-height: 100px;
   padding: 9px 10px;
   border-radius: var(--ui-radius, 6px);
   border: 1px solid var(--btn-border, var(--ui-line));
@@ -602,7 +617,8 @@
   font-family: var(--font-mono, Consolas, monospace);
   font-size: 12.5px;
   line-height: 1.55;
-  resize: vertical;
+  resize: none;
+  overflow-y: auto;
   outline: none;
 }
 .sp-textarea:focus {
@@ -619,14 +635,17 @@
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 128px;
+  height: 108px;
+  flex-shrink: 0;
   overflow-y: auto;
   user-select: text;
 }
 .sp-modal .m-foot.sp-foot {
+  flex-shrink: 0;
   justify-content: space-between;
 }
 .sp-send-bar {
+  flex-shrink: 0;
   padding: 9px 18px;
   border-top: 1px solid var(--ui-line);
   background: color-mix(in srgb, var(--bg-panel) 94%, var(--bg));
@@ -811,7 +830,7 @@
     varsField.append(varsLabel, varsBar);
 
     const tplField = document.createElement('div');
-    tplField.className = 'sp-field';
+    tplField.className = 'sp-field sp-field-tpl';
     const tplLabel = document.createElement('label');
     tplLabel.className = 'sp-label';
     tplLabel.htmlFor = 'sp-tpl-input';
@@ -1002,14 +1021,17 @@
         nameInput.value = meta.label;
         nameInput.readOnly = true;
         descEl.textContent = meta.description;
+        descEl.title = meta.description;
         descEl.hidden = false;
         tplInput.value = getCurrentTemplate();
       } else {
         const item = getDraftCustom(activeId);
+        const customDesc = '自定义指令会出现在学习台「更多 AI 产出」菜单中，一键携带当前视频上下文发送。';
         kindTag.textContent = '自定义指令';
         nameInput.value = item ? item.label : '';
         nameInput.readOnly = false;
-        descEl.textContent = '自定义指令会出现在学习台「更多 AI 产出」菜单中，一键携带当前视频上下文发送。';
+        descEl.textContent = customDesc;
+        descEl.title = customDesc;
         descEl.hidden = false;
         tplInput.value = item ? item.template : '';
       }
