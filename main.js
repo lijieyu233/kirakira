@@ -288,6 +288,8 @@ const FileWrite = require('./src/main/files/file-write');
 const FileRead = require('./src/main/files/file-read');
 const FileLocks = require('./src/main/files/file-locks');
 const PathJobs = require('./src/main/files/path-jobs');
+const FsIO = require('./src/main/files/fs-io');
+const CopyJournal = require('./src/main/files/copy-journal');
 const shieldDecrypt = require('./src/main/files/shield-decrypt').createService({onStatus:state=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('fs:shield-progress',state);}});
 const TextFormat = require('./src/main/files/text-format');
 const searchService = require('./src/main/search/search-service').createSearchService();
@@ -416,16 +418,11 @@ ipcMain.on('settings:ai-history', (event, op, key, value) => {
 function readMirror() {
   try { return JSON.parse(fs.readFileSync(SETTINGS_MIRROR(), 'utf8')) || null; } catch { return null; }
 }
-// 写入采用「临时文件 + rename」：镜像本身也不能被半截写入毁掉（rename 在同盘是原子的）
+// 写入采用「纯异步串行合并队列 + 临时文件 + 异步重试 rename」：
+// 常规运行期间不调用 writeFileSync / renameSync 阻塞主进程，退出前由 before-quit 同步兜底最后一份在途数据。
+const mirrorWriter = FsIO.createCoalescedMirrorWriter(SETTINGS_MIRROR);
 function writeMirror(data) {
-  const file = SETTINGS_MIRROR();
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(data));
-    fs.renameSync(tmp, file);
-    return { ok: true, file };
-  } catch (e) { return { ok: false, error: String((e && e.message) || e), file }; }
+  return mirrorWriter.write(data);
 }
 
 ipcMain.handle('settings:mirror-write', (_e, data) => writeMirror(data));
@@ -603,7 +600,8 @@ function createWindow() {
   };
   mainWindow.on('restore', refreshMountedNativeViews);
   mainWindow.on('show', refreshMountedNativeViews);
-  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  const mainLoadOpts = FsIO.buildMainWindowLoadOptions(app.commandLine.hasSwitch('disable-gpu'));
+  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'), mainLoadOpts);
   launchExit.bindWindow(mainWindow);
   const aiHost = mainWindow.webContents;
   const aiHostId = aiHost.id;
@@ -2835,14 +2833,14 @@ function ensureStudyRootWatch(rootPath) {
     if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
       return { ok: false, watching: '', error: '学习库目录不存在' };
     }
-    const WATCH_IGNORE = new Set(['.git', 'node_modules', '.obsidian', '.cache', '__pycache__', '.turbo']);
+    const WATCH_IGNORE = FsIO.STUDY_WATCH_IGNORE;
     const info = studyCache.getStudyCacheInfo(target);
     studyWatchedRoot = target;
     studyRootWatcher = fs.watch(target, { recursive: true }, (_evt, filename) => {
       const rel = String(filename || '').replace(/\\/g, '/').replace(/^\/+/, '');
-      if (!rel || /\.myide-write-.*\.tmp$/i.test(rel)) return;
+      if (!rel || /\.myide-(?:write|copy)-.*\.tmp$/i.test(rel)) return;
       const segs = rel.split('/');
-      if (segs.some((s) => WATCH_IGNORE.has(s))) return;
+      if (segs.some((s) => WATCH_IGNORE.has(s) || WATCH_IGNORE.has(s.toLowerCase()))) return;
       const isMyIde = segs[0]?.toLowerCase() === '.myide';
       if (isMyIde) {
         if (segs[1]?.toLowerCase() !== 'study') return;
@@ -3088,14 +3086,11 @@ ipcMain.handle('fs:locateFileProject', async (event, file, roots) => {
 ipcMain.handle('fs:setRecent', async (_e, p) => {
   if (p !== null) { const result = await inspectProjectDirectory(p); if (!result.ok) return result; }
   try {
-    const snapshot = FileWrite.readSnapshot(stateFile, fs, 256 * 1024);
-    if (snapshot.tooLarge) throw Error('记录超过读取预算');
-    const s = snapshot.absent ? {} : JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(snapshot.bytes));
-    if (!s || typeof s !== 'object' || Array.isArray(s)) throw Error('原记录格式损坏，已保留原件');
-    // 自动恢复同一项目无需重写成功记录；首次原子写会初始化Windows原生桥并阻塞主窗口。
-    if (s.lastFolder === p) return { ok: true };
-    s.lastFolder = p;
-    FileWrite.atomicWrite(stateFile, Buffer.from(JSON.stringify(s)), { expectedVersion: snapshot.version, requireVersion: true });
+    // 纯异步原子写 + 异步指数退避 rename，彻底移除主进程同步 fsyncSync / koffi / Atomics.wait 阻塞。
+    await FsIO.updateStateFile(stateFile, (s) => {
+      if (s.lastFolder === p) return null;
+      return { ...s, lastFolder: p };
+    });
     return { ok: true };
   } catch (error) { return { ok: false, errorCode: error.code, error: '上次项目记录未保存：' + error.message }; }
 });
@@ -3147,36 +3142,10 @@ ipcMain.handle('fs:grep', async (event, root, query) => {
   return { ...result, results: result.results.filter(hit => { const id = hit.file + ':' + hit.line; if (lines.has(id)) return false; lines.add(id); return true; }) };
 });
 
-ipcMain.handle('fs:readDir', async (_e, dir, showHidden) => {
-  // 异步 readdir（线程池执行，大目录不阻塞主进程）+ 并发 stat（目录树排序用）
-  const hidden = new Set(['.git', 'node_modules']);
-  let entries;
-  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return []; }
-  const items = [];
-  for (const e of entries) {
-    if (hidden.has(e.name)) continue;               // .git / node_modules 始终隐藏
-    // .env 系列（.env / .env.local / .env.production …）不算隐藏文件：只有手动隐藏才算
-    if (!showHidden && e.name.startsWith('.') && !/^\.env($|\.)/.test(e.name)) continue;
-    items.push({
-      name: e.name,
-      type: e.isDirectory() ? 'dir' : 'file',
-      path: path.join(dir, e.name),
-    });
-  }
-  // 并发 stat：mtime（修改）/ctime（创建）/size —— 排序模式（按时间/大小）数据源
-  await Promise.all(items.map(async (it) => {
-    try {
-      const st = await fs.promises.stat(it.path);
-      it.mtime = st.mtimeMs;
-      it.ctime = st.birthtimeMs; // Windows/NTFS 真实创建时间
-      it.size = st.size;
-    } catch {}
-  }));
-  items.sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'dir' ? -1 : 1; // 目录在前
-    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-  });
-  return items;
+ipcMain.handle('fs:readDir', async (_e, dir, showHiddenOrOpts, maybeOpts) => {
+  // 异步 readdir（withFileTypes）+ 并发限流 stat（上限 8，或 lite:true 仅对符号链接 stat），
+  // 避免大目录瞬间打满 libuv 线程池并穿透绿盾驱动饿死 fs:readFile。
+  return FsIO.readDir(dir, showHiddenOrOpts, maybeOpts);
 });
 
 ipcMain.handle('fs:readFile', async (_e, p, encoding) => {
@@ -3998,6 +3967,8 @@ function disposeStandardRuntime() {
   return standardAgentRuntime.disposeAll();
 }
 app.on('before-quit', () => {
+  try { mirrorWriter.flushSyncPending(); } catch {}
+  try { usageLogger.flushSync(); } catch {}
   void disposeStandardRuntime().catch(() => {});
 });
 
@@ -4381,39 +4352,27 @@ ipcMain.handle('shell:openExternal', async (_e, url) => {
 
 // ---------- 目录实时监听（外部增删改文件 → 目录树自动刷新）----------
 let dirWatcher = null;
-let dirWatchTimer = null;
+let dirWatchAggregator = null;
 ipcMain.handle('fs:watch', (_e, rootPath) => {
   if (dirWatcher) { try { dirWatcher.close(); } catch {} dirWatcher = null; }
-  clearTimeout(dirWatchTimer);
+  if (dirWatchAggregator) { dirWatchAggregator.dispose(); dirWatchAggregator = null; }
   if (!rootPath || !fs.existsSync(rootPath)) return false;
   try {
-    // Windows/macOS 支持递归监听；事件防抖聚合后携带受影响父目录列表通知渲染进程，避免整棵展开树全量失效重读
-    const WATCH_IGNORE = new Set(['.git', 'node_modules', '.obsidian', '.next', '.nuxt', '.cache', '.pytest_cache', '__pycache__', '.turbo']);
-    let dirtyDirs = new Set();
-    let fullRefresh = false;
-    dirWatcher = fs.watch(rootPath, { recursive: true }, (_evt, filename) => {
-      if (!filename) {
-        fullRefresh = true;
-      } else {
-        const clean = String(filename).replace(/\\/g, '/');
-        const segs = clean.split('/');
-        if (segs.some((s) => WATCH_IGNORE.has(s))) return; // git / 缓存 / 编辑器内部噪声不刷树和 Git
-        if (!fullRefresh) {
-          const full = path.join(rootPath, String(filename));
-          dirtyDirs.add(path.dirname(full));
-          dirtyDirs.add(full); // 若变更项本身是目录（改名/删空/新建），其自身缓存也要清
-          if (dirtyDirs.size > 64) fullRefresh = true;
-        }
-      }
-      clearTimeout(dirWatchTimer);
-      dirWatchTimer = setTimeout(() => {
-        const dirs = fullRefresh ? null : [...dirtyDirs];
-        dirtyDirs = new Set();
-        fullRefresh = false;
+    // Windows/macOS 支持递归监听；过滤高频构建/缓存目录（含 .myide/dist/build/.venv 等）并做公共父目录折叠聚合，
+    // 避免少量构建或自身写入事件触发整棵展开树 fullRefresh。
+    dirWatchAggregator = FsIO.createWatchAggregator({
+      rootPath,
+      debounceMs: 300,
+      maxDirtyDirs: 256,
+      ignoreSet: FsIO.WATCH_IGNORE,
+      onFlush: (payload) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('fs:changed', dirs ? { root: rootPath, dirs } : { root: rootPath });
+          mainWindow.webContents.send('fs:changed', payload);
         }
-      }, 300);
+      },
+    });
+    dirWatcher = fs.watch(rootPath, { recursive: true }, (evt, filename) => {
+      dirWatchAggregator?.push(evt, filename);
     });
     dirWatcher.on('error', () => {});
     return true;
@@ -4421,23 +4380,15 @@ ipcMain.handle('fs:watch', (_e, rootPath) => {
 });
 
 // ---------- 使用日志（卡顿/卡死问题定位用）----------
-function usageLogFile() {
-  const dir = path.join(app.getPath('userData'), 'logs');
-  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
-  return path.join(dir, 'usage.log');
-}
+// 纯异步串行缓冲队列写盘，避免高频 log:write 触发 mkdirSync / statSync / appendFileSync 阻塞主进程。
+const usageLogger = FsIO.createAsyncLogWriter({
+  getFile: () => path.join(app.getPath('userData'), 'logs', 'usage.log'),
+  maxBytes: 2 * 1024 * 1024,
+  flushDelayMs: 50,
+  maxBufferLines: 64,
+});
 function writeUsage(line) {
-  try {
-    const file = usageLogFile();
-    try {
-      const st = fs.statSync(file);
-      if (st.size > 2 * 1024 * 1024) { // 轮转：超过 2MB 备份为 .old
-        try { fs.rmSync(file + '.old'); } catch {}
-        fs.renameSync(file, file + '.old');
-      }
-    } catch {}
-    fs.appendFileSync(file, line);
-  } catch {}
+  usageLogger.write(line);
 }
 ipcMain.handle('log:write', (_e, level, tag, msg) => {
   writeUsage(`${new Date().toISOString()} [${level}] [${tag}] ${String(msg).slice(0, 2000)}\n`);
@@ -4828,10 +4779,16 @@ app.whenReady().then(async () => {
     { label: 'View', submenu: [{ role: 'toggleDevTools' }, { role: 'resetZoom' }] },
   ]));
   const win = createWindow();
-  // 窗口就绪后异步预热常驻路径 worker 与恢复记录摘要缓存，让首次复制/删除/新建也无冷启动卡顿。
+  // 窗口就绪后异步预热常驻路径 worker 与恢复记录摘要缓存，让首次复制/删除/新建也无冷启动卡顿；
+  // 并在 15s 后低优先级纯异步分批清理已完结且过期的 file-operations 历史恢复目录（绝不误删未完结事务）。
   if (!SMOKE) {
     const journalDir = path.join(app.getPath('userData'), 'file-operations');
-    setTimeout(() => { try { PathJobs.warmup(journalDir); } catch {} }, 1500);
+    const warmupTimer = setTimeout(() => { try { PathJobs.warmup(journalDir); } catch {} }, 1500);
+    warmupTimer.unref?.();
+    const pruneTimer = setTimeout(() => {
+      void CopyJournal.pruneExpiredJournalsAsync(journalDir).catch(() => {});
+    }, 15000);
+    pruneTimer.unref?.();
   }
 
   if (SMOKE) {

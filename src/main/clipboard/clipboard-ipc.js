@@ -21,7 +21,35 @@ const path = require('path');
 
 const POLL_MS = 1200;
 
-function register({ app, ipcMain, clipboard, getWindow }) {
+// Windows 原生剪贴板变更序号（只读、无需打开剪贴板、不拷贝任何像素或文本，实测 < 1μs）。
+// 避免剪贴板里长期驻留一张高分辨率截图时，每 1.2 秒都执行 readImage + toBitmap（数十 MB 内存分配/GC 抖动）。
+let winGetClipboardSeq = undefined;
+function getWinClipboardSeqFn() {
+  if (winGetClipboardSeq !== undefined) return winGetClipboardSeq;
+  if (process.platform !== 'win32') {
+    winGetClipboardSeq = null;
+    return null;
+  }
+  try {
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+    winGetClipboardSeq = user32.func('__stdcall', 'GetClipboardSequenceNumber', 'uint32', []);
+  } catch {
+    winGetClipboardSeq = null;
+  }
+  return winGetClipboardSeq;
+}
+
+function isRealElectronClipboard(clipboard) {
+  try {
+    const electron = require('electron');
+    return !!(electron && typeof electron === 'object' && electron.clipboard === clipboard);
+  } catch {
+    return false;
+  }
+}
+
+function register({ app, ipcMain, clipboard, getWindow, getSequenceNumber }) {
   const store = createClipboardStore({
     dir: require('path').join(app.getPath('userData'), 'clipboard'),
     emit: event => {
@@ -34,8 +62,21 @@ function register({ app, ipcMain, clipboard, getWindow }) {
   let timer = null;
   let lastText = null;
   let lastImageSig = null;
+  let lastSeq = null;
   let paused = false;      // 运行时暂停（不写盘，只是停止采集）
   let polling = false;
+  const seqReader = typeof getSequenceNumber === 'function'
+    ? getSequenceNumber
+    : (isRealElectronClipboard(clipboard) ? getWinClipboardSeqFn() : null);
+  function readSeq() {
+    if (!seqReader) return null;
+    try {
+      const n = seqReader();
+      return Number.isFinite(n) && n > 0 ? n : null;
+    } catch {
+      return null;
+    }
+  }
 
   function imageSignature(image) {
     if (!image || image.isEmpty()) return null;
@@ -49,6 +90,8 @@ function register({ app, ipcMain, clipboard, getWindow }) {
 
   async function tick() {
     if (polling || paused) return;
+    const seq = readSeq();
+    if (seq !== null && seq === lastSeq) return;
     polling = true;
     try {
       const formats = clipboard.availableFormats();
@@ -83,6 +126,7 @@ function register({ app, ipcMain, clipboard, getWindow }) {
       // 否则隔了很久再复制同一张图/同一段文字会被误判成「没变化」。
       if (!hasImage) lastImageSig = null;
       if (!hasText) lastText = null;
+      if (seq !== null) lastSeq = seq;
     } catch {
       // 剪贴板被别的程序短暂占住会失败：跳过这一轮，不打扰用户。
     } finally {
@@ -101,6 +145,7 @@ function register({ app, ipcMain, clipboard, getWindow }) {
     // 启动时只记录「当前剪贴板基准」，不把用户在开 IDE 之前复制的东西收进来
     // （那可能是半小时前复制的一段密码，不该被无声归档）。
     try {
+      lastSeq = readSeq();
       lastText = clipboard.readText() || null;
       lastImageSig = imageSignature(clipboard.readImage());
     } catch {}

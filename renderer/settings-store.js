@@ -11,7 +11,7 @@
 //
 // 这一层做四件事：
 //   ① 兜底镜像：每次写 myide-* 设置，防抖同步一份到 `~/.myide/settings.json`
-//      （主进程的 node fs 仍受 MIC 约束，必须检查镜像目录和实际写入结果）
+//      （带单键体积护栏 512KB 与脏状态去重，防止单个异常膨胀键拖垮全部设置镜像或在主线程反复白算 JSON.stringify）
 //   ② 启动自愈：镜像里有、本地没有的键，开机同步补回来 ——「坏了就一直坏」到此为止
 //      ⚠ 只补缺失、**绝不覆盖**：本地可能已有更新的值（镜像只是还没跟上），覆盖会倒退回旧设置
 //   ③ 失败可见：向主进程查 profile 到底能不能写，不能写就明确告诉用户，不再当没发生
@@ -22,6 +22,12 @@
 //   而替换 window.localStorage 在 Electron 里不一定可配置（还可能踩到只读属性）。
 const SettingsStore = (() => {
   const PREFIX = 'myide-';
+  const HISTORY_CACHE_MAX = 16;
+  const SINGLE_KEY_MAX = 512 * 1024;
+  // 上限 4MB：正常全量设置实测 65KB（最大一项 myide-ai-sessions 约 24KB）。
+  // 单个异常键（> 512KB）会被单键护栏精确剥离并记日志，其余正常设置仍可安全写入镜像。
+  const MIRROR_MAX = 4 * 1024 * 1024;
+
   const LS = window.localStorage;
   const proto = Object.getPrototypeOf(LS);
 
@@ -52,7 +58,7 @@ const SettingsStore = (() => {
   function cacheHistory(key, marker, value) {
     historyCache.delete(key);
     historyCache.set(key, { marker, value });
-    if (historyCache.size > 4) historyCache.delete(historyCache.keys().next().value);
+    if (historyCache.size > HISTORY_CACHE_MAX) historyCache.delete(historyCache.keys().next().value);
   }
   function logicalValue(key, stored) {
     if (!isHistory(key) || !stored?.startsWith(pointerPrefix)) return stored;
@@ -78,7 +84,6 @@ const SettingsStore = (() => {
 
   const read = (k) => { try { return raw.getItem.call(LS, k); } catch { return null; } };
   const write = (k, v) => { try { storeValue(k, String(v)); return true; } catch { return false; } };
-  const drop = (k) => { try { raw.removeItem.call(LS, k); return true; } catch { return false; } };
   const allKeys = () => {
     const out = [];
     try {
@@ -88,46 +93,125 @@ const SettingsStore = (() => {
     return out;
   };
 
-  // 全部 myide-* 设置（镜像与导出用的都是这个形状）
+  // 全部 myide-* 设置（导出与诊断用的完整形状）
   function snapshot() {
     const o = {};
     for (const k of allKeys()) if (k.startsWith(PREFIX)) o[k] = read(k);
     return o;
   }
 
-  // ---------- ① 镜像写入（防抖） ----------
+  // ---------- ① 镜像写入（防抖 + 脏状态去重 + 单键体积护栏） ----------
   // 防抖 800ms：设置页拖滑块 / 编辑器改字号会连续写，没必要每次都落盘。
   // 另外页面隐藏 / 卸载时强制 flush 一次，把丢失窗口压到最小。
-  let timer = null, lastJson = '', lastResult = { ok: false, skipped: true };
+  let timer = null;
+  let dirty = true;
+  let hasFlushedOnce = false;
+  let lastBodyJson = '';
+  let lastResult = { ok: false, skipped: true };
   let oversized = false;
-  // 上限 4MB：正常全量设置实测 65KB（最大一项 myide-ai-sessions 约 24KB）。
-  // 真撞上这个量级说明某项失控增长（比如 AI 会话历史滚雪球）——
-  // 此时**不写**镜像并记一条日志，而不是把几百 MB 往盘上灌。
-  const MIRROR_MAX = 4 * 1024 * 1024;
-  function flushMirror() {
+  const warnedLargeKeys = new Map();
+  let lastSkippedKeys = [];
+
+  function buildMirrorPayload() {
+    const body = {};
+    const skipped = [];
+    let approxTotal = 2;
+    const keys = allKeys().filter((k) => k.startsWith(PREFIX)).sort();
+    for (const k of keys) {
+      const v = read(k);
+      if (v == null) continue;
+      if (typeof v === 'string' && v.length > SINGLE_KEY_MAX) {
+        const kb = Math.round(v.length / 1024);
+        skipped.push({ key: k, kb, bytes: v.length });
+        const prevKb = warnedLargeKeys.get(k);
+        if (prevKb === undefined || Math.abs(kb - prevKb) >= 64) {
+          warnedLargeKeys.set(k, kb);
+          try {
+            if (window.MI && MI.log) {
+              MI.log('ERROR', 'settings', '跳过超大设置键镜像: ' + k + '（' + kb + 'KB，上限 ' + Math.round(SINGLE_KEY_MAX / 1024) + 'KB）');
+            }
+          } catch {}
+        }
+        continue;
+      }
+      if (warnedLargeKeys.has(k)) warnedLargeKeys.delete(k);
+      body[k] = v;
+      approxTotal += k.length + String(v).length + 6;
+    }
+    // 清理已经删除的超大键告警记录
+    const presentSkipped = new Set(skipped.map((it) => it.key));
+    for (const oldKey of [...warnedLargeKeys.keys()]) {
+      if (!presentSkipped.has(oldKey)) warnedLargeKeys.delete(oldKey);
+    }
+    return { body, skipped, approxTotal, count: Object.keys(body).length };
+  }
+
+  function flushMirror(force = false) {
     clearTimeout(timer); timer = null;
     const b = bridge();
     if (!b || !b.mirrorWrite) return Promise.resolve({ ok: false, error: 'no-bridge' });
-    const data = snapshot();
-    data.__meta = { at: Date.now(), count: Object.keys(data).length - 1 };
-    const json = JSON.stringify(data);
-    if (json === lastJson) return Promise.resolve(lastResult);   // 没变就不写
-    if (json.length > MIRROR_MAX) {
-      if (!oversized) {
-        oversized = true;
-        try { if (window.MI && MI.log) MI.log('ERROR', 'settings', '设置镜像过大（' + Math.round(json.length / 1024) + 'KB），已跳过本次写入'); } catch {}
-      }
-      lastResult = { ok: false, error: 'too-large' };
+    // 无任何键变化且已执行过一次检查时，直接跳过 snapshot 与主线程 JSON.stringify
+    if (!force && !dirty && hasFlushedOnce) {
       return Promise.resolve(lastResult);
     }
+
+    const { body, skipped, approxTotal, count } = buildMirrorPayload();
+    lastSkippedKeys = skipped;
+    hasFlushedOnce = true;
+
+    // 粗算已明显超全量上限时，直接定位 Top-3 键并跳过，不在主线程白算大 JSON.stringify
+    if (approxTotal > MIRROR_MAX) {
+      dirty = false;
+      if (!oversized) {
+        oversized = true;
+        const top = Object.entries(body)
+          .map(([k, v]) => [k, Math.round(String(v).length / 1024)])
+          .sort((a, b2) => b2[1] - a[1])
+          .slice(0, 3)
+          .map(([k, kb]) => k + '=' + kb + 'KB')
+          .join(', ');
+        try {
+          if (window.MI && MI.log) {
+            MI.log('ERROR', 'settings', '设置镜像过大（约 ' + Math.round(approxTotal / 1024) + 'KB，最大项: ' + top + '），已跳过本次写入');
+          }
+        } catch {}
+      }
+      lastResult = { ok: false, error: 'too-large', skippedKeys: skipped };
+      return Promise.resolve(lastResult);
+    }
+
+    // 先对不含 __meta.at 的纯键值做序列化去重，避免 Date.now() 每次变化导致无变化也反复落盘
+    const bodyJson = JSON.stringify(body);
+    if (!force && bodyJson === lastBodyJson && !oversized) {
+      dirty = false;
+      return Promise.resolve(lastResult);
+    }
+    if (bodyJson.length > MIRROR_MAX) {
+      dirty = false;
+      if (!oversized) {
+        oversized = true;
+        try {
+          if (window.MI && MI.log) {
+            MI.log('ERROR', 'settings', '设置镜像过大（' + Math.round(bodyJson.length / 1024) + 'KB），已跳过本次写入');
+          }
+        } catch {}
+      }
+      lastResult = { ok: false, error: 'too-large', skippedKeys: skipped };
+      return Promise.resolve(lastResult);
+    }
+
     oversized = false;
-    lastJson = json;
-    return Promise.resolve(b.mirrorWrite(data)).then((r) => { lastResult = r || { ok: false }; return lastResult; })
+    dirty = false;
+    lastBodyJson = bodyJson;
+    const data = Object.assign({}, body, { __meta: { at: Date.now(), count } });
+    return Promise.resolve(b.mirrorWrite(data))
+      .then((r) => { lastResult = r || { ok: false }; return lastResult; })
       .catch((e) => { lastResult = { ok: false, error: String(e) }; return lastResult; });
   }
   function scheduleMirror() {
+    dirty = true;
     clearTimeout(timer);
-    timer = setTimeout(flushMirror, 800);
+    timer = setTimeout(() => { void flushMirror(false); }, 800);
   }
 
   // ---------- ② 启动自愈（同步，必须早于任何设置读取） ----------
@@ -206,6 +290,7 @@ const SettingsStore = (() => {
       if (!k.startsWith(PREFIX) || typeof v !== 'string') continue;
       if (write(k, v)) n++;
     }
+    if (n > 0) scheduleMirror();
     return n;
   }
 
@@ -220,28 +305,36 @@ const SettingsStore = (() => {
         return this === LS ? logicalValue(k, stored) : stored;
       };
       proto.setItem = function (k, v) {
-        const r = this === LS ? storeValue(k, String(v)) : raw.setItem.call(this, k, v);
-        if (typeof k === 'string' && k.startsWith(PREFIX)) scheduleMirror();
+        const strVal = String(v);
+        const isPrefixed = this === LS && typeof k === 'string' && k.startsWith(PREFIX);
+        const prevRaw = isPrefixed ? read(k) : undefined;
+        const r = this === LS ? storeValue(k, strVal) : raw.setItem.call(this, k, v);
+        if (isPrefixed) {
+          const nextRaw = read(k);
+          if (prevRaw !== nextRaw) scheduleMirror();
+        }
         return r;
       };
       proto.removeItem = function (k) {
+        const isPrefixed = this === LS && typeof k === 'string' && k.startsWith(PREFIX);
+        const existed = isPrefixed && read(k) !== null;
         const r = raw.removeItem.call(this, k);
-        if (typeof k === 'string' && k.startsWith(PREFIX)) scheduleMirror();
+        if (existed) scheduleMirror();
         return r;
       };
       proto.clear = function () {
         const r = raw.clear.call(this);
-        scheduleMirror();
+        if (this === LS) scheduleMirror();
         return r;
       };
     } catch (e) {
       // 打不上钩子也不能让应用起不来：退化成"没有镜像"，但至少不崩
       try { if (window.MI && MI.log) MI.log('ERROR', 'settings', '无法安装存储钩子: ' + e); } catch {}
     }
-    // 丢失窗口兜底：页面隐藏/卸载时把镜像补上
+    // 丢失窗口兜底：页面隐藏/卸载时把镜像补上（仅在有脏改动时触发，不重复序列化）
     try {
-      window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushMirror(); });
-      window.addEventListener('pagehide', () => { flushMirror(); });
+      window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushMirror(false); });
+      window.addEventListener('pagehide', () => { flushMirror(false); });
     } catch {}
   }
 
@@ -263,7 +356,10 @@ const SettingsStore = (() => {
     snapshot, flushMirror, healFromMirror, checkHealth, exportPayload, applyImport,
     get health() { return health; },
     get healResult() { return healResult; },
+    getLastSkippedKeys: () => lastSkippedKeys.slice(),
     PREFIX,
+    SINGLE_KEY_MAX,
+    HISTORY_CACHE_MAX,
   };
 })();
 window.SettingsStore = SettingsStore;

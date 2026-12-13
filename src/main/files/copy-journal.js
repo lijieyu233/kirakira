@@ -526,4 +526,174 @@ function warmup(root){
   if(!root||!fs.existsSync(root))return;
   try{createService(root).listOverview(null);}catch{}
 }
-module.exports={createService,warmup};
+const DEFAULT_PRUNE_MAX_AGE_MS=7*24*60*60*1000;
+const DEFAULT_PRUNE_KEEP_FINISHED=50;
+const fsp=fs.promises;
+function digestValue(value){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
+function yieldPause(ms){
+  if(!ms||ms<=0)return Promise.resolve();
+  return new Promise(resolve=>{setTimeout(resolve,ms);});
+}
+async function validateJournalDirSafeAsync(dir){
+  const entries=await fsp.readdir(dir,{withFileTypes:true});
+  for(const e of entries){
+    const full=path.join(dir,e.name);
+    const st=await fsp.lstat(full);
+    if(st.isSymbolicLink()||(st.isFile()&&st.nlink>1))return false;
+    if(st.isDirectory()){
+      const ok=await validateJournalDirSafeAsync(full);
+      if(!ok)return false;
+    }
+  }
+  return true;
+}
+async function unsealReadOnlyAsync(dir){
+  let entries;
+  try{entries=await fsp.readdir(dir);}catch{return;}
+  for(const name of entries){
+    const full=path.join(dir,name);
+    let st;
+    try{st=await fsp.lstat(full);}catch{continue;}
+    if(st.isSymbolicLink())continue;
+    if(st.isDirectory())await unsealReadOnlyAsync(full);
+    else if(st.isFile())try{await fsp.chmod(full,0o666);}catch{}
+  }
+}
+async function removeJournalFolderAsync(folder){
+  const st=await fsp.lstat(folder);
+  if(st.isSymbolicLink()||!st.isDirectory())return false;
+  if(!(await validateJournalDirSafeAsync(folder)))return false;
+  try{
+    await fsp.rm(folder,{recursive:true,force:true,maxRetries:3,retryDelay:50});
+    return true;
+  }catch(error){
+    if(!['EPERM','EACCES','EBUSY'].includes(error?.code))throw error;
+    await unsealReadOnlyAsync(folder);
+    await fsp.rm(folder,{recursive:true,force:true,maxRetries:3,retryDelay:50});
+    return true;
+  }
+}
+async function loadSettledCandidateAsync(root,id){
+  const folder=path.join(root,id);
+  const dirStat=await fsp.lstat(folder);
+  if(dirStat.isSymbolicLink()||!dirStat.isDirectory())return null;
+  const manifestPath=path.join(folder,'manifest.json');
+  const mStat=await fsp.stat(manifestPath);
+  if(!mStat.isFile()||mStat.size>32*1024*1024)return null;
+  const m=JSON.parse(await fsp.readFile(manifestPath,'utf8'));
+  const {checksum,...body}=m;
+  if(digestValue(body)!==checksum)return null;
+  if(m.schema!==1||m.id!==id||!['copy','delete'].includes(m.kind)||!Array.isArray(m.items)||m.items.length>10000)return null;
+  const eventsPath=path.join(folder,'events.jsonl');
+  let text='';
+  try{
+    const eStat=await fsp.stat(eventsPath);
+    if(eStat.size>64*1024*1024)return null;
+    text=await fsp.readFile(eventsPath,'utf8');
+  }catch(e){
+    if(e?.code!=='ENOENT')return null;
+  }
+  const lines=text.split('\n');
+  if(lines.at(-1)!==''){m.truncated=true;lines.pop();}else lines.pop();
+  for(const line of lines){
+    const record=JSON.parse(line),e=record.event;
+    if(!e||record.checksum!==digestValue(e))return null;
+    if(e.row!==undefined){
+      const r=m.items[e.row];
+      if(!r||!['ready','publishing','published','undoing','undone','merge','deleting','deleted','restoring','restored'].includes(e.state))return null;
+      for(const field of ['state','after','pending','undoPending','storedBefore','storedPayload'])if(Object.hasOwn(e,field))r[field]=e[field];
+    }else if(e.phase){
+      m.phase=e.phase;
+    }
+  }
+  if(!isSettledWithoutTemp(m))return {settled:false,id};
+  const ts=Number.isFinite(m.createdAt)?m.createdAt:mStat.mtimeMs;
+  return {settled:true,id,folder,ts,manifest:m};
+}
+async function hasResidualTempAsync(m){
+  const suffixes=m.kind==='delete'?['-restore.tmp']:['.tmp','-undo.tmp'];
+  for(const r of m.items){
+    const parent=path.dirname(r.target);
+    for(const suffix of suffixes){
+      const tmp=path.join(parent,'.myide-copy-'+m.id+'-'+r.index+suffix);
+      try{await fsp.access(tmp);return true;}catch{}
+    }
+  }
+  return false;
+}
+/**
+ * 后台低优先级纯异步分批清理已完结且过期的 file-operations 历史恢复目录。
+ * 安全边界：
+ *   1. 仅处理标准 UUID 目录，跳过符号链接、多硬链接及非目录条目；
+ *   2. 严格校验 manifest.json 与 events.jsonl 的 SHA-256，校验失败/日志截断/未完结事务一律保留；
+ *   3. 仅清理「已完结（complete / undone / prepare-failed）且无暂存项残留」并且
+ *      「超过 maxAgeMs（默认 7 天）或超出最近 maxKeepFinished（默认 50 条）」的目录；
+ *   4. 全程纯异步分批执行并在批次间让出事件循环，绝不阻塞启动或前台读写。
+ */
+async function pruneExpiredJournalsAsync(root,opts={}){
+  const result={ok:true,scanned:0,removed:0,keptUnfinished:0,keptRecent:0,skipped:0};
+  if(!root)return result;
+  const resolvedRoot=path.resolve(root);
+  let rootStat;
+  try{rootStat=await fsp.lstat(resolvedRoot);}catch{return result;}
+  if(rootStat.isSymbolicLink()||!rootStat.isDirectory())return result;
+
+  const now=Number.isFinite(opts.now)?opts.now:Date.now();
+  const maxAgeMs=Number.isFinite(opts.maxAgeMs)?opts.maxAgeMs:DEFAULT_PRUNE_MAX_AGE_MS;
+  const maxKeepFinished=Number.isInteger(opts.maxKeepFinished)&&opts.maxKeepFinished>=0?opts.maxKeepFinished:DEFAULT_PRUNE_KEEP_FINISHED;
+  const scanBatchSize=Number.isInteger(opts.scanBatchSize)&&opts.scanBatchSize>0?opts.scanBatchSize:10;
+  const deleteBatchSize=Number.isInteger(opts.deleteBatchSize)&&opts.deleteBatchSize>0?opts.deleteBatchSize:5;
+  const yieldMs=Number.isFinite(opts.yieldMs)&&opts.yieldMs>=0?opts.yieldMs:20;
+
+  let entries;
+  try{entries=await fsp.readdir(resolvedRoot,{withFileTypes:true});}catch{return result;}
+  const ids=entries.filter(e=>e.isDirectory()&&!e.isSymbolicLink()&&uuid.test(e.name)).map(e=>e.name);
+  const finished=[];
+
+  for(let i=0;i<ids.length;i++){
+    result.scanned++;
+    try{
+      const info=await loadSettledCandidateAsync(resolvedRoot,ids[i]);
+      if(!info){result.skipped++;}
+      else if(!info.settled){result.keptUnfinished++;}
+      else{finished.push(info);}
+    }catch{
+      result.skipped++;
+    }
+    if((i+1)%scanBatchSize===0&&i+1<ids.length)await yieldPause(yieldMs);
+  }
+
+  finished.sort((a,b)=>(b.ts||0)-(a.ts||0));
+  const toRemove=[];
+  for(let idx=0;idx<finished.length;idx++){
+    const item=finished[idx];
+    const expired=(now-(item.ts||0))>maxAgeMs;
+    const overLimit=idx>=maxKeepFinished;
+    if(expired||overLimit)toRemove.push(item);
+    else result.keptRecent++;
+  }
+
+  const cache=cacheFor(resolvedRoot);
+  for(let i=0;i<toRemove.length;i++){
+    const item=toRemove[i];
+    try{
+      if(await hasResidualTempAsync(item.manifest)){
+        result.keptUnfinished++;
+        continue;
+      }
+      const deleted=await removeJournalFolderAsync(item.folder);
+      if(deleted){
+        cache.delete(item.id);
+        result.removed++;
+      }else{
+        result.skipped++;
+      }
+    }catch{
+      result.skipped++;
+    }
+    if((i+1)%deleteBatchSize===0&&i+1<toRemove.length)await yieldPause(yieldMs);
+  }
+
+  return result;
+}
+module.exports={createService,warmup,pruneExpiredJournalsAsync};
