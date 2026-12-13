@@ -4962,7 +4962,7 @@ const StudyPanel = (() => {
 
     if (!silent) {
       // 从内置浏览器主动同步 B 站视频到学习台时，顺手暂停原浏览器标签页播放避免双声音
-      try { await window.myIDE?.browser?.pauseMedia?.(); } catch {}
+      try { await window.myIDE?.browser?.pauseMedia?.({ pauseAllAudible: true }); } catch {}
       // 主动同步当前 B 站页：若尚未在清单则加入清单并激活
       const existing = playlist.videos.find((v) => v.mode === 'bilibili' && videoMatchKey(v) === ('bili:' + (newKey || res.url).toLowerCase()));
       if (!existing || playlist.activeId !== existing.id || state.mode !== 'bilibili') {
@@ -5222,6 +5222,10 @@ const StudyPanel = (() => {
     const u = String(rawUrl || state.biliUrl || '').trim();
     if (!u) return { ok: false, error: '请输入 B 站视频地址' };
     const fullUrl = normalizeBiliInput(u);
+    if (!inBrowser) {
+      // 导入到学习空间播放前先止住内置浏览器后台音视频，防止双声音
+      try { await window.myIDE?.browser?.pauseMedia?.({ pauseAllAudible: true }); } catch {}
+    }
     const res = await addVideosToPlaylist([{
       mode: 'bilibili',
       url: fullUrl,

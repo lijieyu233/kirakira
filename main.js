@@ -729,6 +729,28 @@ const bwPendingUrls = new WeakMap();
 const bwFailedUrls = new WeakMap();
 const bwCrashedViews = new WeakSet();
 const bwMutedTabs = new Set();
+const bwImportAutoMuted = new WeakSet();
+const bwImportMuteTimers = new WeakMap();
+function clearBwImportMuteTimers(wc) {
+  const timers = wc ? bwImportMuteTimers.get(wc) : null;
+  if (Array.isArray(timers)) {
+    for (const t of timers) clearTimeout(t);
+  }
+  if (wc) bwImportMuteTimers.delete(wc);
+}
+function restoreBwImportAutoMute(view, tabId) {
+  const wc = view?.webContents;
+  if (!wc || !isWcAlive(wc)) return;
+  clearBwImportMuteTimers(wc);
+  try {
+    wc.executeJavaScript('window.__kkDisarmPauseGuard?.()', false).catch(() => {});
+  } catch {}
+  if (!bwImportAutoMuted.has(wc)) return;
+  bwImportAutoMuted.delete(wc);
+  if (!bwMutedTabs.has(tabId)) {
+    try { if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(false); } catch {}
+  }
+}
 const isMainWinAlive = () => {
   try { return !!(mainWindow && !mainWindow.isDestroyed?.() && mainWindow.webContents && !mainWindow.webContents.isDestroyed?.()); } catch { return false; }
 };
@@ -1005,6 +1027,8 @@ function createBwView(tabId) {
     sendBrowserState({ tabId, htmlFullscreen: false });
   });
   wc.once('destroyed', () => {
+    clearBwImportMuteTimers(wc);
+    bwImportAutoMuted.delete(wc);
     bwCrashedViews.delete(view);
     bwPendingUrls.delete(view);
     bwFailedUrls.delete(view);
@@ -1081,6 +1105,8 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
       }
     }
     const wc = v.webContents;
+    const activeTabId = browserTabViews.activeId;
+    restoreBwImportAutoMute(v, tabId || activeTabId);
     const recoverUrl = !url && bwCrashedViews.has(v) ? (bwFailedUrls.get(v) || (isWcAlive(wc) ? wc.getURL() : '')) : '';
     const loadTarget = url || recoverUrl;
     if (loadTarget) {
@@ -1103,7 +1129,6 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
       try { if (typeof wc.setBackgroundThrottling === 'function') wc.setBackgroundThrottling(false); } catch {}
       try { if (typeof wc.invalidate === 'function') wc.invalidate(); } catch {}
     }
-    const activeTabId = browserTabViews.activeId;
     const currentUrl = isWcAlive(wc) ? wc.getURL() : '';
     sendBrowserState({
       tabId: activeTabId,
@@ -1133,6 +1158,7 @@ ipcMain.handle('browser:tab-select',(event,id)=>{
     detachBrowserExceptMiniDock();
   } else {
     bwView = selected;
+    restoreBwImportAutoMute(selected, id);
   }
   const wc = selected?.webContents;
   if(isWcAlive(wc)){
@@ -1166,6 +1192,8 @@ ipcMain.handle('browser:tab-mute', (event, tabId, muted) => {
   let actualMuted = nextMuted;
   let audible = false;
   if (alive) {
+    clearBwImportMuteTimers(wc);
+    bwImportAutoMuted.delete(wc);
     try {
       if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(nextMuted);
       actualMuted = typeof wc.isAudioMuted === 'function' ? !!wc.isAudioMuted() : nextMuted;
@@ -1299,58 +1327,210 @@ ipcMain.handle('browser:view-nav', (_e, cmd) => {
     else if (cmd === 'focus') wc.focus();
   } catch {}
 });
-ipcMain.handle('browser:pause-media', async (event, tabId) => {
+function buildBrowserPauseMediaScript() {
+  const mediaSelector = JSON.stringify(BILI_MEDIA_SELECTOR + ', video, bwp-video, audio');
+  return `(() => {
+    try { window.__kkDisarmPauseGuard?.(); } catch {}
+    let count = 0;
+    const collectMedia = () => {
+      const list = [];
+      const roots = [];
+      const seen = new Set();
+      const visitRoot = (root) => {
+        if (!root || seen.has(root)) return;
+        seen.add(root);
+        roots.push(root);
+        try {
+          root.querySelectorAll(${mediaSelector}).forEach((el) => list.push(el));
+        } catch {}
+        try {
+          root.querySelectorAll('*').forEach((node) => {
+            if (node && node.shadowRoot) visitRoot(node.shadowRoot);
+          });
+        } catch {}
+      };
+      visitRoot(document);
+      return { list, roots };
+    };
+    const guardedRoots = new Set();
+    const pauseAll = (allowBtnClick) => {
+      let localPaused = 0;
+      try {
+        if (window.player && typeof window.player.pause === 'function') {
+          window.player.pause();
+        }
+      } catch {}
+      const { list: els, roots } = collectMedia();
+      for (const r of roots) guardedRoots.add(r);
+      for (const el of els) {
+        try {
+          if (typeof el.pause === 'function') {
+            const wasPlaying = el.paused === false;
+            el.pause();
+            if (wasPlaying) localPaused++;
+          }
+        } catch {}
+      }
+      if (allowBtnClick) {
+        try {
+          const bpx = document.querySelector('.bpx-player-container');
+          if (bpx && !bpx.classList.contains('bpx-state-paused')) {
+            const stillPlaying = els.some((el) => el && el.paused === false);
+            const playBtn = bpx.querySelector('.bpx-player-ctrl-play');
+            if (playBtn && typeof playBtn.click === 'function' && (stillPlaying || !els.length)) {
+              playBtn.click();
+              if (!localPaused) localPaused = 1;
+            }
+          }
+        } catch {}
+      }
+      return localPaused;
+    };
+    count += pauseAll(true);
+    // 2.5s 防反弹锁：防止 B 站缓冲/续播定时器立刻重新 play()，用户交互或 2.5s 后自动解除
+    const deadline = Date.now() + 2500;
+    let active = true;
+    const timers = [];
+    const onPlayBounce = (ev) => {
+      if (!active || Date.now() > deadline) {
+        disarm();
+        return;
+      }
+      const target = ev && ev.target;
+      try {
+        if (target && typeof target.pause === 'function') target.pause();
+      } catch {}
+      try {
+        if (window.player && typeof window.player.pause === 'function') window.player.pause();
+      } catch {}
+    };
+    const onUserInteract = () => disarm();
+    const disarm = () => {
+      if (!active) return;
+      active = false;
+      for (const t of timers) clearTimeout(t);
+      timers.length = 0;
+      for (const r of guardedRoots) {
+        try { r.removeEventListener('play', onPlayBounce, true); } catch {}
+      }
+      guardedRoots.clear();
+      try { window.removeEventListener('pointerdown', onUserInteract, true); } catch {}
+      try { window.removeEventListener('keydown', onUserInteract, true); } catch {}
+      if (window.__kkDisarmPauseGuard === disarm) {
+        try { delete window.__kkDisarmPauseGuard; } catch { window.__kkDisarmPauseGuard = null; }
+      }
+    };
+    window.__kkDisarmPauseGuard = disarm;
+    for (const r of guardedRoots) {
+      try { r.addEventListener('play', onPlayBounce, true); } catch {}
+    }
+    try { window.addEventListener('pointerdown', onUserInteract, { capture: true, passive: true }); } catch {}
+    try { window.addEventListener('keydown', onUserInteract, { capture: true, passive: true }); } catch {}
+    timers.push(setTimeout(() => { if (active) pauseAll(false); }, 150));
+    timers.push(setTimeout(() => { if (active) pauseAll(false); }, 500));
+    timers.push(setTimeout(disarm, 2500));
+    return count;
+  })()`;
+}
+function execJsWithTimeout(target, script, userGesture, timeoutMs) {
+  return Promise.race([
+    Promise.resolve().then(() => target.executeJavaScript(script, userGesture)).catch(() => 0),
+    new Promise((resolve) => setTimeout(() => resolve(0), timeoutMs)),
+  ]);
+}
+async function pauseWebContentsMedia(wc, { armAutoMuteRecheck = true } = {}) {
+  if (!isWcAlive(wc)) return 0;
+  const pauseScript = buildBrowserPauseMediaScript();
+  let pausedCount = 0;
+  // 第二重：主帧优先（userGesture=true），子帧并行加 200ms 超时隔离，绝不被跨域/广告 iframe 阻塞
+  try {
+    const mainCount = await execJsWithTimeout(wc, pauseScript, true, 300);
+    if (Number.isFinite(Number(mainCount))) pausedCount += Number(mainCount);
+  } catch {}
+  try {
+    const mainFrame = wc.mainFrame;
+    const subFrames = Array.isArray(mainFrame?.framesInSubtree)
+      ? mainFrame.framesInSubtree.filter((f) => f && f !== mainFrame && !f.isDestroyed?.())
+      : [];
+    if (subFrames.length) {
+      const results = await Promise.allSettled(
+        subFrames.map((frame) => execJsWithTimeout(frame, pauseScript, true, 200))
+      );
+      for (const r of results) {
+        if (r.status === 'fulfilled' && Number.isFinite(Number(r.value))) {
+          pausedCount += Number(r.value);
+        }
+      }
+    }
+  } catch {}
+  // 第三重：主进程 isCurrentlyAudible() 复检 + 临时静音兜底（仅离开浏览器空间时生效，回浏览器 view-open 自动恢复）
+  const checkAndAutoMuteIfLeaking = async (allowImmediateMute) => {
+    if (!isWcAlive(wc)) return;
+    if (activeAppSpace === 'browser' && !allowImmediateMute) return;
+    let audible = false;
+    try { audible = typeof wc.isCurrentlyAudible === 'function' && !!wc.isCurrentlyAudible(); } catch {}
+    if (!audible) return;
+    try { await execJsWithTimeout(wc, pauseScript, true, 220); } catch {}
+    if (!isWcAlive(wc) || activeAppSpace === 'browser') return;
+    try {
+      if (typeof wc.isCurrentlyAudible === 'function' && wc.isCurrentlyAudible()) {
+        if (typeof wc.setAudioMuted === 'function') {
+          wc.setAudioMuted(true);
+          bwImportAutoMuted.add(wc);
+        }
+      }
+    } catch {}
+  };
+  if (armAutoMuteRecheck) {
+    clearBwImportMuteTimers(wc);
+    await checkAndAutoMuteIfLeaking(false);
+    const t1 = setTimeout(() => { void checkAndAutoMuteIfLeaking(false); }, 250);
+    const t2 = setTimeout(() => { void checkAndAutoMuteIfLeaking(false); }, 800);
+    bwImportMuteTimers.set(wc, [t1, t2]);
+  }
+  return pausedCount;
+}
+ipcMain.handle('browser:pause-media', async (event, payload) => {
   if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
     return { ok: false, error: '窗口不可用' };
   }
-  const view = (typeof tabId === 'string' && tabId ? browserTabViews.get(tabId) : null) || bwView || browserTabViews.active;
-  const wc = view?.webContents;
-  if (!view || !isWcAlive(wc)) return { ok: true, pausedCount: 0 };
-  const pauseScript = `(() => {
-    let count = 0;
-    const seen = new Set();
-    const visitRoot = (root) => {
-      if (!root || seen.has(root)) return;
-      seen.add(root);
-      try {
-        root.querySelectorAll(${JSON.stringify(BILI_MEDIA_SELECTOR + ', video, bwp-video, audio')}).forEach((el) => {
-          try {
-            if (typeof el.pause === 'function') {
-              const wasPlaying = el.paused === false;
-              el.pause();
-              if (wasPlaying) count++;
-            }
-          } catch {}
-        });
-      } catch {}
-      try {
-        root.querySelectorAll('*').forEach((node) => {
-          if (node && node.shadowRoot) visitRoot(node.shadowRoot);
-        });
-      } catch {}
-    };
-    visitRoot(document);
-    return count;
-  })()`;
-  let pausedCount = 0;
-  try {
-    const frames = Array.isArray(wc.mainFrame?.framesInSubtree) && wc.mainFrame.framesInSubtree.length
-      ? wc.mainFrame.framesInSubtree
-      : null;
-    if (frames) {
-      for (const frame of frames) {
-        if (!frame || frame.isDestroyed?.()) continue;
-        try {
-          const n = await frame.executeJavaScript(pauseScript, false);
-          if (Number.isFinite(Number(n))) pausedCount += Number(n);
-        } catch {}
+  const tabId = typeof payload === 'string'
+    ? payload
+    : (typeof payload?.tabId === 'string' ? payload.tabId : '');
+  const pauseAllAudible = typeof payload === 'object' && payload !== null
+    ? !!payload.pauseAllAudible
+    : !tabId;
+  const targets = new Set();
+  const primaryView = (tabId ? browserTabViews.get(tabId) : null) || bwView || browserTabViews.active;
+  if (primaryView && isWcAlive(primaryView.webContents)) {
+    targets.add(primaryView.webContents);
+  }
+  // 第四重：多标签与独立预览弹窗覆盖，杜绝多个 B 站标签同时开启时后台漏音
+  if (pauseAllAudible) {
+    try {
+      for (const view of browserTabViews.list()) {
+        const wc = view?.webContents;
+        if (!isWcAlive(wc) || targets.has(wc)) continue;
+        let audible = false;
+        try { audible = typeof wc.isCurrentlyAudible === 'function' && !!wc.isCurrentlyAudible(); } catch {}
+        if (audible) targets.add(wc);
       }
-    } else {
-      const n = await wc.executeJavaScript(pauseScript, false);
-      if (Number.isFinite(Number(n))) pausedCount += Number(n);
+    } catch {}
+    try {
+      if (bwPopoutWin && !bwPopoutWin.isDestroyed() && isWcAlive(bwPopoutWin.webContents)) {
+        targets.add(bwPopoutWin.webContents);
+      }
+    } catch {}
+  }
+  if (!targets.size) return { ok: true, pausedCount: 0, targetsCount: 0 };
+  let pausedCount = 0;
+  const results = await Promise.allSettled([...targets].map((wc) => pauseWebContentsMedia(wc, { armAutoMuteRecheck: true })));
+  for (const r of results) {
+    if (r.status === 'fulfilled' && Number.isFinite(Number(r.value))) {
+      pausedCount += Number(r.value);
     }
-  } catch {}
-  return { ok: true, pausedCount };
+  }
+  return { ok: true, pausedCount, targetsCount: targets.size };
 });
 // 同时设置网站原生偏好与网页专属强制深色，写死白底的站点也能响应。
 ipcMain.handle('browser:color-scheme', async(e, mode) => {

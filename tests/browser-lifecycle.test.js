@@ -954,14 +954,66 @@ async function test(name, fn) {
     w.close();
   });
 
-  await test('9. 点击「+ 导入到学习」第一时间暂停浏览器当前标签页音视频，防止进入学习空间双声音', async () => {
+  await test('9. 点击「+ 导入到学习」四重止播加固：B站控制器/防反弹锁/子帧超时隔离/复检静音与重挂恢复/多标签覆盖', async () => {
     const mainSrc = read('main.js');
     assert(mainSrc.includes("ipcMain.handle('browser:pause-media'"), 'main.js 注册 browser:pause-media IPC');
     assert(mainSrc.includes('event.senderFrame !== event.sender.mainFrame'), 'browser:pause-media 校验 mainFrame 安全性');
-    assert(mainSrc.includes('node.shadowRoot'), 'browser:pause-media 支持遍历 shadowRoot 内媒体元素');
+    assert(mainSrc.includes('window.player.pause'), '第一重：调用 B 站 window.player.pause()');
+    assert(mainSrc.includes('.bpx-player-ctrl-play'), '第一重：包含 .bpx-player-ctrl-play 按钮补刀');
+    assert(mainSrc.includes('__kkDisarmPauseGuard') && mainSrc.includes('2500'), '第一重：包含 2.5s 防反弹锁与用户交互立即解除');
+    assert(mainSrc.includes('execJsWithTimeout(frame, pauseScript, true, 200)'), '第二重：子帧并行 200ms 超时隔离');
+    assert(mainSrc.includes('bwImportAutoMuted') && mainSrc.includes('restoreBwImportAutoMute'), '第三重：isCurrentlyAudible 复检临时静音且重挂自动恢复');
+    assert(mainSrc.includes('!bwMutedTabs.has(tabId)'), '第三重：重挂恢复时绝不覆盖用户手动静音状态');
+    assert(mainSrc.includes('pauseAllAudible') && mainSrc.includes('browserTabViews.list()') && mainSrc.includes('bwPopoutWin'), '第四重：多标签发声扫描 + 独立弹窗覆盖 + 兼容字符串/对象传参');
+    const studySrc = read('renderer/study.js');
+    assert(studySrc.includes('pauseMedia?.({ pauseAllAudible: true })'), 'study.js 导入/同步 B 站视频时同步触发全量止播');
     const preloadSrc = read('preload.js');
     assert(preloadSrc.includes("pauseMedia: (tabId) => ipcRenderer.invoke('browser:pause-media', tabId)"), 'preload.js 暴露 browser.pauseMedia');
 
+    // 真实提取并运行 buildBrowserPauseMediaScript() 校验防反弹锁行为
+    const fnStart = mainSrc.indexOf('function buildBrowserPauseMediaScript()');
+    const fnEnd = mainSrc.indexOf('function execJsWithTimeout(');
+    assert(fnStart > 0 && fnEnd > fnStart, '定位 buildBrowserPauseMediaScript 源码');
+    const buildPauseScript = new Function('BILI_MEDIA_SELECTOR', `${mainSrc.slice(fnStart, fnEnd)}; return buildBrowserPauseMediaScript();`);
+    const scriptBody = buildPauseScript('bwp-video, video');
+
+    const pageDom = new JSDOM('<!doctype html><html><body><div class="bpx-player-container"><video id="v1"></video><button class="bpx-player-ctrl-play"></button></div></body></html>', {
+      url: 'https://www.bilibili.com/video/BV1test',
+      runScripts: 'outside-only',
+    });
+    const pw = pageDom.window;
+    let playerPauseCalls = 0;
+    let videoPaused = false;
+    let videoPauseCalls = 0;
+    let playBtnClicks = 0;
+    pw.player = { pause() { playerPauseCalls++; } };
+    const v1 = pw.document.getElementById('v1');
+    Object.defineProperty(v1, 'paused', { get: () => videoPaused, configurable: true });
+    v1.pause = () => { videoPauseCalls++; videoPaused = true; };
+    pw.document.querySelector('.bpx-player-ctrl-play').addEventListener('click', () => { playBtnClicks++; });
+
+    const pausedCount = pw.eval(scriptBody);
+    assert.equal(pausedCount, 1, '首次止播统计到 1 个正在播放的视频');
+    assert.equal(playerPauseCalls >= 1, true, '调用了 window.player.pause()');
+    assert.equal(videoPaused, true, '视频已被暂停');
+    assert.equal(playBtnClicks, 0, '视频已成功 pause 时不误点播放键');
+
+    // 模拟 B 站缓冲回调在 100ms 后反弹触发 play 事件 -> 被 2.5s 防反弹锁立刻再次 pause()
+    const pauseBeforeBounce = videoPauseCalls;
+    videoPaused = false;
+    v1.dispatchEvent(new pw.Event('play'));
+    assert.equal(videoPaused, true, '防反弹锁立刻拦截缓冲自动续播并再次暂停');
+    assert(videoPauseCalls > pauseBeforeBounce, '防反弹锁确实调用了 el.pause()');
+
+    // 模拟用户回浏览器后点击交互 -> 立即解除防反弹锁，之后手动播放不再被拦
+    pw.dispatchEvent(new pw.Event('pointerdown'));
+    assert.equal(typeof pw.__kkDisarmPauseGuard, 'undefined', '用户交互立即解除防反弹锁');
+    videoPaused = false;
+    v1.dispatchEvent(new pw.Event('play'));
+    assert.equal(videoPaused, false, '解除后用户手动播放正常放行');
+    pageDom.window.close();
+
+    // 校验点击 #bw-import-study 传入 { tabId, pauseAllAudible: true } 且顺序正确
     const dom = new JSDOM(read('renderer/index.html'), {
       url: 'https://import-pause.test/',
       runScripts: 'outside-only',
@@ -994,7 +1046,7 @@ async function test(name, fn) {
         viewNav() {},
         selectTab() {},
         setColorScheme: async () => ({ ok: true }),
-        pauseMedia: async (tabId) => { order.push({ step: 'pauseMedia', tabId }); return { ok: true, pausedCount: 1 }; },
+        pauseMedia: async (opts) => { order.push({ step: 'pauseMedia', opts }); return { ok: true, pausedCount: 1 }; },
         onState() {},
         onCmd() {},
         onNewTab() {},
@@ -1015,7 +1067,9 @@ async function test(name, fn) {
     await tick(30);
 
     assert.equal(order.length, 3, '依次触发 pauseMedia -> enterStudySpace -> openBilibiliUrl');
-    assert.deepEqual(order[0], { step: 'pauseMedia', tabId: activeTabId }, '第一步先暂停浏览器当前活动标签页媒体');
+    assert.equal(order[0].step, 'pauseMedia', '第一步先调用 pauseMedia');
+    assert.equal(order[0].opts?.tabId, activeTabId, 'pauseMedia 携带当前活动标签页 ID');
+    assert.equal(order[0].opts?.pauseAllAudible, true, 'pauseMedia 开启全量发声标签页扫描');
     assert.deepEqual(order[1], { step: 'enterStudySpace' }, '第二步切入学习空间');
     assert.deepEqual(order[2], { step: 'openBilibiliUrl', url: 'https://www.bilibili.com/video/BV1GJ411x7h7' }, '第三步导入 B 站视频到学习空间');
 
