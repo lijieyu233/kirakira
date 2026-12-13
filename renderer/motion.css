@@ -407,41 +407,53 @@ details.ai-tool-group[open] > .ai-tool-group-items {
   pointer-events: none;
 }
 
-/* ---------- 外观设置页「操作动效」分段卡片 ---------- */
+/* ---------- 外观设置页「操作动效」分段卡片（与 .set-seg / .bg-fit-opts 视觉统一） ---------- */
 .mi-motion-seg {
   display: inline-flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  min-height: 32px;
+  gap: 2px;
   padding: 2px;
-  border-radius: var(--ui-radius);
-  border: 1px solid var(--btn-border);
-  background: var(--bg-panel);
+  border-radius: var(--set-radius-md, var(--ui-radius));
+  border: 1px solid var(--set-line, var(--ui-line, var(--btn-border)));
+  background: var(--bg-input);
   max-width: 100%;
 }
 
 .mi-motion-opt {
   appearance: none;
   border: 0;
-  border-radius: max(2px, calc(var(--ui-radius) - 2px));
+  border-radius: var(--set-radius-xs, max(0px, calc(var(--ui-radius) - 2px)));
   background: transparent;
-  color: var(--text-dim);
+  color: var(--text);
   font: inherit;
-  font-size: 12px;
-  line-height: 1.4;
-  padding: 4px 10px;
+  font-size: 11.5px;
+  line-height: 1;
+  min-height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color .12s, color .12s;
 }
 
 .mi-motion-opt:hover {
   color: var(--text-bright);
-  background: var(--bg-hover);
 }
 
 .mi-motion-opt.active {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--set-surface-2, var(--bg-selected));
+  color: var(--text-bright);
   font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .18);
+}
+
+.mi-motion-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* ---------- Keyframes 集合 ---------- */

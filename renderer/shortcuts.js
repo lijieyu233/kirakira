@@ -390,7 +390,7 @@ Shortcuts.register('tool-ai', { desc: '工具窗口：AI 助手（展开 / 收�
 Shortcuts.register('ai-toggle', { desc: '收起 / 展开 AI 助手面板', keys: ['ctrl+shift+a'], panelToggle: true, run: () => App.toggleAi() });
 Shortcuts.register('refresh', { desc: '刷新项目', keys: ['ctrl+r'], run: () => App.refreshAll() });
 Shortcuts.register('theme', { desc: '切换主题（深色族 → 浅色族依次循环）', keys: ['ctrl+shift+t'], run: () => { Theme.toggle(); } });
-Shortcuts.register('settings', { desc: '打开设置', keys: ['ctrl+alt+s'], run: () => Settings.open() });
+Shortcuts.register('settings', { desc: '打开设置', keys: ['ctrl+alt+s', 'ctrl+,'], run: () => Settings.open() });
 Shortcuts.register('find', { desc: '编辑器查找', keys: ['ctrl+f'], run: () => Viewer.openFind(false) });
 Shortcuts.register('md-mode', { desc: 'Markdown 实时预览 / 源码切换', keys: ['ctrl+e'], category: 'Markdown', run: () => Viewer.toggleMdMode() });
 Shortcuts.register('font-inc', { desc: '字号增大（文档编辑区）', keys: ['ctrl+shift++', 'ctrl+shift+='], run: () => Viewer.zoomFont(1) });

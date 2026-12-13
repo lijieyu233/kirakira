@@ -40,6 +40,12 @@ const App = (() => {
       if (!Modal.stack.length) mask.classList.add('hidden');
       // 拥有键盘/焦点资源的面板也可能被外部关闭；由面板释放，避免遗留监听。
       top?.onModalHide?.();
+      if (top && !top.onModalHide && top.modalOrigin?.isConnected && !top.modalOrigin.closest('.hidden,[hidden]')) {
+        const nextTop = Modal.stack.at(-1);
+        if (!nextTop || nextTop.contains(top.modalOrigin)) {
+          try { top.modalOrigin.focus({ preventScroll: true }); } catch {}
+        }
+      }
       window.BrowserPanel?.syncOverlay?.();
     },
     confirm(title, text, opts = {}) {

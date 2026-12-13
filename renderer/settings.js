@@ -3,6 +3,9 @@ const Settings = (() => {
   let listening = null;
   let keysFilter = '', markdownFilter = '';
   let activeBox = null;
+  let renderEpoch = 0;
+  let gitBackendReqSeq = 0;
+  let lastStorageNotice = null;
 
   const icon = path => `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;
   const inlineIcon = (path, size = 12) => `<svg class="ic" style="display:inline-block;width:${size}px;height:${size}px;vertical-align:-2px;margin-right:4px" viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;
@@ -27,7 +30,29 @@ const Settings = (() => {
       box.querySelectorAll('.listening').forEach(button => { button.classList.remove('listening'); button.textContent = '点击改键'; });
     }
   }
-  const keysCurrent = box => activeBox === box && box.isConnected && ['keys', 'markdown'].includes(box.dataset.category) && Modal.stack.at(-1) === box;
+  const isTopModal = box => !Array.isArray(window.Modal?.stack) || !Modal.stack.length || Modal.stack.at(-1) === box;
+  const isCurrentEpoch = (box, epoch, cat) => (
+    activeBox === box && box.isConnected && epoch === renderEpoch && (!cat || box.dataset.category === cat)
+  );
+  const keysCurrent = box => activeBox === box && box.isConnected && ['keys', 'markdown'].includes(box.dataset.category) && isTopModal(box);
+
+  const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+  function getFocusable(root) {
+    return [...root.querySelectorAll(FOCUSABLE_SEL)].filter((el) => {
+      if (el.hidden || el.closest('[hidden], .hidden')) return false;
+      if (el.classList.contains('sr-only') || el.getAttribute('aria-hidden') === 'true') return false;
+      if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
+      let p = el.parentElement;
+      while (p && p !== root) {
+        if (p.tagName === 'DETAILS' && !p.open) {
+          const directSummary = [...p.children].find(c => c.tagName === 'SUMMARY');
+          if (!directSummary || (el !== directSummary && !directSummary.contains(el))) return false;
+        }
+        p = p.parentElement;
+      }
+      return true;
+    });
+  }
 
   function setHint(text = '') {
     const hint = activeBox?.querySelector('#set-hint');
@@ -62,14 +87,19 @@ const Settings = (() => {
 
   function open(initCat, initialFilter, onClose) {
     cancelListening();
+    const prevOrigin = activeBox?.isConnected ? activeBox.modalOrigin : null;
     if (activeBox?.isConnected) {
-      if (Modal.stack.at(-1) !== activeBox) { MI.toast('请先关闭上层弹窗', 'err'); return; }
+      if (Array.isArray(window.Modal?.stack) && Modal.stack.at(-1) !== activeBox) { MI.toast('请先关闭上层弹窗', 'err'); return; }
       Modal.hide();
     }
+    const originEl = (prevOrigin && prevOrigin.isConnected) ? prevOrigin : document.activeElement;
     if (initialFilter !== undefined) keysFilter = initialFilter;
+    renderEpoch++;
+    lastStorageNotice = null;
     const box = document.createElement('div');
     activeBox = box; box.dataset.category = 'keys';
     box.id = 'set-box';
+    box.tabIndex = -1;
     box.innerHTML = `
       <div class="set-body">
         <nav class="set-side" aria-label="设置分类">
@@ -90,24 +120,24 @@ const Settings = (() => {
           <div class="set-side-foot" id="set-side-storage">${storageDotHtml()}</div>
         </nav>
         <div class="set-main" id="set-main">
-          <button type="button" class="x set-close-float" id="set-x" aria-label="关闭设置">${icon('M4 4l8 8M12 4l-8 8')}</button>
+          <div class="set-page-head">
+            <div class="set-page-head-copy">
+              <h2 class="set-title" id="set-title">快捷键</h2>
+              <p class="set-sub" id="set-sub"></p>
+            </div>
+            <div class="set-page-head-ops">
+              <nav class="set-appearance-links" id="set-appearance-links" aria-label="外观页面分区" hidden>
+                <button type="button" class="set-anchor-btn" data-target="theme">主题</button>
+                <button type="button" class="set-anchor-btn" data-target="font">字号</button>
+                <button type="button" class="set-anchor-btn" data-target="pet">玩宠</button>
+                <button type="button" class="set-anchor-btn" data-target="background">背景</button>
+              </nav>
+              <button type="button" class="tb-btn set-ghost-btn" id="set-reset-all">恢复全部默认</button>
+            </div>
+            <button type="button" class="x set-close-btn" id="set-x" aria-label="关闭" title="关闭设置 (Esc)">${icon('M4 4l8 8M12 4l-8 8')}</button>
+          </div>
           <div class="set-scroll" id="set-scroll">
             <div class="set-canvas" id="set-canvas">
-              <div class="set-page-head">
-                <div class="set-page-head-copy">
-                  <h2 class="set-title" id="set-title">快捷键</h2>
-                  <p class="set-sub" id="set-sub"></p>
-                </div>
-                <div class="set-page-head-ops">
-                  <nav class="set-appearance-links" id="set-appearance-links" aria-label="外观页面分区" hidden>
-                    <button type="button" class="set-anchor-btn" data-target="theme">主题</button>
-                    <button type="button" class="set-anchor-btn" data-target="font">字号</button>
-                    <button type="button" class="set-anchor-btn" data-target="background">背景</button>
-                    <button type="button" class="set-anchor-btn" data-target="pet">玩宠</button>
-                  </nav>
-                  <button type="button" class="tb-btn set-ghost-btn" id="set-reset-all">恢复全部默认</button>
-                </div>
-              </div>
               <div id="set-list"></div>
             </div>
           </div>
@@ -115,6 +145,9 @@ const Settings = (() => {
         </div>
       </div>`;
     Modal.show(box);
+    if (!box.modalOrigin || !box.modalOrigin.isConnected || box.contains(box.modalOrigin)) {
+      box.modalOrigin = originEl;
+    }
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-labelledby', 'set-heading');
@@ -129,7 +162,9 @@ const Settings = (() => {
     };
 
     const switchCat = (cat) => {
-      cancelListening(box); box.dataset.category = cat.dataset.cat;
+      cancelListening(box);
+      renderEpoch++;
+      box.dataset.category = cat.dataset.cat;
       $all('.set-cat').forEach((x) => { x.classList.remove('active'); x.removeAttribute('aria-current'); });
       cat.classList.add('active');
       cat.setAttribute('aria-current', 'page');
@@ -142,7 +177,7 @@ const Settings = (() => {
       else if (cat.dataset.cat === 'markdown') renderKeys();
       else if (cat.dataset.cat === 'font') renderAppearance();
       else if (cat.dataset.cat === 'editor') renderEditor();
-      else if (cat.dataset.cat === 'git') renderGit();
+      else if (cat.dataset.cat === 'git') void renderGit();
       else if (cat.dataset.cat === 'translate') renderTranslate();
       else if (cat.dataset.cat === 'ai') renderAi();
       else if (cat.dataset.cat === 'storage') renderStorage();
@@ -153,8 +188,30 @@ const Settings = (() => {
     $all('.set-cat[data-cat]').forEach((cat) => { cat.onclick = () => switchCat(cat); });
 
     const onKey = (e) => {
+      if (!box.isConnected || !isTopModal(box)) return;
+      if (e.key === 'Tab') {
+        const focusables = getFocusable(box);
+        if (!focusables.length) {
+          e.preventDefault();
+          box.focus?.({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (!box.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus({ preventScroll: true });
+        } else if (e.shiftKey && (active === first || active === box)) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
+        return;
+      }
       if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-      if (!box.isConnected || (window.Modal && Modal.stack[Modal.stack.length - 1] !== box)) return;
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable || (t.closest && t.closest('.set-main')))) return;
       e.preventDefault();
@@ -169,7 +226,31 @@ const Settings = (() => {
     document.addEventListener('keydown', onKey);
     const disposeActions = Shortcuts.onChanged(() => { if (keysCurrent(box)) renderList(); });
     let disposed = false;
-    const clean = () => { if (disposed) return; disposed = true; cancelListening(box); box.ownerDocument.removeEventListener('keydown', onKey); disposeActions(); mo.disconnect(); if (activeBox === box) activeBox = null; onClose?.(); };
+    const clean = () => {
+      if (disposed) return;
+      disposed = true;
+      renderEpoch++;
+      cancelListening(box);
+      const doc = box.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      doc?.removeEventListener('keydown', onKey);
+      disposeActions();
+      mo.disconnect();
+      if (activeBox === box) activeBox = null;
+      const beforeFocus = doc?.activeElement || null;
+      onClose?.();
+      const afterFocus = doc?.activeElement || null;
+      const customFocused = afterFocus && afterFocus !== beforeFocus && afterFocus !== doc?.body && afterFocus !== doc?.documentElement;
+      const origin = box.modalOrigin;
+      const modalObj = doc?.defaultView?.Modal;
+      if (doc && doc.defaultView && !customFocused && origin && origin.isConnected && typeof origin.focus === 'function'
+          && !origin.closest?.('.hidden,[hidden]')
+          && !(origin.style && (origin.style.display === 'none' || origin.style.visibility === 'hidden'))) {
+        const topModal = Array.isArray(modalObj?.stack) ? modalObj.stack.at(-1) : null;
+        if (!topModal || topModal.contains(origin)) {
+          try { origin.focus({ preventScroll: true }); } catch {}
+        }
+      }
+    };
     box.onModalHide = clean;
     const mo = new MutationObserver(() => {
       if (!box.isConnected) clean();
@@ -177,7 +258,11 @@ const Settings = (() => {
     });
     mo.observe(document.body, { childList: true, subtree: true });
     if (!initialTab) renderKeys();
-    box.querySelector('.set-cat.active')?.setAttribute('aria-current', 'page');
+    const activeCat = box.querySelector('.set-cat.active');
+    activeCat?.setAttribute('aria-current', 'page');
+    if (!box.contains(document.activeElement)) {
+      (activeCat || box).focus?.({ preventScroll: true });
+    }
     return box;
   }
 
@@ -215,14 +300,14 @@ const Settings = (() => {
   function renderKeys() {
     const markdown = activeBox?.dataset.category === 'markdown';
     document.getElementById('set-title').textContent = markdown ? 'Markdown 快捷键' : '快捷键';
-    setSub('点击右侧按键即可改键，Esc 取消');
+    setSub(markdown ? '仅展示 Markdown 编辑区快捷键；粘贴图片设置请前往「编辑器」' : '点击右侧按键即可改键，Esc 取消');
     setHint('');
     document.getElementById('set-reset-all').classList.toggle('hidden', markdown);
     const list = document.getElementById('set-list');
     if (!document.getElementById('set-keys-filter')) {
       const wrap = document.createElement('div');
       wrap.id = 'set-keys-filter-wrap';
-      wrap.className = 'set-search-wrap';
+      wrap.className = 'set-search-wrap set-keys-search-wrap';
       wrap.innerHTML = icon('M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9M10.5 10.5L14 14');
       const filter = document.createElement('input');
       filter.id = 'set-keys-filter';
@@ -230,15 +315,35 @@ const Settings = (() => {
       filter.placeholder = '搜索动作名称或快捷键…';
       filter.setAttribute('aria-label', '搜索快捷键');
       filter.value = markdown ? markdownFilter : keysFilter;
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.id = 'set-keys-clear';
+      clearBtn.className = 'set-keys-clear';
+      clearBtn.setAttribute('aria-label', '清空搜索');
+      clearBtn.textContent = '×';
+      clearBtn.hidden = !filter.value;
+      const syncClear = () => { clearBtn.hidden = !filter.value; };
       filter.addEventListener('input', () => {
         if (activeBox?.dataset.category === 'markdown') markdownFilter = filter.value;
         else keysFilter = filter.value;
+        syncClear();
         renderList();
       });
-      wrap.appendChild(filter);
+      clearBtn.onclick = () => {
+        filter.value = '';
+        if (activeBox?.dataset.category === 'markdown') markdownFilter = '';
+        else keysFilter = '';
+        syncClear();
+        renderList();
+        filter.focus({ preventScroll: true });
+      };
+      wrap.append(filter, clearBtn);
       list.parentElement.insertBefore(wrap, list);
     }
-    document.getElementById('set-keys-filter').value = markdown ? markdownFilter : keysFilter;
+    const filterEl = document.getElementById('set-keys-filter');
+    filterEl.value = markdown ? markdownFilter : keysFilter;
+    const clearEl = document.getElementById('set-keys-clear');
+    if (clearEl) clearEl.hidden = !filterEl.value;
     renderList();
   }
 
@@ -246,7 +351,7 @@ const Settings = (() => {
   function renderEditor() {
     clearKeysFilter();
     document.getElementById('set-title').textContent = '编辑器';
-    setSub('标签页行为与 Markdown 截图保存方式');
+    setSub('标签页行为与 Markdown 粘贴图片保存方式（Markdown 快捷键见「Markdown」分类）');
     document.getElementById('set-reset-all').classList.add('hidden');
     setHint('');
     const list = document.getElementById('set-list');
@@ -308,7 +413,7 @@ const Settings = (() => {
             <div class="set-field"><label class="m-label" for="cos-public-base">自定义域名（可选）</label><input id="cos-public-base" class="m-input" type="text" autocomplete="off" spellcheck="false" value="${esc(cos.publicBase || '')}" placeholder="https://img.example.com"></div>
           </div>
           <div class="set-note">${inlineIcon('M8 2.2 14 13H2zM8 6.2v3.3M8 11.4h.01', 12)}密钥仅存本机，建议只授予该 Bucket 的 PUT 权限。</div>
-          <div class="set-button-row"><button type="button" class="tb-btn" id="cos-test">测试上传</button><span class="set-note" id="cos-test-result" style="margin:0"></span></div>
+          <div class="set-button-row"><button type="button" class="tb-btn" id="cos-test">测试上传</button><span class="set-note set-inline-status-msg" id="cos-test-result" role="status" style="margin:0"></span></div>
         </div>
       </div>`;
     list.appendChild(section);
@@ -353,19 +458,32 @@ const Settings = (() => {
         persist();
       } catch (error) { MI.toast('选择目录失败：' + (error?.message || error), 'err'); }
     };
-    section.querySelector('#cos-test').onclick = async () => {
+    const editorBox = activeBox;
+    const editorEpoch = renderEpoch;
+    section.querySelector('#cos-test').onclick = async (event) => {
+      const btn = event.currentTarget;
+      if (btn.disabled) return;
       const result = section.querySelector('#cos-test-result');
       const cfg = cosValue();
+      btn.disabled = true;
       result.textContent = '正在测试…';
-      result.style.color = '';
+      result.classList.remove('is-ok', 'is-err');
       const probe = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
       try {
         const r = await window.myIDE.cosUpload?.({ ...cfg, key: (cfg.prefix ? cfg.prefix.replace(/^\/+|\/+$/g, '') + '/' : '') + 'myide-test.png', body: probe, contentType: 'image/png' });
-        if (r?.ok) { result.textContent = '上传成功：' + r.url; result.style.color = 'var(--green)'; }
-        else throw Error(r?.error || '未知错误');
+        if (!isCurrentEpoch(editorBox, editorEpoch, 'editor') || !result.isConnected) return;
+        if (r?.ok) {
+          result.textContent = '上传成功：' + r.url;
+          result.classList.add('is-ok');
+        } else {
+          throw Error(r?.error || '未知错误');
+        }
       } catch (error) {
-        result.textContent = '';
-        MI.toast('上传测试失败：' + (error?.message || error), 'err');
+        if (!isCurrentEpoch(editorBox, editorEpoch, 'editor') || !result.isConnected) return;
+        result.textContent = '上传测试失败：' + (error?.message || error);
+        result.classList.add('is-err');
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
       }
     };
     refreshHint();
@@ -409,7 +527,7 @@ const Settings = (() => {
       : (bg.path ? '渐变：' + (GRAD_NAMES[bg.path.slice(5)] || bg.path.slice(5)) : '未设置');
     list.innerHTML = `
       <div class="set-group">
-        <div class="set-group-head"><h3 class="set-group-title">排版与细节</h3></div>
+        <div class="set-group-head"><h3 class="set-group-title">排版与字号</h3></div>
         <div class="set-card">
           <div class="set-item">
             <div class="set-item-copy">
@@ -425,116 +543,124 @@ const Settings = (() => {
               </div>
             </div>
           </div>
-          <div id="set-appearance-pet" tabindex="-1">
-            ${switchRowHtml('pet-enable', !!(window.Pet && Pet.isOn()), '桌面玩宠', '低打扰工作伙伴：支持多状态 Pico 贴纸、GIF 角色包、连点摸头、拖拽挪位与工作流联动。')}
-            <details class="set-fold" id="set-pet-fold">
-              <summary id="set-pet-summary">${CHEV_SVG} 玩宠形象与联动设置 <span class="set-fold-meta" id="set-pet-fold-meta">星音 · 中 60px · 仅响应事件</span></summary>
-              <div class="set-fold-body">
-                <div class="pet-gallery" id="set-pet-gallery" role="group" aria-label="选择桌面玩宠角色包"></div>
-                <div class="pet-states-strip" id="set-pet-states-strip">
-                  <div class="pet-states-head">
-                    <span id="set-pet-states-title">当前角色状态预览（点击实时切换）</span>
-                    <span class="set-fold-meta" id="set-pet-mood-tag">idle</span>
-                  </div>
-                  <div class="pet-states-grid" id="set-pet-states-grid"></div>
+        </div>
+      </div>
+      <div class="set-group">
+        <div class="set-group-head"><h3 class="set-group-title" id="set-appearance-pet" tabindex="-1">桌面玩宠</h3></div>
+        <div class="set-card">
+          ${switchRowHtml('pet-enable', !!(window.Pet && Pet.isOn()), '桌面玩宠', '低打扰工作伙伴：支持多状态角色贴纸、GIF 角色包、连点摸头、拖拽挪位与工作流联动。')}
+          <details class="set-fold" id="set-pet-fold">
+            <summary id="set-pet-summary">${CHEV_SVG} 玩宠形象与联动设置 <span class="set-fold-meta" id="set-pet-fold-meta">星音 · 中 60px · 仅响应事件</span></summary>
+            <div class="set-fold-body">
+              <div class="pet-gallery" id="set-pet-gallery" role="group" aria-label="选择桌面玩宠角色包"></div>
+              <div class="pet-states-strip" id="set-pet-states-strip">
+                <div class="pet-states-head">
+                  <span id="set-pet-states-title">当前角色状态预览（点击实时切换）</span>
+                  <span class="set-fold-meta" id="set-pet-mood-tag">idle</span>
                 </div>
-                <div class="pet-set-rows">
-                  <div class="pet-set-row pet-set-row-size">
-                    <div class="set-item-copy">
-                      <div class="set-toggle-title">尺寸</div>
-                      <div class="set-toggle-note">支持 36–160px 自由缩放，也可右键玩宠或按住 Ctrl + 滚轮实时调节。</div>
-                    </div>
-                    <div class="pet-size-controls">
-                      <div class="set-seg" id="set-pet-size" role="radiogroup" aria-label="玩宠尺寸预设">
-                        <button type="button" class="set-seg-opt" data-size="48"><span>小</span></button>
-                        <button type="button" class="set-seg-opt" data-size="60"><span>中</span></button>
-                        <button type="button" class="set-seg-opt" data-size="76"><span>大</span></button>
-                        <button type="button" class="set-seg-opt" data-size="108"><span>超大</span></button>
-                      </div>
-                      <div class="pet-range-wrap">
-                        <input type="range" id="set-pet-size-range" min="36" max="160" step="2" value="60" aria-label="桌面玩宠尺寸滑块">
-                        <span class="pet-range-val" id="set-pet-size-val">60px</span>
-                      </div>
-                    </div>
+                <div class="pet-states-grid" id="set-pet-states-grid"></div>
+              </div>
+              <div class="pet-set-rows">
+                <div class="pet-set-row pet-set-row-size">
+                  <div class="set-item-copy">
+                    <div class="set-toggle-title">尺寸</div>
+                    <div class="set-toggle-note">支持 36–160px 自由缩放，也可右键玩宠或按住 Ctrl + 滚轮实时调节。</div>
                   </div>
-                  <div class="pet-set-row">
-                    <div class="set-item-copy">
-                      <div class="set-toggle-title">透明度</div>
-                      <div class="set-toggle-note">专注读长文档时可适当调低透明度减少存在感。</div>
+                  <div class="pet-size-controls">
+                    <div class="set-seg" id="set-pet-size" role="radiogroup" aria-label="玩宠尺寸预设">
+                      <button type="button" class="set-seg-opt" data-size="48"><span>小</span></button>
+                      <button type="button" class="set-seg-opt" data-size="60"><span>中</span></button>
+                      <button type="button" class="set-seg-opt" data-size="76"><span>大</span></button>
+                      <button type="button" class="set-seg-opt" data-size="108"><span>超大</span></button>
                     </div>
                     <div class="pet-range-wrap">
-                      <input type="range" id="set-pet-opacity" min="40" max="100" step="5" value="100" aria-label="桌面玩宠透明度">
-                      <span class="pet-range-val" id="set-pet-opacity-val">100%</span>
-                    </div>
-                  </div>
-                  <div class="pet-set-row">
-                    <div class="set-item-copy">
-                      <div class="set-toggle-title">动效档位（Calm UI）</div>
-                      <div class="set-toggle-note">推荐「仅响应事件」，待机静止偶发眨眼，不打断代码视线。</div>
-                    </div>
-                    <div class="set-seg" id="set-pet-motion" role="radiogroup" aria-label="玩宠动效档位">
-                      <button type="button" class="set-seg-opt" data-motion="off"><span>关闭动画</span></button>
-                      <button type="button" class="set-seg-opt" data-motion="event"><span>仅响应事件</span></button>
-                      <button type="button" class="set-seg-opt" data-motion="breathe"><span>常驻轻呼吸</span></button>
+                      <input type="range" id="set-pet-size-range" min="36" max="160" step="2" value="60" aria-label="桌面玩宠尺寸滑块">
+                      <span class="pet-range-val" id="set-pet-size-val">60px</span>
                     </div>
                   </div>
                 </div>
-                <div class="pet-sub-toggles">
-                  <label class="pet-sub-chip" for="set-pet-link-ai">
-                    <span>AI 状态与审批提醒</span>
-                    <span class="set-sw"><input id="set-pet-link-ai" type="checkbox" checked><span class="set-sw-track" aria-hidden="true"></span></span>
-                  </label>
-                  <label class="pet-sub-chip" for="set-pet-link-err">
-                    <span>报错委屈反馈</span>
-                    <span class="set-sw"><input id="set-pet-link-err" type="checkbox" checked><span class="set-sw-track" aria-hidden="true"></span></span>
-                  </label>
-                  <label class="pet-sub-chip" for="set-pet-link-git">
-                    <span>Git 提交庆祝</span>
-                    <span class="set-sw"><input id="set-pet-link-git" type="checkbox" checked><span class="set-sw-track" aria-hidden="true"></span></span>
-                  </label>
-                  <label class="pet-sub-chip" for="set-pet-auto-sleep">
-                    <span>空闲自动打盹</span>
-                    <span class="set-sw"><input id="set-pet-auto-sleep" type="checkbox" checked><span class="set-sw-track" aria-hidden="true"></span></span>
-                  </label>
-                </div>
-                <details class="pet-pack-fold" id="set-pet-pack-fold">
-                  <summary id="set-pet-pack-summary">${CHEV_SVG} 自配多状态图片 / GIF 角色包 <span class="set-fold-meta" id="set-pet-pack-meta">未配置</span></summary>
-                  <div class="pet-pack-fold-body">
-                    <div class="pet-pack-meta-row">
-                      <label class="pet-pack-name-label" for="set-pet-pack-name">
-                        <span>包名称</span>
-                        <input type="text" class="pet-pack-name-input" id="set-pet-pack-name" value="自定义角色包" maxlength="24">
-                      </label>
-                      <label class="pet-pack-autobg-label" for="set-pet-pack-autobg">
-                        <input type="checkbox" id="set-pet-pack-autobg" checked>
-                        <span>静态图自动去纯白底（GIF 保留动画）</span>
-                      </label>
-                    </div>
-                    <div class="pet-pack-batch-drop" id="set-pet-batch-drop">
-                      <div class="pet-pack-batch-copy">
-                        <div class="pet-pack-batch-title">一次拖入多张表情包 / GIF，按文件名自动归槽</div>
-                        <div class="pet-pack-batch-sub">支持含 idle / happy / think / wait / err / sleep / blink 关键词，或拖进下方指定槽位</div>
-                      </div>
-                      <input type="file" id="set-pet-batch-input" accept="image/*,.svg,.webp,.gif" multiple hidden>
-                      <button type="button" class="tb-btn" id="set-pet-batch-pick">批量选图…</button>
-                    </div>
-                    <div class="pet-slot-grid" id="set-pet-slot-grid"></div>
-                    <div class="set-button-row">
-                      <button type="button" class="tb-btn primary" id="set-pet-pack-apply" disabled>应用自定义包为当前玩宠</button>
-                    </div>
+                <div class="pet-set-row">
+                  <div class="set-item-copy">
+                    <div class="set-toggle-title">透明度</div>
+                    <div class="set-toggle-note">专注读长文档时可适当调低透明度减少存在感。</div>
                   </div>
-                </details>
-                <div class="pet-custom-path" id="set-pet-custom-path" hidden></div>
-                <div class="set-button-row">
-                  <button type="button" class="tb-btn primary" id="pet-pick-custom">导入待机主图 / GIF…</button>
-                  <button type="button" class="tb-btn" id="pet-clear-custom" disabled>清空自定义包</button>
-                  <span class="spacer"></span>
-                  <button type="button" class="tb-btn" id="pet-reset-pos">重置默认位置</button>
+                  <div class="pet-range-wrap">
+                    <input type="range" id="set-pet-opacity" min="40" max="100" step="5" value="100" aria-label="桌面玩宠透明度">
+                    <span class="pet-range-val" id="set-pet-opacity-val">100%</span>
+                  </div>
+                </div>
+                <div class="pet-set-row">
+                  <div class="set-item-copy">
+                    <div class="set-toggle-title">动效档位</div>
+                    <div class="set-toggle-note">推荐「仅响应事件」，待机静止偶发眨眼，不打断代码视线。</div>
+                  </div>
+                  <div class="set-seg" id="set-pet-motion" role="radiogroup" aria-label="玩宠动效档位">
+                    <button type="button" class="set-seg-opt" data-motion="off"><span>关闭动画</span></button>
+                    <button type="button" class="set-seg-opt" data-motion="event"><span>仅响应事件</span></button>
+                    <button type="button" class="set-seg-opt" data-motion="breathe"><span>常驻轻呼吸</span></button>
+                  </div>
                 </div>
               </div>
-            </details>
-          </div>
-          <details class="set-fold" id="set-bg-fold" ${bg.path ? 'open' : ''}>
+              <div class="pet-sub-toggles">
+                <label class="pet-sub-chip" for="set-pet-link-ai">
+                  <span>AI 状态与审批提醒</span>
+                  <span class="set-sw"><input id="set-pet-link-ai" type="checkbox" checked><span class="set-sw-track" aria-hidden="true"></span></span>
+                </label>
+                <label class="pet-sub-chip" for="set-pet-link-err">
+                  <span>报错委屈反馈</span>
+                  <span class="set-sw"><input id="set-pet-link-err" type="checkbox" checked><span class="set-sw-track" aria-hidden="true"></span></span>
+                </label>
+                <label class="pet-sub-chip" for="set-pet-link-git">
+                  <span>Git 提交庆祝</span>
+                  <span class="set-sw"><input id="set-pet-link-git" type="checkbox" checked><span class="set-sw-track" aria-hidden="true"></span></span>
+                </label>
+                <label class="pet-sub-chip" for="set-pet-auto-sleep">
+                  <span>空闲自动打盹</span>
+                  <span class="set-sw"><input id="set-pet-auto-sleep" type="checkbox" checked><span class="set-sw-track" aria-hidden="true"></span></span>
+                </label>
+              </div>
+              <details class="pet-pack-fold" id="set-pet-pack-fold">
+                <summary id="set-pet-pack-summary">${CHEV_SVG} 自配多状态图片 / GIF 角色包 <span class="set-fold-meta" id="set-pet-pack-meta">未配置</span></summary>
+                <div class="pet-pack-fold-body">
+                  <div class="pet-pack-meta-row">
+                    <label class="pet-pack-name-label" for="set-pet-pack-name">
+                      <span>包名称</span>
+                      <input type="text" class="pet-pack-name-input" id="set-pet-pack-name" value="自定义角色包" maxlength="24">
+                    </label>
+                    <label class="pet-pack-autobg-label" for="set-pet-pack-autobg">
+                      <input type="checkbox" id="set-pet-pack-autobg" checked>
+                      <span>静态图自动去纯白底（GIF 保留动画）</span>
+                    </label>
+                  </div>
+                  <div class="pet-pack-batch-drop" id="set-pet-batch-drop">
+                    <div class="pet-pack-batch-copy">
+                      <div class="pet-pack-batch-title">一次拖入多张表情包 / GIF，按文件名自动归槽</div>
+                      <div class="pet-pack-batch-sub">支持含 idle / happy / think / wait / err / sleep / blink 关键词，或拖进下方指定槽位</div>
+                    </div>
+                    <input type="file" id="set-pet-batch-input" accept="image/*,.svg,.webp,.gif" multiple hidden>
+                    <button type="button" class="tb-btn" id="set-pet-batch-pick">批量选图…</button>
+                  </div>
+                  <div class="pet-slot-grid" id="set-pet-slot-grid"></div>
+                  <div class="set-button-row">
+                    <button type="button" class="tb-btn primary" id="set-pet-pack-apply" disabled>应用自定义包为当前玩宠</button>
+                  </div>
+                </div>
+              </details>
+              <div class="pet-custom-path" id="set-pet-custom-path" hidden></div>
+              <div class="set-button-row">
+                <button type="button" class="tb-btn primary" id="pet-pick-custom">导入待机主图 / GIF…</button>
+                <button type="button" class="tb-btn" id="pet-clear-custom" disabled>清空自定义包</button>
+                <span class="spacer"></span>
+                <button type="button" class="tb-btn" id="pet-reset-pos">重置默认位置</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="set-group">
+        <div class="set-group-head"><h3 class="set-group-title">背景</h3></div>
+        <div class="set-card">
+          <details class="set-fold set-fold-first" id="set-bg-fold" ${bg.path ? 'open' : ''}>
             <summary id="set-appearance-background" tabindex="-1">${CHEV_SVG} 窗口背景图与渐变 <span class="set-fold-meta set-hint-path">${esc(bgSummary)}</span></summary>
             <div class="set-fold-body">
               <div class="set-button-row" style="margin-top:0">
@@ -1150,15 +1276,19 @@ const Settings = (() => {
         </div>
         <div class="set-card">
           <div class="set-card-pad">
-            <div id="git-backend-status" class="git-native-status"><span class="dim">检测中…</span></div>
+            <div id="git-backend-status" class="git-native-status"><div class="set-inline-status"><span class="set-dot muted"></span><span class="dim">检测中…</span></div></div>
           </div>
           <details class="set-fold" id="git-exe-fold">
             <summary>${CHEV_SVG} 自定义可执行文件路径 <span class="set-fold-meta" id="git-exe-meta">留空使用 PATH</span></summary>
             <div class="set-fold-body">
-              <div class="git-native-row">
-                <input id="git-exe" type="text" placeholder="git 可执行文件路径（留空 = 用 PATH 里的 git）" spellcheck="false">
-                <button type="button" class="tb-btn" id="git-exe-test">测试路径</button>
-                <button type="button" class="tb-btn primary" id="git-exe-save">保存</button>
+              <div class="set-field" style="margin:0">
+                <label class="m-label" for="git-exe">Git 可执行文件路径</label>
+                <div class="git-native-row">
+                  <input id="git-exe" type="text" placeholder="git 可执行文件路径（留空 = 用 PATH 里的 git）" spellcheck="false">
+                  <button type="button" class="tb-btn" id="git-exe-test">测试路径</button>
+                  <button type="button" class="tb-btn primary" id="git-exe-save">保存</button>
+                </div>
+                <div class="set-inline-status-msg" id="git-exe-save-status" role="status"></div>
               </div>
             </div>
           </details>
@@ -1172,12 +1302,12 @@ const Settings = (() => {
     const src = g.source === 'configured' ? '手动配置' : (g.source === 'PATH' ? 'PATH' : '自动探测');
     if (g.available) {
       box.innerHTML =
-        '<div class="set-inline-status"><span class="set-dot"></span><b>Git ' + esc(g.version) + '</b><span class="dim">' + esc(g.exe) + '（' + src + (fb.name ? ' · 回退 ' + esc(fb.name) + (fb.version ? ' ' + esc(fb.version) : '') : '') + '）</span></div>' +
+        '<div class="set-inline-status"><span class="set-dot"></span><b>Git ' + esc(g.version) + '</b><span class="dim">' + esc(g.exe) + '（' + src + (fb.name ? ' · 回退 ' + (fb.name === 'isomorphic-git' ? '内置兼容模式 (' + esc(fb.name) + (fb.version ? ' ' + esc(fb.version) : '') + ')' : esc(fb.name) + (fb.version ? ' ' + esc(fb.version) : '')) : '') + '）</span></div>' +
         '<div class="git-native-caps">' + capChips(caps) + '</div>';
     } else {
       box.innerHTML =
         '<div class="set-inline-status"><span class="set-dot err"></span><span class="warn">未检测到本机 Git' + (g.error ? '（' + esc(g.error) + '）' : '') + '</span></div>' +
-        '<div class="git-native-line dim" style="margin-top:6px">基础 Git 可用（isomorphic-git ' + esc(fb.version || '') + '）；以下高级能力需本机 Git：</div>' +
+        '<div class="git-native-line dim" style="margin-top:6px">基础 Git 可用（内置兼容模式' + (fb.version ? ' ' + esc(fb.version) : '') + '）；以下高级能力需本机 Git：</div>' +
         '<div class="git-native-caps">' + capChips(caps) + '</div>';
       const fold = document.getElementById('git-exe-fold');
       if (fold) fold.open = true;
@@ -1187,29 +1317,66 @@ const Settings = (() => {
     const meta = document.getElementById('git-exe-meta');
     if (meta) meta.textContent = g.source === 'configured' ? '已自定义路径' : '当前使用 ' + src;
   }
-  async function refreshBackend(force) {
+  async function refreshBackend(force, ctx) {
+    const hostBox = ctx?.box || activeBox;
+    const epoch = ctx?.epoch ?? renderEpoch;
+    const seq = ++gitBackendReqSeq;
     const box = document.getElementById('git-backend-status');
+    const detectBtn = document.getElementById('git-exe-detect');
+    if (detectBtn) detectBtn.disabled = true;
     if (box) box.innerHTML = '<div class="set-inline-status"><span class="set-dot warn"></span><span class="dim">检测中…</span></div>';
     let info = null;
-    try { info = await window.myIDE.git.backendInfo(!!force); } catch (e) { if (box) box.innerHTML = '<div class="set-inline-status"><span class="set-dot err"></span><span class="warn">探测失败：' + esc(String(e && e.message || e)) + '</span></div>'; return null; }
-    paintBackend(info);
-    return info;
+    try {
+      info = await window.myIDE.git.backendInfo(!!force);
+      if (!isCurrentEpoch(hostBox, epoch, 'git') || seq !== gitBackendReqSeq) return null;
+      paintBackend(info);
+      return info;
+    } catch (e) {
+      if (!isCurrentEpoch(hostBox, epoch, 'git') || seq !== gitBackendReqSeq) return null;
+      if (box) box.innerHTML = '<div class="set-inline-status"><span class="set-dot err"></span><span class="warn">探测失败：' + esc(String(e && e.message || e)) + '</span></div>';
+      return null;
+    } finally {
+      if (detectBtn && detectBtn.isConnected && isCurrentEpoch(hostBox, epoch, 'git')) detectBtn.disabled = false;
+    }
   }
 
   async function renderGit() {
     clearKeysFilter();
+    const hostBox = activeBox;
+    const epoch = renderEpoch;
     document.getElementById('set-title').textContent = 'Git';
     setSub('仓库提交作者与本机原生 Git 能力');
     setHint('');
     document.getElementById('set-reset-all').classList.add('hidden');
     const list = document.getElementById('set-list');
-    list.innerHTML = '<div class="git-empty">加载中…</div>';
-    const cfg = await window.myIDE.git.getUserConfig(App.root);
-    list.innerHTML = (cfg.isRepo ? `
+    list.innerHTML = '<div class="set-group"><div class="set-card"><div class="set-card-pad"><div class="set-note" style="margin:0">正在读取仓库与 Git 环境…</div></div></div></div>';
+    let cfg = null;
+    let loadErr = null;
+    try {
+      cfg = await window.myIDE.git.getUserConfig(App.root);
+    } catch (error) {
+      loadErr = error;
+    }
+    if (!isCurrentEpoch(hostBox, epoch, 'git')) return;
+    const setInlineMsg = (el, text, tone = '') => {
+      if (!el) return;
+      el.textContent = text || '';
+      el.classList.remove('is-ok', 'is-err');
+      if (tone) el.classList.add('is-' + tone);
+    };
+    const authorHtml = loadErr
+      ? `<div class="set-group"><div class="set-card"><div class="set-card-pad">
+          <div class="set-inline-status"><span class="set-dot err"></span><span class="warn">读取仓库配置失败：${esc(loadErr?.message || loadErr)}</span></div>
+          <div class="set-button-row"><button type="button" class="tb-btn" id="git-retry">重试</button></div>
+        </div></div></div>`
+      : (cfg && cfg.isRepo ? `
       <div class="set-group">
         <div class="set-group-head">
           <h3 class="set-group-title">提交作者（当前仓库）</h3>
-          <button type="button" class="tb-btn primary set-btn-sm" id="git-cfg-save">保存</button>
+          <div class="set-item-ctrl">
+            <span class="set-inline-status-msg" id="git-cfg-save-status" role="status"></span>
+            <button type="button" class="tb-btn primary set-btn-sm" id="git-cfg-save">保存</button>
+          </div>
         </div>
         <div class="set-card">
           <div class="set-card-pad">
@@ -1219,41 +1386,105 @@ const Settings = (() => {
             </div>
           </div>
         </div>
-      </div>` : '<div class="set-group"><div class="set-card"><div class="set-card-pad"><div class="set-inline-status"><span class="set-dot warn"></span><span class="dim">当前项目不是 Git 仓库，仓库级作者信息暂不可用。</span></div></div></div></div>')
-      + backendSectionHtml();
+      </div>` : '<div class="set-group"><div class="set-card"><div class="set-card-pad"><div class="set-inline-status"><span class="set-dot warn"></span><span class="dim">当前项目不是 Git 仓库，仓库级作者信息暂不可用。</span></div></div></div></div>');
+    list.innerHTML = authorHtml + backendSectionHtml();
 
+    const retryBtn = document.getElementById('git-retry');
+    if (retryBtn) retryBtn.onclick = () => {
+      if (!isCurrentEpoch(hostBox, epoch, 'git')) return;
+      renderEpoch++;
+      void renderGit();
+    };
     const saveBtn = document.getElementById('git-cfg-save');
+    const saveMsg = document.getElementById('git-cfg-save-status');
     if (saveBtn) saveBtn.onclick = async () => {
+      if (saveBtn.disabled) return;
       const name = document.getElementById('git-cfg-name').value.trim();
       const email = document.getElementById('git-cfg-email').value.trim();
-      if (!name || !email) { MI.toast('用户名和邮箱不能为空', 'err'); return; }
-      const r = await window.myIDE.git.setUserConfig(App.root, { name, email });
-      if (!r.ok) MI.toast('保存失败: ' + r.error, 'err');
+      if (!name || !email) { setInlineMsg(saveMsg, '用户名和邮箱不能为空', 'err'); return; }
+      saveBtn.disabled = true;
+      setInlineMsg(saveMsg, '保存中…');
+      try {
+        const r = await window.myIDE.git.setUserConfig(App.root, { name, email });
+        if (!isCurrentEpoch(hostBox, epoch, 'git')) return;
+        if (r && r.ok) setInlineMsg(saveMsg, '已保存', 'ok');
+        else setInlineMsg(saveMsg, '保存失败：' + (r?.error || '未知错误'), 'err');
+      } catch (err) {
+        if (!isCurrentEpoch(hostBox, epoch, 'git')) return;
+        setInlineMsg(saveMsg, '保存失败：' + (err?.message || err), 'err');
+      } finally {
+        if (saveBtn.isConnected) saveBtn.disabled = false;
+      }
     };
-    document.getElementById('git-exe-detect').onclick = async () => {
-      const r = await window.myIDE.git.testGitExe('');
-      if (r && r.ok) await refreshBackend(true);
-      else MI.toast('没找到可用的 git（PATH / 常见安装位置都试过了）', 'err');
+    const detectBtn = document.getElementById('git-exe-detect');
+    const testBtn = document.getElementById('git-exe-test');
+    const exeSaveBtn = document.getElementById('git-exe-save');
+    const exeSaveMsg = document.getElementById('git-exe-save-status');
+    if (detectBtn) detectBtn.onclick = async () => {
+      if (detectBtn.disabled) return;
+      detectBtn.disabled = true;
+      try {
+        const r = await window.myIDE.git.testGitExe('');
+        if (!isCurrentEpoch(hostBox, epoch, 'git')) return;
+        if (r && r.ok) await refreshBackend(true, { box: hostBox, epoch });
+        else {
+          const stBox = document.getElementById('git-backend-status');
+          if (stBox) stBox.innerHTML = '<div class="set-inline-status"><span class="set-dot err"></span><span class="warn">未检测到可用的本机 Git（已检查 PATH 与常见安装位置）</span></div>';
+        }
+      } catch (err) {
+        if (!isCurrentEpoch(hostBox, epoch, 'git')) return;
+        MI.toast('探测失败：' + (err?.message || err), 'err');
+      } finally {
+        if (detectBtn.isConnected && isCurrentEpoch(hostBox, epoch, 'git')) detectBtn.disabled = false;
+      }
     };
-    document.getElementById('git-exe-test').onclick = async () => {
+    if (testBtn) testBtn.onclick = async () => {
+      if (testBtn.disabled) return;
       const cand = document.getElementById('git-exe').value.trim();
-      const r = await window.myIDE.git.testGitExe(cand);
-      const box = document.getElementById('git-backend-status');
-      if (r && r.ok) { if (box) box.innerHTML = '<div class="set-inline-status"><span class="set-dot"></span><b>' + inlineIcon('M3.2 8.2 6.5 11.5 12.8 4.8', 12) + '可用：Git ' + esc(r.version) + '</b> <span class="dim">' + esc(r.exe) + '</span></div>'; }
-      else if (box) box.innerHTML = '<div class="set-inline-status"><span class="set-dot err"></span><span class="warn">' + inlineIcon('M4 4l8 8M12 4l-8 8', 12) + '不可用：' + esc((r && r.error) || '未知错误') + '</span></div>';
+      const seq = ++gitBackendReqSeq;
+      testBtn.disabled = true;
+      setInlineMsg(exeSaveMsg, '');
+      try {
+        const r = await window.myIDE.git.testGitExe(cand);
+        if (!isCurrentEpoch(hostBox, epoch, 'git') || seq !== gitBackendReqSeq) return;
+        const stBox = document.getElementById('git-backend-status');
+        if (r && r.ok) { if (stBox) stBox.innerHTML = '<div class="set-inline-status"><span class="set-dot"></span><b>' + inlineIcon('M3.2 8.2 6.5 11.5 12.8 4.8', 12) + '可用：Git ' + esc(r.version) + '</b> <span class="dim">' + esc(r.exe) + '</span></div>'; }
+        else if (stBox) stBox.innerHTML = '<div class="set-inline-status"><span class="set-dot err"></span><span class="warn">' + inlineIcon('M4 4l8 8M12 4l-8 8', 12) + '不可用：' + esc((r && r.error) || '未知错误') + '</span></div>';
+      } catch (err) {
+        if (!isCurrentEpoch(hostBox, epoch, 'git') || seq !== gitBackendReqSeq) return;
+        setInlineMsg(exeSaveMsg, '测试失败：' + (err?.message || err), 'err');
+      } finally {
+        if (testBtn.isConnected) testBtn.disabled = false;
+      }
     };
-    document.getElementById('git-exe-save').onclick = async () => {
+    if (exeSaveBtn) exeSaveBtn.onclick = async () => {
+      if (exeSaveBtn.disabled) return;
       const cand = document.getElementById('git-exe').value.trim();
-      const info = await window.myIDE.git.setGitExe(cand);
-      paintBackend(info);
-      if (!(info && info.git && info.git.available)) MI.toast('已保存，但该路径没跑起来', 'err');
+      const seq = ++gitBackendReqSeq;
+      exeSaveBtn.disabled = true;
+      setInlineMsg(exeSaveMsg, '保存中…');
+      try {
+        const info = await window.myIDE.git.setGitExe(cand);
+        if (!isCurrentEpoch(hostBox, epoch, 'git') || seq !== gitBackendReqSeq) return;
+        paintBackend(info);
+        if (info && info.git && info.git.available) setInlineMsg(exeSaveMsg, '已保存', 'ok');
+        else setInlineMsg(exeSaveMsg, '已保存，但该路径不可用：' + ((info && info.git && info.git.error) || '未检测到有效 Git'), 'err');
+      } catch (err) {
+        if (!isCurrentEpoch(hostBox, epoch, 'git') || seq !== gitBackendReqSeq) return;
+        setInlineMsg(exeSaveMsg, '保存失败：' + (err?.message || err), 'err');
+      } finally {
+        if (exeSaveBtn.isConnected) exeSaveBtn.disabled = false;
+      }
     };
-    await refreshBackend(false);
+    await refreshBackend(false, { box: hostBox, epoch });
   }
 
   // ---------- 翻译视图 ----------
   function renderTranslate() {
     clearKeysFilter();
+    const hostBox = activeBox;
+    const epoch = renderEpoch;
+    let testReqSeq = 0;
     document.getElementById('set-title').textContent = '翻译';
     setSub('修改即时自动保存 · API Key 仅存本机');
     setHint('');
@@ -1263,6 +1494,13 @@ const Settings = (() => {
     if (!current) { current = { id: 'profile-' + Date.now(), name: '翻译服务', provider: 'custom', baseUrl: '', model: '', apiKey: '' }; profiles.push(current); }
     const providerOf = p => p.customProvider ? 'custom' : presets.find(x => x.id === p.provider && x.id !== 'custom')?.id || presets.find(x => x.baseUrl && x.baseUrl.replace(/\/+$/, '') === String(p.baseUrl || '').replace(/\/+$/, ''))?.id || 'custom';
     const option = (value, label) => '<option value="' + esc(value) + '">' + esc(label) + '</option>';
+    const setTrResult = (text, tone = '') => {
+      const el = document.getElementById('tr-cfg-result');
+      if (!el) return;
+      el.textContent = text;
+      el.classList.remove('is-ok', 'is-err');
+      if (tone) el.classList.add('is-' + tone);
+    };
     function read() {
       for (const [key, id] of [['name', 'name'], ['baseUrl', 'url'], ['model', 'model'], ['apiKey', 'key']]) current[key] = document.getElementById('tr-cfg-' + id).value.trim();
       target = document.getElementById('tr-cfg-target').value.trim() || '中文';
@@ -1271,12 +1509,10 @@ const Settings = (() => {
     function persist() {
       try {
         Translate.saveProfiles(profiles, current.id, { target });
-        const el = document.getElementById('tr-cfg-result');
-        if (el) el.textContent = '已自动保存 · 当前使用：' + (current.name || current.model || '未命名服务');
+        setTrResult('已自动保存 · 当前使用：' + (current.name || current.model || '未命名服务'), 'ok');
         return true;
       } catch (error) {
-        const el = document.getElementById('tr-cfg-result');
-        if (el) el.textContent = '保存失败：' + error.message;
+        setTrResult('保存失败：' + error.message, 'err');
         return false;
       }
     }
@@ -1295,18 +1531,34 @@ const Settings = (() => {
             </div>
             <div class="set-grid-2" style="margin-bottom:12px">
               <div class="set-field"><label class="m-label" for="tr-cfg-name">配置名称</label><input id="tr-cfg-name" value="${esc(current.name || '')}" placeholder="例如：DeepSeek 日常翻译"></div>
-              <div class="set-field"><label class="m-label" for="tr-cfg-preset">厂商预设</label><select id="tr-cfg-preset" aria-label="当前配置的厂商">${presets.map(p => option(p.id, p.name)).join('')}</select></div>
+              <div class="set-field"><label class="m-label" for="tr-cfg-preset">服务商预设</label><select id="tr-cfg-preset" aria-label="当前配置的服务商">${presets.map(p => option(p.id, p.name)).join('')}</select></div>
               <div class="set-field"><label class="m-label" for="tr-cfg-model">模型名称</label><input id="tr-cfg-model" list="tr-cfg-models" value="${esc(current.model || '')}" spellcheck="false"><datalist id="tr-cfg-models">${(presets.find(p => p.id === providerOf(current))?.models || []).map(m => option(m, m)).join('')}</datalist></div>
               <div class="set-field"><label class="m-label" for="tr-cfg-target">默认目标语言</label><input id="tr-cfg-target" list="tr-cfg-languages" value="${esc(target)}"><datalist id="tr-cfg-languages">${Translate.LANGUAGES.map(l => option(l, l)).join('')}</datalist></div>
             </div>
             <div class="set-field"><label class="m-label" for="tr-cfg-url">服务地址（Base URL）</label><input id="tr-cfg-url" value="${esc(current.baseUrl || '')}" spellcheck="false"></div>
-            <div class="set-field"><label class="m-label" for="tr-cfg-key">API Key <span class="set-field-hint">本地服务可留空</span></label><input id="tr-cfg-key" type="password" autocomplete="off" value="${esc(current.apiKey || '')}" spellcheck="false"></div>
-            <button type="button" class="sr-only" id="tr-cfg-save" tabindex="-1" aria-hidden="true">保存全部配置</button>
-            <div class="set-note" id="tr-cfg-result" role="status">各厂商地址、模型与 Key 分别保留，修改自动保存。</div>
+            <div class="set-field">
+              <label class="m-label" for="tr-cfg-key">API Key <span class="set-field-hint">本地服务可留空</span></label>
+              <div class="set-input-row">
+                <input id="tr-cfg-key" type="password" autocomplete="off" value="${esc(current.apiKey || '')}" spellcheck="false">
+                <button type="button" class="tb-btn set-ghost-btn ai-key-eye-btn" id="tr-cfg-key-toggle" aria-label="显示 API Key" aria-pressed="false" title="显示 / 隐藏 API Key">${EYE_SVG}</button>
+              </div>
+            </div>
+            <div class="set-note set-inline-status-msg" id="tr-cfg-result" role="status">各服务商地址、模型与 Key 分别保留，修改自动保存。</div>
           </div>
         </div>
       </div>`;
       for (const id of ['name', 'url', 'key', 'model', 'target']) document.getElementById('tr-cfg-' + id).addEventListener('input', () => { read(); persist(); });
+      const trKeyInput = document.getElementById('tr-cfg-key');
+      const trKeyToggle = document.getElementById('tr-cfg-key-toggle');
+      if (trKeyToggle && trKeyInput) {
+        trKeyToggle.onclick = () => {
+          const showing = trKeyInput.type === 'text';
+          trKeyInput.type = showing ? 'password' : 'text';
+          trKeyToggle.setAttribute('aria-pressed', String(!showing));
+          trKeyToggle.setAttribute('aria-label', showing ? '显示 API Key' : '隐藏 API Key');
+          trKeyToggle.innerHTML = showing ? EYE_SVG : EYE_OFF_SVG;
+        };
+      }
       document.getElementById('tr-cfg-profile').value = current.id;
       document.getElementById('tr-cfg-preset').value = providerOf(current);
       document.getElementById('tr-cfg-preset').onchange = e => {
@@ -1323,13 +1575,28 @@ const Settings = (() => {
       };
       document.getElementById('tr-cfg-profile').onchange = e => { read(); current = profiles.find(p => p.id === e.target.value); paint(); persist(); };
       document.getElementById('tr-cfg-add').onclick = () => { read(); const p = presets.find(p => p.id === document.getElementById('tr-cfg-preset').value) || { id: 'custom', name: '自定义', baseUrl: '', models: [] }; current = { id: 'profile-' + Date.now() + '-' + Math.random().toString(16).slice(2, 8), name: p.name, provider: p.id, baseUrl: p.baseUrl, model: p.models[0] || '', apiKey: '' }; profiles.push(current); paint(); persist(); };
-      document.getElementById('tr-cfg-remove').onclick = async () => { read(); const ok = window.Modal?.confirm ? await Modal.confirm('删除翻译配置', '删除当前翻译配置？') : window.confirm('删除当前翻译配置？'); if (!ok) return; profiles.splice(profiles.indexOf(current), 1); if (!profiles.length) profiles.push({ id: 'profile-' + Date.now(), name: '自定义翻译服务', provider: 'custom', baseUrl: '', model: '', apiKey: '' }); current = profiles[0]; paint(); persist(); };
-      document.getElementById('tr-cfg-save').onclick = () => { try { read(); Translate.saveProfiles(profiles, current.id, { target }); paint(); document.getElementById('tr-cfg-result').textContent = '已保存 ' + profiles.length + ' 个配置，当前使用：' + (current.name || '未命名服务'); } catch (error) { MI.toast('保存失败：' + error.message, 'err'); } };
+      document.getElementById('tr-cfg-remove').onclick = async () => {
+        read();
+        const targetName = current.name || current.model || '未命名配置';
+        const ok = window.Modal?.confirm
+          ? await Modal.confirm('删除翻译配置', `删除翻译配置「${esc(targetName)}」后将无法恢复，确定继续？`)
+          : window.confirm(`删除翻译配置「${targetName}」后将无法恢复，确定继续？`);
+        if (!ok || !isCurrentEpoch(hostBox, epoch, 'translate')) return;
+        profiles.splice(profiles.indexOf(current), 1);
+        if (!profiles.length) profiles.push({ id: 'profile-' + Date.now(), name: '自定义翻译服务', provider: 'custom', baseUrl: '', model: '', apiKey: '' });
+        current = profiles[0]; paint(); persist();
+      };
       document.getElementById('tr-cfg-test').onclick = async () => {
         read(); if (!persist()) return; const { providerConfigs, ...testing } = current; const result = document.getElementById('tr-cfg-result'), button = document.getElementById('tr-cfg-test');
-        if (!testing.baseUrl || !testing.model) { result.textContent = '请先填写服务地址和模型名称'; return; } button.disabled = true; result.textContent = '正在测试当前配置…';
+        if (button.disabled) return;
+        if (!testing.baseUrl || !testing.model) { setTrResult('请先填写服务地址和模型名称', 'err'); return; }
+        const seq = ++testReqSeq;
+        button.disabled = true; setTrResult('正在测试当前配置…');
         let r; try { r = await window.myIDE.llm.chat(testing, [{ role: 'user', content: '回复"OK"两个字母即可' }]); } catch (error) { r = { error: error.message }; }
-        if (!result.isConnected) return; button.disabled = false; result.textContent = r && !r.error && r.text ? '连接成功：' + r.text.slice(0, 80) : '连接失败：' + (r?.error || '空响应');
+        if (!isCurrentEpoch(hostBox, epoch, 'translate') || seq !== testReqSeq || !result.isConnected) return;
+        button.disabled = false;
+        if (r && !r.error && r.text) setTrResult('连接成功：' + r.text.slice(0, 80), 'ok');
+        else setTrResult('连接失败：' + (r?.error || '空响应'), 'err');
       };
     }
     paint();
@@ -1338,8 +1605,13 @@ const Settings = (() => {
   // ---------- AI 助手视图（Hero 主卡 + 胶囊直切 + 分组微面卡片） ----------
   function renderAi() {
     clearKeysFilter();
+    const hostBox = activeBox;
+    const epoch = renderEpoch;
+    const aiAlive = () => isCurrentEpoch(hostBox, epoch, 'ai');
+    let modelsReqSeq = 0, testReqSeq = 0, metaReqSeq = 0, agyReqSeq = 0, codexReqSeq = 0, dshReqSeq = 0;
+    const probeState = { standard: null, dsh: null, codex: null, 'codex-cli': null, antigravity: null, 'antigravity-desktop': null };
     document.getElementById('set-title').textContent = 'AI 助手';
-    setSub('选择执行引擎，按需展开对应连接与权限配置');
+    setSub('选择执行模式，按需展开对应连接与权限配置');
     setHint('');
     document.getElementById('set-reset-all').classList.add('hidden');
     const list = document.getElementById('set-list');
@@ -1360,7 +1632,7 @@ const Settings = (() => {
             <div class="set-hero-meta">
               <div class="set-hero-name">
                 <span id="ai-hero-name">${esc(initMeta.name)}</span>
-                <span class="set-badge-live" id="ai-hero-badge"><span class="set-dot"></span>${esc(initMeta.badge)}</span>
+                <span class="set-badge-live" id="ai-hero-badge"><span class="set-dot muted"></span>${esc(initMeta.badge)}</span>
               </div>
               <div class="set-hero-desc" id="ai-hero-desc">${esc(initMeta.desc)}</div>
             </div>
@@ -1382,7 +1654,7 @@ const Settings = (() => {
       <div id="ai-cfg-antigravity-desktop-note" class="set-group hidden">
         <div class="set-card">
           <div class="set-card-pad">
-            <div class="set-inline-status"><span class="set-dot"></span><span>桌面端模式自动跟看本地 Antigravity 会话记录与产物；点击 AI 面板左下角状态开关可安装或检查联动插件，无需单独配置启动器。</span></div>
+            <div class="set-inline-status"><span class="set-dot muted"></span><span>桌面端模式自动跟看本地 Antigravity 会话记录与产物；点击 AI 面板左下角状态开关可安装或检查联动插件，无需单独配置启动器。</span></div>
           </div>
         </div>
       </div>
@@ -1398,9 +1670,9 @@ const Settings = (() => {
         </div>
         <div class="set-card">
           <div class="set-card-pad">
-            <div class="set-inline-status"><span class="set-dot"></span><span id="ai-antigravity-status" role="status">连接本机 Antigravity，使用已有登录态，原生操作遵循 Antigravity 权限。</span></div>
+            <div class="set-inline-status"><span class="set-dot muted" id="ai-antigravity-dot"></span><span id="ai-antigravity-status" role="status">连接本机 Antigravity，使用已有登录态，原生操作遵循 Antigravity 权限。</span></div>
           </div>
-          ${switchRowHtml('ai-cfg-antigravity-project-mcp', cfg.antigravityProjectMcpEnabled === true, '项目树（MCP）', '向 Antigravity CLI 提供当前工程只读目录结构。')}
+          ${switchRowHtml('ai-cfg-antigravity-project-mcp', cfg.antigravityProjectMcpEnabled === true, '项目树（MCP）', '向 Antigravity CLI 提供当前项目只读目录结构。')}
           <details class="set-fold" ${(cfg.antigravityPath || cfg.antigravityProxy) ? 'open' : ''}>
             <summary>${CHEV_SVG} 启动器路径与代理（高级） <span class="set-fold-meta">${cfg.antigravityProxy ? esc(cfg.antigravityProxy) : '自动查找'}</span></summary>
             <div class="set-fold-body">
@@ -1427,7 +1699,7 @@ const Settings = (() => {
         </div>
         <div class="set-card">
           <div class="set-card-pad">
-            <div class="set-inline-status"><span class="set-dot"></span><span id="ai-dsh-status" role="status">连接本机 Harness，使用原生会话、工具、Skills 和插件；模型与推理选项由 Harness 返回。</span></div>
+            <div class="set-inline-status"><span class="set-dot muted" id="ai-dsh-dot"></span><span id="ai-dsh-status" role="status">连接本机 Harness，使用原生会话、工具、Skills 和插件；模型与推理选项由 Harness 返回。</span></div>
           </div>
           <details class="set-fold" ${cfg.dshPath ? 'open' : ''}>
             <summary>${CHEV_SVG} 启动器路径（高级） <span class="set-fold-meta">${cfg.dshPath ? '已自定义' : '自动查找'}</span></summary>
@@ -1451,7 +1723,7 @@ const Settings = (() => {
         </div>
         <div class="set-card">
           <div class="set-card-pad">
-            <div class="set-inline-status"><span class="set-dot"></span><span id="ai-codex-status" role="status">使用本机 Codex 已有登录态；模型由 Codex 提供，原生权限可在输入框的盾牌菜单设置。</span></div>
+            <div class="set-inline-status"><span class="set-dot muted" id="ai-codex-dot"></span><span id="ai-codex-status" role="status">使用本机 Codex 已有登录态；模型由 Codex 提供，原生权限可在输入框的盾牌菜单设置。</span></div>
           </div>
           <details class="set-fold" ${(cfg.codexPath || cfg.codexDesktopPath) ? 'open' : ''}>
             <summary>${CHEV_SVG} 启动器与桌面端路径（高级） <span class="set-fold-meta">${(cfg.codexPath || cfg.codexDesktopPath) ? '已自定义' : '自动查找'}</span></summary>
@@ -1645,19 +1917,82 @@ const Settings = (() => {
         </div>
       </div>
 
-      <div class="set-form-actions">
+      <div class="set-sticky-foot" id="ai-cfg-foot">
         <button type="button" class="tb-btn primary" id="ai-cfg-save">保存更改</button>
-        <span class="set-note" id="ai-cfg-save-state" style="margin:0 0 0 6px" role="status"></span>
+        <span id="ai-cfg-dirty" class="set-dirty-badge" hidden>有未保存更改</span>
+        <span class="set-note set-inline-status-msg" id="ai-cfg-save-state" style="margin:0 0 0 6px" role="status"></span>
       </div>`;
 
     const provSel = document.getElementById('ai-cfg-prov');
     const engineSel = document.getElementById('ai-cfg-engine');
+    const dirtyBadge = document.getElementById('ai-cfg-dirty');
+    const saveStateEl = document.getElementById('ai-cfg-save-state');
     engineSel.value = initEngine;
+
+    const setDotTone = (el, tone = '') => {
+      if (!el) return;
+      el.classList.remove('muted', 'warn', 'err');
+      if (tone) el.classList.add(tone);
+    };
+    const syncHeroBadge = () => {
+      const v = engineSel.value;
+      const meta = AI_ENGINES.find(e => e.id === v) || AI_ENGINES[0];
+      let dotTone = 'muted';
+      if (v === 'standard') {
+        if (probeState.standard === 'ok') dotTone = '';
+        else if (probeState.standard === 'err') dotTone = 'err';
+        else {
+          const u = document.getElementById('ai-cfg-url')?.value.trim();
+          const m = document.getElementById('ai-cfg-model')?.value.trim();
+          dotTone = (u && m) ? '' : 'muted';
+        }
+      } else if (v === 'codex' || v === 'codex-cli') {
+        dotTone = probeState[v] === 'ok' ? '' : (probeState[v] === 'err' ? 'err' : 'muted');
+      } else if (v === 'dsh') {
+        dotTone = probeState.dsh === 'ok' ? '' : (probeState.dsh === 'err' ? 'err' : 'muted');
+      } else if (v === 'antigravity') {
+        dotTone = probeState.antigravity === 'ok' ? '' : (probeState.antigravity === 'err' ? 'err' : 'muted');
+      }
+      const hb = document.getElementById('ai-hero-badge');
+      if (hb) hb.innerHTML = `<span class="set-dot${dotTone ? ' ' + dotTone : ''}"></span>${esc(meta.badge)}`;
+    };
+
+    const readAiFormSnapshot = () => JSON.stringify([
+      engineSel.value,
+      document.getElementById('ai-cfg-antigravity')?.value.trim() || '',
+      document.getElementById('ai-cfg-antigravity-proxy')?.value.trim() || '',
+      !!document.getElementById('ai-cfg-antigravity-project-mcp')?.checked,
+      document.getElementById('ai-cfg-dsh')?.value.trim() || '',
+      document.getElementById('ai-cfg-codex')?.value.trim() || '',
+      document.getElementById('ai-cfg-codex-desktop')?.value.trim() || '',
+      provSel?.value || '',
+      document.getElementById('ai-cfg-standard-protocol')?.value || 'auto',
+      document.getElementById('ai-cfg-url')?.value.trim() || '',
+      document.getElementById('ai-cfg-key')?.value.trim() || '',
+      document.getElementById('ai-cfg-model')?.value.trim() || '',
+      document.getElementById('ai-cfg-standard-maxrounds')?.value || '',
+      document.getElementById('ai-cfg-standard-ctxwindow')?.value || '',
+      document.getElementById('ai-cfg-sys')?.value || '',
+      !!document.getElementById('ai-cfg-inline')?.checked,
+      !!document.getElementById('ai-cfg-auto-context')?.checked,
+      !!document.getElementById('ai-cfg-inject-rules')?.checked,
+      document.getElementById('ai-cfg-perm-unified')?.value || 'ask',
+    ]);
+    let savedSnapshot = null;
+    const syncDirty = () => {
+      if (savedSnapshot === null || !dirtyBadge) return;
+      const dirty = readAiFormSnapshot() !== savedSnapshot;
+      dirtyBadge.hidden = !dirty;
+      if (dirty && saveStateEl && saveStateEl.textContent) {
+        saveStateEl.textContent = '';
+        saveStateEl.classList.remove('is-ok', 'is-err');
+      }
+    };
+
     const syncEngine = () => {
       const v = engineSel.value;
       const meta = AI_ENGINES.find(e => e.id === v) || AI_ENGINES[0];
       const hn = document.getElementById('ai-hero-name'); if (hn) hn.textContent = meta.name;
-      const hb = document.getElementById('ai-hero-badge'); if (hb) hb.innerHTML = `<span class="set-dot"></span>${esc(meta.badge)}`;
       const hd = document.getElementById('ai-hero-desc'); if (hd) hd.textContent = meta.desc;
       list.querySelectorAll('.set-eng-pill').forEach(btn => {
         const on = btn.dataset.eng === v;
@@ -1673,9 +2008,11 @@ const Settings = (() => {
       document.getElementById('ai-cfg-perms-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
       const testBtn = document.getElementById('ai-cfg-test');
       if (testBtn) {
-        testBtn.classList.toggle('hidden', v === 'antigravity-desktop');
+        testBtn.classList.toggle('hidden', v !== 'standard');
         testBtn.textContent = v === 'standard' ? '测试连接' : (v === 'antigravity' ? '连接' : '检查安装');
       }
+      syncHeroBadge();
+      syncDirty();
     };
     engineSel.onchange = syncEngine;
     list.querySelectorAll('.set-eng-pill').forEach(btn => {
@@ -1717,12 +2054,42 @@ const Settings = (() => {
     syncEngine();
 
     const antigravityConfig = () => ({ ...AiPanel.getConfig(), engine: 'antigravity', antigravityProjectMcpEnabled: document.getElementById('ai-cfg-antigravity-project-mcp').checked, antigravityPath: document.getElementById('ai-cfg-antigravity').value.trim(), antigravityProxy: document.getElementById('ai-cfg-antigravity-proxy').value.trim() });
-    document.getElementById('ai-antigravity-pick').onclick = async () => { const file = await window.myIDE.fs.pickFile('选择 Antigravity 启动器', [{ name: 'Antigravity 启动器', extensions: ['exe'] }]); if (file) document.getElementById('ai-cfg-antigravity').value = file; };
+    document.getElementById('ai-antigravity-pick').onclick = async () => {
+      const file = await window.myIDE.fs.pickFile('选择 Antigravity 启动器', [{ name: 'Antigravity 启动器', extensions: ['exe'] }]);
+      if (!aiAlive()) return;
+      if (file) { document.getElementById('ai-cfg-antigravity').value = file; syncDirty(); }
+    };
     let antigravityConnectedKey = null;
     const checkAntigravity = async (connect = false) => {
-      const status = document.getElementById('ai-antigravity-status'), button = document.getElementById(connect ? 'ai-antigravity-connect' : 'ai-antigravity-detect'); if (button.disabled) return; button.disabled = true; status.textContent = connect ? '正在连接 Antigravity…' : '正在检查 Antigravity…';
-      try { const config = antigravityConfig(), key = JSON.stringify([config.antigravityPath, config.antigravityProxy, App.root]), target = { engine: 'antigravity', rootId: App.root || '', page: App.getPageContext?.(), ...(connect && antigravityConnectedKey === key ? { reconnect: true } : {}) }; const result = await (connect ? window.myIDE.ai.antigravityConnect(config, target) : window.myIDE.ai.antigravityStatus(config)); if (!connect) document.getElementById('ai-antigravity-open-app').classList.toggle('hidden', result?.desktopAvailable !== true); status.textContent = result?.ok ? [connect ? 'Antigravity 已连接' : '已找到 Antigravity', result.version, result.permission?.label, result.sandbox?.label, result.executionAllowed === false ? '当前页面只读' : ''].filter(Boolean).join(' · ') : result?.error || 'Antigravity 未就绪'; if (result?.ok && connect) { antigravityConnectedKey = key; document.getElementById('ai-antigravity-connect').textContent = '重新连接'; } }
-      catch (error) { status.textContent = error.message; } finally { button.disabled = false; }
+      const status = document.getElementById('ai-antigravity-status');
+      const dot = document.getElementById('ai-antigravity-dot');
+      const button = document.getElementById(connect ? 'ai-antigravity-connect' : 'ai-antigravity-detect');
+      if (button.disabled) return;
+      const seq = ++agyReqSeq;
+      button.disabled = true;
+      setDotTone(dot, 'warn');
+      status.textContent = connect ? '正在连接 Antigravity…' : '正在检查 Antigravity…';
+      try {
+        const config = antigravityConfig();
+        const key = JSON.stringify([config.antigravityPath, config.antigravityProxy, App.root]);
+        const target = { engine: 'antigravity', rootId: App.root || '', page: App.getPageContext?.(), ...(connect && antigravityConnectedKey === key ? { reconnect: true } : {}) };
+        const result = await (connect ? window.myIDE.ai.antigravityConnect(config, target) : window.myIDE.ai.antigravityStatus(config));
+        if (!aiAlive() || seq !== agyReqSeq) return;
+        if (!connect) document.getElementById('ai-antigravity-open-app').classList.toggle('hidden', result?.desktopAvailable !== true);
+        status.textContent = result?.ok ? [connect ? 'Antigravity 已连接' : '已找到 Antigravity', result.version, result.permission?.label, result.sandbox?.label, result.executionAllowed === false ? '当前页面只读' : ''].filter(Boolean).join(' · ') : result?.error || 'Antigravity 未就绪';
+        probeState.antigravity = result?.ok ? 'ok' : 'err';
+        setDotTone(dot, result?.ok ? '' : 'err');
+        syncHeroBadge();
+        if (result?.ok && connect) { antigravityConnectedKey = key; document.getElementById('ai-antigravity-connect').textContent = '重新连接'; }
+      } catch (error) {
+        if (!aiAlive() || seq !== agyReqSeq) return;
+        status.textContent = error.message;
+        probeState.antigravity = 'err';
+        setDotTone(dot, 'err');
+        syncHeroBadge();
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
     };
     document.getElementById('ai-antigravity-open-app').onclick = async () => {
       try { const result = await window.myIDE.ai.antigravityOpenApp(); if (!result?.ok) throw Error(result?.error || '无法打开 Antigravity'); }
@@ -1730,16 +2097,77 @@ const Settings = (() => {
     };
     document.getElementById('ai-antigravity-detect').onclick = () => checkAntigravity();
     document.getElementById('ai-antigravity-connect').onclick = () => checkAntigravity(true);
-    document.getElementById('ai-codex-pick').onclick = async () => { const file = await window.myIDE.fs.pickFile('选择 Codex 启动器', [{ name: 'Codex 启动器', extensions: ['cmd', 'exe', 'ps1'] }]); if (file) document.getElementById('ai-cfg-codex').value = file; };
-    document.getElementById('ai-codex-desktop-pick').onclick = async () => { const file = await window.myIDE.fs.pickFile('选择 Codex 桌面端', [{ name: '应用程序', extensions: ['exe'] }]); if (file) document.getElementById('ai-cfg-codex-desktop').value = file; };
+    document.getElementById('ai-codex-pick').onclick = async () => {
+      const file = await window.myIDE.fs.pickFile('选择 Codex 启动器', [{ name: 'Codex 启动器', extensions: ['cmd', 'exe', 'ps1'] }]);
+      if (!aiAlive()) return;
+      if (file) { document.getElementById('ai-cfg-codex').value = file; syncDirty(); }
+    };
+    document.getElementById('ai-codex-desktop-pick').onclick = async () => {
+      const file = await window.myIDE.fs.pickFile('选择 Codex 桌面端', [{ name: '应用程序', extensions: ['exe'] }]);
+      if (!aiAlive()) return;
+      if (file) { document.getElementById('ai-cfg-codex-desktop').value = file; syncDirty(); }
+    };
     const checkCodex = async () => {
-      const status = document.getElementById('ai-codex-status'), button = document.getElementById('ai-codex-detect'); if (button.disabled) return; button.disabled = true; status.textContent = '正在检查本机 Codex…';
-      try { const result = await window.myIDE.ai.codexStatus(document.getElementById('ai-cfg-codex').value.trim()); status.textContent = result.ok ? '已找到本机 Codex' + (result.version ? '：' + result.version : '') : result.error || '未找到可用的 Codex'; }
-      catch (error) { status.textContent = error.message; } finally { button.disabled = false; }
+      const status = document.getElementById('ai-codex-status');
+      const dot = document.getElementById('ai-codex-dot');
+      const button = document.getElementById('ai-codex-detect');
+      if (button.disabled) return;
+      const seq = ++codexReqSeq;
+      button.disabled = true;
+      setDotTone(dot, 'warn');
+      status.textContent = '正在检查本机 Codex…';
+      try {
+        const result = await window.myIDE.ai.codexStatus(document.getElementById('ai-cfg-codex').value.trim());
+        if (!aiAlive() || seq !== codexReqSeq) return;
+        status.textContent = result.ok ? '已找到本机 Codex' + (result.version ? '：' + result.version : '') : result.error || '未找到可用的 Codex';
+        probeState.codex = result.ok ? 'ok' : 'err';
+        probeState['codex-cli'] = result.ok ? 'ok' : 'err';
+        setDotTone(dot, result.ok ? '' : 'err');
+        syncHeroBadge();
+      } catch (error) {
+        if (!aiAlive() || seq !== codexReqSeq) return;
+        status.textContent = error.message;
+        probeState.codex = 'err';
+        probeState['codex-cli'] = 'err';
+        setDotTone(dot, 'err');
+        syncHeroBadge();
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
     };
     document.getElementById('ai-codex-detect').onclick = checkCodex;
-    document.getElementById('ai-dsh-pick').onclick = async () => { const file = await window.myIDE.fs.pickFile('选择 DSH 启动器', [{ name: 'DSH 启动器', extensions: ['cmd'] }]); if (file) document.getElementById('ai-cfg-dsh').value = file; };
-    document.getElementById('ai-dsh-detect').onclick = async () => { const status = document.getElementById('ai-dsh-status'); status.textContent = '正在检查…'; try { const result = await window.myIDE.ai.dshStatus(document.getElementById('ai-cfg-dsh').value.trim()); status.textContent = result.ok ? '已找到本机 DSH' : result.error; } catch (error) { status.textContent = error.message; } };
+    document.getElementById('ai-dsh-pick').onclick = async () => {
+      const file = await window.myIDE.fs.pickFile('选择 DSH 启动器', [{ name: 'DSH 启动器', extensions: ['cmd'] }]);
+      if (!aiAlive()) return;
+      if (file) { document.getElementById('ai-cfg-dsh').value = file; syncDirty(); }
+    };
+    const checkDsh = async () => {
+      const status = document.getElementById('ai-dsh-status');
+      const dot = document.getElementById('ai-dsh-dot');
+      const button = document.getElementById('ai-dsh-detect');
+      if (button.disabled) return;
+      const seq = ++dshReqSeq;
+      button.disabled = true;
+      setDotTone(dot, 'warn');
+      status.textContent = '正在检查…';
+      try {
+        const result = await window.myIDE.ai.dshStatus(document.getElementById('ai-cfg-dsh').value.trim());
+        if (!aiAlive() || seq !== dshReqSeq) return;
+        status.textContent = result.ok ? '已找到本机 DSH' : (result.error || '未找到可用的 DSH');
+        probeState.dsh = result.ok ? 'ok' : 'err';
+        setDotTone(dot, result.ok ? '' : 'err');
+        syncHeroBadge();
+      } catch (error) {
+        if (!aiAlive() || seq !== dshReqSeq) return;
+        status.textContent = error.message;
+        probeState.dsh = 'err';
+        setDotTone(dot, 'err');
+        syncHeroBadge();
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
+    };
+    document.getElementById('ai-dsh-detect').onclick = checkDsh;
 
     const urlInput = document.getElementById('ai-cfg-url');
     const keyInput = document.getElementById('ai-cfg-key');
@@ -1850,6 +2278,8 @@ const Settings = (() => {
             if (!picked) return;
             modelInput.value = picked;
             hideModelPicker();
+            syncDirty();
+            syncHeroBadge();
             void refreshModelMetaHint();
           };
         });
@@ -1864,15 +2294,20 @@ const Settings = (() => {
       if (!modelMetaEl || typeof stdApi?.modelMeta !== 'function') return;
       const m = modelInput.value.trim();
       if (!m) { modelMetaEl.textContent = ''; return; }
+      const seq = ++metaReqSeq;
+      const snapModel = m;
+      const snapUrl = urlInput.value.trim();
+      const snapProto = protocolSel?.value || 'auto';
       try {
         const customWin = Number(ctxWindowInput?.value || '') || undefined;
         const meta = await stdApi.modelMeta({
-          model: m,
-          protocol: protocolSel?.value || 'auto',
-          baseUrl: urlInput.value.trim(),
+          model: snapModel,
+          protocol: snapProto,
+          baseUrl: snapUrl,
           customContextWindow: customWin,
         }, customWin);
-        if (!modelMetaEl.isConnected || !meta?.ok) return;
+        if (!aiAlive() || seq !== metaReqSeq || !modelMetaEl.isConnected || !meta?.ok) return;
+        if (modelInput.value.trim() !== snapModel || urlInput.value.trim() !== snapUrl || (protocolSel?.value || 'auto') !== snapProto) return;
         const parts = [];
         if (meta.contextWindow) parts.push('窗口 ' + fmtWinK(meta.contextWindow));
         if (meta.supportsReasoning) parts.push('支持推理');
@@ -1931,10 +2366,32 @@ const Settings = (() => {
     };
     provSel.value = curProv ? curProv.id : 'custom';
     fillProv(curProv, true, null);
+    savedSnapshot = readAiFormSnapshot();
+    syncHeroBadge();
+    syncDirty();
+    const onAiFieldChange = (e) => {
+      if (!aiAlive()) {
+        list.removeEventListener('input', onAiFieldChange);
+        list.removeEventListener('change', onAiFieldChange);
+        return;
+      }
+      const t = e.target;
+      if (!t || t.id === 'ai-cfg-model-filter' || t.closest?.('.ai-std-subform')) return;
+      if (t === urlInput || t === keyInput || t === modelInput || t === protocolSel || t === provSel) {
+        probeState.standard = null;
+      }
+      syncHeroBadge();
+      syncDirty();
+    };
+    list.addEventListener('input', onAiFieldChange);
+    list.addEventListener('change', onAiFieldChange);
     provSel.onchange = () => {
       const prev = lastProv;
       const p = provs.find((x) => x.id === provSel.value);
       if (p) fillProv(p, false, prev);
+      probeState.standard = null;
+      syncHeroBadge();
+      syncDirty();
       void refreshModelMetaHint();
     };
     urlInput.addEventListener('input', syncProvFromUrl);
@@ -1951,6 +2408,12 @@ const Settings = (() => {
       protocol: protocolSel?.value || 'auto',
       model: modelInput.value.trim(),
     });
+    const isSameStandardDraft = (draft, includeModel = false) => (
+      normalizeUrl(urlInput.value) === normalizeUrl(draft.baseUrl)
+      && keyInput.value.trim() === draft.apiKey
+      && (protocolSel?.value || 'auto') === draft.protocol
+      && (!includeModel || modelInput.value.trim() === draft.model)
+    );
 
     const applyResolvedBaseUrl = (resolvedBaseUrl, rawInputBase, actionSuffix = '') => {
       const nextBase = normalizeUrl(resolvedBaseUrl);
@@ -1958,6 +2421,7 @@ const Settings = (() => {
       if (!nextBase || nextBase === curBase) return '';
       urlInput.value = nextBase;
       syncProvFromUrl();
+      syncDirty();
       const addedV1 = nextBase === curBase + '/v1';
       return addedV1
         ? `已自动补全网关路径 /v1 ${actionSuffix ? '并' + actionSuffix : ''}`.trim()
@@ -1983,14 +2447,14 @@ const Settings = (() => {
         ? `拉取到 ${normalized.length} 个模型`
         : '连通网关（未返回模型列表，请手动填写模型名称）';
       const resolvedNotice = applyResolvedBaseUrl(res?.resolvedBaseUrl, rawInputBase, actionMsg);
+      probeState.standard = 'ok';
+      syncHeroBadge();
       if (resolvedNotice) {
-        MI.toast(resolvedNotice, 'ok');
         setConnStatus(resolvedNotice, 'ok');
       } else if (fromTest) {
         const msg = normalized.length
           ? `网关连接成功，已拉取 ${normalized.length} 个模型${modelInput.value.trim() ? '' : '（请点选或输入模型名称）'}`
           : '网关连接成功，但未返回模型列表，请手动输入模型名称';
-        MI.toast(msg, 'ok');
         setConnStatus(msg, 'ok');
       } else {
         setConnStatus(normalized.length ? `已拉取 ${normalized.length} 个模型，点击下方列表即可选用` : '网关已连通，但未返回模型列表，请手动输入模型名称', 'ok');
@@ -2004,6 +2468,7 @@ const Settings = (() => {
 
     const fetchModelsBtn = document.getElementById('ai-cfg-fetch-models');
     if (fetchModelsBtn) fetchModelsBtn.onclick = async () => {
+      if (fetchModelsBtn.disabled) return;
       if (typeof stdApi?.models !== 'function') {
         const msg = '当前环境暂不支持拉取模型列表';
         setConnStatus(msg, 'err');
@@ -2014,21 +2479,24 @@ const Settings = (() => {
       if (!draft.baseUrl) {
         const msg = '请先填写服务地址（Base URL）';
         setConnStatus(msg, 'err');
-        MI.toast(msg, 'err');
         urlInput.focus();
         return;
       }
+      const seq = ++modelsReqSeq;
       fetchModelsBtn.disabled = true;
       fetchModelsBtn.textContent = '拉取中…';
       setConnStatus('正在拉取模型列表…', 'busy');
       try {
         const res = await stdApi.models(draft);
+        if (!aiAlive() || seq !== modelsReqSeq || !isSameStandardDraft(draft, false)) return;
         if (!res?.ok) throw Error(res?.error || '拉取模型失败');
         applyFetchedModels(res, draft.baseUrl, { fromTest: false });
       } catch (err) {
+        if (!aiAlive() || seq !== modelsReqSeq || !isSameStandardDraft(draft, false)) return;
         const msg = '拉取模型失败：' + (err?.message || err);
+        probeState.standard = 'err';
+        syncHeroBadge();
         setConnStatus(msg, 'err');
-        MI.toast(msg, 'err');
       } finally {
         if (fetchModelsBtn.isConnected) { fetchModelsBtn.disabled = false; fetchModelsBtn.textContent = '拉取模型'; }
       }
@@ -2072,9 +2540,10 @@ const Settings = (() => {
         box.innerHTML = '<div class="set-note" style="margin:0 0 8px">当前环境暂未启用 MCP 管理通道。</div>';
         return;
       }
+      if (!box.children.length) box.innerHTML = '<div class="set-note" style="margin:0 0 8px">加载中…</div>';
       try {
         const [stRes, cfgRes] = await Promise.all([stdApi.mcp.status(), stdApi.mcp.getConfig()]);
-        if (!box.isConnected) return;
+        if (!aiAlive() || !box.isConnected) return;
         const servers = Array.isArray(stRes?.servers) ? stRes.servers : [];
         const configured = Array.isArray(cfgRes?.config?.servers) ? cfgRes.config.servers : [];
         const disabledExternalIds = Array.isArray(cfgRes?.config?.disabledExternalIds) ? cfgRes.config.disabledExternalIds : [];
@@ -2115,7 +2584,7 @@ const Settings = (() => {
               : `<button type="button" class="tb-btn set-btn-sm" data-mcp-op="enable-external">启用</button>`)
             : `<button type="button" class="tb-btn set-btn-sm" data-mcp-op="${online ? 'disconnect' : 'connect'}">${online ? '断开' : '连接'}</button>
                <button type="button" class="tb-btn set-ghost-btn set-danger-btn set-btn-sm" data-mcp-op="delete">删除</button>`;
-          return `<div class="ai-std-ext-row${enabled ? '' : ' is-disabled'}" data-mcp-id="${esc(s.id)}" data-mcp-external="${external ? '1' : '0'}">
+          return `<div class="ai-std-ext-row${enabled ? '' : ' is-disabled'}" data-mcp-id="${esc(s.id)}" data-mcp-name="${esc(s.name || s.id)}" data-mcp-external="${external ? '1' : '0'}">
             <span class="set-dot${online && enabled ? '' : ' muted'}" aria-hidden="true"></span>
             <div class="ai-std-ext-copy">
               <div class="ai-std-ext-title">${esc(s.name || s.id)} <span class="ai-std-ext-tag">${badge}</span>${srcTag}</div>
@@ -2126,9 +2595,15 @@ const Settings = (() => {
         }).join('');
         box.querySelectorAll('[data-mcp-op]').forEach(btn => {
           btn.onclick = async () => {
-            const id = btn.closest('[data-mcp-id]')?.dataset.mcpId;
+            const row = btn.closest('[data-mcp-id]');
+            const id = row?.dataset.mcpId;
+            const srvName = row?.dataset.mcpName || id;
             const op = btn.dataset.mcpOp;
             if (!id) return;
+            if (op === 'delete' && window.Modal?.confirm) {
+              const ok = await Modal.confirm('删除 MCP 服务器', `删除本地 MCP 服务器「${esc(srvName)}」后将断开连接并移除其配置，确定继续？`);
+              if (!ok || !aiAlive()) return;
+            }
             btn.disabled = true;
             try {
               if (op === 'connect') {
@@ -2156,7 +2631,7 @@ const Settings = (() => {
                 const r = await stdApi.mcp.saveConfig(payload);
                 if (r?.ok === false) MI.toast('删除 MCP 失败：' + (r.error || '未知错误'), 'err');
               }
-              await renderMcpList();
+              if (aiAlive()) await renderMcpList();
             } catch (err) {
               MI.toast('MCP 操作失败：' + (err?.message || err), 'err');
             } finally {
@@ -2165,7 +2640,7 @@ const Settings = (() => {
           };
         });
       } catch (err) {
-        if (box.isConnected) box.innerHTML = '<div class="set-note" style="margin:0 0 8px">读取 MCP 状态失败：' + esc(err?.message || err) + '</div>';
+        if (aiAlive() && box.isConnected) box.innerHTML = '<div class="set-note" style="margin:0 0 8px">读取 MCP 状态失败：' + esc(err?.message || err) + '</div>';
       }
     };
     document.getElementById('ai-std-mcp-refresh')?.addEventListener('click', () => { void renderMcpList(); });
@@ -2236,10 +2711,11 @@ const Settings = (() => {
         box.innerHTML = '<div class="set-note" style="margin:0">当前环境暂未启用 Skills 扫描。</div>';
         return;
       }
+      if (!box.children.length) box.innerHTML = '<div class="set-note" style="margin:0">加载中…</div>';
       try {
         const root = (window.App && App.root) || '';
         const res = await stdApi.skills.list(root);
-        if (!box.isConnected) return;
+        if (!aiAlive() || !box.isConnected) return;
         const skills = Array.isArray(res?.skills) ? res.skills : [];
         const ruleSources = Array.isArray(res?.rules?.sources) ? res.rules.sources : [];
         if (meta) meta.textContent = `${skills.length} 个 Skill · ${ruleSources.length} 条规则`;
@@ -2270,7 +2746,7 @@ const Settings = (() => {
         }
         box.innerHTML = out;
       } catch (err) {
-        if (box.isConnected) box.innerHTML = '<div class="set-note" style="margin:0">扫描 Skills 失败：' + esc(err?.message || err) + '</div>';
+        if (aiAlive() && box.isConnected) box.innerHTML = '<div class="set-note" style="margin:0">扫描 Skills 失败：' + esc(err?.message || err) + '</div>';
       }
     };
     document.getElementById('ai-std-skills-refresh')?.addEventListener('click', () => { void renderSkillsList(); });
@@ -2289,16 +2765,17 @@ const Settings = (() => {
         box.innerHTML = '<div class="set-note" style="margin:0 0 8px">请先打开一个项目工作区以查看或保存项目记忆。</div>';
         return;
       }
+      if (!box.children.length) box.innerHTML = '<div class="set-note" style="margin:0 0 8px">加载中…</div>';
       try {
         const res = await stdApi.memory.list(root);
-        if (!box.isConnected) return;
+        if (!aiAlive() || !box.isConnected) return;
         const items = Array.isArray(res?.items) ? res.items : [];
         if (meta) meta.textContent = items.length ? `${items.length} 条记忆` : '暂无记忆';
         if (!items.length) {
           box.innerHTML = '<div class="set-note" style="margin:0 0 8px">当前项目暂无本地长期记忆。</div>';
           return;
         }
-        box.innerHTML = items.map(it => `<div class="ai-std-ext-row" data-mem-id="${esc(it.id)}">
+        box.innerHTML = items.map(it => `<div class="ai-std-ext-row" data-mem-id="${esc(it.id)}" data-mem-title="${esc(it.title || '未命名记忆')}">
           <div class="ai-std-ext-copy">
             <div class="ai-std-ext-title">${esc(it.title || '未命名记忆')}</div>
             <div class="ai-std-ext-sub">${esc(it.content || '')}</div>
@@ -2309,13 +2786,19 @@ const Settings = (() => {
         </div>`).join('');
         box.querySelectorAll('[data-mem-del]').forEach(btn => {
           btn.onclick = async () => {
-            const id = btn.closest('[data-mem-id]')?.dataset.memId;
+            const row = btn.closest('[data-mem-id]');
+            const id = row?.dataset.memId;
+            const memTitle = row?.dataset.memTitle || '该条记忆';
             if (!id) return;
+            if (window.Modal?.confirm) {
+              const ok = await Modal.confirm('删除长期记忆', `删除项目记忆「${esc(memTitle)}」后将无法恢复，确定继续？`);
+              if (!ok || !aiAlive()) return;
+            }
             btn.disabled = true;
             try {
               const r = await stdApi.memory.remove(root, id);
               if (r?.ok === false) MI.toast('删除记忆失败：' + (r.error || '未知错误'), 'err');
-              await renderMemoryList();
+              if (aiAlive()) await renderMemoryList();
             } catch (err) {
               MI.toast('删除记忆失败：' + (err?.message || err), 'err');
             } finally {
@@ -2324,7 +2807,7 @@ const Settings = (() => {
           };
         });
       } catch (err) {
-        if (box.isConnected) box.innerHTML = '<div class="set-note" style="margin:0 0 8px">读取项目记忆失败：' + esc(err?.message || err) + '</div>';
+        if (aiAlive() && box.isConnected) box.innerHTML = '<div class="set-note" style="margin:0 0 8px">读取项目记忆失败：' + esc(err?.message || err) + '</div>';
       }
     };
     document.getElementById('ai-std-mem-add')?.addEventListener('click', async (event) => {
@@ -2363,10 +2846,21 @@ const Settings = (() => {
       const button = event.currentTarget; if (button.disabled) return; button.disabled = true;
       const saveState = document.getElementById('ai-cfg-save-state');
       try {
-        const rawRounds = parseInt(maxRoundsInput?.value || '30', 10);
+        const adjustNotes = [];
+        const rawRoundsStr = (maxRoundsInput?.value || '').trim();
+        const rawRounds = parseInt(rawRoundsStr || '30', 10);
         const maxRounds = Number.isFinite(rawRounds) ? Math.max(5, Math.min(100, rawRounds)) : 30;
-        const rawWin = parseInt(ctxWindowInput?.value || '', 10);
+        if (rawRoundsStr && (!Number.isFinite(rawRounds) || rawRounds !== maxRounds)) {
+          if (maxRoundsInput) maxRoundsInput.value = String(maxRounds);
+          adjustNotes.push(`最大自主轮次已调整为 ${maxRounds}（范围 5–100）`);
+        }
+        const rawWinStr = (ctxWindowInput?.value || '').trim();
+        const rawWin = parseInt(rawWinStr, 10);
         const customContextWindow = Number.isFinite(rawWin) && rawWin >= 4096 ? rawWin : '';
+        if (rawWinStr && !customContextWindow) {
+          if (ctxWindowInput) ctxWindowInput.value = '';
+          adjustNotes.push('自定义上下文窗口需 ≥ 4096，已恢复自动检测');
+        }
         const permTier = document.getElementById('ai-cfg-perm-unified')?.value || 'ask';
         const permPatch = SETTINGS_PERM_PRESETS[permTier] || SETTINGS_PERM_PRESETS.ask;
         await AiPanel.setConfig({
@@ -2390,30 +2884,49 @@ const Settings = (() => {
           injectMyideRules: document.getElementById('ai-cfg-inject-rules').checked,
           ...permPatch,
         });
-        if (saveState) { saveState.textContent = '已保存'; setTimeout(() => { if (saveState.isConnected && saveState.textContent === '已保存') saveState.textContent = ''; }, 1800); }
-      } catch (error) { MI.toast(error.message || 'AI配置未保存', 'err'); } finally { button.disabled = false; }
+        if (!aiAlive()) return;
+        savedSnapshot = readAiFormSnapshot();
+        syncDirty();
+        if (saveState) {
+          const text = adjustNotes.length ? `已保存（${adjustNotes.join('；')}）` : '已保存';
+          saveState.textContent = text;
+          saveState.classList.remove('is-err');
+          saveState.classList.add('is-ok');
+          if (!adjustNotes.length) {
+            setTimeout(() => { if (saveState.isConnected && saveState.textContent === '已保存') { saveState.textContent = ''; saveState.classList.remove('is-ok'); } }, 1800);
+          }
+        }
+      } catch (error) {
+        if (saveState && saveState.isConnected) {
+          saveState.textContent = error.message || 'AI 配置未保存';
+          saveState.classList.remove('is-ok');
+          saveState.classList.add('is-err');
+        }
+        MI.toast(error.message || 'AI配置未保存', 'err');
+      } finally { if (button.isConnected) button.disabled = false; }
     };
 
     document.getElementById('ai-cfg-test').onclick = async (event) => {
       if (engineSel.value === 'antigravity') { await checkAntigravity(true); return; }
       if (engineSel.value === 'codex' || engineSel.value === 'codex-cli') { await checkCodex(); return; }
-      if (engineSel.value === 'dsh') { document.getElementById('ai-dsh-detect').click(); return; }
+      if (engineSel.value === 'dsh') { await checkDsh(); return; }
       const testBtn = event?.currentTarget || document.getElementById('ai-cfg-test');
       const draft = readStandardDraft();
       if (!draft.baseUrl) {
         const msg = '请先填写服务地址（Base URL）';
         setConnStatus(msg, 'err');
-        MI.toast(msg, 'err');
         urlInput.focus();
         return;
       }
       if (testBtn?.disabled) return;
+      const seq = ++testReqSeq;
       if (testBtn) { testBtn.disabled = true; testBtn.textContent = '测试中…'; }
       setConnStatus(draft.model ? '正在测试网关与模型连通性…' : '未填写模型，正在校验网关与 Key 连通性…', 'busy');
       try {
         if (!draft.model) {
           if (typeof stdApi?.models !== 'function') throw Error('请先填写模型名称');
           const res = await stdApi.models(draft);
+          if (!aiAlive() || seq !== testReqSeq || !isSameStandardDraft(draft, true)) return;
           if (!res?.ok) throw Error(res?.error || '网关连接失败');
           applyFetchedModels(res, draft.baseUrl, { fromTest: true });
           return;
@@ -2421,22 +2934,27 @@ const Settings = (() => {
         const r = typeof stdApi?.test === 'function'
           ? await stdApi.test(draft)
           : await window.myIDE?.ai?.chat?.(draft, [{ role: 'user', content: '回复"OK"两个字母即可' }]);
+        if (!aiAlive() || seq !== testReqSeq || !isSameStandardDraft(draft, true)) return;
         if (r && r.ok) {
           const resolvedNotice = applyResolvedBaseUrl(r.resolvedBaseUrl, draft.baseUrl, '完成连接测试');
           const protoLabel = r.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI';
           const preview = String(r.text || r.content || '').trim().slice(0, 40);
           const msg = resolvedNotice || ('连接成功（' + protoLabel + '）' + (preview ? '：' + preview : ''));
+          probeState.standard = 'ok';
+          syncHeroBadge();
           setConnStatus(msg, 'ok');
-          MI.toast(msg, 'ok');
         } else {
           const msg = '连接失败：' + ((r && r.error) || '未知错误');
+          probeState.standard = 'err';
+          syncHeroBadge();
           setConnStatus(msg, 'err');
-          MI.toast(msg, 'err');
         }
       } catch (err) {
+        if (!aiAlive() || seq !== testReqSeq || !isSameStandardDraft(draft, true)) return;
         const msg = '连接失败：' + (err?.message || err);
+        probeState.standard = 'err';
+        syncHeroBadge();
         setConnStatus(msg, 'err');
-        MI.toast(msg, 'err');
       } finally {
         if (testBtn?.isConnected) {
           testBtn.disabled = false;
@@ -2497,14 +3015,17 @@ const Settings = (() => {
   // ---------- 本地设置视图 ----------
   function renderStorage() {
     clearKeysFilter();
+    const hostBox = activeBox;
+    const epoch = renderEpoch;
+    const storageAlive = () => isCurrentEpoch(hostBox, epoch, 'storage');
     document.getElementById('set-title').textContent = '本地设置';
-    setSub('存储健康检测、磁盘镜像兜底与 JSON 迁移');
+    setSub('存储健康检测、磁盘镜像兜底与导出与导入');
     setHint('');
     document.getElementById('set-reset-all').classList.add('hidden');
     const list = document.getElementById('set-list');
     const S = window.SettingsStore;
     if (!S) {
-      list.innerHTML = '<div class="set-group"><div class="set-card"><div class="set-card-pad"><div class="set-inline-status"><span class="set-dot err"></span><span class="warn">容错层未加载（settings-store.js）</span></div></div></div></div>';
+      list.innerHTML = '<div class="set-group"><div class="set-card"><div class="set-card-pad"><div class="set-inline-status"><span class="set-dot err"></span><span class="warn">本地容错模块未就绪</span></div></div></div></div>';
       return;
     }
     const snap = S.snapshot();
@@ -2545,8 +3066,8 @@ const Settings = (() => {
           </div>
           <div class="set-item">
             <div class="set-item-copy">
-              <div class="set-toggle-title">导出 / 导入 JSON</div>
-              <div class="set-toggle-note">备份或换机迁移全部 ${n} 项设置，导入不会改动工程文件。</div>
+              <div class="set-toggle-title">导出与导入</div>
+              <div class="set-toggle-note">备份或换机迁移全部 ${n} 项设置，导入不会改动项目文件。</div>
             </div>
             <div class="set-item-ctrl">
               <button type="button" class="tb-btn primary" id="st-export">${icon('M8 10V2m-3 3 3-3 3 3M3 9v5h10V9')} 导出设置…</button>
@@ -2563,50 +3084,120 @@ const Settings = (() => {
               <button type="button" class="tb-btn" id="st-heal">${icon('M3 6a5 5 0 1 1 0 5M3 2v4h4')} 从镜像恢复</button>
             </div>
           </div>
+          <div class="set-card-pad" id="st-action-status" hidden></div>
         </div>
       </div>`;
 
     const sideDot = document.getElementById('set-side-storage');
     if (sideDot) sideDot.innerHTML = storageDotHtml();
 
+    const statusBox = document.getElementById('st-action-status');
+    const paintStorageNotice = (notice) => {
+      lastStorageNotice = notice || null;
+      if (!statusBox) return;
+      if (!notice || !notice.text) {
+        statusBox.hidden = true;
+        statusBox.innerHTML = '';
+        return;
+      }
+      const cls = notice.tone === 'err' ? 'is-err' : (notice.tone === 'ok' ? 'is-ok' : '');
+      statusBox.hidden = false;
+      statusBox.innerHTML = `<div class="set-button-row" style="margin:0;align-items:center"><span class="set-inline-status-msg ${cls}" role="status">${esc(notice.text)}</span>${notice.showReload ? '<button type="button" class="tb-btn primary set-btn-sm" id="st-reload-now">立即刷新界面</button>' : ''}</div>`;
+      const reloadBtn = statusBox.querySelector('#st-reload-now');
+      if (reloadBtn) reloadBtn.onclick = () => { location.reload(); };
+    };
+    if (lastStorageNotice) paintStorageNotice(lastStorageNotice);
+
     const exp = document.getElementById('st-export');
     if (exp) exp.onclick = async () => {
-      let json, payload;
-      try { payload = S.exportPayload(); json = JSON.stringify(payload, null, 2); }
-      catch (error) { MI.toast('导出失败：' + error.message, 'err'); return; }
-      const name = 'myide-settings-' + new Date().toISOString().slice(0, 10) + '.json';
-      const p = await window.myIDE.fs.pickSave('导出设置', name, [{ name: 'JSON', extensions: ['json'] }]);
-      if (!p) return;
-      const target = await window.myIDE.fs.fileVersion(p);
-      if (!target || !target.version) { MI.toast('导出失败：无法读取目标版本', 'err'); return; }
-      if (!target.absent && !await Modal.confirm('覆盖导出目标', '所选文件已经存在，确定用本次设置导出替换吗？')) return;
-      const r = await window.myIDE.fs.writeFile(p, json, 'utf8', { expectedVersion: target.version });
-      if (!r || !r.ok) MI.toast('导出失败：' + (r?.error || ''), 'err');
+      if (exp.disabled) return;
+      exp.disabled = true;
+      try {
+        let json, payload;
+        try { payload = S.exportPayload(); json = JSON.stringify(payload, null, 2); }
+        catch (error) { paintStorageNotice({ tone: 'err', text: '导出失败：' + error.message }); return; }
+        const name = 'myide-settings-' + new Date().toISOString().slice(0, 10) + '.json';
+        const p = await window.myIDE.fs.pickSave('导出设置', name, [{ name: 'JSON', extensions: ['json'] }]);
+        if (!storageAlive() || !p) return;
+        const target = await window.myIDE.fs.fileVersion(p);
+        if (!storageAlive()) return;
+        if (!target || !target.version) { paintStorageNotice({ tone: 'err', text: '导出失败：无法读取目标版本' }); return; }
+        if (!target.absent && !await Modal.confirm('覆盖导出目标', '所选文件已经存在，确定用本次设置导出替换吗？')) return;
+        if (!storageAlive()) return;
+        const r = await window.myIDE.fs.writeFile(p, json, 'utf8', { expectedVersion: target.version });
+        if (!storageAlive()) return;
+        if (!r || !r.ok) paintStorageNotice({ tone: 'err', text: '导出失败：' + (r?.error || '') });
+        else paintStorageNotice({ tone: 'ok', text: '已导出设置到 ' + p.replace(/^.*[\\/]/, '') });
+      } catch (error) {
+        if (storageAlive()) paintStorageNotice({ tone: 'err', text: '导出失败：' + (error?.message || error) });
+      } finally {
+        if (exp.isConnected) exp.disabled = false;
+      }
     };
     const imp = document.getElementById('st-import');
     if (imp) imp.onclick = async () => {
-      const p = await window.myIDE.fs.pickFile('导入设置', [{ name: 'JSON', extensions: ['json'] }]);
-      if (!p) return;
-      const r = await window.myIDE.fs.readFile(p);
-      if (!r || r.content == null) { MI.toast('读取失败', 'err'); return; }
-      let obj = null;
-      try { obj = JSON.parse(r.content); } catch { MI.toast('不是合法的 JSON 文件', 'err'); return; }
-      const cnt = S.applyImport(obj);
-      if (!cnt) { MI.toast('文件里没有可导入的设置项', 'err'); return; }
-      await S.flushMirror();
-      setTimeout(() => location.reload(), 600);
+      if (imp.disabled) return;
+      imp.disabled = true;
+      try {
+        const p = await window.myIDE.fs.pickFile('导入设置', [{ name: 'JSON', extensions: ['json'] }]);
+        if (!storageAlive() || !p) return;
+        const r = await window.myIDE.fs.readFile(p);
+        if (!storageAlive()) return;
+        if (!r || r.content == null) { paintStorageNotice({ tone: 'err', text: '读取文件失败' }); return; }
+        let obj = null;
+        try { obj = JSON.parse(r.content); } catch { paintStorageNotice({ tone: 'err', text: '不是合法的 JSON 文件' }); return; }
+        const cnt = S.applyImport(obj);
+        if (!cnt) { paintStorageNotice({ tone: 'err', text: '文件里没有可导入的设置项' }); return; }
+        await S.flushMirror();
+        if (!storageAlive()) return;
+        lastStorageNotice = { tone: 'ok', text: `已导入 ${cnt} 项设置并写入镜像，刷新界面后生效。`, showReload: true };
+        renderStorage();
+      } catch (error) {
+        if (storageAlive()) paintStorageNotice({ tone: 'err', text: '导入失败：' + (error?.message || error) });
+      } finally {
+        if (imp.isConnected) imp.disabled = false;
+      }
     };
     const mnow = document.getElementById('st-mirror-now');
     if (mnow) mnow.onclick = async () => {
-      const r = await S.flushMirror();
-      if (r && r.ok) renderStorage();
-      else MI.toast('镜像写入失败：' + ((r && r.error) || '未知原因'), 'err');
+      if (mnow.disabled) return;
+      mnow.disabled = true;
+      try {
+        const r = await S.flushMirror();
+        if (!storageAlive()) return;
+        if (r && r.ok) {
+          const now = new Date();
+          const ts = [now.getHours(), now.getMinutes(), now.getSeconds()].map(v => String(v).padStart(2, '0')).join(':');
+          lastStorageNotice = { tone: 'ok', text: `已于 ${ts} 同步到本地镜像` };
+          renderStorage();
+        } else {
+          paintStorageNotice({ tone: 'err', text: '镜像写入失败：' + ((r && r.error) || '未知原因') });
+        }
+      } catch (error) {
+        if (storageAlive()) paintStorageNotice({ tone: 'err', text: '镜像写入失败：' + (error?.message || error) });
+      } finally {
+        if (mnow.isConnected) mnow.disabled = false;
+      }
     };
     const healBtn = document.getElementById('st-heal');
     if (healBtn) healBtn.onclick = () => {
-      const r = S.healFromMirror();
-      if (r.healed) setTimeout(() => location.reload(), 600);
-      else if (r.reason === 'no-mirror') MI.toast('还没有镜像可恢复', 'err');
+      if (healBtn.disabled) return;
+      healBtn.disabled = true;
+      try {
+        const r = S.healFromMirror();
+        if (r && r.healed) {
+          lastStorageNotice = { tone: 'ok', text: `已从镜像恢复 ${r.healed} 项设置，刷新界面后生效。`, showReload: true };
+          renderStorage();
+        } else if (r && r.reason === 'no-mirror') {
+          paintStorageNotice({ tone: 'err', text: '还没有镜像可恢复' });
+        } else {
+          paintStorageNotice({ tone: 'ok', text: '所有本地设置已是最新，无需恢复' });
+        }
+      } catch (error) {
+        paintStorageNotice({ tone: 'err', text: '恢复失败：' + (error?.message || error) });
+      } finally {
+        if (healBtn.isConnected) healBtn.disabled = false;
+      }
     };
   }
 
