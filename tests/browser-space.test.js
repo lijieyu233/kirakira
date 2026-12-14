@@ -259,10 +259,13 @@ const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
   assert.equal(aiPanel.classList.contains('hidden'), true, '再次切入浏览器空间仍默认收起 AI');
   assert.equal(toolAi.classList.contains('active'), false);
 
-  // 8. 校验 CSS：开发空间不隐藏 #tool-browser；底部空间切换条始终固定居中不跳动
+  // 8. 校验 CSS：开发空间不隐藏 #tool-browser；底部空间切换条与底部工具槽以 50% 中线分割固定不动
   const css = read('renderer/reader-plus.css');
   assert(!/body\[data-app-space="dev"\]\s+#tool-browser/.test(css), '开发空间保留 #tool-browser 手动弹出能力');
   assert(!/\.sb-space-dock\s*\{[^}]*position:\s*static/.test(css), '底部 4 空间切换条位置固定不跳动');
+  assert(/\.sb-space-dock\s*\{[^}]*right:\s*calc\(50%\s*\+\s*10px\)/.test(css), '底部 4 空间切换条锚定在 50% 中线左侧');
+  assert(/#statusbar:has\(#sb-space-dock\):has\(#tool-strip-bottom\.has-items\)::after/.test(css), '50% 中线绘制分割线');
+  assert(/#statusbar:has\(#sb-space-dock\)\s+#tool-strip-bottom\s*\{[^}]*left:\s*calc\(50%\s*\+\s*6px\)/.test(css), '底部工具槽锚定在 50% 中线右侧');
 
   dom.window.close();
   console.log('PASS 第 4 独立浏览器空间 / BrowserService / 独立小窗预览 / 底部 4 空间快捷条全部通过');

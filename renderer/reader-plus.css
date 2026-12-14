@@ -742,12 +742,13 @@ body[data-app-space="browser"] #main{
 }
 .bw-import-study[hidden]{ display: none !important; }
 
-/* 底部状态栏 4 空间快捷切换条（全空间固定居中位置，切换空间绝不跳动） */
+/* 底部状态栏 4 空间快捷切换条（固定锚定在底栏 50% 中线左侧，与右侧底部工具条以中线分割，切换空间绝不跳动） */
 .sb-space-dock{
   position: absolute;
-  left: 50%;
+  right: calc(50% + 10px);
+  left: auto;
   top: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -758,11 +759,38 @@ body[data-app-space="browser"] #main{
   border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   z-index: 6;
 }
-/* 开发空间若有工具停靠在底部槽时，让底部工具槽自动避让到空间切换条右侧，保证空间按钮位置始终纹丝不动 */
-body:not([data-app-space]) #statusbar:has(#sb-space-dock) #tool-strip-bottom.has-items,
-body[data-app-space="dev"] #statusbar:has(#sb-space-dock) #tool-strip-bottom.has-items{
-  left: calc(50% + 148px);
+/* 50% 居中分割点：开发空间存在底部工具（或拖拽停靠中）时，在正中线绘制细腻竖线分割两方 */
+body:not([data-app-space]) #statusbar:has(#sb-space-dock):has(#tool-strip-bottom.has-items)::after,
+body[data-app-space="dev"] #statusbar:has(#sb-space-dock):has(#tool-strip-bottom.has-items)::after,
+body.tool-dock-dragging #statusbar:has(#sb-space-dock)::after{
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 1px;
+  height: 11px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--border-mid, var(--border)) 90%, transparent);
+  pointer-events: none;
+  z-index: 5;
+}
+/* 开发空间底部工具槽固定锚定在 50% 中线右侧，与左侧空间切换条以中点对称分割 */
+body:not([data-app-space]) #statusbar:has(#sb-space-dock) #tool-strip-bottom,
+body[data-app-space="dev"] #statusbar:has(#sb-space-dock) #tool-strip-bottom{
+  left: calc(50% + 6px);
   transform: none;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 0;
+  max-width: calc(50% - 120px);
+}
+body:not([data-app-space]) #statusbar:has(#sb-space-dock) #tool-strip-bottom .tool-btn,
+body[data-app-space="dev"] #statusbar:has(#sb-space-dock) #tool-strip-bottom .tool-btn{
+  width: 40px;
+}
+body.tool-dock-dragging #statusbar:has(#sb-space-dock) #tool-strip-bottom{
+  min-width: min(220px, calc(50% - 120px));
 }
 .sb-space-btn{
   display: inline-flex;
