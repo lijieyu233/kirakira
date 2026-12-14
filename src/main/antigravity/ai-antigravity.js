@@ -1505,11 +1505,14 @@ function createService(options = {}) {
       const targetId = opaqueId(record?.id) ? record.id : opaqueId(context.nativeSessionId) ? context.nativeSessionId : '';
       if (!targetId) throw error('Antigravity 原生会话尚未建立', 'AGY_IDENTITY');
       const localActive = [...runs.values()].some(r => r.detached && !r.finished && r.conn === conn && r.record?.id === targetId);
+      const hasBgFollowup = !!conn?.bgFollowups?.has(targetId);
+      let remoteActive = false;
       if (!localActive && getSharedHost()) {
         const remote = await getSharedHost().collectTurn(info.root, targetId, false).catch(() => null);
+        remoteActive = Boolean(remote?.active);
         if (remote && !remote.active) {
           conn?.daemonActiveTurns?.delete(targetId);
-          return { ok: true, sent: false, alreadyFinished: true, nativeSessionId: targetId };
+          if (!hasBgFollowup) return { ok: true, sent: false, alreadyFinished: true, nativeSessionId: targetId };
         }
       }
       let sent = false;
@@ -1519,6 +1522,9 @@ function createService(options = {}) {
       if (!sent && getSharedHost()) {
         const res = await getSharedHost().cancelTurn(info.root, targetId);
         sent = Boolean(res?.sent);
+      }
+      if (!localActive && !remoteActive && !conn?.daemonActiveTurns?.has(targetId) && !hasBgFollowup) {
+        return { ok: true, sent: false, alreadyFinished: true, nativeSessionId: targetId };
       }
       return { ok: true, sent, nativeSessionId: targetId };
     }

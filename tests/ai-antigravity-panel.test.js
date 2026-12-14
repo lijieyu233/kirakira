@@ -794,5 +794,55 @@ async function test(name,fn){const f=fixture();fixtures.push(f);await fn(f);pass
   doc.querySelector('.ai-queue-head [data-queue-action="clearFailed"]').click();
   await until(()=>f.queue.length===0&&doc.getElementById('ai-input-queue').classList.contains('hidden'));
  });
+ await test('Antigravity 切离后台运行会话 A 到空闲会话 B 时：不残留排队/插队按钮、立即发送不卡发送中、Enter 直接发送',async f=>{
+  f.items=[
+   {sessionId:'native-run-a',cwd:'C:/fixture/A',rootDir:'C:/fixture/A',title:'后台会话A',updatedAt:1796285000000,running:true,readOnly:false},
+   {sessionId:'native-idle-b',cwd:'C:/fixture/A',rootDir:'C:/fixture/A',title:'空闲会话B',updatedAt:1796284000000,running:false,readOnly:false},
+  ];
+  let activeHistId='';
+  f.onHistory=(_cfg,target)=>{
+   activeHistId=target.nativeSessionId;
+   if(target.nativeSessionId==='native-run-a')return {ok:true,rootDir:'C:/fixture/A',nativeSessionId:'native-run-a',readOnly:false,unknown:false,backgroundRunning:true,messages:[{role:'user',content:'跑A'}]};
+   return {ok:true,rootDir:'C:/fixture/A',nativeSessionId:'native-idle-b',readOnly:false,unknown:false,backgroundRunning:false,messages:[{role:'user',content:'hi B'},{role:'assistant',content:'ok B'}]};
+  };
+  f.optionGate=()=>({
+   ok:true,executionAllowed:true,capabilities:f.capabilities,
+   nativeSessionId:activeHistId||undefined,
+   backgroundRunning:activeHistId==='native-run-a',
+   backgroundUpdates:activeHistId==='native-run-a'?[{sessionUpdate:'agent_message_chunk'}]:[],
+   configOptions:f.configOptions,
+  });
+  await f.enable();
+  f.w.AiPanel.syncSessionSidebar(true);
+  await until(()=>f.w.document.querySelector('[data-id="antigravity:native-run-a"]'));
+  // 先打开运行中的会话 A，建立 agyDetachedRun
+  f.w.document.querySelector('[data-id="antigravity:native-run-a"] .ai-hist-open').click();
+  await until(()=>!f.w.document.getElementById('ai-running-input-actions').classList.contains('hidden'));
+
+  // 给会话 B 准备一条待发消息并切换到会话 B
+  f.queue=[{id:'q-b1',state:'queued',text:'这个路径为什么不渲染',message:{role:'user',content:'这个路径为什么不渲染',_text:'这个路径为什么不渲染'}}];
+  f.paused=true;
+  f.w.document.querySelector('[data-id="antigravity:native-idle-b"] .ai-hist-open').click();
+  await until(()=>f.w.document.querySelector('#ai-input-queue [data-queue-id="q-b1"]'));
+
+  const doc=f.w.document;
+  assert(doc.getElementById('ai-running-input-actions').classList.contains('hidden'),'切到空闲会话 B 后不得残留会话 A 的排队/插队发送栏');
+  const sendNowBtn=doc.querySelector('#ai-input-queue [data-queue-id="q-b1"] [data-queue-action="sendNow"]');
+  assert(sendNowBtn&&!sendNowBtn.disabled,'空闲会话 B 的立即发送按钮应可点击');
+  sendNowBtn.click();
+  await until(()=>f.calls.length===1);
+  assert.equal(f.calls[0].context.antigravityQueueItemId,'q-b1','点击立即发送应直接派发会话 B 的待发项而非卡在发送中');
+  f.queue=[];
+  f.finish(0,{text:'B 已回复'});
+  await until(()=>f.w.AiPanel.aiState().tasks.every(t=>t.status!=='active')&&f.w.AiPanel.aiState().dshState==='ready'&&doc.getElementById('ai-send').getAttribute('aria-label')==='发送消息');
+
+  // 空闲会话 B 按 Enter 应直接发送，而非误判为运行中强行入队
+  f.type('B 第二条消息');
+  f.enter();
+  await until(()=>f.calls.length===2);
+  assert.equal(f.calls[1].messages.at(-1)?.content,'B 第二条消息','空闲会话 B 按 Enter 应直接发送');
+  f.finish(1,{text:'B 第二条回复'});
+  await until(()=>f.w.AiPanel.aiState().tasks.every(t=>t.status!=='active'));
+ });
  console.log('Antigravity renderer: '+passed+' passed');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fixtures.forEach(f=>f.close()));

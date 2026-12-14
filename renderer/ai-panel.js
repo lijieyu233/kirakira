@@ -2262,6 +2262,9 @@ const AiPanel = (() => {
     return !busy && !agyDetachedRunning() && getConfig().engine === 'antigravity' && !!agyBgActivity
       && agyBgActivity.nativeSessionId === dshSessionAccess?.hostId;
   }
+  function agyCurrentBgRunning() {
+    return agyDetachedRunning() || agyBgActivityActive();
+  }
   function labelFromAgyBgUpdate(u, fallback = 'Antigravity 后台运行中…') {
     if (!u || typeof u !== 'object') return fallback;
     if (u.sessionUpdate === 'background_waiting') return u.text || 'Antigravity 后台任务运行中，完成后将自动续跑…';
@@ -2552,7 +2555,7 @@ const AiPanel = (() => {
     antigravityConnectionInfo(); refreshModelSel(); setBusyUI(busy); void refreshNativeQueue(true);
     syncAiLifecycle(true);
     if(currentRun?.engine==='antigravity'&&(currentRun.status==='completed'||(currentRun.antigravityPendingSendNowId&&['cancelled','incomplete','failed'].includes(currentRun.status)&&!currentRun.antigravityUnknown))){const itemId=currentRun.antigravityPendingSendNowId||'';currentRun.antigravityPendingSendNowId='';queueMicrotask(()=>dispatchAntigravityQueue(currentRun,itemId));}
-    else if(agyPendingQueueDispatchKey&&agyPendingQueueDispatchKey===key&&!busy&&!agyDetachedRun&&!agyBgActivity&&antigravityCanSend()){agyPendingQueueDispatchKey='';const preferred=agyPendingSendNow?.key===key?agyPendingSendNow.itemId:'';queueMicrotask(()=>dispatchAntigravityQueue(null,preferred));}
+    else if(agyPendingQueueDispatchKey&&agyPendingQueueDispatchKey===key&&!busy&&!agyCurrentBgRunning()&&antigravityCanSend()){agyPendingQueueDispatchKey='';const preferred=agyPendingSendNow?.key===key?agyPendingSendNow.itemId:'';queueMicrotask(()=>dispatchAntigravityQueue(null,preferred));}
     return configFailure || result;
   }
   async function reconnectAntigravity() {
@@ -2733,6 +2736,7 @@ const AiPanel = (() => {
     } else {
       if (agyDetachedRun?.nativeSessionId === resolvedNativeId) agyDetachedRun = null;
       if (agyBgActivity?.nativeSessionId === resolvedNativeId) agyBgActivity = null;
+      if (agyPendingSendNow && agyPendingSendNow.key !== antigravityStateKey()) agyPendingSendNow = null;
       renderAgyDetachedRunState(null, true);
       setBusyUI(false);
     }
@@ -6852,9 +6856,9 @@ const AiPanel = (() => {
     if (permPop && permPop.dataset.scope !== inputViewKey()) closePermPop();
     syncPermBtn();
     renderSessionOrigin();
-    const agyDetached = !b && agyDetachedRunning();
+    const agyDetached = !b && agyCurrentBgRunning();
     const external = !b && (dshObservedRunning() || !!codexSharedTurn() || agyDetached);
-    const stopping = !!currentRun?.antigravityStopping || (agyDetached && !!agyDetachedRun?.stopping) || !!dshWatch?.stopping || !b && !!codexSharedTurn() && nativeInputPending;
+    const stopping = !!currentRun?.antigravityStopping || (agyDetachedRunning() && !!agyDetachedRun?.stopping) || !!dshWatch?.stopping || !b && !!codexSharedTurn() && nativeInputPending;
     if (b && agyBgActivity) { agyBgActivity = null; renderAgyDetachedRunState(null, true); }
     if (!b && getConfig().engine === 'antigravity') renderAgyDetachedRunState();
     if (b && isCodex()) codexLiveView = null;
@@ -6874,9 +6878,9 @@ const AiPanel = (() => {
   function renderSendButton(b) {
     if (!sendBtn) return;
     const sharedTurn = !b && codexSharedTurn();
-    const agyDetached = !b && agyDetachedRunning();
+    const agyDetached = !b && agyCurrentBgRunning();
     const external = !b && (dshObservedRunning() || !!sharedTurn || agyDetached);
-    const stopping = !!currentRun?.antigravityStopping || (agyDetached && !!agyDetachedRun?.stopping) || !!dshWatch?.stopping || !!sharedTurn && nativeInputPending;
+    const stopping = !!currentRun?.antigravityStopping || (agyDetachedRunning() && !!agyDetachedRun?.stopping) || !!dshWatch?.stopping || !!sharedTurn && nativeInputPending;
     const codexArchived = !b && codexSelectedHistoryItem()?.archived;
     const queueMode = !b && codexPrimaryQueues();
     const continuation = !b && !queueMode && !codexArchived && codexContinuationId();
@@ -9365,7 +9369,7 @@ const AiPanel = (() => {
   }
   async function stopDetachedAntigravity() {
     const hasDetached = agyDetachedRunning();
-    const bgNativeId = !hasDetached && getConfig().engine === 'antigravity' ? (agyBgActivity?.nativeSessionId || '') : '';
+    const bgNativeId = !hasDetached && agyBgActivityActive() ? (agyBgActivity?.nativeSessionId || '') : '';
     if (!hasDetached && !bgNativeId) return;
     if (hasDetached && agyDetachedRun.stopping) return;
     const targetNativeId = hasDetached ? agyDetachedRun.nativeSessionId : bgNativeId;
@@ -9390,7 +9394,8 @@ const AiPanel = (() => {
         }
       }
     } catch (error) {
-      if (agyDetachedRun) agyDetachedRun.stopping = false;
+      if (agyDetachedRun?.nativeSessionId === targetNativeId) agyDetachedRun.stopping = false;
+      if (agyPendingSendNow?.key === antigravityStateKey()) agyPendingSendNow = null;
       MI.toast(error.message, 'err');
       renderAgyDetachedRunState();
       setBusyUI(busy);
@@ -9400,7 +9405,7 @@ const AiPanel = (() => {
     const view = goalView();
     if (view?.goal?.status === 'active' && (!await updateCodexGoal('pause') || view !== goalView())) return;
     if (dshOwnRun() || currentRun?.status === 'active') stopRun();
-    else if (agyDetachedRunning() || (getConfig().engine === 'antigravity' && !!agyBgActivity?.nativeSessionId)) return stopDetachedAntigravity();
+    else if (agyCurrentBgRunning()) return stopDetachedAntigravity();
     else if (codexSharedTurn()) return stopObservedCodex();
     else if (dshObservedRunning()) return stopDshHost();
   }
@@ -10945,7 +10950,7 @@ const AiPanel = (() => {
   }
   async function refreshAntigravityQueue(silent=true) {
     const target=nativeInputTarget(),key=antigravityStateKey();if(!target||!antigravityCap('queue'))return;
-    try{const result=await window.myIDE.ai.antigravityQueue({...getConfig(),...dshView()},target);if(key!==antigravityStateKey())return;if(!result?.ok)throw Error(result?.error||'待发读取失败');antigravityQueues.set(key,result.queue || {available:true,items:result.items || [],paused:result.paused});renderNativeInputUI();}
+    try{const result=await window.myIDE.ai.antigravityQueue({...getConfig(),...dshView()},target);if(key!==antigravityStateKey())return;if(!result?.ok)throw Error(result?.error||'待发读取失败');antigravityQueues.set(key,result.queue || {available:true,items:result.items || [],paused:result.paused});if(!busy&&!agyCurrentBgRunning()&&agyPendingSendNow?.key===key)agyPendingSendNow=null;renderNativeInputUI();}
     catch(error){if(!silent)MI.toast(error.message,'err');}
   }
   async function submitAntigravityInput(mode='queue') {
@@ -10993,10 +10998,10 @@ const AiPanel = (() => {
   async function sendAntigravityQueueNow(item) {
     const target=nativeInputTarget(),key=antigravityStateKey();
     const isCurrentRunning=busy&&currentRun?.engine==='antigravity'&&currentRun.status==='active';
-    const isDetachedRunning=!busy&&(!!agyDetachedRun||!!agyBgActivity);
+    const isDetachedRunning=!busy&&agyCurrentBgRunning();
     if(!target||!item||nativeInputPending||(dshSessionAccess?.unknown&&!isCurrentRunning&&!isDetachedRunning))return;
     if(isCurrentRunning&&currentRun.antigravityStopping)return;
-    if(isDetachedRunning&&agyDetachedRun?.stopping)return;
+    if(isDetachedRunning&&agyDetachedRunning()&&agyDetachedRun?.stopping)return;
     const queue=nativeQueueSource();
     const queuedItems=(queue?.items||[]).filter(entry=>['queued','pending'].includes(entry.state||'queued'));
     const needPrioritize=!!queue?.paused||queuedItems[0]?.id!==item.id;
@@ -11015,8 +11020,8 @@ const AiPanel = (() => {
         stopRun();
         return;
       }
-      if(!busy&&(agyDetachedRun||agyBgActivity)){
-        void stopVisibleRun();
+      if(!busy&&agyCurrentBgRunning()){
+        await stopVisibleRun();
         return;
       }
       agyPendingSendNow=null;
@@ -11067,8 +11072,8 @@ const AiPanel = (() => {
   function renderAntigravityInputUI(b) {
     const actions=document.getElementById('ai-running-input-actions'),queueButton=document.getElementById('ai-queue-submit'),steerButton=document.getElementById('ai-steer-submit');
     const target=nativeInputTarget(),queue=nativeQueueSource(),running=b&&currentRun?.engine==='antigravity',key=antigravityStateKey();
-    const anyRunning=running||!!agyDetachedRun||!!agyBgActivity;
-    const stopping=!!currentRun?.antigravityStopping||!!agyDetachedRun?.stopping;
+    const anyRunning=running||(!b&&agyCurrentBgRunning());
+    const stopping=!!currentRun?.antigravityStopping||(agyDetachedRunning()&&!!agyDetachedRun?.stopping);
     if(inputEl)inputEl.placeholder='发送消息，@ 引用文件，/ 使用命令';
     actions?.classList.toggle('hidden',!anyRunning);actions?.querySelector('span')?.classList.add('hidden');
     if(queueButton){queueButton.hidden=false;queueButton.classList.toggle('hidden',!antigravityCap('queue'));queueButton.textContent='排队';queueButton.title='本轮正常结束后，按顺序发送到原会话（Enter）';queueButton.disabled=!target||!hasInputDraft()||nativeInputPending||stopping;}
@@ -11141,14 +11146,14 @@ const AiPanel = (() => {
       if(record.run!==previous||record.run.status==='active')return;
       return withBackgroundView(record,()=>dispatchAntigravityQueueCurrent(previous,record,preferredItemId));
     }
-    if(getConfig().engine==='antigravity'&&!busy&&!agyDetachedRun&&!agyBgActivity&&(!previous||runIsCurrent(previous))){
+    if(getConfig().engine==='antigravity'&&!busy&&!agyCurrentBgRunning()&&(!previous||runIsCurrent(previous))){
       if(!previous&&!antigravityCanSend()){agyPendingQueueDispatchKey=antigravityStateKey();return;}
       return dispatchAntigravityQueueCurrent(previous,null,preferredItemId);
     }
   }
   async function dispatchAntigravityQueueCurrent(previous,record,preferredItemId='') {
     const prevAllowed=!previous||previous.status==='completed'||(!!preferredItemId&&['cancelled','incomplete','failed'].includes(previous.status)&&!previous.antigravityUnknown);
-    if(busy||(!record&&(agyDetachedRun||agyBgActivity))||!prevAllowed||!antigravityCanSend())return;
+    if(busy||(!record&&agyCurrentBgRunning())||!prevAllowed||!antigravityCanSend())return;
     if(!previous&&antigravityIdleDispatching)return;
     const key=antigravityStateKey(),target=antigravityTarget(),cfg={...getConfig()};
     if(previous)previous.antigravityQueueDispatching=true;
@@ -11167,7 +11172,7 @@ const AiPanel = (() => {
         }
       }
       const start=()=>{
-        if(key!==antigravityStateKey()||busy||(!record&&(agyDetachedRun||agyBgActivity))||!antigravityCanSend()||!result?.ok)return;
+        if(key!==antigravityStateKey()||busy||(!record&&agyCurrentBgRunning())||!antigravityCanSend()||!result?.ok)return;
         const queue=result.queue || {items:result.items || [],paused:result.paused};antigravityQueues.set(key,queue);
         const item=!queue.paused&&((preferredItemId&&queue.items?.find(entry=>entry.id===preferredItemId&&['queued','pending'].includes(entry.state||'queued')))||queue.items?.find(entry=>['queued','pending'].includes(entry.state || 'queued')));if(!item){if(agyPendingSendNow?.key===key)agyPendingSendNow=null;if(!record)renderNativeInputUI();return;}
         if(agyPendingSendNow?.itemId===item.id)agyPendingSendNow=null;
@@ -11515,7 +11520,7 @@ const AiPanel = (() => {
     conversationPage = sameEditor ? null : { id: 'project', name: project.title || sessionRootLabel(projectRoot), projectContext: false };
     curSessionId = nativeEngine()?'s-'+window.crypto.randomUUID():null;
     if(getConfig().engine==='antigravity'){inputEl.value='';pendingImages=[];ctxFiles=[];autoGrowInput();}
-    dshSessionAccess=null;dshOptionsTicket++;dshOptionsState='idle';
+    dshSessionAccess=null;dshOptionsTicket++;dshOptionsState='idle';agyPendingSendNow=null;
     loadedSessionKey = sessKey();
     refreshModelSel();setBusyUI(false);
     rememberSession();
@@ -11660,7 +11665,7 @@ const AiPanel = (() => {
     if (sendBtn) {
       sendBtn.onclick = () => {
         if (submitCodexGoalCommand()) return;
-        if (busy || dshObservedRunning() || codexSharedTurn() || agyDetachedRunning() || (getConfig().engine === 'antigravity' && !!agyBgActivity?.nativeSessionId)) { stopVisibleRun(); return; }
+        if (busy || dshObservedRunning() || codexSharedTurn() || agyCurrentBgRunning()) { stopVisibleRun(); return; }
         if (codexPrimaryQueues()) { void submitRunningInput('queue'); return; }
         const turnId = codexContinuationId();
         send(turnId ? { codexContinueTurnId: turnId } : undefined);
@@ -11686,7 +11691,7 @@ const AiPanel = (() => {
         if (!insert && !e.isComposing && e.keyCode !== 229 && (onKeydownSkill(e) || onKeydownSlash(e) || onKeydownMention(e))) return;
         if (e.key !== 'Enter' || e.shiftKey) return;
         e.preventDefault();
-        const agyRunning = getConfig().engine==='antigravity'&&(busy||!!agyDetachedRun||!!agyBgActivity);
+        const agyRunning = getConfig().engine==='antigravity'&&(busy||agyCurrentBgRunning());
         const stdRunning = isStandardEngine() && currentRun?.standardRuntime && currentRun.status === 'active';
         const running = stdRunning || agyRunning || codexRunningInput() || (getConfig().engine === 'dsh' && (busy || dshObservedRunning()));
         if (insert) {
