@@ -300,7 +300,7 @@ const Settings = (() => {
   function renderKeys() {
     const markdown = activeBox?.dataset.category === 'markdown';
     document.getElementById('set-title').textContent = markdown ? 'Markdown 快捷键' : '快捷键';
-    setSub(markdown ? '仅展示 Markdown 编辑区快捷键；粘贴图片设置请前往「编辑器」' : '点击右侧按键即可改键，Esc 取消');
+    setSub('');
     setHint('');
     document.getElementById('set-reset-all').classList.toggle('hidden', markdown);
     const list = document.getElementById('set-list');
@@ -351,14 +351,14 @@ const Settings = (() => {
   function renderEditor() {
     clearKeysFilter();
     document.getElementById('set-title').textContent = '编辑器';
-    setSub('标签页行为与 Markdown 粘贴图片保存方式（Markdown 快捷键见「Markdown」分类）');
+    setSub('');
     document.getElementById('set-reset-all').classList.add('hidden');
     setHint('');
     const list = document.getElementById('set-list');
     list.innerHTML = `<section class="set-group">
       <div class="set-group-head"><h3 class="set-group-title">标签页</h3></div>
       <div class="set-card">
-        ${switchRowHtml('preview-tabs-setting', Viewer.previewEnabled(), '预览标签', '单击文件或快速打开时复用临时标签；双击、编辑或固定时自动保留。')}
+        ${switchRowHtml('preview-tabs-setting', Viewer.previewEnabled(), '预览标签', '')}
       </div>
     </section>`;
     const input = list.querySelector('#preview-tabs-setting');
@@ -412,7 +412,6 @@ const Settings = (() => {
             <div class="set-field"><label class="m-label" for="cos-prefix">对象前缀（可选）</label><input id="cos-prefix" class="m-input" type="text" autocomplete="off" spellcheck="false" value="${esc(cos.prefix || '')}" placeholder="notes/images"></div>
             <div class="set-field"><label class="m-label" for="cos-public-base">自定义域名（可选）</label><input id="cos-public-base" class="m-input" type="text" autocomplete="off" spellcheck="false" value="${esc(cos.publicBase || '')}" placeholder="https://img.example.com"></div>
           </div>
-          <div class="set-note">${inlineIcon('M8 2.2 14 13H2zM8 6.2v3.3M8 11.4h.01', 12)}密钥仅存本机，建议只授予该 Bucket 的 PUT 权限。</div>
           <div class="set-button-row"><button type="button" class="tb-btn" id="cos-test">测试上传</button><span class="set-note set-inline-status-msg" id="cos-test-result" role="status" style="margin:0"></span></div>
         </div>
       </div>`;
@@ -438,10 +437,9 @@ const Settings = (() => {
       section.querySelectorAll('.set-seg-opt').forEach(opt => opt.classList.toggle('active', opt.querySelector('input').value === mode));
       dirRow.hidden = mode !== 'custom';
       cosBox.hidden = mode !== 'cos';
-      if (mode === 'custom') hint.textContent = dirInput.value ? '保存到：' + dirInput.value : '未选目录时按默认位置处理。';
-      else if (mode === 'cos') hint.textContent = '直传腾讯云 COS 并在 Markdown 中插入公网 HTTPS 链接。';
-      else if (mode === 'project') hint.textContent = '项目根目录 assets/（未打开项目时回落到笔记同目录）。';
-      else hint.textContent = '每篇笔记同目录的 assets/，不存在会自动创建。';
+      const hintText = mode === 'custom' && dirInput.value ? dirInput.value : '';
+      hint.textContent = hintText;
+      hint.hidden = !hintText;
     };
     const persist = () => {
       window.MdPasteImage?.writeSetting?.({ mode: modeOf(), dir: dirInput.value.trim(), cos: cosValue() });
@@ -493,7 +491,7 @@ const Settings = (() => {
   function renderAppearance() {
     clearKeysFilter();
     document.getElementById('set-title').textContent = '外观';
-    setSub('所有视觉调整即时生效并自动保存');
+    setSub('');
     setHint('');
     document.getElementById('set-reset-all').classList.add('hidden');
     const list = document.getElementById('set-list');
@@ -532,7 +530,6 @@ const Settings = (() => {
           <div class="set-item">
             <div class="set-item-copy">
               <div class="set-toggle-title" id="set-appearance-font" tabindex="-1">编辑区字号</div>
-              <div class="set-toggle-note">点击中间数值可恢复默认 13px。</div>
             </div>
             <div class="set-item-ctrl">
               <input id="font-size-range" class="sr-only" type="range" min="10" max="20" step="1" value="${size}" tabindex="-1" aria-hidden="true">
@@ -548,7 +545,7 @@ const Settings = (() => {
       <div class="set-group">
         <div class="set-group-head"><h3 class="set-group-title" id="set-appearance-pet" tabindex="-1">桌面玩宠</h3></div>
         <div class="set-card">
-          ${switchRowHtml('pet-enable', !!(window.Pet && Pet.isOn()), '桌面玩宠', '低打扰工作伙伴：支持多状态角色贴纸、GIF 角色包、连点摸头、拖拽挪位与工作流联动。')}
+          ${switchRowHtml('pet-enable', !!(window.Pet && Pet.isOn()), '桌面玩宠', '')}
           <details class="set-fold" id="set-pet-fold">
             <summary id="set-pet-summary">${CHEV_SVG} 玩宠形象与联动设置 <span class="set-fold-meta" id="set-pet-fold-meta">星音 · 中 60px · 仅响应事件</span></summary>
             <div class="set-fold-body">
@@ -564,7 +561,6 @@ const Settings = (() => {
                 <div class="pet-set-row pet-set-row-size">
                   <div class="set-item-copy">
                     <div class="set-toggle-title">尺寸</div>
-                    <div class="set-toggle-note">支持 36–160px 自由缩放，也可右键玩宠或按住 Ctrl + 滚轮实时调节。</div>
                   </div>
                   <div class="pet-size-controls">
                     <div class="set-seg" id="set-pet-size" role="radiogroup" aria-label="玩宠尺寸预设">
@@ -582,7 +578,6 @@ const Settings = (() => {
                 <div class="pet-set-row">
                   <div class="set-item-copy">
                     <div class="set-toggle-title">透明度</div>
-                    <div class="set-toggle-note">专注读长文档时可适当调低透明度减少存在感。</div>
                   </div>
                   <div class="pet-range-wrap">
                     <input type="range" id="set-pet-opacity" min="40" max="100" step="5" value="100" aria-label="桌面玩宠透明度">
@@ -592,7 +587,6 @@ const Settings = (() => {
                 <div class="pet-set-row">
                   <div class="set-item-copy">
                     <div class="set-toggle-title">动效档位</div>
-                    <div class="set-toggle-note">推荐「仅响应事件」，待机静止偶发眨眼，不打断代码视线。</div>
                   </div>
                   <div class="set-seg" id="set-pet-motion" role="radiogroup" aria-label="玩宠动效档位">
                     <button type="button" class="set-seg-opt" data-motion="off"><span>关闭动画</span></button>
@@ -1158,12 +1152,11 @@ const Settings = (() => {
       <div class="set-group">
         <div class="set-group-head">
           <h3 class="set-group-title" id="set-appearance-theme" tabindex="-1">界面主题</h3>
-          <span class="set-group-note">四档明度分层预览</span>
         </div>
         <div class="theme-options" role="group" aria-label="界面主题"></div>
         <div class="set-card" style="margin-top:10px">
           <details class="set-fold set-fold-first" id="set-custom-colors" ${colorsOpen ? 'open' : ''}>
-            <summary>${CHEV_SVG} 自定义配色与主题快照 <span class="set-fold-meta">可逐项微调</span></summary>
+            <summary>${CHEV_SVG} 自定义配色与主题快照</summary>
             <div class="set-fold-body">
               ${colorRows}
               <div class="set-button-row">
@@ -1345,7 +1338,7 @@ const Settings = (() => {
     const hostBox = activeBox;
     const epoch = renderEpoch;
     document.getElementById('set-title').textContent = 'Git';
-    setSub('仓库提交作者与本机原生 Git 能力');
+    setSub('');
     setHint('');
     document.getElementById('set-reset-all').classList.add('hidden');
     const list = document.getElementById('set-list');
@@ -1486,7 +1479,7 @@ const Settings = (() => {
     const epoch = renderEpoch;
     let testReqSeq = 0;
     document.getElementById('set-title').textContent = '翻译';
-    setSub('修改即时自动保存 · API Key 仅存本机');
+    setSub('');
     setHint('');
     document.getElementById('set-reset-all').classList.add('hidden');
     const list = document.getElementById('set-list'), cfg = Translate.getConfig(), profiles = Translate.getProfiles(), presets = Translate.presets();
@@ -1537,13 +1530,13 @@ const Settings = (() => {
             </div>
             <div class="set-field"><label class="m-label" for="tr-cfg-url">服务地址（Base URL）</label><input id="tr-cfg-url" value="${esc(current.baseUrl || '')}" spellcheck="false"></div>
             <div class="set-field">
-              <label class="m-label" for="tr-cfg-key">API Key <span class="set-field-hint">本地服务可留空</span></label>
+              <label class="m-label" for="tr-cfg-key">API Key</label>
               <div class="set-input-row">
-                <input id="tr-cfg-key" type="password" autocomplete="off" value="${esc(current.apiKey || '')}" spellcheck="false">
+                <input id="tr-cfg-key" type="password" autocomplete="off" placeholder="本地服务可留空" value="${esc(current.apiKey || '')}" spellcheck="false">
                 <button type="button" class="tb-btn set-ghost-btn ai-key-eye-btn" id="tr-cfg-key-toggle" aria-label="显示 API Key" aria-pressed="false" title="显示 / 隐藏 API Key">${EYE_SVG}</button>
               </div>
             </div>
-            <div class="set-note set-inline-status-msg" id="tr-cfg-result" role="status">各服务商地址、模型与 Key 分别保留，修改自动保存。</div>
+            <div class="set-note set-inline-status-msg" id="tr-cfg-result" role="status"></div>
           </div>
         </div>
       </div>`;
@@ -1611,7 +1604,7 @@ const Settings = (() => {
     let modelsReqSeq = 0, testReqSeq = 0, metaReqSeq = 0, agyReqSeq = 0, codexReqSeq = 0, dshReqSeq = 0;
     const probeState = { standard: null, dsh: null, codex: null, 'codex-cli': null, antigravity: null, 'antigravity-desktop': null };
     document.getElementById('set-title').textContent = 'AI 助手';
-    setSub('选择执行模式，按需展开对应连接与权限配置');
+    setSub('');
     setHint('');
     document.getElementById('set-reset-all').classList.add('hidden');
     const list = document.getElementById('set-list');
@@ -1645,7 +1638,6 @@ const Settings = (() => {
             <summary>${CHEV_SVG} <span>顶部快捷栏显示</span><span class="set-fold-meta" id="ai-cfg-visible-meta"></span></summary>
             <div class="set-eng-vis-body">
               <div class="set-eng-vis-chips" id="ai-cfg-visible-chips" role="group" aria-label="顶部快捷栏显示的执行模式"></div>
-              <div class="set-eng-vis-note">勾选 2–3 个时，AI 面板顶部自动切换为一键分段按钮；勾选 4 个及以上显示为下拉列表。</div>
             </div>
           </details>
         </div>
@@ -1766,13 +1758,13 @@ const Settings = (() => {
               </div>
             </div>
             <div class="set-field" style="margin-bottom:12px">
-              <label class="m-label" for="ai-cfg-url">服务地址（Base URL） <span class="set-field-hint">OpenAI 兼容可填含或不含 /v1 的网关地址</span></label>
+              <label class="m-label" for="ai-cfg-url">服务地址（Base URL）</label>
               <input id="ai-cfg-url" type="text" placeholder="例如 https://api.openai.com/v1 或 http://host/gateway" value="${esc(cfg.baseUrl || '')}" spellcheck="false">
             </div>
             <div class="set-field" style="margin-bottom:12px">
-              <label class="m-label" for="ai-cfg-key">API Key <span class="set-field-hint">Ollama 等本地服务可留空</span></label>
+              <label class="m-label" for="ai-cfg-key">API Key</label>
               <div class="set-input-row">
-                <input id="ai-cfg-key" type="password" autocomplete="off" placeholder="sk-…" value="${esc(cfg.apiKey || '')}" spellcheck="false">
+                <input id="ai-cfg-key" type="password" autocomplete="off" placeholder="sk-…（本地服务可留空）" value="${esc(cfg.apiKey || '')}" spellcheck="false">
                 <button type="button" class="tb-btn set-ghost-btn ai-key-eye-btn" id="ai-cfg-key-toggle" aria-label="显示 API Key" aria-pressed="false" title="显示 / 隐藏 API Key">${EYE_SVG}</button>
               </div>
             </div>
@@ -1813,14 +1805,13 @@ const Settings = (() => {
                 <textarea id="ai-cfg-sys" rows="3" placeholder="可选，补充编码偏好与输出规范…">${esc(cfg.systemPrompt || '')}</textarea>
               </div>
               <div class="set-fold-switch">
-                ${switchRowHtml('ai-cfg-inline', !!cfg.inlineComplete, '编辑器行内补全', '输入停顿后自动生成灰字建议，按 Tab 接受。')}
+                ${switchRowHtml('ai-cfg-inline', !!cfg.inlineComplete, '编辑器行内补全', '')}
               </div>
             </div>
           </details>
           <details class="set-fold" id="ai-std-mcp-fold">
-            <summary>${CHEV_SVG} MCP 服务器 <span class="set-fold-meta" id="ai-std-mcp-meta">外部工具扩展</span></summary>
+            <summary>${CHEV_SVG} MCP 服务器 <span class="set-fold-meta" id="ai-std-mcp-meta"></span></summary>
             <div class="set-fold-body">
-              <div class="set-note" style="margin:0 0 8px">自动同步 Antigravity / Claude / Codex / 项目 .mcp.json 中的 MCP，也可在此追加本地服务。</div>
               <div id="ai-std-mcp-list"></div>
               <div class="ai-std-subform">
                 <div class="set-grid-2" style="margin-bottom:8px">
@@ -1858,17 +1849,16 @@ const Settings = (() => {
             </div>
           </details>
           <details class="set-fold" id="ai-std-skills-fold">
-            <summary>${CHEV_SVG} 项目 Skills 与规则 <span class="set-fold-meta" id="ai-std-skills-meta">按需加载</span></summary>
+            <summary>${CHEV_SVG} 项目 Skills 与规则 <span class="set-fold-meta" id="ai-std-skills-meta"></span></summary>
             <div class="set-fold-body">
-              <div class="set-button-row" style="margin:0 0 8px;flex-wrap:nowrap;align-items:center">
-                <span class="set-note" style="margin:0;flex:1;min-width:0">自动同步本机已安装的 Skills（Antigravity / Agents / Claude / Codex）与项目/全局规则，无需重复配置。</span>
+              <div class="set-button-row" style="margin:0 0 8px;justify-content:flex-end">
                 <button type="button" class="tb-btn set-ghost-btn set-btn-sm" id="ai-std-skills-refresh" style="flex:none">刷新</button>
               </div>
               <div id="ai-std-skills-list"></div>
             </div>
           </details>
           <details class="set-fold" id="ai-std-memory-fold">
-            <summary>${CHEV_SVG} 本地长期记忆 <span class="set-fold-meta" id="ai-std-memory-meta">当前项目</span></summary>
+            <summary>${CHEV_SVG} 本地长期记忆 <span class="set-fold-meta" id="ai-std-memory-meta"></span></summary>
             <div class="set-fold-body">
               <div id="ai-std-memory-list"></div>
               <div class="ai-std-subform">
@@ -1892,21 +1882,19 @@ const Settings = (() => {
       <div id="ai-cfg-context-wrap" class="set-group">
         <div class="set-group-head"><h3 class="set-group-title">上下文与规则</h3></div>
         <div class="set-card">
-          ${switchRowHtml('ai-cfg-auto-context', cfg.autoIdeContext === true, '自动附带当前文件与页面状态', '关闭后仅发送你手动 @ 引用或拖拽的附件。')}
-          ${switchRowHtml('ai-cfg-inject-rules', cfg.injectMyideRules !== false, '附加 KiraKira 操作规则与项目规范', '默认开启；关闭后不注入项目规则文件或内置协作规范。')}
+          ${switchRowHtml('ai-cfg-auto-context', cfg.autoIdeContext === true, '自动附带当前文件与页面状态', '')}
+          ${switchRowHtml('ai-cfg-inject-rules', cfg.injectMyideRules !== false, '附加 KiraKira 操作规则与项目规范', '')}
         </div>
       </div>
 
       <div id="ai-cfg-perms-wrap" class="set-group">
         <div class="set-group-head">
           <h3 class="set-group-title">访问权限</h3>
-          <span class="set-group-note">与快捷权限浮层同步，统一生效于普通助手、Codex 与 Antigravity</span>
         </div>
         <div class="set-card">
           <div class="set-item">
             <div class="set-item-copy">
               <div class="set-toggle-title">权限档位</div>
-              <div class="set-toggle-note">「工作区自动」仍会确认清空文件与危险命令；「完全权限」将跳过工具确认。</div>
             </div>
             <select id="ai-cfg-perm-unified" class="set-select-compact">
               <option value="ask" ${((cfg.permWrite !== 'auto' || cfg.permRun !== 'auto') && (cfg.permWrite !== 'full' || cfg.permRun !== 'full') && cfg.codexPermission !== 'workspace-write' && cfg.codexPermission !== 'danger-full-access' && cfg.antigravityPermission !== 'workspace-auto' && cfg.antigravityPermission !== 'full-access') ? 'selected' : ''}>按操作确认</option>
@@ -3019,7 +3007,7 @@ const Settings = (() => {
     const epoch = renderEpoch;
     const storageAlive = () => isCurrentEpoch(hostBox, epoch, 'storage');
     document.getElementById('set-title').textContent = '本地设置';
-    setSub('存储健康检测、磁盘镜像兜底与导出与导入');
+    setSub('');
     setHint('');
     document.getElementById('set-reset-all').classList.add('hidden');
     const list = document.getElementById('set-list');
@@ -3067,7 +3055,6 @@ const Settings = (() => {
           <div class="set-item">
             <div class="set-item-copy">
               <div class="set-toggle-title">导出与导入</div>
-              <div class="set-toggle-note">备份或换机迁移全部 ${n} 项设置，导入不会改动项目文件。</div>
             </div>
             <div class="set-item-ctrl">
               <button type="button" class="tb-btn primary" id="st-export">${icon('M8 10V2m-3 3 3-3 3 3M3 9v5h10V9')} 导出设置…</button>
@@ -3077,7 +3064,6 @@ const Settings = (() => {
           <div class="set-item">
             <div class="set-item-copy">
               <div class="set-toggle-title">磁盘镜像</div>
-              <div class="set-toggle-note">存储不可写时自动用镜像兜底，也可手动刷新或恢复。</div>
             </div>
             <div class="set-item-ctrl">
               <button type="button" class="tb-btn" id="st-mirror-now">${icon('M3 2h8l2 2v10H3zM5 2v4h5V2M5 14v-4h6v4')} 立刻写入镜像</button>

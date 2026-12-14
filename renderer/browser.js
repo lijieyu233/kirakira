@@ -3671,7 +3671,7 @@ const BrowserPanel = (() => {
     m.innerHTML = '';
     const head = document.createElement('div');
     head.className = 'bw-fav-mhead';
-    head.innerHTML = '<div class="bw-fav-mtitle">显示收藏夹栏</div><div class="bw-fav-msub">快捷键 Ctrl+Shift+B 快速切换</div>';
+    head.innerHTML = '<div class="bw-fav-mtitle">显示收藏夹栏</div>';
     m.appendChild(head);
     const listWrap = document.createElement('div');
     listWrap.className = 'bw-fav-mlist';
