@@ -11054,7 +11054,7 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
 #bw-vtabs .bw-live-group.drop-after { box-shadow: inset 0 -2px 0 0 var(--accent); }
 #bw-vtabs .bw-live-group.drop-into-group { outline: 1px dashed var(--accent); outline-offset: -1px; }
 
-/* 8. 会话导航 (#panel-sessions)：严格单行 38px 头 + 胶囊视图槽 + 释放空占位 */
+/* 8. 会话导航 (#panel-sessions)：严格单行 38px 头 + 方案 A 极简无框分层列表（无竖线） */
 #panel-sessions .ai-hist-head {
   height: var(--head-h); min-height: var(--head-h); flex-wrap: nowrap; padding: 0 8px 0 10px;
 }
@@ -11073,7 +11073,167 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
 #panel-sessions .ai-hist-head > .panel-title-actions > .ai-hist-b {
   width: 22px; height: 22px; border-radius: 5px;
 }
-#panel-sessions .ai-hist-indicator:empty { display: none; }
+#panel-sessions .ai-hist-rows {
+  padding: 8px 8px 16px;
+}
+#panel-sessions .ai-hist-group + .ai-hist-group:not([hidden]) {
+  margin-top: 14px;
+}
+#panel-sessions .ai-hist-group[data-flat-history] + .ai-hist-group {
+  margin-top: 0;
+}
+#panel-sessions .ai-hist-group-head {
+  height: 24px;
+  margin-inline: 0;
+  padding: 0 4px 0 0;
+  border-radius: 6px;
+  gap: 2px;
+}
+#panel-sessions .ai-hist-group-title {
+  padding: 0 4px 0 6px;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+#panel-sessions .ai-hist-workspace-icon {
+  width: 14px;
+  opacity: .55;
+  transition: opacity .12s;
+}
+#panel-sessions .ai-hist-workspace-icon svg.ic {
+  width: 12px; height: 12px;
+}
+#panel-sessions .ai-hist-group-head:hover .ai-hist-workspace-icon {
+  opacity: 1;
+}
+#panel-sessions .ai-hist-workspace-name {
+  color: var(--text-dim);
+  letter-spacing: .01em;
+}
+#panel-sessions .ai-hist-group-title[aria-current="location"] .ai-hist-workspace-name {
+  color: color-mix(in srgb, var(--text-bright) 80%, var(--text-dim));
+}
+#panel-sessions .ai-hist-group-head:hover .ai-hist-workspace-name {
+  color: var(--text-bright);
+}
+#panel-sessions .ai-hist-workspace-count {
+  display: inline-block;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  opacity: .6;
+  margin-left: 2px;
+}
+#panel-sessions .ai-hist-group-head:hover .ai-hist-workspace-count,
+#panel-sessions .ai-hist-group-head:focus-within .ai-hist-workspace-count {
+  display: none;
+}
+#panel-sessions .ai-hist-group-head .ai-hist-b {
+  width: 20px; height: 20px; border-radius: 5px;
+}
+#panel-sessions .ai-hist-group-head .ai-hist-b svg.ic {
+  width: 12px; height: 12px;
+}
+#panel-sessions .ai-hist-group-head:not(:hover, :focus-within) .ai-hist-add {
+  display: none;
+}
+#panel-sessions .ai-hist-items {
+  margin-top: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+#panel-sessions .ai-hist-items[hidden] {
+  display: none;
+}
+#panel-sessions .ai-hist-row {
+  height: 30px;
+  margin-inline: 0;
+  padding-right: 4px;
+  border-radius: 7px;
+  color: var(--text);
+  transition: background-color .12s, color .12s;
+}
+#panel-sessions .ai-hist-row:hover {
+  background: var(--bg-hover);
+  color: var(--text-bright);
+}
+#panel-sessions .ai-hist-row.cur {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text-bright);
+  font-weight: 500;
+}
+#panel-sessions .ai-hist-open {
+  padding: 0 6px 0 10px;
+  gap: 7px;
+  font-size: 12.5px;
+}
+#panel-sessions .ai-hist-pin {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; color: var(--text-dim); opacity: .72;
+}
+#panel-sessions .ai-hist-pin svg.ic {
+  width: 11px; height: 11px;
+}
+#panel-sessions .ai-hist-row .ai-hist-indicator {
+  order: -1;
+}
+#panel-sessions .ai-hist-indicator:empty {
+  display: none;
+}
+#panel-sessions .ai-hist-run {
+  width: 12px; height: 12px;
+  border: 1.6px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  border-top-color: var(--accent);
+  border-right-color: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+#panel-sessions .ai-hist-unread {
+  width: 6px; height: 6px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 22%, transparent);
+}
+#panel-sessions .ai-hist-ts {
+  display: inline-flex;
+  font-size: 11px;
+  color: var(--text-dim);
+  opacity: .68;
+  font-variant-numeric: tabular-nums;
+  margin-left: 4px;
+}
+#panel-sessions .ai-hist-ts:empty {
+  display: none;
+}
+#panel-sessions .ai-hist-row:hover .ai-hist-ts,
+#panel-sessions .ai-hist-row:focus-within .ai-hist-ts {
+  display: none;
+}
+#panel-sessions .ai-hist-more {
+  display: none;
+  align-items: center; justify-content: center;
+  flex: none;
+  width: 22px; height: 22px; padding: 0;
+  border: 0; border-radius: 5px;
+  background: transparent; color: var(--text-dim); cursor: pointer;
+}
+#panel-sessions .ai-hist-more svg.ic {
+  width: 13px; height: 13px;
+  stroke-width: 2.2;
+}
+#panel-sessions .ai-hist-row:hover .ai-hist-more,
+#panel-sessions .ai-hist-row:focus-within .ai-hist-more {
+  display: inline-flex;
+}
+#panel-sessions .ai-hist-more:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text-bright);
+}
+#panel-sessions .ai-hist-other-toggle {
+  margin-top: 10px;
+  height: 26px;
+  padding-inline: 6px 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
 #panel-sessions .ai-hist-empty { padding: 32px 18px; }
 
 /* ======================== 悬浮岛屿：去常驻内横线 + 滚动显线 ========================

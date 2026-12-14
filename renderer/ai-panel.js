@@ -7019,6 +7019,17 @@ const AiPanel = (() => {
     const dt = new Date(ts);
     return (dt.getMonth() + 1) + '-' + dt.getDate();
   }
+  function shortRelTime(ts) {
+    ts = toEpochMs(ts);
+    if (!ts) return '';
+    const d = Math.max(0, Date.now() - ts);
+    if (d < 60000) return '刚刚';
+    if (d < 3600000) return Math.floor(d / 60000) + 'm';
+    if (d < 86400000) return Math.floor(d / 3600000) + 'h';
+    if (d < 86400000 * 30) return Math.floor(d / 86400000) + 'd';
+    const dt = new Date(ts);
+    return (dt.getMonth() + 1) + '/' + dt.getDate();
+  }
   function persistSession() {
     // 跨工程正文与桌面只读会话都不写进当前项目本地历史，避免污染或误触发 DSH 恢复。
     if (dshSessionAccess?.foreign || isAgyDesktop()) return;
@@ -7997,9 +8008,9 @@ const AiPanel = (() => {
   function codexSortAttributes(scope, id) {
     return ' draggable="true" data-codex-order-scope="' + esc(scope) + '" data-codex-order-id="' + esc(id) + '"';
   }
-  const historyGroupIcon = (expanded, recent) => recent
-    ? (expanded ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4')
-    : historyFolderPath(expanded);
+  const historyGroupIcon = (expanded) => expanded
+    ? 'M4.5 6.2 8 9.8l3.5-3.6'
+    : 'M6 4.5 9.8 8 6 11.5';
   const historyPreferencesKey = 'myide-session-list-preferences';
   const historyChoices = {
     group: [['workspace', '按工作区'], ['tree', '按工作区树'], ['flat', '单列表']],
@@ -8521,24 +8532,28 @@ const AiPanel = (() => {
         '<span class="ai-hist-workspace-icon">' + historyIcon(historyGroupIcon(expanded, recent)) + '</span>' +
         '<span class="ai-hist-workspace-name">' + esc(groupName) + '</span>' +
         (!recent && !groupState ? '<span class="ai-hist-workspace-count">' + items.length + '</span>' : '') + '</button>' +
+        (groupRoot && !unassigned && !recent && !archiveOnly ? '<button type="button" class="ai-hist-b ai-hist-add" data-hist-add-session="' + esc(groupRoot) + '"' + (codex && workspace?.id ? ' data-codex-project="' + esc(workspace.id) + '"' : '') + ' title="在此工程新建会话" aria-label="在' + esc(groupName) + '新建会话">' + historyIcon('M8 3.5v9M3.5 8h9') + '</button>' : '') +
         (groupRoot && !editorCurrent ? '<button type="button" class="ai-hist-b" data-hist-jump="' + esc(groupRoot) + '" title="打开工程" aria-label="打开工程：' + esc(groupName) + '">' + historyIcon('M6 3H3v10h10v-3M8 3h5v5m0-5L7 9') + '</button>' : '') +
         historyStatusIcon(groupRunning, groupUnread) + '</div>') + '<div class="ai-hist-items" id="' + childId + '"' + (expanded ? '' : ' hidden') + '>';
       for (const session of orderedItems) {
         const selected = isHistorySessionSelected(session), isRunning = running.has(session.id);
         const picked = selectedHistoryRows.has(historyRowKey(session.id, session.rootDir));
         const unread = unreadSessions.has(session);
+        const pinned = pinRanks.has(session.hostId);
         const state = isRunning ? '运行中' : unread ? '未读回复' : '';
-        const time = session.ts ? relTime(session.ts) : '';
+        const time = session.ts ? shortRelTime(session.ts) : '';
         const hint = session.unknownRoot ? '工作区未经确认' : session.localOnly && dsh ? 'KiraKira 本地记录' : '';
         groupHtml += '<div class="ai-hist-row' + (selected ? ' cur' : '') + (isRunning ? ' running' : '') + (!isRunning && unread ? ' unread' : '') + '" data-id="' + esc(session.id) + '" data-root="' + esc(session.rootDir || '') + '"' +
-          (selected ? ' aria-current="true"' : '') + (picked ? ' data-batch-selected' : '') + (pinRanks.has(session.hostId) ? ' data-pinned' : '') +
+          (selected ? ' aria-current="true"' : '') + (picked ? ' data-batch-selected' : '') + (pinned ? ' data-pinned' : '') +
           (codex && !narrow && !activity ? codexSortAttributes(codexSessionScope, codexSessionId(session)) : '') +
           '><button type="button" class="ai-hist-open"' + (session.unknownRoot ? ' disabled' : ' aria-haspopup="menu"') +
           (picked ? ' aria-pressed="true"' : '') + (state ? ' aria-label="' + esc(session.title + '，' + state) + '"' : '') + '>' +
-          '<span class="ai-hist-session-icon">' + historyIcon('M2 3h12v8H7l-3 3v-3H2zM5 6h6M5 8.5h4') + '</span>' +
+          (pinned && !isRunning && !unread ? '<span class="ai-hist-pin" aria-hidden="true" title="已置顶">' + historyIcon('M5.5 2.5h5l-.8 4.2 2 1.8H4.3l2-1.8zM8 8.5v5') + '</span>' : '') +
           '<span class="ai-hist-nm" title="' + esc(session.title) + '">' + esc(session.title) + '</span>' +
           (hint ? '<span class="ai-hist-hint" title="' + hint + '" aria-label="' + hint + '">' + historyIcon('M8 7v4M8 5h.01M14 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z') + '</span>' : '') +
-          '<span class="ai-hist-ts">' + (state ? '' : time) + '</span>' + historyStatusIcon(isRunning, unread) + '</button></div>';
+          '<span class="ai-hist-ts">' + (state ? '' : time) + '</span>' + historyStatusIcon(isRunning, unread) + '</button>' +
+          (session.unknownRoot ? '' : '<span class="ai-hist-more" role="button" data-hist-more title="更多操作" aria-label="会话操作">' + historyIcon('M3.8 8h.01M8 8h.01M12.2 8h.01') + '</span>') +
+          '</div>';
       }
       groupHtml += '</div></section>';
       if (isOther) {
@@ -8707,6 +8722,37 @@ const AiPanel = (() => {
       if (view) { setHistoryView(view.dataset.histView); return; }
       const picker = sender.closest('[data-project-picker]');
       if (picker) { event.stopPropagation(); App.showProjMenu(picker, true, () => App.showTool('sessions')); return; }
+      const addBtn = sender.closest('[data-hist-add-session]');
+      if (addBtn) {
+        event.stopPropagation();
+        const rootDir = addBtn.dataset.histAddSession || '';
+        const projectId = addBtn.dataset.codexProject || '';
+        const engine = getConfig().engine;
+        if (engine === 'dsh') {
+          await manageHistory('new', { rootDir });
+        } else if (isCodex(engine) && projectId) {
+          const project = currentCodexCatalog()?.projects.find(item => item.id === projectId);
+          startNewSession(project || (rootDir ? { roots: [rootDir], title: sessionRootLabel(rootDir) } : null));
+        } else if (engine === 'antigravity' && rootDir) {
+          const projects = antigravityCatalog.scope === sessKey()
+            ? antigravityCatalog.projects.filter(project => (project.roots || [project.rootDir]).some(root => pathKey(root) === pathKey(rootDir)))
+            : [];
+          startNewSession(projects[0] || { roots: [rootDir], title: sessionRootLabel(rootDir) });
+        } else {
+          startNewSession(rootDir ? { roots: [rootDir], title: sessionRootLabel(rootDir) } : null);
+        }
+        return;
+      }
+      const moreBtn = sender.closest('[data-hist-more]');
+      if (moreBtn) {
+        event.stopPropagation();
+        const row = moreBtn.closest('.ai-hist-row');
+        if (row) {
+          const r = moreBtn.getBoundingClientRect();
+          showHistorySessionMenu(row, r.left, r.bottom + 2);
+        }
+        return;
+      }
       const jump = sender.closest('[data-hist-jump]');
       if (jump) {
         const root = jump.dataset.histJump, key = pathKey(root);
