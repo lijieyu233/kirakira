@@ -126,6 +126,40 @@ async function runTest(name, fn) {
     assert(!r.html.includes('has-outline'));
   });
 
+  await runTest('覆盖已有 HTML 时自动携带磁盘版本号 expectedVersion，避免 VERSION_CONFLICT', async (w) => {
+    const writes = [];
+    const toasts = [];
+    const fakeVer = { schema: 1, target: 'D:\\docs\\plan.html', hash: 'abc123' };
+    w.MI.toast = (msg, type) => toasts.push({ msg, type });
+    w.Modal = { confirm: async () => true };
+    w.myIDE = {
+      fs: {
+        fileVersion: async (p) => (p.endsWith('plan.html') ? { absent: false, version: fakeVer } : { absent: true }),
+        pickSave: async () => 'D:\\docs\\plan.html',
+        writeFile: async (p, content, fmt, cond) => {
+          writes.push({ p, fmt, cond, len: content.length });
+          return { ok: true };
+        },
+      },
+    };
+    // 1) nextToSource 覆盖已有同名 HTML
+    await w.MdExport.exportTab({ name: 'plan.md', path: 'D:\\docs\\plan.md', content: '# 标题\n\n正文' }, { nextToSource: true });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].fmt, 'utf8');
+    assert.deepEqual(JSON.parse(JSON.stringify(writes[0].cond)), { expectedVersion: fakeVer }, '覆盖已有 HTML 必须携带 expectedVersion');
+    assert.equal(toasts.at(-1)?.type, undefined);
+
+    // 2) pickSave 另存覆盖已有 HTML
+    await w.MdExport.exportTab({ name: 'plan.md', path: 'D:\\docs\\plan.md', content: '# 标题\n\n正文' });
+    assert.equal(writes.length, 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(writes[1].cond)), { expectedVersion: fakeVer }, '另存覆盖已有 HTML 同样携带 expectedVersion');
+
+    // 3) 导出到全新不存在的 HTML 时携带 expectedAbsent
+    await w.MdExport.exportTab({ name: 'fresh.md', path: 'D:\\docs\\fresh.md', content: '# 新文档' }, { nextToSource: true });
+    assert.equal(writes.length, 3);
+    assert.deepEqual(JSON.parse(JSON.stringify(writes[2].cond)), { expectedAbsent: true }, '新建导出文件携带 expectedAbsent');
+  });
+
   console.log('Markdown 导出大纲 ' + passed + ' 通过 / 0 失败');
 })().catch((err) => {
   console.error(err);

@@ -330,7 +330,13 @@ window.ReaderPlus = (() => {
         { name: 'Markdown', extensions: ['md'] },
       ]);
       if (!dest) return { ok: false, cancelled: true };
-      const res = await window.myIDE.fs.writeFile(dest, md, 'utf8');
+      const ver = await window.myIDE.fs.fileVersion?.(dest);
+      if (ver?.error) {
+        window.MI?.toast?.('导出失败：' + ver.error, 'err');
+        return { ok: false, error: ver.error };
+      }
+      const cond = ver && !ver.absent && ver.version ? { expectedVersion: ver.version } : { expectedAbsent: true };
+      const res = await window.myIDE.fs.writeFile(dest, md, 'utf8', cond);
       if (res?.error) {
         window.MI?.toast?.('导出失败：' + res.error, 'err');
         return { ok: false, error: res.error };

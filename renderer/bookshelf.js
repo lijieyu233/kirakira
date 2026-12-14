@@ -1233,8 +1233,11 @@ window.Bookshelf = (() => {
     try {
       const savePath = await window.myIDE?.fs?.pickSave?.('导出书库笔记为 Markdown', '书库笔记.md', [{ name: 'Markdown', extensions: ['md'] }]);
       if (savePath && window.myIDE?.fs?.writeFile) {
-        const res = await window.myIDE.fs.writeFile(savePath, md, 'utf8');
-        if (res?.ok === false) throw Error(res.error || '写入文件失败');
+        const ver = await window.myIDE.fs.fileVersion?.(savePath);
+        if (ver?.error) throw Error(ver.error);
+        const cond = ver && !ver.absent && ver.version ? { expectedVersion: ver.version } : { expectedAbsent: true };
+        const res = await window.myIDE.fs.writeFile(savePath, md, 'utf8', cond);
+        if (res?.error || res?.ok === false) throw Error(res.error || '写入文件失败');
         return;
       }
       if (!window.myIDE?.fs?.pickSave) {

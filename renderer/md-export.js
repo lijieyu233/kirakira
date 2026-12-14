@@ -1438,16 +1438,17 @@ body.outline-collapsed .md-outline-open {
       const { html, imgStats } = await build(tab);
       const defaultName = tab.name.replace(/\.(md|markdown)$/i, '.html');
       let target;
+      let existing = null;
       if (opts.nextToSource) {
         if (!tab.path) throw Error('这个文件还没有保存到磁盘，无法确定导出位置');
         const dir = String(tab.path).replace(/[\\/][^\\/]+$/, '');
         const sep = String(tab.path).includes('\\') ? '\\' : '/';
         target = dir + sep + defaultName;
         // 已经存在时问一次是否覆盖 —— 静默覆盖别人的文件不可接受。
-        const existing = await window.myIDE.fs.fileVersion?.(target);
+        existing = await window.myIDE.fs.fileVersion?.(target);
         if (existing && !existing.absent && !existing.error) {
           const ok = window.Modal?.confirm
-            ? await window.Modal.confirm('覆盖同名文件', esc(target) + '\n\n同目录下已有同名 HTML，是否覆盖？')
+            ? await window.Modal.confirm('覆盖同名文件', target + '\n\n同目录下已有同名 HTML，是否覆盖？')
             : confirm('同目录下已有同名 HTML，是否覆盖？');
           if (!ok) return;
         }
@@ -1455,15 +1456,23 @@ body.outline-collapsed .md-outline-open {
         const picked = await window.myIDE.fs.pickSave('导出为 HTML', defaultName, [{ name: 'HTML', extensions: ['html', 'htm'] }]);
         target = picked?.filePath || picked?.path || picked;
         if (!target) return; // 用户取消
+        existing = await window.myIDE.fs.fileVersion?.(target);
       }
-      const written = await window.myIDE.fs.writeFile(target, html, null, null);
+      if (existing?.error) throw Error(existing.error);
+      const writeCond = existing && !existing.absent && existing.version
+        ? { expectedVersion: existing.version }
+        : { expectedAbsent: true };
+      const written = await window.myIDE.fs.writeFile(target, html, 'utf8', writeCond);
       if (written?.error) throw Error(written.error);
       // 失败的要明说到底哪几张没进文件，别让用户以为导出物完整
+      const fileName = target.split(/[\\/]/).pop();
       if (imgStats.failed) {
-        const parts = ['已导出 ' + target.split(/[\\/]/).pop()];
+        const parts = ['已导出 ' + fileName];
         if (imgStats.inlined) parts.push('内嵌 ' + imgStats.inlined + ' 张图');
         parts.push(imgStats.failed + ' 张图下载/读取失败，仍是外链');
         MI.toast(parts.join('，'), 'err');
+      } else {
+        MI.toast('已导出 ' + fileName);
       }
     } catch (error) {
       MI.toast('导出失败：' + ((error && error.message) || error), 'err');

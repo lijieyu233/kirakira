@@ -1764,6 +1764,14 @@ const StudyPanel = (() => {
     return { ok: false, content: '' };
   }
 
+  async function writeTextFileWithVersion(absPath, content) {
+    if (!window.myIDE?.fs?.writeFile) return { error: '文件写入接口不可用' };
+    const ver = await window.myIDE.fs.fileVersion?.(absPath);
+    if (ver?.error) return { error: ver.error };
+    const cond = ver && !ver.absent && ver.version ? { expectedVersion: ver.version } : { expectedAbsent: true };
+    return window.myIDE.fs.writeFile(absPath, content, 'utf8', cond);
+  }
+
   async function applyMarkdownEdit(absPath, { fmChange = null, appendText = '', nextText = '' } = {}) {
     const openTab = findOpenViewerTab(absPath);
     const cm = findCmForPath(absPath, openTab);
@@ -1787,7 +1795,8 @@ const StudyPanel = (() => {
       return true;
     }
     if (!window.myIDE?.fs?.writeFile) return false;
-    await window.myIDE.fs.writeFile(absPath, nextText, 'utf8');
+    const written = await writeTextFileWithVersion(absPath, nextText);
+    if (written?.error) return false;
     if (openTab && typeof openTab.content === 'string') openTab.content = nextText;
     return true;
   }
@@ -3548,7 +3557,7 @@ const StudyPanel = (() => {
       createdPath = joinPath(targetDir, finalName);
     }
     if (createdPath && window.myIDE?.fs?.writeFile && (initialContent !== '' || !window.myIDE?.fs?.createItem)) {
-      try { await window.myIDE.fs.writeFile(createdPath, initialContent, 'utf8'); } catch {}
+      try { await writeTextFileWithVersion(createdPath, initialContent); } catch {}
     }
     if (normPath(targetDir) !== normPath(studyRoot)) {
       fileTreeExpanded.add(normPath(targetDir));
@@ -5713,7 +5722,7 @@ const StudyPanel = (() => {
         if (targetDir) await window.myIDE.fs.mkdir?.(targetDir);
         const title = state.title || '学习笔记';
         const header = `# ${title}\n\n`;
-        await window.myIDE.fs.writeFile(targetAbs, header, 'utf8');
+        await writeTextFileWithVersion(targetAbs, header);
         if (getStudyRoot()) void refreshStudyFileTree({ silent: true, invalidateAll: true });
       }
     }
@@ -5919,7 +5928,7 @@ const StudyPanel = (() => {
       } catch {}
       if (!exists) {
         const tpl = /\.drawio$/i.test(abs) ? STARTER_DRAWIO : STARTER_DEMO_HTML;
-        await window.myIDE.fs.writeFile(abs, tpl, 'utf8');
+        await writeTextFileWithVersion(abs, tpl);
       }
     }
     if (window.Viewer?.openFile) {
