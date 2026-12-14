@@ -5980,7 +5980,7 @@ body.theme-antigravity #sidebar {
   --sidebar-tree-branch-hover: var(--text-bright);
   --sidebar-tree-selected: var(--bg-selected);
 }
-body.theme-antigravity #sidebar :is(.ai-hist-group-head, .ai-hist-row, .tree-row) {
+body.theme-antigravity #sidebar .tree-row {
   margin-inline: 4px;
   border-radius: 5px;
 }
@@ -11074,10 +11074,10 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
   width: 22px; height: 22px; border-radius: 5px;
 }
 #panel-sessions .ai-hist-rows {
-  padding: 8px 8px 16px;
+  padding: 6px 6px 14px;
 }
 #panel-sessions .ai-hist-group + .ai-hist-group:not([hidden]) {
-  margin-top: 14px;
+  margin-top: 10px;
 }
 #panel-sessions .ai-hist-group[data-flat-history] + .ai-hist-group {
   margin-top: 0;
@@ -11088,42 +11088,50 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
   padding: 0 4px 0 0;
   border-radius: 6px;
   gap: 2px;
+  transition: background-color .12s;
+}
+#panel-sessions .ai-hist-group-head:hover {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
 }
 #panel-sessions .ai-hist-group-title {
   padding: 0 4px 0 6px;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--text-dim);
 }
 #panel-sessions .ai-hist-workspace-icon {
-  width: 14px;
-  opacity: .55;
-  transition: opacity .12s;
+  width: 12px;
+  opacity: .5;
+  transition: opacity .12s, color .12s;
 }
 #panel-sessions .ai-hist-workspace-icon svg.ic {
-  width: 12px; height: 12px;
+  width: 11px; height: 11px;
 }
 #panel-sessions .ai-hist-group-head:hover .ai-hist-workspace-icon {
-  opacity: 1;
+  opacity: .92;
 }
 #panel-sessions .ai-hist-workspace-name {
-  color: var(--text-dim);
-  letter-spacing: .01em;
+  color: color-mix(in srgb, var(--text-dim) 92%, transparent);
+  letter-spacing: .015em;
 }
 #panel-sessions .ai-hist-group-title[aria-current="location"] .ai-hist-workspace-name {
-  color: color-mix(in srgb, var(--text-bright) 80%, var(--text-dim));
+  color: color-mix(in srgb, var(--accent) 72%, var(--text-dim));
+}
+#panel-sessions .ai-hist-group-title[aria-current="location"] .ai-hist-workspace-icon {
+  color: var(--accent);
+  opacity: .78;
 }
 #panel-sessions .ai-hist-group-head:hover .ai-hist-workspace-name {
-  color: var(--text-bright);
+  color: var(--text);
 }
 #panel-sessions .ai-hist-workspace-count {
   display: inline-block;
   font-size: 10.5px;
   color: var(--text-dim);
-  opacity: .6;
+  opacity: .48;
   margin-left: 2px;
-  padding-right: 2px;
+  padding-right: 4px;
 }
 #panel-sessions .ai-hist-group-head:hover .ai-hist-workspace-count,
 #panel-sessions .ai-hist-group-head:has(:focus-visible) .ai-hist-workspace-count {
@@ -11141,39 +11149,51 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
 }
 #panel-sessions .ai-hist-items {
   margin-top: 2px;
-  padding-left: 16px;
+  padding-left: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
-}
-#panel-sessions .ai-hist-group[data-flat-history] .ai-hist-items {
-  padding-left: 0;
 }
 #panel-sessions .ai-hist-items[hidden] {
   display: none;
 }
 #panel-sessions .ai-hist-row {
-  height: 30px;
+  position: relative;
+  height: 28px;
   margin-inline: 0;
   padding-right: 4px;
-  border-radius: 7px;
+  border-radius: 6px;
   color: var(--text);
   transition: background-color .12s, color .12s;
 }
 #panel-sessions .ai-hist-row:hover {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text-bright);
 }
 #panel-sessions .ai-hist-row.cur {
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: none;
   color: var(--text-bright);
   font-weight: 500;
 }
+#panel-sessions .ai-hist-row.cur::before {
+  content: '';
+  position: absolute;
+  left: 2px; top: 6px; bottom: 6px; width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+#panel-sessions .ai-hist-row.cur:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
 #panel-sessions .ai-hist-open {
-  padding: 0 6px 0 10px;
-  gap: 7px;
+  padding: 0 6px 0 23px;
+  gap: 6px;
   font-size: 12.5px;
+}
+#panel-sessions .ai-hist-group[data-flat-history] .ai-hist-open {
+  padding-left: 10px;
 }
 #panel-sessions .ai-hist-pin {
   display: inline-flex; align-items: center; justify-content: center;
@@ -11200,11 +11220,14 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
 }
 #panel-sessions .ai-hist-ts {
   display: inline-flex;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-dim);
-  opacity: .68;
+  opacity: .48;
   font-variant-numeric: tabular-nums;
-  margin-left: 4px;
+  margin-left: 6px;
+}
+#panel-sessions .ai-hist-row.cur .ai-hist-ts {
+  opacity: .66;
 }
 #panel-sessions .ai-hist-ts:empty {
   display: none;
@@ -11238,7 +11261,8 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
   height: 26px;
   padding-inline: 6px 6px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: 11px;
+  color: var(--text-dim);
 }
 #panel-sessions .ai-hist-empty { padding: 32px 18px; }
 
