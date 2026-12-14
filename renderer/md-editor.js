@@ -1603,11 +1603,21 @@ window.MdEditor = (() => {
     ignoreEvent() { return true; } // 点击由自身处理（切换勾选），不透传 CM6
   }
 
-  // 相对路径 → file:///（以笔记所在目录为基准）
+  // 相对路径 / 本地绝对路径（含 Windows 盘符 C:/、C:\、UNC、POSIX /）→ file:///
   function resolveImgSrc(src,baseDir=MdEditor.__baseDir) {
     const s = String(src || '').trim();
-    if (!s || /^(https?:|data:|blob:|file:)/i.test(s)) return s;
-    return 'file:///' + (baseDir ? String(baseDir).replace(/\\/g, '/') + '/' : '') + s.split('\\').join('/');
+    if (!s || /^(https?:|data:|blob:|file:)/i.test(s) || s.startsWith('//')) return s;
+    const esc = u => u.replace(/#/g, '%23').replace(/\?/g, '%3F');
+    if (/^[A-Za-z]:[\\/]/.test(s)) return 'file:///' + esc(s.replace(/\\/g, '/'));
+    if (/^\\\\/.test(s)) return 'file:' + esc(s.replace(/\\/g, '/'));
+    if (s.startsWith('/')) return 'file://' + esc(s);
+    const parts = baseDir ? String(baseDir).replace(/\\/g, '/').replace(/\/+$/, '').split('/') : [];
+    for (const seg of s.split(/[\\/]/)) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') { if (parts.length > 1) parts.pop(); }
+      else parts.push(seg);
+    }
+    return 'file:///' + esc(parts.join('/'));
   }
 
   // ---------- Live Preview decoration 构建 ----------

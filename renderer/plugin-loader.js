@@ -1460,7 +1460,20 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
       ph.appendChild(document.createTextNode(img.getAttribute('alt') || src));
       img.replaceWith(ph);
     });
-    if (!src || /^(https?:|data:|blob:|file:)/i.test(src)) return;
+    if (!src || /^(https?:|data:|blob:|file:)/i.test(src) || src.startsWith('//')) return;
+    const escUrl = u => u.replace(/#/g, '%23').replace(/\?/g, '%3F');
+    if (/^[A-Za-z]:[\\/]/.test(src)) {
+      img.src = 'file:///' + escUrl(src.replace(/\\/g, '/'));
+      return;
+    }
+    if (/^\\\\/.test(src)) {
+      img.src = 'file:' + escUrl(src.replace(/\\/g, '/'));
+      return;
+    }
+    if (src.startsWith('/')) {
+      img.src = 'file://' + escUrl(src);
+      return;
+    }
     const baseDir = String(path || '').split(/[\\/]/);
     baseDir.pop(); // 去掉文件名，保留所在目录
     for (const seg of src.split(/[\\/]/)) {
@@ -1468,7 +1481,7 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
       if (seg === '..') baseDir.pop();
       else baseDir.push(seg);
     }
-    img.src = 'file:///' + baseDir.join('/');
+    img.src = 'file:///' + escUrl(baseDir.join('/'));
   });
   // 空文字链接 [](url)：marked 会渲染成没有任何文字的 <a>（页面上那一截直接消失），
   // 而 live 侧显示 URL —— 统一成显示 URL（Obsidian 同款，标签为空时不丢信息）
@@ -1486,11 +1499,22 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
   });
   // 链接跳转：外链 → 系统浏览器；相对路径 → 打开本地文件；#锚点 → 页内滚动
   const resolveLocal = (rel) => {
+    const cleanRel = String(rel || '').trim();
     const base = String(path || '');
     const sep = base.includes('\\') ? '\\' : '/';
+    if (/^file:\/\//i.test(cleanRel)) {
+      try {
+        const u = new URL(cleanRel);
+        const p = decodeURIComponent(u.pathname).replace(/^\/(?=[A-Za-z]:\/)/, '');
+        return sep === '\\' ? p.replace(/\//g, '\\') : p;
+      } catch {}
+    }
+    if (/^[A-Za-z]:[\\/]/.test(cleanRel) || /^\\\\/.test(cleanRel) || /^\/(?!\/)/.test(cleanRel)) {
+      return sep === '\\' ? cleanRel.replace(/\//g, '\\') : cleanRel.replace(/\\/g, '/');
+    }
     const parts = base.split(/[\\/]/);
     parts.pop(); // 去掉文件名，保留所在目录
-    for (const seg of rel.split(/[\\/]/)) {
+    for (const seg of cleanRel.split(/[\\/]/)) {
       if (!seg || seg === '.') continue;
       if (seg === '..') parts.pop();
       else parts.push(seg);

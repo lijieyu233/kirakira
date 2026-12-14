@@ -20,4 +20,17 @@ drag();pointer(w,'pointermove',500);cm.destroy();pointer(w,'pointerup',500);asse
 assert.equal(w.MarkdownImages.size('原样\\|240').width,null);
 const cm2=w.MdEditor.create({parent:w.document.getElementById('editor'),doc:'正文\n\n![[中文.png|240]]\n\n尾部',live:true});assert.equal(cm2.view.dom.querySelector('.cm-md-img img').style.width,'240px');cm2.setReadOnly(true);assert.equal(cm2.view.dom.querySelector('.md-image-resize'),null);cm2.destroy();
 const cm3=w.MdEditor.create({parent:w.document.getElementById('editor'),doc:'正文\n\n`![[中文.png]]`\n\n```md\n![说明](a.png)\n```',live:true});assert.equal(cm3.view.dom.querySelector('.cm-md-img'),null);cm3.destroy();
-dom.window.close();console.log('Markdown图片：标准/Obsidian尺寸语法、拖动延迟提交、撤销重做、取消、失效文档、销毁和只读保护通过');
+// 绝对路径（无 file:/// 前缀的 Windows 盘符路径、反斜杠、含 # 文件名）不应再拼接笔记目录
+const base='C:/Users/Administrator/.gemini/antigravity/brain/abc';
+assert.equal(w.MdEditor.resolveImgSrc('C:/Users/Administrator/.gemini/antigravity/brain/abc/hw_a.png',base),'file:///C:/Users/Administrator/.gemini/antigravity/brain/abc/hw_a.png');
+assert.equal(w.MdEditor.resolveImgSrc('C:\\Users\\Admin\\img#1.png',base),'file:///C:/Users/Admin/img%231.png');
+assert.equal(w.MdEditor.resolveImgSrc('../shared/pic.png',base),'file:///C:/Users/Administrator/.gemini/antigravity/brain/shared/pic.png');
+assert.equal(w.MdEditor.resolveImgSrc('https://example.com/a.png',base),'https://example.com/a.png');
+w.eval(read('plugin-loader.js'));
+const mdRender=w.MI.renderFor({path:base+'/doc.md',name:'doc.md',ext:'md'});
+const previewWrap=mdRender({path:base+'/doc.md',name:'doc.md',ext:'md',content:'![实拍](C:/Users/Administrator/.gemini/antigravity/brain/abc/hw_a.png)\n\n![相对](./sub/b.png)'});
+const previewImgs=[...previewWrap.querySelectorAll('img')];
+assert.equal(previewImgs.length,2);
+assert.equal(previewImgs[0].src,'file:///C:/Users/Administrator/.gemini/antigravity/brain/abc/hw_a.png');
+assert.equal(previewImgs[1].src,'file:///C:/Users/Administrator/.gemini/antigravity/brain/abc/sub/b.png');
+dom.window.close();console.log('Markdown图片：标准/Obsidian尺寸语法、拖动延迟提交、撤销重做、取消、失效文档、销毁、只读保护和绝对路径渲染通过');
