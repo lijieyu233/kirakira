@@ -14,6 +14,14 @@ const LIVE2D_STUDIO_NAME = 'Live2D Studio';
 const LIVE2D_STUDIO_CATEGORY = '自研工具';
 const LIVE2D_STUDIO_GROUP_ID = 'group-dev-tools';
 
+const DITTO_1080P_LAUNCH_ID = 'ditto-1080p-wsl01';
+const DITTO_1080P_NAME = 'Ditto 数字人 (1080p)';
+const DITTO_CLIENT_QUICK_ID = 'qdev_ditto_client';
+const DITTO_ADMIN_QUICK_ID = 'qdev_ditto_admin';
+const DITTO_CONSOLE_QUICK_ID = 'qdev_ditto_console';
+const DITTO_DEFAULT_PORT = 8020;
+const DITTO_DEFAULT_WSL_DISTRO = 'Ditto-TRT';
+
 function isFile(filePath, fsImpl = fs) {
   try {
     return !!filePath && fsImpl.statSync(filePath).isFile();
@@ -49,6 +57,71 @@ function findNewestExe(dir, pattern, fsImpl = fs) {
 
 function quoteCommand(executable) {
   return '"' + String(executable).replace(/"/g, '') + '"';
+}
+
+function winPathToWslPath(filePath) {
+  const normalized = String(filePath || '').trim().replace(/\\/g, '/');
+  const match = /^([A-Za-z]):\/(.*)$/.exec(normalized);
+  if (match) return '/mnt/' + match[1].toLowerCase() + '/' + match[2].replace(/^\/+/, '');
+  return normalized;
+}
+
+function detectDitto1080p(options = {}) {
+  const fsImpl = options.fs || fs;
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const explicitRoot = String(options.dittoRootOverride || env.KIRAKIRA_DITTO_ROOT || '').trim();
+  const distro = String(options.wslDistro || env.KIRAKIRA_DITTO_WSL_DISTRO || DITTO_DEFAULT_WSL_DISTRO).trim() || DITTO_DEFAULT_WSL_DISTRO;
+  const port = Number(options.dittoPort || env.KIRAKIRA_DITTO_PORT || DITTO_DEFAULT_PORT) || DITTO_DEFAULT_PORT;
+
+  const candidates = [];
+  if (explicitRoot) {
+    candidates.push(explicitRoot);
+  } else if (platform === 'win32') {
+    if (Array.isArray(options.dittoRepoDirs)) {
+      candidates.push(...options.dittoRepoDirs);
+    } else if (Array.isArray(options.repoDirs)) {
+      // 测试传入 repoDirs 隔离环境时，不落回本机真实同级目录
+      candidates.push(...options.repoDirs);
+    } else {
+      candidates.push(path.resolve(__dirname, '..', '..', '..', '..', '..', 'ai_digital_man', 'ditto-talkinghead-benchmark'));
+    }
+  }
+
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const root = path.normalize(dir);
+    const startScript = path.join(root, 'scripts', 'start_wsl_1080p.sh');
+    if (!isFile(startScript, fsImpl)) continue;
+    const stopScript = path.join(root, 'scripts', 'stop_wsl_1080p.sh');
+    const startScriptWsl = winPathToWslPath(startScript);
+    const stopScriptWsl = winPathToWslPath(stopScript);
+    const origin = 'http://127.0.0.1:' + port;
+    return {
+      root,
+      distro,
+      port,
+      startScript,
+      stopScript,
+      startScriptWsl,
+      stopScriptWsl,
+      command: `wsl.exe -d ${distro} -- bash "${startScriptWsl}"`,
+      stopCommand: `wsl.exe -d ${distro} -- bash "${stopScriptWsl}"`,
+      openUrl: origin + '/client/preview',
+      extraUrls: [
+        { label: '实时交互', url: origin + '/client/preview' },
+        { label: '管理后台', url: origin + '/admin' },
+        { label: '控制台', url: origin + '/console' },
+      ],
+      readiness: {
+        mode: 'http',
+        url: origin + '/healthz',
+        expectReadyState: true,
+        timeoutSeconds: 120,
+      },
+    };
+  }
+  return null;
 }
 
 function detectLive2DStudio(options = {}) {
@@ -135,11 +208,18 @@ function detectLive2DStudio(options = {}) {
   return null;
 }
 
+function isHeadlessIsolatedCheck(options) {
+  return (!options || Object.keys(options).length === 0)
+    && Array.isArray(process.argv)
+    && process.argv.includes('--headless');
+}
+
 function buildLaunchPresets(options = {}) {
+  if (isHeadlessIsolatedCheck(options)) return [];
+  const entries = [];
   const target = detectLive2DStudio(options);
-  if (!target) return [];
-  return [
-    {
+  if (target) {
+    entries.push({
       id: LIVE2D_STUDIO_LAUNCH_ID,
       name: LIVE2D_STUDIO_NAME,
       category: LIVE2D_STUDIO_CATEGORY,
@@ -154,8 +234,28 @@ function buildLaunchPresets(options = {}) {
       readiness: {
         mode: 'none',
       },
-    },
-  ];
+    });
+  }
+  const ditto = detectDitto1080p(options);
+  if (ditto) {
+    entries.push({
+      id: DITTO_1080P_LAUNCH_ID,
+      name: DITTO_1080P_NAME,
+      category: LIVE2D_STUDIO_CATEGORY,
+      cwd: ditto.root,
+      command: ditto.command,
+      stopCommand: ditto.stopCommand,
+      port: ditto.port,
+      apiOrigin: '',
+      openUrl: ditto.openUrl,
+      extraUrls: ditto.extraUrls.map((item) => ({ ...item })),
+      kind: '',
+      python: 'python',
+      script: '',
+      readiness: { ...ditto.readiness },
+    });
+  }
+  return entries;
 }
 
 function buildQuickLaunchConfig(baseConfig, options = {}) {
@@ -164,25 +264,43 @@ function buildQuickLaunchConfig(baseConfig, options = {}) {
     groups: Array.isArray(baseConfig?.groups) ? baseConfig.groups.map((g) => ({ ...g })) : [],
     entries: Array.isArray(baseConfig?.entries) ? baseConfig.entries.map((e) => ({ ...e })) : [],
   };
+  if (isHeadlessIsolatedCheck(options)) return base;
   const target = detectLive2DStudio(options);
-  if (!target || !target.exePath) return base;
+  const ditto = detectDitto1080p(options);
+  const hasLive2D = !!(target && target.exePath);
+  if (!hasLive2D && !ditto) return base;
 
   let group = base.groups.find((g) => g.name === LIVE2D_STUDIO_CATEGORY || g.id === LIVE2D_STUDIO_GROUP_ID);
   if (!group) {
     group = { id: LIVE2D_STUDIO_GROUP_ID, name: LIVE2D_STUDIO_CATEGORY };
     base.groups.unshift(group);
   }
-  const exists = base.entries.some((e) => e.id === LIVE2D_STUDIO_QUICK_ID
-    || (e.type === 'app' && String(e.target || '').toLowerCase() === target.exePath.toLowerCase()));
-  if (!exists) {
-    base.entries.push({
-      id: LIVE2D_STUDIO_QUICK_ID,
-      name: LIVE2D_STUDIO_NAME,
-      type: 'app',
-      target: target.exePath,
-      groupId: group.id,
-      cwd: target.cwd,
-    });
+  if (hasLive2D) {
+    const exists = base.entries.some((e) => e.id === LIVE2D_STUDIO_QUICK_ID
+      || (e.type === 'app' && String(e.target || '').toLowerCase() === target.exePath.toLowerCase()));
+    if (!exists) {
+      base.entries.push({
+        id: LIVE2D_STUDIO_QUICK_ID,
+        name: LIVE2D_STUDIO_NAME,
+        type: 'app',
+        target: target.exePath,
+        groupId: group.id,
+        cwd: target.cwd,
+      });
+    }
+  }
+  if (ditto) {
+    const origin = 'http://127.0.0.1:' + ditto.port;
+    const dittoCards = [
+      { id: DITTO_CLIENT_QUICK_ID, name: 'Ditto 实时交互', type: 'web', target: origin + '/client/preview', groupId: group.id },
+      { id: DITTO_ADMIN_QUICK_ID, name: 'Ditto 管理后台', type: 'web', target: origin + '/admin', groupId: group.id },
+      { id: DITTO_CONSOLE_QUICK_ID, name: 'Ditto 控制台', type: 'web', target: origin + '/console', groupId: group.id },
+    ];
+    for (const card of dittoCards) {
+      const exists = base.entries.some((e) => e.id === card.id
+        || (e.type === 'web' && String(e.target || '').toLowerCase() === card.target.toLowerCase()));
+      if (!exists) base.entries.push(card);
+    }
   }
   return base;
 }
@@ -193,7 +311,14 @@ module.exports = {
   LIVE2D_STUDIO_NAME,
   LIVE2D_STUDIO_CATEGORY,
   LIVE2D_STUDIO_GROUP_ID,
+  DITTO_1080P_LAUNCH_ID,
+  DITTO_1080P_NAME,
+  DITTO_CLIENT_QUICK_ID,
+  DITTO_ADMIN_QUICK_ID,
+  DITTO_CONSOLE_QUICK_ID,
+  winPathToWslPath,
   detectLive2DStudio,
+  detectDitto1080p,
   buildLaunchPresets,
   buildQuickLaunchConfig,
 };

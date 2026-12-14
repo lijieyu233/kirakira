@@ -129,6 +129,83 @@ function touch(filePath) {
       assert.deepEqual(reloaded.config.entries, []);
     });
 
+    await test('Ditto 1080p 预设发现：环境变量覆盖与同级目录自动发现、WSL路径转换、启动项及三张网页快捷卡片', () => {
+      assert.equal(presets.winPathToWslPath('D:\\document\\code\\ditto\\scripts\\start_wsl_1080p.sh'), '/mnt/d/document/code/ditto/scripts/start_wsl_1080p.sh');
+      assert.equal(presets.winPathToWslPath('/mnt/d/foo/bar.sh'), '/mnt/d/foo/bar.sh');
+
+      const box = path.join(root, 'ditto-preset');
+      const dittoRoot = path.join(box, 'ditto-talkinghead-benchmark');
+      touch(path.join(dittoRoot, 'scripts', 'start_wsl_1080p.sh'));
+      touch(path.join(dittoRoot, 'scripts', 'stop_wsl_1080p.sh'));
+
+      const envHit = presets.detectDitto1080p({
+        platform: 'win32',
+        env: { KIRAKIRA_DITTO_ROOT: dittoRoot },
+        dittoRepoDirs: [],
+      });
+      assert.ok(envHit);
+      assert.equal(envHit.root, path.normalize(dittoRoot));
+      assert.equal(envHit.port, 8020);
+      assert.match(envHit.command, /^wsl\.exe -d Ditto-TRT -- bash "\/mnt\/[a-z]\/.*\/scripts\/start_wsl_1080p\.sh"$/);
+      assert.match(envHit.stopCommand, /^wsl\.exe -d Ditto-TRT -- bash "\/mnt\/[a-z]\/.*\/scripts\/stop_wsl_1080p\.sh"$/);
+      assert.deepEqual(envHit.readiness, {
+        mode: 'http',
+        url: 'http://127.0.0.1:8020/healthz',
+        expectReadyState: true,
+        timeoutSeconds: 120,
+      });
+
+      const entries = presets.buildLaunchPresets({
+        platform: 'win32',
+        env: { KIRAKIRA_DITTO_ROOT: dittoRoot },
+        localAppData: path.join(box, 'empty-local'),
+        homedir: box,
+        repoDirs: [],
+      });
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].id, presets.DITTO_1080P_LAUNCH_ID);
+      assert.equal(entries[0].name, 'Ditto 数字人 (1080p)');
+      assert.equal(entries[0].category, '自研工具');
+      assert.equal(entries[0].port, 8020);
+      assert.equal(entries[0].openUrl, 'http://127.0.0.1:8020/client/preview');
+      assert.equal(entries[0].stopCommand, envHit.stopCommand);
+      assert.deepEqual(entries[0].extraUrls, [
+        { label: '实时交互', url: 'http://127.0.0.1:8020/client/preview' },
+        { label: '管理后台', url: 'http://127.0.0.1:8020/admin' },
+        { label: '控制台', url: 'http://127.0.0.1:8020/console' },
+      ]);
+
+      const base = quickLaunchService.defaults();
+      const ql = presets.buildQuickLaunchConfig(base, {
+        platform: 'win32',
+        env: {},
+        localAppData: path.join(box, 'empty-local'),
+        homedir: box,
+        repoDirs: [],
+        dittoRepoDirs: [dittoRoot],
+      });
+      const devGroup = ql.groups.find((g) => g.id === presets.LIVE2D_STUDIO_GROUP_ID);
+      assert.ok(devGroup && devGroup.name === '自研工具');
+      assert.deepEqual(
+        ql.entries.map((e) => [e.id, e.name, e.type, e.target, e.groupId]),
+        [
+          ['qdev_ditto_client', 'Ditto 实时交互', 'web', 'http://127.0.0.1:8020/client/preview', 'group-dev-tools'],
+          ['qdev_ditto_admin', 'Ditto 管理后台', 'web', 'http://127.0.0.1:8020/admin', 'group-dev-tools'],
+          ['qdev_ditto_console', 'Ditto 控制台', 'web', 'http://127.0.0.1:8020/console', 'group-dev-tools'],
+        ]
+      );
+      // 幂等：再次合入不重复添加
+      const qlAgain = presets.buildQuickLaunchConfig(ql, {
+        platform: 'win32',
+        env: {},
+        localAppData: path.join(box, 'empty-local'),
+        homedir: box,
+        repoDirs: [],
+        dittoRepoDirs: [dittoRoot],
+      });
+      assert.equal(qlAgain.entries.length, 3);
+    });
+
     console.log(`启动预设：${passed} 通过 / 0 失败`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

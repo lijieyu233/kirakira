@@ -926,6 +926,89 @@ async function test(name, run) { await run(); passed++; console.log('  ok ' + na
         fs.writeFileSync(script, "print('retried')\n", 'utf8'); assert.equal((await service.startEntry(entry)).ok, true);
       } finally { clearInterval(timer); await service.stopEntry(entry); }
     });
+    await test('stopCommand 停止自有与外部监听服务并核验端口释放，失败保留记录；saveConfig 规范化透传扩展字段', async () => {
+      const f = fixture();
+      const entry = {
+        ...f.entry,
+        port: 18089,
+        stopCommand: '  wsl.exe -d Ditto-TRT -- bash "/mnt/d/stop.sh"  ',
+        extraUrls: [
+          { label: '实时交互', url: 'http://127.0.0.1:8020/client/preview' },
+          { label: '非法协议', url: 'javascript:alert(1)' },
+          { label: '控制台', url: 'http://127.0.0.1:8020/console' },
+        ],
+        readiness: { mode: 'http', url: 'http://127.0.0.1:8020/healthz', expectReadyState: true, timeoutSeconds: 120 },
+      };
+      const saved = f.service.saveConfig({ apiOrigins: [], entries: [entry], keepOnExit: false });
+      assert.equal(saved.entries[0].stopCommand, 'wsl.exe -d Ditto-TRT -- bash "/mnt/d/stop.sh"');
+      assert.deepEqual(saved.entries[0].extraUrls, [
+        { label: '实时交互', url: 'http://127.0.0.1:8020/client/preview' },
+        { label: '控制台', url: 'http://127.0.0.1:8020/console' },
+      ]);
+      assert.deepEqual(saved.entries[0].readiness, entry.readiness);
+
+      // 自有进程停止：先杀 Win32 根进程，再执行 stopCommand
+      await f.service.startEntry(saved.entries[0]);
+      const stopped = await f.service.stopEntry(saved.entries[0]);
+      assert.equal(stopped.ok, true);
+      assert.equal(f.kills.length, 1);
+      assert.equal(f.bridges.length, 1);
+      assert.equal(f.bridges[0].args.at(-1), '"' + saved.entries[0].stopCommand + '"');
+
+      // 外部/WSL2 监听（无自有记录）：配置了 stopCommand 允许面板显示可停止并受控执行 stopCommand
+      const ext = fixture({ portUp: true, listener: 999 });
+      const extEntry = { ...saved.entries[0], readiness: { mode: 'none' } };
+      const [st] = await ext.service.statusOf([extEntry]);
+      assert.equal(st.portResponding, true);
+      assert.equal(st.canStop, true);
+      assert.equal(st.canStart, false);
+      // stopCommand 失败时不得清除状态，报 STOP_COMMAND_FAILED
+      ext.options.bridge = { status: 1, stderr: 'port busy' };
+      const failedStop = await ext.service.stopEntry(extEntry);
+      assert.equal(failedStop.ok, false);
+      assert.equal(failedStop.errorCode, 'STOP_COMMAND_FAILED');
+      // stopCommand 成功并释放端口后确认停止
+      ext.options.bridge = { status: 0, stdout: '[ditto-stop] port released' };
+      ext.options.listener = null;
+      const okStop = await ext.service.stopEntry(extEntry);
+      assert.equal(okStop.ok, true);
+      assert.equal(ext.bridges.length, 2);
+    });
+    await test('HTTP 就绪探针真实请求 /healthz：starting 等待 → ready 就绪 → 503 不可用', async () => {
+      const http = require('http');
+      let phase = 'starting';
+      const server = http.createServer((req, res) => {
+        if (req.url !== '/healthz') { res.writeHead(404); res.end(); return; }
+        if (phase === 'down') { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"state":"error"}'); return; }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, state: phase }));
+      });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      const port = server.address().port;
+      try {
+        const f = fixture({ portUp: true });
+        const entry = {
+          ...f.entry,
+          port,
+          readiness: { mode: 'http', url: `http://127.0.0.1:${port}/healthz`, expectReadyState: true, timeoutSeconds: 30 },
+        };
+        assert.equal((await f.service.startEntry({ ...entry, port: 0 })).ok, true);
+        let [st] = await f.service.statusOf([entry]);
+        assert.equal(st.readiness.mode, 'http');
+        assert.equal(st.readiness.state, 'waiting');
+        phase = 'ready';
+        [st] = await f.service.statusOf([entry]);
+        assert.equal(st.readiness.state, 'ready');
+        phase = 'down';
+        [st] = await f.service.statusOf([entry]);
+        assert.equal(st.readiness.state, 'unavailable');
+        phase = 'ready';
+        [st] = await f.service.statusOf([entry]);
+        assert.equal(st.readiness.state, 'ready');
+      } finally {
+        await new Promise(resolve => server.close(resolve));
+      }
+    });
     console.log(`结果: ${passed} 通过, 0 失败`);
   } finally {
     if (path.dirname(fs.realpathSync(temp)) !== fs.realpathSync(os.tmpdir()) || !path.basename(temp).startsWith('myide-launch-tests-')) throw Error('清理目标越界');

@@ -7,6 +7,8 @@
 const { spawn, execFile } = require('child_process');
 const { randomUUID } = require('crypto');
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const path = require('path');
 const os = require('os');
 const net = require('net');
@@ -291,12 +293,41 @@ function loadConfig() {
     return emptyConfig();
   }
 }
+function normalizeExtraUrls(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  const items = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const label = String(item.label || '').trim();
+    const url = String(item.url || '').trim();
+    if (!label || !/^https?:\/\//i.test(url)) continue;
+    items.push({ label, url });
+  }
+  return items.length ? items : undefined;
+}
+function normalizeEntryConfig(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  const next = { ...entry };
+  if (typeof next.stopCommand === 'string') {
+    const trimmed = next.stopCommand.trim();
+    if (trimmed) next.stopCommand = trimmed;
+    else delete next.stopCommand;
+  } else if (next.stopCommand !== undefined) {
+    delete next.stopCommand;
+  }
+  if (next.extraUrls !== undefined) {
+    const urls = normalizeExtraUrls(next.extraUrls);
+    if (urls) next.extraUrls = urls;
+    else delete next.extraUrls;
+  }
+  return next;
+}
 function saveConfig(cfg, expected) {
   // AI与手工表单共享机器配置；旧表单不能把刚新增的程序整表覆盖掉。
   if(expected && JSON.stringify(loadConfig())!==JSON.stringify(expected))throw Object.assign(Error('启动配置已变化，请刷新后再保存'),{code:'LAUNCH_CONFIG_CHANGED'});
   const next = {
     apiOrigins: Array.isArray(cfg && cfg.apiOrigins) ? cfg.apiOrigins : [DEFAULT_API_ORIGIN],
-    entries: Array.isArray(cfg && cfg.entries) ? cfg.entries : [],
+    entries: Array.isArray(cfg && cfg.entries) ? cfg.entries.map(normalizeEntryConfig) : [],
     keepOnExit: !!(cfg && cfg.keepOnExit),
   };
   fs.mkdirSync(configDir, { recursive: true });
@@ -334,7 +365,7 @@ function setState(id, info) {
   return saveState(st);
 }
 
-// ---------- 端口探测 ----------
+// ---------- 端口与 HTTP 就绪探测 ----------
 function checkPort(port) {
   return new Promise((resolve) => {
     const p = Number(port);
@@ -347,6 +378,64 @@ function checkPort(port) {
     sock.once('timeout', () => finish(false));
     sock.once('error', () => finish(false));
     sock.connect(p, '127.0.0.1');
+  });
+}
+
+// 仅在 HTTP 200 且满足规则（如 Ditto /healthz 的 ok=true && state="ready"）时返回 true；
+// 响应体截断到 512KiB 防止大诊断 JSON 撑爆轮询内存，超时或网络错误安静返回 false。
+function checkHttpReadiness(rule) {
+  return new Promise((resolve) => {
+    if (!rule || rule.mode !== 'http' || !rule.url) return resolve(false);
+    let parsed;
+    try { parsed = new URL(rule.url); } catch { return resolve(false); }
+    const client = parsed.protocol === 'https:' ? https : http;
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(!!v); } };
+    let req;
+    try {
+      req = client.get(parsed, { timeout: 1500, headers: { Accept: 'application/json, text/plain, */*' } }, (res) => {
+        const chunks = [];
+        let bytes = 0;
+        const MAX_BODY = 512 * 1024;
+        res.on('data', (chunk) => {
+          if (bytes >= MAX_BODY) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          const slice = bytes + buf.length > MAX_BODY ? buf.subarray(0, MAX_BODY - bytes) : buf;
+          chunks.push(slice);
+          bytes += slice.length;
+        });
+        res.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8');
+          finish(Readiness.evaluateHttpResponse(rule, { ok: true, status: res.statusCode, body }));
+        });
+        res.on('error', () => finish(false));
+      });
+    } catch { return finish(false); }
+    req.setTimeout(1500, () => { try { req.destroy(); } catch {} finish(false); });
+    req.on('error', () => finish(false));
+  });
+}
+
+function runStopCommand(entry, cfg) {
+  const stopCmd = typeof entry.stopCommand === 'string' ? entry.stopCommand.trim() : '';
+  if (!stopCmd) return Promise.resolve({ ok: true, skipped: true, stdout: '', stderr: '' });
+  return new Promise((resolve) => {
+    execFile(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + stopCmd + '"'], {
+      cwd: entry.cwd && fs.existsSync(entry.cwd) ? entry.cwd : undefined,
+      env: envFor(entry, cfg || loadConfig()),
+      encoding: 'utf8',
+      timeout: 30000,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    }, (error, stdout, stderr) => {
+      const status = error ? (typeof error.code === 'number' ? error.code : null) : 0;
+      const signal = error && error.signal || null;
+      const ok = !error && status === 0 && !signal;
+      const reason = error ? String(error.message || error)
+        : signal ? '被信号 ' + signal + ' 终止' : '退出码 ' + status;
+      resolve({ ok, skipped: false, status, signal, error: ok ? '' : reason, stdout: String(stdout || ''), stderr: String(stderr || '') });
+    });
   });
 }
 
@@ -543,7 +632,8 @@ async function startUnlocked(entry, beforeEffect = () => {}) {
   child.unref();   // 不阻塞 my_ide 退出（进程本身不受影响，继续跑）
   book.readiness = Readiness.createObservation(readinessRule, book.runId);
   const info = { pid: child.pid, startedAt: Date.now(), command: entry.command, cwd: entry.cwd || '',
-    launchId: book.runId, identityVersion: 1, port: Number(entry.port) || 0, readinessRule };
+    launchId: book.runId, identityVersion: 1, port: Number(entry.port) || 0, readinessRule,
+    ...(typeof entry.stopCommand === 'string' && entry.stopCommand.trim() ? { stopCommand: entry.stopCommand.trim() } : {}) };
   const live = { proc: child, ...info };
   procs.set(entry.id, live);
   setState(entry.id, info);
@@ -726,9 +816,34 @@ async function stopUnlocked(entry, beforeEffect = () => {}) {
       if (requested) details.killed.push(identity.pid); details.confirmedStopped.push(identity.pid);
     }
   }
+  const stopCmd = typeof entry.stopCommand === 'string' && entry.stopCommand.trim()
+    ? entry.stopCommand.trim()
+    : (record && typeof record.stopCommand === 'string' && record.stopCommand.trim() ? record.stopCommand.trim() : '');
+  const hadOwnedRecord = !!(pid || (record && Array.isArray(record.descendants) && record.descendants.length));
+  let ranStopCommand = false;
+  if (stopCmd) {
+    const shouldRunStopCmd = hadOwnedRecord || (port && await checkPort(port));
+    if (shouldRunStopCmd) {
+      beforeEffect('stop');
+      pushLog(entry.id, '$ ' + stopCmd);
+      const stopRes = await runStopCommand({ ...entry, stopCommand: stopCmd });
+      if (stopRes.stdout) pushLog(entry.id, stopRes.stdout, 'stdout');
+      if (stopRes.stderr) pushLog(entry.id, stopRes.stderr, 'stderr');
+      if (!stopRes.ok) {
+        return stopFailure(entry, 'STOP_COMMAND_FAILED', '停止命令执行失败：' + stopRes.error, details);
+      }
+      ranStopCommand = true;
+    }
+  }
   if (port) {
-    await new Promise((r) => setTimeout(r, 300));
-    const left = await pidsListeningOnPort(port);
+    // WSL2 端口转发回收有时滞后于 bash 返回数百毫秒；执行过 stopCommand 时短轮询等待彻底释放。
+    const waitAttempts = ranStopCommand ? 12 : 1;
+    let left = null;
+    for (let attempt = 0; attempt < waitAttempts; attempt++) {
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 250));
+      left = await pidsListeningOnPort(port);
+      if (!left.ok || !left.pids.length) break;
+    }
     if (!left.ok) return stopFailure(entry, 'PORT_CHECK_FAILED', '无法确认端口状态：' + left.error, details);
     if (left.pids.length) {
       details.foreignListeners = left.pids;
@@ -798,26 +913,49 @@ async function statusEvidence(entry, records, evidence, portResponding, listener
       else if (children.alive.length) { processAlive = true; ownership = 'owned'; }
     }
   } else if (record && record.kind === 'usb-tunnel') ownership = 'bridge';
+  const hasStopCommand = typeof entry.stopCommand === 'string' && !!entry.stopCommand.trim();
   const external=portResponding && !processAlive && entry.kind!=='usb-tunnel' ? externalListener(entry,evidence,listeners) : null;
   if(external) { processAlive=true; ownership='external'; evidenceError=''; }
+  let externalByHttp = false;
+  if (!processAlive && portResponding && hasStopCommand && entry.kind !== 'usb-tunnel' && ownership === 'none' && entry.readiness && entry.readiness.mode === 'http') {
+    let httpRule = null;
+    try { httpRule = Readiness.normalizeRule(entry); } catch {}
+    if (httpRule && await checkHttpReadiness(httpRule)) {
+      processAlive = true;
+      ownership = 'external';
+      evidenceError = '';
+      externalByHttp = true;
+    }
+  }
   const bridge = ownership === 'bridge';
   const observation = logs.get(entry.id)?.readiness;
   let readiness = { state: processAlive ? 'none' : 'inactive', mode: 'none', runId: record && record.launchId || null };
-  if (external) readiness = { state:'unknown',mode:'none',runId:null,reason:'已识别为其他启动器启动的程序；停止或重启请使用原启动器。' };
+  if (externalByHttp) readiness = { state: 'ready', mode: 'http', runId: null };
+  else if (external) readiness = { state:'unknown',mode:'none',runId:null,reason: hasStopCommand ? '已识别为其他启动器启动的程序；已配置停止命令，可在面板中受控停止。' : '已识别为其他启动器启动的程序；停止或重启请使用原启动器。' };
   else if (bridge) readiness = { ...readiness, state: 'unsupported', reason: '未验证daemon存活' };
   else if (processAlive && ownership !== 'owned') readiness = { ...readiness, state: 'unknown', reason: '进程归属未确认，不能验证就绪' };
   else if (processAlive && observation && observation.runId === record.launchId) {
-    const responded = observation.rule.mode === 'port' ? (observation.rule.port === Number(entry.port) ? portResponding : await checkPort(observation.rule.port)) : null;
+    const responded = observation.rule.mode === 'port'
+      ? (observation.rule.port === Number(entry.port) ? portResponding : await checkPort(observation.rule.port))
+      : observation.rule.mode === 'http'
+        ? await checkHttpReadiness(observation.rule)
+        : null;
     readiness = observation.snapshot(responded);
   } else if (processAlive && record.readinessRule && record.readinessRule.mode !== 'none') {
-    readiness = { ...readiness, state: 'unknown', mode: record.readinessRule.mode, reason: '后台恢复缺少本次运行的就绪观察，请查看实际服务；不会用旧日志确认' };
+    if (record.readinessRule.mode === 'http') {
+      const ok = await checkHttpReadiness(record.readinessRule);
+      readiness = { ...readiness, state: ok ? 'ready' : 'waiting', mode: 'http' };
+    } else {
+      readiness = { ...readiness, state: 'unknown', mode: record.readinessRule.mode, reason: '后台恢复缺少本次运行的就绪观察，请查看实际服务；不会用旧日志确认' };
+    }
   }
-  // 保留alive/by兼容旧调用；面板只能用独立的归属证据授权停止，端口响应不是进程存活证明。
+  const canStopViaCommand = hasStopCommand && portResponding && (ownership === 'none' || ownership === 'external');
+  // 保留alive/by兼容旧调用；面板只能用独立的归属证据授权停止，端口响应不是进程存活证明（显式配置了 stopCommand 的跨环境服务除外）。
   return { id: entry.id, alive: entry.port ? portResponding : processAlive || bridge,
     by: entry.port ? 'port' : live ? 'proc' : record && record.pid ? 'pid' : bridge ? 'state' : 'none',
     pid: external?.pid || record && record.pid || 0, processAlive, portResponding, ownership, evidenceError, readiness,
     externalProcess:external,
-    canStop: processAlive && ownership === 'owned' || bridge,
+    canStop: processAlive && ownership === 'owned' || bridge || canStopViaCommand,
     canStart: !processAlive && !bridge && ownership !== 'unknown' && ownership !== 'foreign' && !portResponding,
     phase: processAlive ? 'running' : bridge ? 'bridge' : record && record.endedAt ? 'exited' : 'stopped',
     runId: external ? null : record && record.launchId || null, endedAt: external ? null : record && record.endedAt || null,
@@ -948,7 +1086,12 @@ function shutdown() {
           });
           results.push({ id, name, ...result });
         } else {
-          const result = await operate({ id, port: record.port || entry && entry.port || 0 }, '退出停止', stopUnlocked);
+          const result = await operate({
+            id,
+            port: record.port || entry && entry.port || 0,
+            cwd: record.cwd || entry && entry.cwd || '',
+            stopCommand: record.stopCommand || entry && entry.stopCommand || '',
+          }, '退出停止', stopUnlocked);
           results.push({ id, name, ...result });
         }
       } catch (error) { results.push({ id, name, ok: false, error: String(error && error.message || error) }); }
@@ -972,6 +1115,6 @@ module.exports = {
   setConfigDir, setPresetProvider, paths, getKeepOnExit, setKeepOnExit,
   loadConfig, saveConfig, addOrigin, removeOrigin, importFrom,
   startEntry, stopEntry, restartEntry, aliveEntry, statusOf,
-  getLogs, clearLogs, checkPort,
+  getLogs, clearLogs, checkPort, checkHttpReadiness,
   shutdown, setExitPending,
 };

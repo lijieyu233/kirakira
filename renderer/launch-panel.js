@@ -48,15 +48,21 @@ const LaunchPanel = (() => {
     if (s.operation) return '正在' + s.operation;
     if (s.ownership === 'external' && s.processAlive) return '运行中 · 外部启动';
     if (s.processAlive || s.alive && s.by !== 'port' && s.by !== 'state') {
-      const ready = s.readiness || {}, states = { waiting: '等待就绪', ready: ready.mode === 'port' ? '已就绪 · 端口响应（来源未验证）' : '已就绪 · 本次输出已匹配',
-        'timed-out': '就绪超时 · 进程仍在运行', unavailable: '就绪端口不再响应 · 进程仍在运行', unknown: '就绪未确认' };
-      const mode=ready.mode || e.readiness?.mode || 'none';
-      const readinessText=['port','output'].includes(mode) ? states[ready.state] || '就绪未确认' : '';
-      return ['运行中',readinessText,s.ownership !== 'owned' ? '归属未确认' : ''].filter(Boolean).join(' · ');
+      const ready = s.readiness || {};
+      const mode = ready.mode || e.readiness?.mode || 'none';
+      const states = {
+        waiting: mode === 'http' ? '等待健康接口就绪' : '等待就绪',
+        ready: mode === 'port' ? '已就绪 · 端口响应（来源未验证）' : mode === 'http' ? '已就绪 · 健康接口正常' : '已就绪 · 本次输出已匹配',
+        'timed-out': '就绪超时 · 进程仍在运行',
+        unavailable: mode === 'http' ? '健康接口不再就绪 · 进程仍在运行' : '就绪端口不再响应 · 进程仍在运行',
+        unknown: '就绪未确认',
+      };
+      const readinessText = ['port', 'output', 'http'].includes(mode) ? states[ready.state] || '就绪未确认' : '';
+      return ['运行中', readinessText, s.ownership !== 'owned' ? '归属未确认' : ''].filter(Boolean).join(' · ');
     }
     if (s.ownership === 'bridge' || s.by === 'state') return '桥接已登记 · 未验证 daemon 存活';
     if (s.ownership === 'unknown' || s.ownership === 'foreign') return '进程归属未确认';
-    if (s.portResponding || s.alive && s.by === 'port') return '端口有响应 · 进程归属未确认';
+    if (s.portResponding || s.alive && s.by === 'port') return s.canStop ? '端口有响应 · 可直接停止' : '端口有响应 · 进程归属未确认';
     if (s.phase === 'exited') {
       if (s.exitSignal) return '异常退出 · ' + s.exitSignal;
       if (s.exitCode !== 0) {
@@ -215,6 +221,21 @@ const LaunchPanel = (() => {
     const global = document.createElement('div'); global.id = 'launch-operation-summary'; global.className = 'launch-operation'; global.hidden = true;
     global.innerHTML = '<span id="launch-summary-text" role="status"></span><button id="launch-status-retry" class="lp-foot-btn" hidden>重试读取</button>';
     q('launch-body').before(global);
+    const extraUrlsBar = document.createElement('span');
+    extraUrlsBar.id = 'lm-extra-urls';
+    extraUrlsBar.className = 'lm-extra-urls';
+    extraUrlsBar.style.display = 'inline-flex';
+    extraUrlsBar.style.gap = '4px';
+    extraUrlsBar.style.alignItems = 'center';
+    extraUrlsBar.hidden = true;
+    extraUrlsBar.addEventListener('click', (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('.lm-extra-url-btn') : null;
+      if (!btn || btn.disabled) return;
+      const href = btn.dataset.url;
+      if (href && /^https?:\/\//i.test(href) && L() && typeof L().openUrl === 'function') L().openUrl(href);
+    });
+    const openBtn = q('lm-open');
+    if (openBtn) openBtn.after(extraUrlsBar);
     const cfgBtn = document.createElement('button');
     cfgBtn.id = 'lm-config-toggle';
     cfgBtn.type = 'button';
@@ -239,13 +260,15 @@ const LaunchPanel = (() => {
       if (statusError && statusError === previous) toast('读取启动状态失败：' + statusError, 'err');
     };
     const modeSlot = q('launch-ready-slot');
+    const readyOptions = '<option value="none">无需验证</option><option value="port">终端端口响应</option><option value="output">指定输出出现</option><option value="http">HTTP 健康接口就绪</option>';
     const modeField = document.createElement('div');
     modeField.className = 'field';
-    modeField.innerHTML = '<label for="launch-ready-mode">就绪条件</label><select id="launch-ready-mode" name="readyMode"><option value="none">无需验证</option><option value="port">终端端口响应</option><option value="output">指定输出出现</option></select>';
+    modeField.innerHTML = '<label for="launch-ready-mode">就绪条件</label><select id="launch-ready-mode" name="readyMode">' + readyOptions + '</select>';
     const ready = document.createElement('div'); ready.id = 'launch-readiness-fields';
-    ready.innerHTML = (modeSlot ? '' : '<div class="field"><label for="launch-ready-mode">就绪条件</label><select id="launch-ready-mode" name="readyMode"><option value="none">无需验证</option><option value="port">终端端口响应</option><option value="output">指定输出出现</option></select></div>')
+    ready.innerHTML = (modeSlot ? '' : '<div class="field"><label for="launch-ready-mode">就绪条件</label><select id="launch-ready-mode" name="readyMode">' + readyOptions + '</select></div>')
       + '<div class="grid2 launch-ready-extra">'
       + '<div class="field" id="launch-ready-text-field" hidden><label for="launch-ready-text">匹配输出文本（区分大小写）</label><input id="launch-ready-text" name="readyText" class="mono" maxlength="256" placeholder="如：ready in / Listening on"></div>'
+      + '<div class="field" id="launch-ready-url-field" hidden><label for="launch-ready-url">健康接口地址（HTTP/HTTPS）</label><input id="launch-ready-url" name="readyUrl" class="mono" maxlength="1024" placeholder="如：http://127.0.0.1:8020/healthz"></div>'
       + '<div class="field" id="launch-ready-timeout-field" hidden><label for="launch-ready-timeout">超时秒数（1–3600）</label><input id="launch-ready-timeout" name="readyTimeout" class="mono" type="number" min="1" max="3600" value="30"></div>'
       + '</div>'
       + '<div id="launch-ready-help" role="status">只判断进程存活，不宣称已就绪；保存不会执行命令。</div>';
@@ -258,9 +281,17 @@ const LaunchPanel = (() => {
     const mode = q('launch-ready-mode').value, usb = q('launch-form').elements.kind.value === 'usb-tunnel';
     const usbBox = q('launch-usb-fields');
     if (usbBox) usbBox.hidden = !usb;
-    q('launch-ready-text-field').hidden = mode !== 'output'; q('launch-ready-timeout-field').hidden = mode === 'none';
-    q('launch-ready-text').disabled = mode !== 'output'; q('launch-ready-timeout').disabled = mode === 'none';
-    q('launch-ready-help').textContent = (usb ? 'USB daemon身份尚未核验，暂只能选择无需验证。' : mode === 'port' ? '只验证127.0.0.1的终端端口响应，不能证明响应来自本次进程；超时不停止进程。' : mode === 'output' ? '只匹配本次运行的stdout或stderr，命令回显不算；超时不停止进程。' : '只判断进程存活，不宣称已就绪；保存不会执行命令。') + ' 条件修改仅在下次启动时生效。';
+    q('launch-ready-text-field').hidden = mode !== 'output';
+    if (q('launch-ready-url-field')) q('launch-ready-url-field').hidden = mode !== 'http';
+    q('launch-ready-timeout-field').hidden = mode === 'none';
+    q('launch-ready-text').disabled = mode !== 'output';
+    if (q('launch-ready-url')) q('launch-ready-url').disabled = mode !== 'http';
+    q('launch-ready-timeout').disabled = mode === 'none';
+    q('launch-ready-help').textContent = (usb ? 'USB daemon身份尚未核验，暂只能选择无需验证。'
+      : mode === 'port' ? '只验证127.0.0.1的终端端口响应，不能证明响应来自本次进程；超时不停止进程。'
+      : mode === 'http' ? '等待健康接口返回 HTTP 200（JSON 含 ok/state 时须为 ready）；超时不停止进程。'
+      : mode === 'output' ? '只匹配本次运行的stdout或stderr，命令回显不算；超时不停止进程。'
+      : '只判断进程存活，不宣称已就绪；保存不会执行命令。') + ' 条件修改仅在下次启动时生效。';
   }
   function refreshOperationUI() {
     const e = byId(selectedId), pending = e && (operations.get(e.id) || stOf(e.id).operation), caps = e && capabilities(e);
@@ -791,6 +822,8 @@ const LaunchPanel = (() => {
       }
       q('lm-log').textContent = '';
       logReader.show(null);
+      const extraBarEmpty = q('lm-extra-urls');
+      if (extraBarEmpty) { extraBarEmpty.hidden = true; extraBarEmpty.innerHTML = ''; extraBarEmpty.dataset.urls = ''; }
       for (const id of ['lm-start', 'lm-stop', 'lm-restart', 'lm-open', 'lm-edit', 'lm-del']) q(id).disabled = true;
       refreshOperationUI();
       return;
@@ -805,24 +838,46 @@ const LaunchPanel = (() => {
     dot.title = stateText(e);
     q('lm-open').style.display = '';
     q('lm-open').title = resolvedOpenUrl(e) || '未配置打开页面的地址或端口';
+    // 快捷网页入口（如 Ditto 的实时交互 / 管理后台 / 控制台）：统一内联 SVG，仅在条目配置 extraUrls 时出现
+    const extraBar = q('lm-extra-urls');
+    if (extraBar) {
+      const validExtra = Array.isArray(e.extraUrls)
+        ? e.extraUrls.filter(item => item && typeof item.label === 'string' && item.label.trim() && typeof item.url === 'string' && /^https?:\/\//i.test(item.url.trim()))
+        : [];
+      const extraKey = JSON.stringify(validExtra);
+      if (extraBar.dataset.urls !== extraKey) {
+        extraBar.dataset.urls = extraKey;
+        extraBar.innerHTML = validExtra.map(item =>
+          '<button type="button" class="lp-foot-btn lm-extra-url-btn" data-url="' + esc(item.url.trim()) + '" title="打开 ' + esc(item.label.trim() + ' (' + item.url.trim() + ')') + '">'
+          + ICO_OPEN + '<span>' + esc(item.label.trim()) + '</span></button>'
+        ).join('');
+      }
+      extraBar.hidden = !validExtra.length;
+    }
     // 方案 B 配置弹层：点击顶栏「配置」展开；内置一键复制且支持原生选区复制，轮询不重建 details 以保住展开态与选区。
-    const values = [e.command, e.cwd || '—', e.apiOrigin || (cfg.apiOrigins[0] || '—')];
+    const metaRows = [
+      { label: '启动命令', value: e.command },
+      ...(e.stopCommand ? [{ label: '停止命令', value: e.stopCommand }] : []),
+      { label: '工作目录', value: e.cwd || '—' },
+      { label: '后端地址', value: e.apiOrigin || (cfg.apiOrigins[0] || '—') },
+    ];
+    const values = metaRows.map(r => r.value);
     if (meta.dataset.values !== JSON.stringify(values)) {
       meta.dataset.values = JSON.stringify(values);
-      const labelsMeta = ['启动命令', '工作目录', '后端地址'];
-      meta.innerHTML = values.map((value, i) => '<details class="lm-pop-row" open>'
-        + '<summary class="lm-pop-head"><span class="lm-pop-k">' + labelsMeta[i] + '</span>'
-        + (value && value !== '—' ? '<button type="button" class="lm-pop-copy" data-copy-idx="' + i + '" title="复制' + labelsMeta[i] + '">' + ICO_COPY + '<span>复制</span></button>' : '')
-        + '</summary><div class="lm-pop-v">' + esc(value) + '</div></details>').join('');
+      meta.innerHTML = metaRows.map((row, i) => '<details class="lm-pop-row" open>'
+        + '<summary class="lm-pop-head"><span class="lm-pop-k">' + row.label + '</span>'
+        + (row.value && row.value !== '—' ? '<button type="button" class="lm-pop-copy" data-copy-idx="' + i + '" title="复制' + row.label + '">' + ICO_COPY + '<span>复制</span></button>' : '')
+        + '</summary><div class="lm-pop-v">' + esc(row.value) + '</div></details>').join('');
       meta.querySelectorAll('.lm-pop-copy').forEach((bt) => {
         bt.onclick = async (ev) => {
           ev.stopPropagation();
           const idx = Number(bt.dataset.copyIdx);
-          const v = values[idx] || '';
+          const row = metaRows[idx];
+          const v = row ? row.value : '';
           try {
             if (window.myIDE?.clip?.copy) await window.myIDE.clip.copy(v);
             else if (window.MI?.copyText) await MI.copyText(v);
-            toast('已复制' + labelsMeta[idx], 'ok');
+            toast('已复制' + (row ? row.label : ''), 'ok');
           } catch {}
         };
       });
@@ -1052,6 +1107,7 @@ const LaunchPanel = (() => {
     set('script', (entry && entry.script) || '');
     set('readyMode', entry && entry.readiness && entry.readiness.mode || 'none');
     set('readyText', entry && entry.readiness && entry.readiness.text || '');
+    set('readyUrl', entry && entry.readiness && entry.readiness.url || '');
     set('readyTimeout', entry && entry.readiness && entry.readiness.timeoutSeconds || 30);
     readinessFields(); f.elements.kind.onchange = readinessFields;
     q('launch-dialog-title').textContent = entry ? '编辑服务' : '添加服务';
@@ -1067,6 +1123,8 @@ const LaunchPanel = (() => {
     const dlg = q('launch-dialog');
     const f = q('launch-form');
     const v = (n) => { const el = f.elements[n]; return el ? String(el.value || '').trim() : ''; };
+    const editing = dlg.__editing;
+    const existing = editing ? byId(editing) : null;
     const item = {
       name: v('name'), category: v('category') || '未分类', cwd: v('cwd'),
       command: v('command'), port: Number(v('port')) || 0,
@@ -1075,12 +1133,29 @@ const LaunchPanel = (() => {
       kind: v('kind'), script: v('script'), python: v('python') || 'python',
       readiness: { mode: v('readyMode') || 'none' },
     };
+    if (existing && typeof existing.stopCommand === 'string' && existing.stopCommand.trim()) {
+      item.stopCommand = existing.stopCommand.trim();
+    }
+    if (existing && Array.isArray(existing.extraUrls) && existing.extraUrls.length) {
+      item.extraUrls = existing.extraUrls.map(u => ({ ...u }));
+    }
     if (!item.name || !item.command) { toast('名称与启动命令必填', 'err'); return; }
     if (item.readiness.mode !== 'none') {
       item.readiness.timeoutSeconds = Number(v('readyTimeout'));
       if (item.kind === 'usb-tunnel') { toast('USB daemon身份尚未核验，暂不支持就绪验证', 'err'); return; }
       if (!Number.isInteger(item.readiness.timeoutSeconds) || item.readiness.timeoutSeconds < 1 || item.readiness.timeoutSeconds > 3600) { toast('就绪等待时间须为1至3600秒的整数', 'err'); return; }
       if (item.readiness.mode === 'port' && (!Number.isInteger(item.port) || item.port < 1 || item.port > 65535)) { toast('端口就绪需要1至65535的终端端口', 'err'); return; }
+      if (item.readiness.mode === 'http') {
+        const readyUrl = v('readyUrl');
+        let validUrl = false;
+        try { const parsed = new URL(readyUrl); validUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:'; } catch {}
+        if (!validUrl || readyUrl.length > 1024 || /[\r\n]/.test(readyUrl)) { toast('HTTP就绪地址须为有效的http/https链接', 'err'); return; }
+        item.readiness.url = readyUrl;
+        if (existing && existing.readiness && existing.readiness.mode === 'http') {
+          if (existing.readiness.expectReadyState === true) item.readiness.expectReadyState = true;
+          if (existing.readiness.expectJsonOk === true) item.readiness.expectJsonOk = true;
+        }
+      }
       if (item.readiness.mode === 'output') {
         item.readiness.text = String(f.elements.readyText.value);
         if (!item.readiness.text.trim() || item.readiness.text.length > 256 || /[\r\n]/.test(item.readiness.text)) { toast('就绪输出须为非空单行文本，最多256字符', 'err'); return; }
@@ -1088,7 +1163,6 @@ const LaunchPanel = (() => {
     }
     configBusy = true; configSerial++; refreshDots();
     try {
-      const editing = dlg.__editing;
       const list = cfg.entries.slice();
       if (editing) {
         const i = list.findIndex((x) => x.id === editing);

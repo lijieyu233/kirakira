@@ -1,9 +1,29 @@
-const assert=require('assert/strict'),{normalizeRule,createObservation}=require('../src/main/launch/launch-readiness');let count=0;
+const assert=require('assert/strict'),{normalizeRule,evaluateHttpResponse,createObservation}=require('../src/main/launch/launch-readiness');let count=0;
 const test=(name,run)=>{run();count++;console.log('ok '+name);};
-test('缺省/无需验证不伪造已就绪；规则类型、文本、端口、超时和USB边界在执行前拒绝',()=>{
+test('缺省/无需验证不伪造已就绪；规则类型、文本、端口、HTTP地址、超时和USB边界在执行前拒绝',()=>{
   assert.deepEqual(normalizeRule({}),{mode:'none'});assert.equal(createObservation({mode:'none'},'r').snapshot().state,'none');
-  for(const readiness of [7,[],{mode:'bad'},{mode:'output',text:''},{mode:'output',text:'a\nb'},{mode:'output',text:'x'.repeat(257)},{mode:'output',text:'ok',timeoutSeconds:0},{mode:'output',text:'ok',timeoutSeconds:1.5},{mode:'port'}])assert.throws(()=>normalizeRule({readiness}));
+  for(const readiness of [7,[],{mode:'bad'},{mode:'output',text:''},{mode:'output',text:'a\nb'},{mode:'output',text:'x'.repeat(257)},{mode:'output',text:'ok',timeoutSeconds:0},{mode:'output',text:'ok',timeoutSeconds:1.5},{mode:'port'},{mode:'http'},{mode:'http',url:''},{mode:'http',url:'file:///etc/passwd'},{mode:'http',url:'http://127.0.0.1:8020/healthz\nbad'}])assert.throws(()=>normalizeRule({readiness}));
   assert.throws(()=>normalizeRule({kind:'usb-tunnel',readiness:{mode:'output',text:'done'}}));assert.equal(normalizeRule({port:3000,readiness:{mode:'port'}}).port,3000);
+  assert.deepEqual(normalizeRule({readiness:{mode:'http',url:' http://127.0.0.1:8020/healthz ',expectReadyState:true,timeoutSeconds:120}}),{mode:'http',url:'http://127.0.0.1:8020/healthz',timeoutSeconds:120,expectReadyState:true});
+});
+test('HTTP健康响应判定：默认要求200，含ok/state或expectReadyState时严检ready态',()=>{
+  const baseRule={mode:'http',url:'http://127.0.0.1:8020/healthz',timeoutSeconds:30};
+  const strictRule={...baseRule,expectReadyState:true};
+  const jsonOkRule={...baseRule,expectJsonOk:true};
+  assert.equal(evaluateHttpResponse(baseRule,{ok:false,status:200,body:'ok'}),false);
+  assert.equal(evaluateHttpResponse(baseRule,{ok:true,status:503,body:'{"ok":true,"state":"ready"}'}),false);
+  assert.equal(evaluateHttpResponse(baseRule,{ok:true,status:200,body:'pong'}),true);
+  assert.equal(evaluateHttpResponse(baseRule,{ok:true,status:200,body:'{"ok":true,"state":"starting"}'}),false);
+  assert.equal(evaluateHttpResponse(baseRule,{ok:true,status:200,body:'{"ok":true,"state":"ready"}'}),true);
+  assert.equal(evaluateHttpResponse(strictRule,{ok:true,status:200,body:'pong'}),false);
+  assert.equal(evaluateHttpResponse(strictRule,{ok:true,status:200,body:'{"ok":true,"state":"loading"}'}),false);
+  assert.equal(evaluateHttpResponse(strictRule,{ok:true,status:200,body:'{"ok":true,"state":"ready"}'}),true);
+  assert.equal(evaluateHttpResponse(jsonOkRule,{ok:true,status:200,body:'{"ok":true}'}),true);
+  assert.equal(evaluateHttpResponse(jsonOkRule,{ok:true,status:200,body:'{"ok":false}'}),false);
+  let time=0;const obs=createObservation(strictRule,'http-1',()=>time);
+  assert.equal(obs.snapshot(false).state,'waiting');time=100;assert.equal(obs.snapshot(true).state,'ready');
+  time=200;assert.equal(obs.snapshot(false).state,'unavailable');assert.equal(obs.snapshot(true).state,'ready');
+  const late=createObservation({...strictRule,timeoutSeconds:1},'http-late',()=>time);time=2000;assert.equal(late.snapshot(true).state,'timed-out');
 });
 test('分片UTF16文本在同一输出流中匹配；大小写/系统回显/跨流/跨行都不误认',()=>{
   let time=0;const obs=createObservation({mode:'output',text:'就绪🙂',timeoutSeconds:3},'a',()=>time);
