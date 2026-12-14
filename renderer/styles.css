@@ -11141,9 +11141,13 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
 }
 #panel-sessions .ai-hist-items {
   margin-top: 2px;
+  padding-left: 16px;
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+#panel-sessions .ai-hist-group[data-flat-history] .ai-hist-items {
+  padding-left: 0;
 }
 #panel-sessions .ai-hist-items[hidden] {
   display: none;
