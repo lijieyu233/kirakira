@@ -11123,9 +11123,10 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
   color: var(--text-dim);
   opacity: .6;
   margin-left: 2px;
+  padding-right: 2px;
 }
 #panel-sessions .ai-hist-group-head:hover .ai-hist-workspace-count,
-#panel-sessions .ai-hist-group-head:focus-within .ai-hist-workspace-count {
+#panel-sessions .ai-hist-group-head:has(:focus-visible) .ai-hist-workspace-count {
   display: none;
 }
 #panel-sessions .ai-hist-group-head .ai-hist-b {
@@ -11134,7 +11135,8 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
 #panel-sessions .ai-hist-group-head .ai-hist-b svg.ic {
   width: 12px; height: 12px;
 }
-#panel-sessions .ai-hist-group-head:not(:hover, :focus-within) .ai-hist-add {
+#panel-sessions .ai-hist-group-head:not(:hover, :has(:focus-visible)) .ai-hist-add,
+#panel-sessions .ai-hist-group-head:has(.ai-hist-group-title:enabled):not(:hover, :has(:focus-visible)) [data-hist-jump] {
   display: none;
 }
 #panel-sessions .ai-hist-items {
@@ -11204,7 +11206,7 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
   display: none;
 }
 #panel-sessions .ai-hist-row:hover .ai-hist-ts,
-#panel-sessions .ai-hist-row:focus-within .ai-hist-ts {
+#panel-sessions .ai-hist-row:has(:focus-visible) .ai-hist-ts {
   display: none;
 }
 #panel-sessions .ai-hist-more {
@@ -11220,7 +11222,7 @@ details[open] > .ai-tool-summary > .ai-tool-ic::after { transform: rotate(225deg
   stroke-width: 2.2;
 }
 #panel-sessions .ai-hist-row:hover .ai-hist-more,
-#panel-sessions .ai-hist-row:focus-within .ai-hist-more {
+#panel-sessions .ai-hist-row:has(:focus-visible) .ai-hist-more {
   display: inline-flex;
 }
 #panel-sessions .ai-hist-more:hover {
