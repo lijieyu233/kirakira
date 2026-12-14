@@ -833,7 +833,7 @@ async function test(name, fn) {
       assert.equal(connStatus.classList.contains('hidden'), false, '应显示内联连接状态');
       assert(connStatus.classList.contains('is-ok'), '连接成功应显示绿态');
 
-      // 7) 模型快选列表已展开，支持搜索与点选填入
+      // 7) 模型快选列表已展开，支持搜索与多选勾选（点击不自动收起，支持手动收起再展开）
       const picker = doc.getElementById('ai-cfg-model-picker');
       assert.equal(picker.classList.contains('hidden'), false, '拉取模型后应展开快选面板');
       assert.equal(doc.querySelectorAll('.ai-model-picker-item').length, 2);
@@ -842,8 +842,12 @@ async function test(name, fn) {
       filterInput.dispatchEvent(new w.Event('input'));
       assert.equal(doc.querySelectorAll('.ai-model-picker-item').length, 1);
       doc.querySelector('.ai-model-picker-item[data-model-id="claude-sonnet-4"]').click();
-      assert.equal(modelInput.value, 'claude-sonnet-4', '点选快选模型应写入模型框');
-      assert.equal(picker.classList.contains('hidden'), true, '选中后应收起快选面板');
+      assert.equal(modelInput.value, 'claude-sonnet-4', '勾选快选模型应写入默认模型框');
+      assert.equal(picker.classList.contains('hidden'), false, '多选勾选后应保持快选面板展开以便连续勾选');
+      assert.equal(doc.querySelector('.ai-model-picker-item[data-model-id="claude-sonnet-4"]').getAttribute('aria-selected'), 'true');
+      doc.getElementById('ai-cfg-model-picker-close').click();
+      assert.equal(picker.classList.contains('hidden'), true, '点击收起后应收起快选面板');
+      assert.equal(doc.getElementById('ai-cfg-model-picker-open').classList.contains('hidden'), false, '收起后应显示展开列表按钮');
 
       // 8) 选中模型后点「测试连接」走 stdApi.test 且带上当前 protocol 草稿
       protoSel.value = 'openai';
@@ -856,6 +860,155 @@ async function test(name, fn) {
       assert.match(connStatus.textContent, /连接成功/);
     } finally {
       dom.window.close();
+    }
+  });
+
+  await test('6. 普通助手模型多选/全选/筛选全选/设为默认/移除标签持久化，并同步右侧 #ai-model 与 aiState/aiControl', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    const mockModels = Array.from({ length: 17 }, (_, i) => ({
+      id: i < 6 ? `claude-sonnet-4-${i + 1}` : (i < 12 ? `gpt-4.1-mini-${i - 5}` : `deepseek-reasoner-${i - 11}`),
+      contextWindow: i < 6 ? 200000 : 128000,
+      supportsReasoning: i >= 12 || i === 0,
+    }));
+    w.myIDE.ai.standard.models = async () => ({
+      ok: true,
+      protocol: 'openai',
+      models: mockModels,
+    });
+    w.myIDE.fs.pickFile = async () => '';
+    w.AiWorkbench = {
+      fail(code, msg) { throw Object.assign(new Error(msg), { code }); },
+      checkpoint: async () => {},
+      startJob: (_m, fn) => fn(),
+    };
+    w.eval(settingsSource);
+    try {
+      await w.AiPanel.setConfig({
+        engine: 'standard',
+        provider: 'custom',
+        baseUrl: 'http://127.0.0.1:18080/v1',
+        apiKey: 'sk-test',
+        model: '',
+        enabledModels: [],
+      });
+      w.Settings.open('ai');
+
+      const urlInput = doc.getElementById('ai-cfg-url');
+      const modelInput = doc.getElementById('ai-cfg-model');
+      const picker = doc.getElementById('ai-cfg-model-picker');
+      const selectAllBtn = doc.getElementById('ai-cfg-model-select-all');
+      const filterInput = doc.getElementById('ai-cfg-model-filter');
+      const countEl = doc.getElementById('ai-cfg-model-picker-count');
+      const dirtyBadge = doc.getElementById('ai-cfg-dirty');
+
+      assert.equal(urlInput.value, 'http://127.0.0.1:18080/v1');
+      assert.equal(dirtyBadge.hidden, true, '打开初始无未保存更改');
+
+      // 拉取 17 个模型
+      doc.getElementById('ai-cfg-fetch-models').click();
+      await until(() => doc.querySelectorAll('.ai-model-picker-item').length === 17);
+      assert.equal(picker.classList.contains('hidden'), false);
+      assert.equal(countEl.textContent, '已选 0/17');
+      assert.equal(selectAllBtn.textContent, '全选');
+
+      // 逐个勾选 3 个模型：不关闭 picker，复选框与已选标签实时同步
+      doc.querySelector('.ai-model-picker-item[data-model-id="claude-sonnet-4-1"]').click();
+      doc.querySelector('.ai-model-picker-item[data-model-id="gpt-4.1-mini-1"]').click();
+      doc.querySelector('.ai-model-picker-item[data-model-id="deepseek-reasoner-1"]').click();
+      assert.equal(picker.classList.contains('hidden'), false, '连续多选不应自动收起面板');
+      assert.equal(modelInput.value, 'claude-sonnet-4-1', '首勾模型自动设为默认模型');
+      assert.equal(countEl.textContent, '已选 3/17');
+      assert.equal(doc.querySelectorAll('.ai-selected-model-chip').length, 3);
+      assert.equal(dirtyBadge.hidden, false, '勾选模型应触发有未保存更改');
+
+      // 点击列表项中的「设为默认」不取消勾选
+      const defBtn = doc.querySelector('.ai-model-picker-item[data-model-id="gpt-4.1-mini-1"] [data-picker-action="set-default"]');
+      assert(defBtn, '已勾选非默认模型应展示设为默认按钮');
+      defBtn.click();
+      assert.equal(modelInput.value, 'gpt-4.1-mini-1');
+      assert.equal(doc.querySelectorAll('.ai-selected-model-chip').length, 3, '设为默认不得取消勾选');
+      assert.equal(doc.querySelector('.ai-selected-model-chip.is-default').dataset.chipModel, 'gpt-4.1-mini-1');
+
+      // 点击「全选」启用全部 17 个模型
+      selectAllBtn.click();
+      assert.equal(countEl.textContent, '已选 17/17');
+      assert.equal(selectAllBtn.textContent, '取消全选');
+      assert.equal(doc.querySelectorAll('.ai-selected-model-chip').length, 17);
+
+      // 筛选关键词 + 取消当前 / 全选当前
+      filterInput.value = 'deepseek';
+      filterInput.dispatchEvent(new w.Event('input'));
+      assert.equal(doc.querySelectorAll('.ai-model-picker-item').length, 5);
+      assert.equal(countEl.textContent, '匹配 5 · 已选 17/17');
+      assert.equal(selectAllBtn.textContent, '取消当前');
+      selectAllBtn.click();
+      assert.equal(countEl.textContent, '匹配 5 · 已选 12/17');
+      assert.equal(selectAllBtn.textContent, '全选当前');
+      selectAllBtn.click();
+      assert.equal(countEl.textContent, '匹配 5 · 已选 17/17');
+
+      // 移除当前默认模型标签，自动切到剩余第一个
+      filterInput.value = '';
+      filterInput.dispatchEvent(new w.Event('input'));
+      doc.querySelector('.ai-selected-model-chip[data-chip-model="gpt-4.1-mini-1"] [data-chip-action="remove"]').click();
+      assert.equal(doc.querySelectorAll('.ai-selected-model-chip').length, 16);
+      assert.equal(modelInput.value, 'claude-sonnet-4-1', '移除默认模型后自动回退至首项');
+
+      // 手动输入新模型回车加入
+      modelInput.value = 'custom-local-model';
+      modelInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+      assert.equal(doc.getElementById('ai-cfg-model-add').classList.contains('hidden'), false, '输入未在列表的模型应显示 + 加入列表');
+      modelInput.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      assert.equal(doc.querySelectorAll('.ai-selected-model-chip').length, 17);
+      assert.equal(doc.getElementById('ai-cfg-model-add').classList.contains('hidden'), true);
+
+      // 保存更改并核对持久化 + 右侧 #ai-model 同步
+      doc.getElementById('ai-cfg-save').click();
+      await until(() => dirtyBadge.hidden === true);
+      const saved = JSON.parse(w.localStorage.getItem('myide-ai-cfg') || '{}');
+      assert.equal(saved.model, 'custom-local-model');
+      assert.equal(saved.enabledModels.length, 17);
+      assert(saved.enabledModels.includes('deepseek-reasoner-5'));
+
+      w.Modal.hide();
+      const chatSel = doc.getElementById('ai-model');
+      const chatOpts = [...chatSel.querySelectorAll('option')].map(o => o.value);
+      assert.equal(chatOpts.length, 17, '右侧对话栏 #ai-model 应同步展示全部 17 个已选模型');
+      assert.equal(chatSel.value, 'custom-local-model');
+      assert.match(chatSel.title, /共 17 个可选模型/);
+
+      // 在右侧对话栏切换模型，验证保留 enabledModels
+      chatSel.value = 'deepseek-reasoner-3';
+      chatSel.dispatchEvent(new w.Event('change', { bubbles: true }));
+      await tick();
+      const afterSwitch = JSON.parse(w.localStorage.getItem('myide-ai-cfg') || '{}');
+      assert.equal(afterSwitch.model, 'deepseek-reasoner-3');
+      assert.equal(afterSwitch.enabledModels.length, 17, '切模型不得丢弃 enabledModels');
+
+      // aiState 与 aiControl 支持读取与切换任意已启用模型
+      const st = w.AiPanel.aiState();
+      assert.equal(st.models.length, 17);
+      assert(st.models.some(m => m.id === 'claude-sonnet-4-6'));
+      await w.AiPanel.aiControl({ id: 'c-model', name: 'ai_control', args: { operation: 'model', model: 'claude-sonnet-4-6' } }, { rootId: f.projectRoot });
+      assert.equal(w.AiPanel.getConfig().model, 'claude-sonnet-4-6');
+      assert.equal(w.AiPanel.getConfig().enabledModels.length, 17);
+
+      // 重开设置页：即使未再次拉取模型，已选标签区仍展示全部 17 个模型及最新默认模型
+      w.Settings.open('ai');
+      assert.equal(doc.getElementById('ai-cfg-selected-models').classList.contains('hidden'), false);
+      assert.equal(doc.querySelectorAll('.ai-selected-model-chip').length, 17);
+      assert.equal(doc.querySelector('.ai-selected-model-chip.is-default').dataset.chipModel, 'claude-sonnet-4-6');
+      assert.equal(doc.getElementById('ai-cfg-selected-models-count').textContent, '已选 17 个');
+
+      // 点击清空按钮
+      doc.getElementById('ai-cfg-model-clear').click();
+      assert.equal(doc.querySelectorAll('.ai-selected-model-chip').length, 0);
+      assert.equal(doc.getElementById('ai-cfg-model').value, '');
+      assert.equal(doc.getElementById('ai-cfg-dirty').hidden, false);
+    } finally {
+      f.close();
     }
   });
 

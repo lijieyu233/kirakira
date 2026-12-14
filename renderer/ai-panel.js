@@ -371,6 +371,31 @@ const AiPanel = (() => {
     if (cfg && cfg.baseUrl) return PROVIDERS.find((x) => x.baseUrl && x.baseUrl === cfg.baseUrl.replace(/\/+$/, '')) || PROVIDERS[PROVIDERS.length - 1];
     return null;
   }
+  const STANDARD_MODELS_LIMIT = 500;
+  function normalizeModelList(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of list) {
+      const raw = typeof item === 'string' ? item : (item && (item.id || item.model || item.name));
+      const id = String(raw || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= STANDARD_MODELS_LIMIT) break;
+    }
+    return out;
+  }
+  function standardModelList(cfg = getConfig()) {
+    const c = cfg || {};
+    const cur = String(c.model || '').trim();
+    const enabled = normalizeModelList(c.enabledModels);
+    if (enabled.length > 0) {
+      return cur && !enabled.includes(cur) ? [cur, ...enabled] : enabled;
+    }
+    const prov = providerOf(c);
+    return normalizeModelList([cur, ...(prov ? (prov.models || []) : [])]);
+  }
 
   const isAgyDesktop = (...args) => (args.length ? args[0] : getConfig().engine) === 'antigravity-desktop';
   const isCodex = (...args) => ['codex','codex-cli'].includes(args.length ? args[0] : getConfig().engine);
@@ -2210,6 +2235,7 @@ const AiPanel = (() => {
     if(switching){resetDshWatch();persistSession();if(['codex','codex-cli','antigravity'].includes(currentRun?.engine) || currentRun?.standardRuntime)detachRun();else stopRun(true);dshOptionsTicket++;dshConfigOptions=[];dshOptionsState='idle';}
     const keys = ['permWrite','permRun','allowPaths','denyCmds','codexPermission','antigravityPermission'];
     const other = Object.fromEntries(Object.entries(c || {}).filter(([key])=>!keys.includes(key)));
+    if(Object.hasOwn(other,'enabledModels'))other.enabledModels=normalizeModelList(other.enabledModels);
     if(Object.hasOwn(other,'dshModel')||Object.hasOwn(other,'dshReasoning'))other.dshConnection='desktop-native-v1';
     let result = { ok: true };
     if (keys.some(key=>Object.hasOwn(c || {},key))) {
@@ -3683,14 +3709,12 @@ const AiPanel = (() => {
       return;
     }
     sel.disabled=false;const prov = providerOf(cfg);
-    const models = [];
-    if (cfg.model && !models.includes(cfg.model)) models.push(cfg.model);
-    for (const m of (prov ? prov.models : [])) if (!models.includes(m)) models.push(m);
+    const models = standardModelList(cfg);
     sel.innerHTML = models.length
       ? models.map((m) => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('')
       : '<option value="">未选择模型</option>';
     sel.value = cfg.model || '';
-    sel.title = '当前模型：' + (cfg.model || '未设置') + (prov ? '（' + prov.name + '）' : '');
+    sel.title = '当前模型：' + (cfg.model || '未设置') + (prov ? '（' + prov.name + '）' : '') + (models.length ? ` · 共 ${models.length} 个可选模型` : '');
     syncStandardReasoningUI(cfg);
     void refreshStandardModelMeta(cfg);
   }
@@ -11956,7 +11980,7 @@ const AiPanel = (() => {
     const sessions=loadSessions(key).map(({id,title,ts,archived})=>({id,title,ts,archived:!!archived,current:id===curSessionId}));if(curSessionId&&!sessions.some(s=>s.id===curSessionId))sessions.unshift({id:curSessionId,title:'当前新会话',current:true,archived:false});
     return {root:App.root||'',scope:sessKey(),current:curSessionId,engine:cfg.engine,model:nativeEngine(cfg.engine)?(dshConfigOptions.find(o=>o.id==='model')?.currentValue||''):cfg.model,requestedModel:cfg[nativeModelKey()],requestedReasoning:cfg[nativeReasoningKey()],reasoning:dshConfigOptions.find(o=>o.id==='reasoning_effort')?.currentValue||'',
       dshWatch:dshWatch&&dshWatchWanted(dshWatch)?{watchId:dshWatch.watchId,hostId:dshWatch.hostId,scope:dshWatch.scope,revision:dshWatch.revision,cursor:dshWatch.state?.cursor,running:dshWatch.state?.running,connected:dshWatch.state?.connected,runId:dshWatch.state?.runId,syncPending:dshWatch.needsSync}:null,
-      models:nativeEngine(cfg.engine)?(dshConfigOptions.find(o=>o.id==='model')?.options||[]).flatMap(o=>o.options||[o]).map(o=>({id:o.value,name:o.name,disabled:!!o.disabled})):[...new Set([cfg.model,...(providerOf(cfg)?.models||[])].filter(Boolean))].map(id=>({id,name:id})),
+      models:nativeEngine(cfg.engine)?(dshConfigOptions.find(o=>o.id==='model')?.options||[]).flatMap(o=>o.options||[o]).map(o=>({id:o.value,name:o.name,disabled:!!o.disabled})):standardModelList(cfg).map(id=>({id,name:id})),
       reasoningOptions:nativeEngine(cfg.engine)?(dshConfigOptions.find(o=>o.id==='reasoning_effort')?.options||[]).map(o=>({id:o.value,name:o.name})):[],dshState:dshOptionsState,dshSession:dshSessionAccess?{...dshSessionAccess,canSend:dshCanSend(),currentScope:dshScope(),scopeMessage:dshScopeMismatch()?dshScopeError():''}:null,sessions,
       tasks:runs.map(r=>({id:r.identity.requestId,session:r.identity.sessionId,status:r.status,engine:r.engine,background:!!r.background,...(isCodex(r.engine)?{native:{...(r.nativeState||{}),localStatus:r.status}}:{}),pendingTools:(r.nativePending||[]).filter(c=>!r.results?.has(c.id)).map(c=>({id:c.id,name:c.name})),pendingPermission:!!(r.background?.view.msgsEl||msgsEl).querySelector('.ai-dsh-permission button:not(:disabled)')})),
       context:ctxFiles.map(f=>({id:f.path,path:f.path,characters:String(f.content||'').length,auto:!!f.auto,pinned:!!f.pin,directory:!!f.isDir})),attachments:pendingImages.map((_,i)=>({id:'image-'+i,kind:'image',ready:true})),budget:{characters:MAX_CTX,attached:ctxFiles.reduce((n,f)=>n+String(f.content||'').length,0)}};
@@ -12005,6 +12029,6 @@ const AiPanel = (() => {
   };
   const __testParked = () => ({ backgroundRuns: backgroundRuns.size, currentRun: currentRun ? currentRun.status : null });
 
-  return {aiAfterResult,aiState,aiInspect,aiControl,dshView,syncSessionSidebar,onProjectsChange:refreshHistInPlace, init, syncVisible, getConfig, setConfig, ENGINE_META, getVisibleEngines, setVisibleEngines, renderEngineSwitcher, PROVIDERS, providerOf, ask, askWithStudyContext, askWithReaderContext, followActive, unfollowActive, pathsMoved, loadPerms, savePerms, sessionPerm, fromEditor, loadProjectRules, showCtxBreakdown, runNeedsConfirm, writeNeedsConfirm, dangerousCmd, pathAllowed, permWrite, permRun, syncPermBtn, beforeProjectChange, onEditorProjectChange, onProjectChange, onPageChange, parseAtFileRef, sliceFileLinesWithNumbers, getStandardMode: () => standardMode, setStandardMode: (m) => { standardMode = m === 'plan' ? 'plan' : 'agent'; syncPermBtn(); renderNativeInputUI(); }, __testBeginRun, __testRun, __testFinish, __testInjectDshRun, __testParked };
+  return {aiAfterResult,aiState,aiInspect,aiControl,dshView,syncSessionSidebar,onProjectsChange:refreshHistInPlace, init, syncVisible, getConfig, setConfig, ENGINE_META, getVisibleEngines, setVisibleEngines, renderEngineSwitcher, PROVIDERS, providerOf, normalizeModelList, standardModelList, ask, askWithStudyContext, askWithReaderContext, followActive, unfollowActive, pathsMoved, loadPerms, savePerms, sessionPerm, fromEditor, loadProjectRules, showCtxBreakdown, runNeedsConfirm, writeNeedsConfirm, dangerousCmd, pathAllowed, permWrite, permRun, syncPermBtn, beforeProjectChange, onEditorProjectChange, onProjectChange, onPageChange, parseAtFileRef, sliceFileLinesWithNumbers, getStandardMode: () => standardMode, setStandardMode: (m) => { standardMode = m === 'plan' ? 'plan' : 'agent'; syncPermBtn(); renderNativeInputUI(); }, __testBeginRun, __testRun, __testFinish, __testInjectDshRun, __testParked };
 })();
 window.AiPanel = AiPanel;

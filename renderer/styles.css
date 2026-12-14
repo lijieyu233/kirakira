@@ -12752,6 +12752,85 @@ html.software-render body.theme-light-family.chrome-autohide-left #tool-strip {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
 }
 #set-box .ai-key-eye-btn svg.ic { width: 14px; height: 14px; }
+.ai-selected-models {
+  margin-top: 8px; border: 1px solid var(--set-line, var(--ui-line));
+  border-radius: var(--set-radius-md, 8px);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  overflow: hidden;
+}
+.ai-selected-models-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px;
+}
+.ai-selected-models-head-left {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+}
+.ai-selected-models-title {
+  font-size: 11.5px; font-weight: 500; color: var(--text-dim); white-space: nowrap;
+}
+.ai-selected-models-count {
+  font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums;
+  padding: 1px 6px; border-radius: 999px; white-space: nowrap;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.ai-selected-models-actions {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+}
+#set-box .ai-selected-models-actions .tb-btn {
+  height: 24px; min-height: 24px; padding: 0 8px; font-size: 11px;
+  border-radius: var(--set-radius-xs, 4px); white-space: nowrap;
+}
+.ai-selected-model-chips {
+  display: flex; flex-wrap: wrap; gap: 5px;
+  padding: 0 8px 8px; max-height: 92px; overflow-y: auto;
+}
+.ai-selected-model-chip {
+  display: inline-flex; align-items: center; max-width: 100%;
+  border-radius: var(--set-radius-sm, 6px);
+  border: 1px solid var(--set-line, var(--ui-line));
+  background: var(--bg-elevated, var(--bg-panel));
+  color: var(--text); font-size: 11.5px; overflow: hidden;
+  transition: border-color .12s, background-color .12s;
+}
+.ai-selected-model-chip:hover {
+  border-color: var(--btn-border, var(--set-line, var(--ui-line)));
+}
+.ai-selected-model-chip.is-default {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--set-line, var(--ui-line)));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated, var(--bg-panel)));
+  color: var(--text-bright);
+}
+.ai-selected-model-chip-main {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0;
+  padding: 3px 6px 3px 8px; border: 0; background: transparent;
+  color: inherit; font: inherit; cursor: pointer; text-align: left;
+  transition: background-color .1s, color .1s;
+}
+.ai-selected-model-chip-main:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text-bright);
+}
+.ai-selected-model-chip-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
+}
+.ai-selected-model-chip-name {
+  font-family: var(--font-mono); font-size: 11.5px; max-width: 220px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ai-selected-model-chip-tag {
+  flex: none; font-size: 10px; font-weight: 600; line-height: 1.45;
+  padding: 0 4px; border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent);
+}
+.ai-selected-model-chip-rm {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 21px; height: 22px; padding: 0; border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--set-line, var(--ui-line)) 70%, transparent);
+  background: transparent; color: var(--text-dim); font-size: 13px; line-height: 1;
+  cursor: pointer; transition: background-color .1s, color .1s;
+}
+.ai-selected-model-chip-rm:hover {
+  background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red);
+}
 .ai-model-picker {
   margin-top: 8px; border: 1px solid var(--set-line, var(--ui-line));
   border-radius: var(--set-radius-md, 8px);
@@ -12763,57 +12842,103 @@ html.software-render body.theme-light-family.chrome-autohide-left #tool-strip {
   background: color-mix(in srgb, var(--text) 3%, transparent);
 }
 #set-box input.ai-model-picker-filter {
-  flex: 1; min-width: 0; height: 26px; min-height: 26px; padding: 0 8px; font-size: 12px;
+  flex: 1; min-width: 110px; height: 26px; min-height: 26px; padding: 0 8px; font-size: 12px;
   background: var(--bg-elevated, var(--bg-panel));
   border-radius: var(--set-radius-xs, 4px);
 }
 .ai-model-picker-count {
-  flex: none; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums;
+  flex: none; font-size: 11px; color: var(--text-dim);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
 }
+#set-box .tb-btn.ai-model-picker-select-all,
+#set-box .ai-model-picker-select-all,
 #set-box .tb-btn.ai-model-picker-close,
 #set-box .ai-model-picker-close {
   flex: none; min-height: 26px; height: 26px; padding: 0 9px; font-size: 11.5px;
-  border-radius: var(--set-radius-xs, 4px);
+  border-radius: var(--set-radius-xs, 4px); white-space: nowrap;
+}
+#set-box .tb-btn.ai-model-picker-select-all[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--set-line, var(--ui-line)));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
 }
 .ai-model-picker-tip {
   padding: 5px 10px; font-size: 11px; color: var(--text-dim);
   border-bottom: 1px solid color-mix(in srgb, var(--set-line, var(--ui-line)) 70%, transparent);
 }
 .ai-model-picker-list {
-  max-height: 186px; overflow-y: auto; padding: 4px;
+  max-height: 204px; overflow-y: auto; padding: 4px;
   display: flex; flex-direction: column; gap: 2px;
 }
 .ai-model-picker-item {
-  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; display: flex; align-items: center; gap: 8px;
   padding: 6px 8px; border: 1px solid transparent;
   border-radius: var(--set-radius-xs, 4px);
   background: transparent; color: var(--text); font: inherit; font-size: 12px;
-  text-align: left; cursor: pointer; transition: background .1s, border-color .1s, color .1s;
+  text-align: left; cursor: pointer; user-select: none;
+  transition: background .1s, border-color .1s, color .1s;
 }
 .ai-model-picker-item:hover {
-  background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text-bright);
+  background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text-bright);
+}
+.ai-model-picker-item:focus-visible {
+  outline: 1.5px solid var(--accent); outline-offset: -1px;
 }
 .ai-model-picker-item.is-suggested {
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
+.ai-model-picker-item.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--text-bright);
+}
 .ai-model-picker-item.is-active {
-  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 58%, transparent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text-bright); font-weight: 500;
 }
+.ai-model-picker-chk {
+  width: 15px; height: 15px; border-radius: 4px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--text) 28%, transparent);
+  background: transparent; color: var(--on-accent);
+  transition: background-color .12s, border-color .12s;
+}
+.ai-model-picker-item.is-selected .ai-model-picker-chk {
+  border-color: var(--accent); background: var(--accent);
+}
+.ai-model-picker-chk svg.ic { width: 10px; height: 10px; stroke-width: 2.3; }
 .ai-model-picker-id {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--font-mono); font-size: 12px;
 }
-.ai-model-picker-meta { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.ai-model-picker-meta { flex: none; display: inline-flex; align-items: center; gap: 5px; }
 .ai-model-picker-badge {
   font-size: 10px; padding: 1px 5px; border-radius: var(--set-radius-xs, 4px);
   background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ai-model-picker-badge.is-default {
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent);
+  font-weight: 600;
 }
 .ai-model-picker-badge.is-reason {
   background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
+}
+.ai-model-picker-default-btn {
+  flex: none; height: 20px; padding: 0 6px;
+  border: 1px solid var(--set-line, var(--ui-line));
+  border-radius: var(--set-radius-xs, 4px);
+  background: var(--bg-elevated, var(--bg-panel));
+  color: var(--text-dim); font: inherit; font-size: 10.5px; line-height: 1;
+  cursor: pointer; white-space: nowrap;
+  transition: border-color .12s, color .12s, background-color .12s;
+}
+.ai-model-picker-default-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
 }
 .ai-model-picker-empty {
   padding: 12px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;

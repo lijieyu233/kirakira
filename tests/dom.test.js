@@ -6512,6 +6512,42 @@ assert_(panel, 'CM6 搜索面板出现');
     click($(dom, '#ai-close'));
   });
 
+  await okAsync('AI 助手：普通助手 enabledModels 多选持久化、#ai-model 同步切换与 aiState 联动', async () => {
+    const d = makeDom(), w = d.window;
+    try {
+      await loadApp(d);
+      await w.App.setRoot(P);
+      click($(d, '#tool-ai'));
+      await tick();
+      const sel = $(d, '#ai-model');
+      assert_(sel, '底部模型切换器存在');
+      await w.AiPanel.setConfig({
+        engine: 'standard',
+        provider: 'custom',
+        baseUrl: 'http://127.0.0.1:18080/v1',
+        apiKey: 'sk-test',
+        model: 'm-1',
+        enabledModels: ['m-1', 'm-2', 'm-3', 'm-2', ' '],
+      });
+      const opts = $allIn(sel, 'option').map(o => o.value);
+      assert_(JSON.stringify(opts) === JSON.stringify(['m-1', 'm-2', 'm-3']), '多选模型去重保序同步到 #ai-model');
+      assert_(sel.value === 'm-1', '默认模型正确选中');
+      assert_(sel.title.includes('共 3 个可选模型'), '切换器提示包含可选总数');
+      sel.value = 'm-3';
+      sel.dispatchEvent(new w.Event('change', { bubbles: true }));
+      await tick();
+      const saved = JSON.parse(w.localStorage.getItem('myide-ai-cfg') || '{}');
+      assert_(saved.model === 'm-3' && JSON.stringify(saved.enabledModels) === JSON.stringify(['m-1', 'm-2', 'm-3']), '右侧切换模型保留全部 enabledModels');
+      assert_(w.AiPanel.aiState().models.map(m => m.id).join(',') === 'm-1,m-2,m-3', 'aiState 暴露全部已启用模型');
+      // 兼容旧配置：enabledModels 为空时回退预设厂商模型列表
+      await w.AiPanel.setConfig({ provider: 'deepseek', model: 'deepseek-chat', enabledModels: [] });
+      const fallbackOpts = $allIn(sel, 'option').map(o => o.value);
+      assert_(fallbackOpts.includes('deepseek-chat') && fallbackOpts.includes('deepseek-reasoner'), '空 enabledModels 回退预设厂商列表');
+    } finally {
+      d.window.close();
+    }
+  });
+
   await okAsync('任务3：无项目启动态同步、#tool-ai 开与关及 #btn-editor-collapse 图标/状态/log 联动', async () => {
     const d = makeDom(), w = d.window;
     w.localStorage.setItem('myide-ai-open', '1');

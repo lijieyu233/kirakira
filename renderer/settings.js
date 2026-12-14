@@ -1623,6 +1623,28 @@ const Settings = (() => {
     const cfg = window.AiPanel ? AiPanel.getConfig() : {};
     const provs = (window.AiPanel && AiPanel.PROVIDERS) || [];
     const curProv = (window.AiPanel && AiPanel.providerOf(cfg)) || provs[provs.length - 1];
+    const normalizeModels = (list) => {
+      if (typeof window.AiPanel?.normalizeModelList === 'function') {
+        return window.AiPanel.normalizeModelList(list);
+      }
+      if (!Array.isArray(list)) return [];
+      const out = [];
+      const seen = new Set();
+      for (const item of list) {
+        const raw = typeof item === 'string' ? item : (item && (item.id || item.model || item.name));
+        const id = String(raw || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+        if (out.length >= 500) break;
+      }
+      return out;
+    };
+    const initModelVal = String(cfg.model || '').trim();
+    const initEnabledModels = normalizeModels(cfg.enabledModels);
+    let selectedModels = initEnabledModels.length
+      ? (initModelVal && !initEnabledModels.includes(initModelVal) ? [initModelVal, ...initEnabledModels] : [...initEnabledModels])
+      : normalizeModels([initModelVal, ...(curProv && curProv.id !== 'custom' ? (curProv.models || []) : [])]);
     const initEngine = ['dsh', 'codex', 'codex-cli', 'antigravity', 'antigravity-desktop'].includes(cfg.engine) ? cfg.engine : 'standard';
     const initMeta = AI_ENGINES.find(e => e.id === initEngine) || AI_ENGINES[0];
 
@@ -1787,14 +1809,29 @@ const Settings = (() => {
                 <button type="button" class="tb-btn" id="ai-cfg-fetch-models">拉取模型</button>
               </div>
               <datalist id="ai-model-list"></datalist>
+              <div id="ai-cfg-selected-models" class="ai-selected-models hidden" role="region" aria-label="已选模型列表">
+                <div class="ai-selected-models-head">
+                  <div class="ai-selected-models-head-left">
+                    <span class="ai-selected-models-title">已选模型</span>
+                    <span id="ai-cfg-selected-models-count" class="ai-selected-models-count"></span>
+                  </div>
+                  <div class="ai-selected-models-actions">
+                    <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-add">+ 加入列表</button>
+                    <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-picker-open">展开列表</button>
+                    <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-clear">清空</button>
+                  </div>
+                </div>
+                <div id="ai-cfg-selected-models-chips" class="ai-selected-model-chips"></div>
+              </div>
               <div id="ai-cfg-model-picker" class="ai-model-picker hidden" role="region" aria-label="可用模型列表">
                 <div class="ai-model-picker-head">
                   <input id="ai-cfg-model-filter" type="text" class="ai-model-picker-filter" placeholder="筛选模型名称…" spellcheck="false" autocomplete="off">
                   <span id="ai-cfg-model-picker-count" class="ai-model-picker-count"></span>
+                  <button type="button" class="tb-btn set-ghost-btn set-btn-sm ai-model-picker-select-all" id="ai-cfg-model-select-all" aria-pressed="false">全选</button>
                   <button type="button" class="tb-btn set-ghost-btn set-btn-sm ai-model-picker-close" id="ai-cfg-model-picker-close" aria-label="收起模型列表">收起</button>
                 </div>
                 <div id="ai-cfg-model-picker-tip" class="ai-model-picker-tip hidden"></div>
-                <div id="ai-cfg-model-picker-list" class="ai-model-picker-list" role="listbox" aria-label="模型选项"></div>
+                <div id="ai-cfg-model-picker-list" class="ai-model-picker-list" role="listbox" aria-multiselectable="true" aria-label="模型选项"></div>
               </div>
             </div>
             <div id="ai-cfg-conn-status" class="ai-std-conn-status hidden" role="status" aria-live="polite"></div>
@@ -1970,6 +2007,7 @@ const Settings = (() => {
       document.getElementById('ai-cfg-url')?.value.trim() || '',
       document.getElementById('ai-cfg-key')?.value.trim() || '',
       document.getElementById('ai-cfg-model')?.value.trim() || '',
+      selectedModels,
       document.getElementById('ai-cfg-standard-maxrounds')?.value || '',
       document.getElementById('ai-cfg-standard-ctxwindow')?.value || '',
       document.getElementById('ai-cfg-sys')?.value || '',
@@ -2179,9 +2217,16 @@ const Settings = (() => {
     const modelMetaEl = document.getElementById('ai-cfg-model-meta');
     const connStatusEl = document.getElementById('ai-cfg-conn-status');
     const dl = document.getElementById('ai-model-list');
+    const selectedBoxEl = document.getElementById('ai-cfg-selected-models');
+    const selectedCountEl = document.getElementById('ai-cfg-selected-models-count');
+    const selectedChipsEl = document.getElementById('ai-cfg-selected-models-chips');
+    const modelAddBtn = document.getElementById('ai-cfg-model-add');
+    const pickerOpenBtn = document.getElementById('ai-cfg-model-picker-open');
+    const modelClearBtn = document.getElementById('ai-cfg-model-clear');
     const pickerEl = document.getElementById('ai-cfg-model-picker');
     const pickerFilterEl = document.getElementById('ai-cfg-model-filter');
     const pickerCountEl = document.getElementById('ai-cfg-model-picker-count');
+    const pickerSelectAllBtn = document.getElementById('ai-cfg-model-select-all');
     const pickerTipEl = document.getElementById('ai-cfg-model-picker-tip');
     const pickerListEl = document.getElementById('ai-cfg-model-picker-list');
     const pickerCloseBtn = document.getElementById('ai-cfg-model-picker-close');
@@ -2229,8 +2274,56 @@ const Settings = (() => {
     const fmtWinK = (n) => (Number(n) >= 1000 ? Math.round(Number(n) / 1000) + 'K' : String(n || ''));
     let fetchedModels = [];
 
+    const syncDatalist = () => {
+      if (!dl) return;
+      const prov = provs.find(x => x.id === provSel?.value) || curProv;
+      const source = fetchedModels.length
+        ? [...fetchedModels.map(m => m.id), ...selectedModels]
+        : [...selectedModels, ...((prov && prov.id !== 'custom' && Array.isArray(prov.models)) ? prov.models : [])];
+      dl.innerHTML = normalizeModels(source).map(id => '<option value="' + esc(id) + '">').join('');
+    };
+
+    const renderSelectedModels = () => {
+      if (!selectedBoxEl || !selectedChipsEl) return;
+      const curModel = modelInput.value.trim();
+      const canAddTyped = Boolean(curModel && !selectedModels.includes(curModel));
+      const canOpenPicker = Boolean(fetchedModels.length > 0 && pickerEl?.classList.contains('hidden'));
+      const hasSelected = selectedModels.length > 0;
+      selectedBoxEl.classList.toggle('hidden', !hasSelected && !canAddTyped && !canOpenPicker);
+      if (selectedCountEl) selectedCountEl.textContent = `已选 ${selectedModels.length} 个`;
+      if (modelAddBtn) modelAddBtn.classList.toggle('hidden', !canAddTyped);
+      if (pickerOpenBtn) pickerOpenBtn.classList.toggle('hidden', !canOpenPicker);
+      if (modelClearBtn) modelClearBtn.classList.toggle('hidden', !hasSelected);
+      selectedChipsEl.classList.toggle('hidden', !hasSelected);
+      if (!hasSelected) {
+        selectedChipsEl.innerHTML = '';
+        return;
+      }
+      const prevScroll = selectedChipsEl.scrollTop;
+      selectedChipsEl.innerHTML = selectedModels.map(m => {
+        const isDef = m === curModel;
+        return `<div class="ai-selected-model-chip${isDef ? ' is-default' : ''}" data-chip-model="${esc(m)}">` +
+          `<button type="button" class="ai-selected-model-chip-main" data-chip-action="default" title="${isDef ? '当前默认模型：' + esc(m) : '点击设为默认模型：' + esc(m)}">` +
+            `${isDef ? '<span class="ai-selected-model-chip-dot" aria-hidden="true"></span>' : ''}` +
+            `<span class="ai-selected-model-chip-name">${esc(m)}</span>` +
+            `${isDef ? '<span class="ai-selected-model-chip-tag">默认</span>' : ''}` +
+          `</button>` +
+          `<button type="button" class="ai-selected-model-chip-rm" data-chip-action="remove" aria-label="移除模型 ${esc(m)}" title="从已选列表移除">×</button>` +
+        `</div>`;
+      }).join('');
+      selectedChipsEl.scrollTop = prevScroll;
+    };
+
     const hideModelPicker = () => {
       if (pickerEl) pickerEl.classList.add('hidden');
+      renderSelectedModels();
+    };
+
+    const getFilteredModels = () => {
+      const query = (pickerFilterEl?.value || '').trim().toLowerCase();
+      return query
+        ? fetchedModels.filter(m => m.id.toLowerCase().includes(query) || (m.label && m.label.toLowerCase().includes(query)))
+        : fetchedModels;
     };
 
     const renderModelPicker = (models, { open = true, tip = '' } = {}) => {
@@ -2242,50 +2335,207 @@ const Settings = (() => {
         return;
       }
       const query = (pickerFilterEl?.value || '').trim().toLowerCase();
-      const filtered = query
-        ? fetchedModels.filter(m => m.id.toLowerCase().includes(query) || (m.label && m.label.toLowerCase().includes(query)))
-        : fetchedModels;
+      const filtered = getFilteredModels();
+      const selectedSet = new Set(selectedModels);
+      const selectedInFetched = fetchedModels.filter(m => selectedSet.has(m.id)).length;
       if (pickerCountEl) {
         pickerCountEl.textContent = query
-          ? `${filtered.length}/${fetchedModels.length}`
-          : `共 ${fetchedModels.length} 个`;
+          ? `匹配 ${filtered.length} · 已选 ${selectedInFetched}/${fetchedModels.length}`
+          : `已选 ${selectedInFetched}/${fetchedModels.length}`;
+      }
+      const allFilteredSelected = filtered.length > 0 && filtered.every(m => selectedSet.has(m.id));
+      if (pickerSelectAllBtn) {
+        pickerSelectAllBtn.disabled = filtered.length === 0;
+        pickerSelectAllBtn.textContent = query
+          ? (allFilteredSelected ? '取消当前' : '全选当前')
+          : (allFilteredSelected ? '取消全选' : '全选');
+        pickerSelectAllBtn.setAttribute('aria-pressed', String(allFilteredSelected));
       }
       const curModel = modelInput.value.trim();
-      const autoTip = tip || (!curModel
-        ? '点击下方模型即可填入'
-        : (!fetchedModels.some(m => m.id === curModel) && isAnyPresetModel(curModel)
-          ? '当前模型不在网关返回列表中，请点击下方模型替换'
+      const autoTip = tip || (!selectedModels.length
+        ? '勾选下方模型加入对话切换列表，或点击「全选」批量启用'
+        : (curModel && !fetchedModels.some(m => m.id === curModel) && isAnyPresetModel(curModel)
+          ? '当前默认模型不在网关返回列表中，勾选下方模型或设为默认替换'
           : ''));
       if (pickerTipEl) {
         pickerTipEl.textContent = autoTip;
         pickerTipEl.classList.toggle('hidden', !autoTip);
       }
+      const prevScroll = pickerListEl.scrollTop;
       if (!filtered.length) {
         pickerListEl.innerHTML = '<div class="ai-model-picker-empty">没有匹配的模型，可清空筛选词或直接手动输入</div>';
       } else {
-        const highlightFirst = !curModel || (!fetchedModels.some(m => m.id === curModel) && isAnyPresetModel(curModel));
+        const highlightFirst = !curModel && !selectedModels.length;
         pickerListEl.innerHTML = filtered.map((m, idx) => {
-          const active = m.id === curModel;
-          const suggested = !active && highlightFirst && idx === 0;
-          const badges = [];
-          if (m.contextWindow) badges.push(`<span class="ai-model-picker-badge">${esc(fmtWinK(m.contextWindow))}</span>`);
-          if (m.supportsReasoning) badges.push('<span class="ai-model-picker-badge is-reason">推理</span>');
-          return `<button type="button" class="ai-model-picker-item${active ? ' is-active' : ''}${suggested ? ' is-suggested' : ''}" role="option" aria-selected="${active}" data-model-id="${esc(m.id)}"><span class="ai-model-picker-id">${esc(m.id)}</span><span class="ai-model-picker-meta">${badges.join('')}</span></button>`;
+          const checked = selectedSet.has(m.id);
+          const isDefault = m.id === curModel;
+          const suggested = !checked && !isDefault && highlightFirst && idx === 0;
+          const metaParts = [];
+          if (isDefault) {
+            metaParts.push('<span class="ai-model-picker-badge is-default">默认</span>');
+          } else if (checked) {
+            metaParts.push(`<button type="button" class="ai-model-picker-default-btn" data-picker-action="set-default" data-model-id="${esc(m.id)}" title="设为当前默认模型">设为默认</button>`);
+          }
+          if (m.contextWindow) metaParts.push(`<span class="ai-model-picker-badge">${esc(fmtWinK(m.contextWindow))}</span>`);
+          if (m.supportsReasoning) metaParts.push('<span class="ai-model-picker-badge is-reason">推理</span>');
+          return `<div class="ai-model-picker-item${checked ? ' is-selected' : ''}${isDefault ? ' is-active is-default' : ''}${suggested ? ' is-suggested' : ''}" role="option" tabindex="0" aria-selected="${checked}" data-model-id="${esc(m.id)}">` +
+            `<span class="ai-model-picker-chk" aria-hidden="true">${checked ? CHECK_SVG : ''}</span>` +
+            `<span class="ai-model-picker-id" title="${esc(m.id)}">${esc(m.id)}</span>` +
+            `<span class="ai-model-picker-meta">${metaParts.join('')}</span>` +
+          `</div>`;
         }).join('');
-        pickerListEl.querySelectorAll('.ai-model-picker-item').forEach(btn => {
-          btn.onclick = () => {
-            const picked = btn.dataset.modelId || '';
-            if (!picked) return;
-            modelInput.value = picked;
-            hideModelPicker();
-            syncDirty();
-            syncHeroBadge();
-            void refreshModelMetaHint();
-          };
-        });
       }
+      pickerListEl.scrollTop = prevScroll;
       if (open) pickerEl.classList.remove('hidden');
+      renderSelectedModels();
     };
+
+    const syncModelSelectionUI = ({ refreshMeta = true } = {}) => {
+      syncDatalist();
+      if (fetchedModels.length && pickerEl && !pickerEl.classList.contains('hidden')) {
+        renderModelPicker(fetchedModels, { open: true });
+      } else {
+        renderSelectedModels();
+      }
+      syncDirty();
+      syncHeroBadge();
+      if (refreshMeta) void refreshModelMetaHint();
+    };
+
+    const setDefaultModel = (id) => {
+      const target = String(id || '').trim();
+      if (!target) return;
+      if (!selectedModels.includes(target)) selectedModels = normalizeModels([...selectedModels, target]);
+      if (modelInput.value.trim() !== target) probeState.standard = null;
+      modelInput.value = target;
+      syncModelSelectionUI();
+    };
+
+    const removeSelectedModel = (id) => {
+      const target = String(id || '').trim();
+      if (!target) return;
+      selectedModels = selectedModels.filter(m => m !== target);
+      if (modelInput.value.trim() === target) {
+        modelInput.value = selectedModels[0] || '';
+        probeState.standard = null;
+      }
+      syncModelSelectionUI();
+    };
+
+    const toggleModelSelection = (id) => {
+      const target = String(id || '').trim();
+      if (!target) return;
+      if (selectedModels.includes(target)) {
+        selectedModels = selectedModels.filter(m => m !== target);
+        if (modelInput.value.trim() === target) {
+          modelInput.value = selectedModels[0] || '';
+          probeState.standard = null;
+        }
+      } else {
+        selectedModels = normalizeModels([...selectedModels, target]);
+        const curModel = modelInput.value.trim();
+        const stalePreset = Boolean(curModel && fetchedModels.length && !fetchedModels.some(m => m.id === curModel) && isAnyPresetModel(curModel));
+        if (!curModel || stalePreset) {
+          modelInput.value = target;
+          probeState.standard = null;
+        }
+      }
+      syncModelSelectionUI();
+    };
+
+    const addTypedModel = () => {
+      const typed = modelInput.value.trim();
+      if (!typed) return;
+      if (!selectedModels.includes(typed)) {
+        selectedModels = normalizeModels([...selectedModels, typed]);
+      }
+      syncModelSelectionUI();
+    };
+
+    selectedChipsEl?.addEventListener('click', (e) => {
+      const btn = e.target.closest?.('[data-chip-action]');
+      const chip = btn?.closest?.('[data-chip-model]');
+      const id = chip?.dataset.chipModel || '';
+      if (!id) return;
+      if (btn.dataset.chipAction === 'remove') removeSelectedModel(id);
+      else setDefaultModel(id);
+    });
+    modelAddBtn?.addEventListener('click', addTypedModel);
+    pickerOpenBtn?.addEventListener('click', () => {
+      if (fetchedModels.length) renderModelPicker(fetchedModels, { open: true });
+    });
+    modelClearBtn?.addEventListener('click', () => {
+      if (!selectedModels.length && !modelInput.value.trim()) return;
+      selectedModels = [];
+      modelInput.value = '';
+      probeState.standard = null;
+      syncModelSelectionUI();
+    });
+    modelInput?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const typed = modelInput.value.trim();
+      if (!typed) return;
+      e.preventDefault();
+      addTypedModel();
+    });
+
+    pickerListEl?.addEventListener('click', (e) => {
+      const defBtn = e.target.closest?.('[data-picker-action="set-default"]');
+      if (defBtn) {
+        e.stopPropagation();
+        setDefaultModel(defBtn.dataset.modelId || '');
+        return;
+      }
+      const item = e.target.closest?.('.ai-model-picker-item');
+      const id = item?.dataset.modelId || '';
+      if (!id) return;
+      toggleModelSelection(id);
+    });
+    pickerListEl?.addEventListener('keydown', (e) => {
+      if (e.target.closest?.('[data-picker-action="set-default"]')) return;
+      const item = e.target.closest?.('.ai-model-picker-item');
+      if (!item) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        const id = item.dataset.modelId || '';
+        if (!id) return;
+        toggleModelSelection(id);
+        const refocus = [...pickerListEl.querySelectorAll('.ai-model-picker-item')].find(el => el.dataset.modelId === id);
+        refocus?.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const items = [...pickerListEl.querySelectorAll('.ai-model-picker-item')];
+        if (!items.length) return;
+        e.preventDefault();
+        const idx = items.indexOf(item);
+        const next = items[(idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
+        next?.focus();
+        next?.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
+    pickerSelectAllBtn?.addEventListener('click', () => {
+      const filtered = getFilteredModels();
+      if (!filtered.length) return;
+      const selectedSet = new Set(selectedModels);
+      const allFilteredSelected = filtered.every(m => selectedSet.has(m.id));
+      if (allFilteredSelected) {
+        const removeSet = new Set(filtered.map(m => m.id));
+        selectedModels = selectedModels.filter(m => !removeSet.has(m));
+        const curModel = modelInput.value.trim();
+        if (curModel && removeSet.has(curModel) && !selectedModels.includes(curModel)) {
+          modelInput.value = selectedModels[0] || '';
+          probeState.standard = null;
+        }
+      } else {
+        selectedModels = normalizeModels([...selectedModels, ...filtered.map(m => m.id)]);
+        const curModel = modelInput.value.trim();
+        const stalePreset = Boolean(curModel && fetchedModels.length && !fetchedModels.some(m => m.id === curModel) && isAnyPresetModel(curModel));
+        if (!curModel || stalePreset) {
+          modelInput.value = selectedModels[0] || filtered[0]?.id || '';
+          probeState.standard = null;
+        }
+      }
+      syncModelSelectionUI();
+    });
 
     pickerFilterEl?.addEventListener('input', () => renderModelPicker(fetchedModels, { open: true }));
     pickerCloseBtn?.addEventListener('click', hideModelPicker);
@@ -2339,28 +2589,36 @@ const Settings = (() => {
           const prevWasPresetUrl = isPresetBaseUrl(urlInput.value);
           const curModelVal = modelInput.value.trim();
           const prevWasPresetModel = isPresetModelOf(curModelVal, prevProv) || (prevWasPresetUrl && isAnyPresetModel(curModelVal));
+          const allSelectedWerePreset = selectedModels.length > 0
+            && selectedModels.every(m => isPresetModelOf(m, prevProv) || (prevWasPresetUrl && isAnyPresetModel(m)));
           if (prevWasPresetUrl) urlInput.value = '';
           if (prevWasPresetModel) modelInput.value = '';
-          dl.innerHTML = '';
+          if (allSelectedWerePreset || (prevWasPresetUrl && !curModelVal)) selectedModels = [];
           fetchedModels = [];
+          syncDatalist();
           hideModelPicker();
           setConnStatus('');
           if (modelMetaEl) modelMetaEl.textContent = '';
           urlInput.focus();
         } else {
-          dl.innerHTML = (p.models || []).map((m) => '<option value="' + esc(m) + '">').join('');
+          syncDatalist();
+          renderSelectedModels();
         }
         lastProv = p;
         return;
       }
       if (!keepModel || !urlInput.value) urlInput.value = p.baseUrl || '';
       if (!keepModel && protocolSel) protocolSel.value = p.protocol || 'auto';
-      dl.innerHTML = (p.models || []).map((m) => '<option value="' + esc(m) + '">').join('');
-      if (!keepModel && p.models && p.models.length && !p.models.includes(modelInput.value)) modelInput.value = p.models[0];
       if (!keepModel) {
+        selectedModels = normalizeModels(p.models || []);
+        modelInput.value = (p.models && p.models[0]) || '';
         fetchedModels = [];
+        syncDatalist();
         hideModelPicker();
         setConnStatus('');
+      } else {
+        syncDatalist();
+        renderSelectedModels();
       }
       lastProv = p;
     };
@@ -2379,6 +2637,13 @@ const Settings = (() => {
       if (!t || t.id === 'ai-cfg-model-filter' || t.closest?.('.ai-std-subform')) return;
       if (t === urlInput || t === keyInput || t === modelInput || t === protocolSel || t === provSel) {
         probeState.standard = null;
+      }
+      if (t === modelInput) {
+        if (fetchedModels.length && pickerEl && !pickerEl.classList.contains('hidden')) {
+          renderModelPicker(fetchedModels, { open: true });
+        } else {
+          renderSelectedModels();
+        }
       }
       syncHeroBadge();
       syncDirty();
@@ -2440,7 +2705,8 @@ const Settings = (() => {
             supportsReasoning: Boolean(item?.supportsReasoning),
           }
       )).filter(item => item.id);
-      dl.innerHTML = normalized.map(item => '<option value="' + esc(item.id) + '">').join('');
+      fetchedModels = normalized;
+      syncDatalist();
       if (pickerFilterEl) pickerFilterEl.value = '';
       renderModelPicker(normalized, { open: normalized.length > 0 });
       const actionMsg = normalized.length
@@ -2453,11 +2719,11 @@ const Settings = (() => {
         setConnStatus(resolvedNotice, 'ok');
       } else if (fromTest) {
         const msg = normalized.length
-          ? `网关连接成功，已拉取 ${normalized.length} 个模型${modelInput.value.trim() ? '' : '（请点选或输入模型名称）'}`
+          ? `网关连接成功，已拉取 ${normalized.length} 个模型，勾选下方模型即可加入对话切换列表（支持全选）`
           : '网关连接成功，但未返回模型列表，请手动输入模型名称';
         setConnStatus(msg, 'ok');
       } else {
-        setConnStatus(normalized.length ? `已拉取 ${normalized.length} 个模型，点击下方列表即可选用` : '网关已连通，但未返回模型列表，请手动输入模型名称', 'ok');
+        setConnStatus(normalized.length ? `已拉取 ${normalized.length} 个模型，勾选下方模型即可加入对话切换列表（支持全选）` : '网关已连通，但未返回模型列表，请手动输入模型名称', 'ok');
       }
       if (modelMetaEl && !modelInput.value.trim()) {
         modelMetaEl.textContent = normalized.length ? `已拉取 ${normalized.length} 个模型` : '';
@@ -2863,6 +3129,10 @@ const Settings = (() => {
         }
         const permTier = document.getElementById('ai-cfg-perm-unified')?.value || 'ask';
         const permPatch = SETTINGS_PERM_PRESETS[permTier] || SETTINGS_PERM_PRESETS.ask;
+        const typedModel = modelInput.value.trim();
+        const finalModels = normalizeModels(selectedModels);
+        if (typedModel && !finalModels.includes(typedModel)) finalModels.push(typedModel);
+        const finalDefaultModel = typedModel || finalModels[0] || '';
         await AiPanel.setConfig({
           engine: engineSel.value,
           antigravityPath: document.getElementById('ai-cfg-antigravity').value.trim(),
@@ -2875,7 +3145,8 @@ const Settings = (() => {
           protocol: protocolSel?.value || 'auto',
           baseUrl: urlInput.value.trim(),
           apiKey: document.getElementById('ai-cfg-key').value.trim(),
-          model: modelInput.value.trim(),
+          model: finalDefaultModel,
+          enabledModels: finalModels,
           maxRounds,
           customContextWindow,
           systemPrompt: document.getElementById('ai-cfg-sys').value,
@@ -2885,8 +3156,18 @@ const Settings = (() => {
           ...permPatch,
         });
         if (!aiAlive()) return;
+        modelInput.value = finalDefaultModel;
+        selectedModels = [...finalModels];
+        syncDatalist();
+        if (fetchedModels.length && pickerEl && !pickerEl.classList.contains('hidden')) {
+          renderModelPicker(fetchedModels, { open: true });
+        } else {
+          renderSelectedModels();
+        }
         savedSnapshot = readAiFormSnapshot();
+        syncHeroBadge();
         syncDirty();
+        void refreshModelMetaHint();
         if (saveState) {
           const text = adjustNotes.length ? `已保存（${adjustNotes.join('；')}）` : '已保存';
           saveState.textContent = text;

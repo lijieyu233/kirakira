@@ -526,6 +526,75 @@ async function test(name, fn) {
     }
   });
 
+  await test('8. AI 设置多选模型与已选标签脏状态、键盘切换、切服务商重置与重开持久化', async () => {
+    let config = {
+      engine: 'standard',
+      provider: 'custom',
+      baseUrl: 'http://127.0.0.1:18080/v1',
+      apiKey: 'sk-test',
+      model: 'alpha-1',
+      enabledModels: ['alpha-1', 'beta-2'],
+      protocol: 'auto',
+      maxRounds: 30,
+    };
+    const providers = [
+      { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-chat', 'deepseek-reasoner'] },
+      { id: 'custom', name: '自定义', baseUrl: '', models: [] },
+    ];
+    const f = createBaseFixture({
+      setup(w) {
+        w.AiPanel = {
+          PROVIDERS: providers,
+          providerOf: c => providers.find(p => p.id === c.provider) || providers[providers.length - 1],
+          getConfig: () => ({ ...config }),
+          setConfig: async patch => { config = { ...config, ...patch }; return { ok: true }; },
+        };
+        w.myIDE = {
+          fs: { pickFile: async () => '' },
+          ai: {
+            standard: {
+              models: async () => ({ ok: true, models: [{ id: 'alpha-1' }, { id: 'beta-2' }, { id: 'gamma-3' }] }),
+              modelMeta: async () => ({ ok: true, contextWindow: 128000, protocol: 'openai' }),
+            },
+          },
+        };
+      },
+    });
+    try {
+      f.w.Settings.open('ai');
+      assert.equal(f.q('#ai-cfg-dirty').hidden, true);
+      assert.equal(f.doc.querySelectorAll('.ai-selected-model-chip').length, 2, '重开设置应还原已选模型标签');
+      assert.equal(f.q('.ai-selected-model-chip.is-default').dataset.chipModel, 'alpha-1');
+
+      // 拉取模型并用键盘 Space 勾选 gamma-3
+      f.q('#ai-cfg-fetch-models').click();
+      await tick();
+      const gammaItem = f.q('.ai-model-picker-item[data-model-id="gamma-3"]');
+      gammaItem.focus();
+      gammaItem.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      assert.equal(f.doc.querySelectorAll('.ai-selected-model-chip').length, 3);
+      assert.equal(f.q('#ai-cfg-dirty').hidden, false, '勾选新模型应立即显示未保存徽章');
+
+      // 保存并验证 enabledModels 顺序与内容
+      f.q('#ai-cfg-save').click();
+      await tick();
+      assert.deepEqual([...config.enabledModels], ['alpha-1', 'beta-2', 'gamma-3']);
+      assert.equal(f.q('#ai-cfg-dirty').hidden, true);
+
+      // 切到预设服务商再切回自定义：预设自动填充预设模型，切自定义清空旧预设残留
+      const provSel = f.q('#ai-cfg-prov');
+      provSel.value = 'deepseek';
+      provSel.dispatchEvent(new f.w.Event('change', { bubbles: true }));
+      assert.deepEqual([...f.doc.querySelectorAll('.ai-selected-model-chip')].map(c => c.dataset.chipModel), ['deepseek-chat', 'deepseek-reasoner']);
+      provSel.value = 'custom';
+      provSel.dispatchEvent(new f.w.Event('change', { bubbles: true }));
+      assert.equal(f.doc.querySelectorAll('.ai-selected-model-chip').length, 0, '切回自定义应清空旧预设模型列表');
+      assert.equal(f.q('#ai-cfg-model').value, '');
+    } finally {
+      f.close();
+    }
+  });
+
   console.log(`settings-audit-fix: ${passed} 通过 / 0 失败`);
 })().catch(err => {
   console.error(err.stack || err);
