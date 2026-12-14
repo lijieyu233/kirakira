@@ -463,6 +463,16 @@ contextBridge.exposeInMainWorld('myIDE', {
     popoutClose: () => ipcRenderer.invoke('browser:popout-close'),
     getProxy: () => ipcRenderer.invoke('browser:proxy-get'),
     saveProxy: config => ipcRenderer.invoke('browser:proxy-save', config),
+    getBiliPurify: () => ipcRenderer.invoke('browser:bili-purify-get'),
+    saveBiliPurify: config => ipcRenderer.invoke('browser:bili-purify-save', config),
+    blockBiliAuthor: author => ipcRenderer.invoke('browser:bili-purify-block-author', author),
+    unblockBiliAuthor: author => ipcRenderer.invoke('browser:bili-purify-unblock-author', author),
+    resetBiliPurifyStats: tabId => ipcRenderer.invoke('browser:bili-purify-reset-stats', tabId),
+    onBiliPurifyState: cb => {
+      const fn = (_e, st) => cb(st);
+      ipcRenderer.on('browser:bili-purify-state', fn);
+      return () => ipcRenderer.removeListener('browser:bili-purify-state', fn);
+    },
     // 网页深色模式：主进程 nativeTheme.themeSource（'dark'|'light'|'system'）。
     // 是进程级的 —— 网页里的 prefers-color-scheme 跟着变，本 IDE 自己的界面不受影响
     // （styles.css 里没有任何 prefers-color-scheme 规则，主题由 body.theme-* 显式决定）

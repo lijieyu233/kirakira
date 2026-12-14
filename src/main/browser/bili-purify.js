@@ -1,0 +1,1193 @@
+// src/main/browser/bili-purify.js —— KiraKira 主浏览器专属 B 站推荐净化引擎
+// 仅挂载到主浏览器 WebContentsView（createBwView），严禁绑定学习空间小窗 ensureStudyBiliView。
+// 注入策略：通过 CDP Page.addScriptToEvaluateOnNewDocument 在 document_start 零闪烁拦截，
+// 并使用 Runtime.addBinding（配每视图随机 token）回传拦截统计与「屏蔽 UP」持久化请求。
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomBytes } = require('node:crypto');
+const { atomicWrite } = require('../files/file-write');
+
+const DEFAULT_CONFIG = Object.freeze({
+  enabled: true,
+  minDurationSec: 180,
+  minViews: 3000,
+  minLikeRatioPct: 0,
+  blockAdsAndLive: true,
+  disableHoverPreview: true,
+  blockedKeywords: [],
+  blockedAuthors: [],
+});
+
+const MAX_BACKFILL_PAGES = 3;
+const TARGET_MIN_FEED_ITEMS = 8;
+const BRIDGE_NAME = '__kkBiliPurifyBridge';
+
+function clampInt(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function clampFloat(value, min, max, fallback, decimals = 1) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.max(min, Math.min(max, n));
+  const factor = Math.pow(10, decimals);
+  return Math.round(clamped * factor) / factor;
+}
+
+function normalizeStringList(list, maxItems, maxLen) {
+  const raw = Array.isArray(list) ? list : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const trimmed = String(item ?? '').trim().slice(0, maxLen);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeConfig(input, prior = DEFAULT_CONFIG) {
+  const base = prior && typeof prior === 'object' ? prior : DEFAULT_CONFIG;
+  const src = input && typeof input === 'object' ? input : {};
+  return {
+    enabled: src.enabled !== undefined ? !!src.enabled : !!base.enabled,
+    minDurationSec: src.minDurationSec !== undefined
+      ? clampInt(src.minDurationSec, 0, 86400, DEFAULT_CONFIG.minDurationSec)
+      : clampInt(base.minDurationSec, 0, 86400, DEFAULT_CONFIG.minDurationSec),
+    minViews: src.minViews !== undefined
+      ? clampInt(src.minViews, 0, 1000000000, DEFAULT_CONFIG.minViews)
+      : clampInt(base.minViews, 0, 1000000000, DEFAULT_CONFIG.minViews),
+    minLikeRatioPct: src.minLikeRatioPct !== undefined
+      ? clampFloat(src.minLikeRatioPct, 0, 100, DEFAULT_CONFIG.minLikeRatioPct, 1)
+      : clampFloat(base.minLikeRatioPct, 0, 100, DEFAULT_CONFIG.minLikeRatioPct, 1),
+    blockAdsAndLive: src.blockAdsAndLive !== undefined ? !!src.blockAdsAndLive : !!base.blockAdsAndLive,
+    disableHoverPreview: src.disableHoverPreview !== undefined ? !!src.disableHoverPreview : !!base.disableHoverPreview,
+    blockedKeywords: src.blockedKeywords !== undefined
+      ? normalizeStringList(src.blockedKeywords, 200, 80)
+      : normalizeStringList(base.blockedKeywords, 200, 80),
+    blockedAuthors: src.blockedAuthors !== undefined
+      ? normalizeStringList(src.blockedAuthors, 500, 80)
+      : normalizeStringList(base.blockedAuthors, 500, 80),
+  };
+}
+
+function emptyStats() {
+  return {
+    total: 0,
+    shortDuration: 0,
+    adsAndLive: 0,
+    lowViewsOrRatio: 0,
+    blockedAuthor: 0,
+    blockedKeyword: 0,
+  };
+}
+
+function isBiliMainSiteUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    return /^https?:$/i.test(u.protocol) && /^(?:www\.)?bilibili\.com$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+// ============================================================================
+// 以下纯函数同时供 Node 单元测试与页面注入脚本共享（单一真相源）
+// ============================================================================
+
+function isBiliHomePathname(pathname) {
+  const p = String(pathname || '/').trim() || '/';
+  return p === '/' || p === '/index.html';
+}
+
+function isRcmdApiUrl(rawUrl) {
+  const s = String(rawUrl || '');
+  return /\/x\/web-interface\/(?:wbi\/)?index\/top\/(?:feed\/)?rcmd(?:\?|$)/i.test(s);
+}
+
+function parseDurationSec(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return raw;
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+  const parts = text.split(':').map(p => Number(p.trim()));
+  if (parts.length < 2 || parts.length > 3 || parts.some(n => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] * 3600 + parts[1] * 60 + parts[2];
+}
+
+function parseCountNumber(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return raw;
+  const text = String(raw ?? '').replace(/,/g, '').trim();
+  if (!text || text === '-' || text === '--') return null;
+  const m = /^(\d+(?:\.\d+)?)\s*([万亿wWkKmM])?/.exec(text);
+  if (!m) return null;
+  const base = Number(m[1]);
+  if (!Number.isFinite(base)) return null;
+  const unit = (m[2] || '').toLowerCase();
+  if (unit === '万' || unit === 'w') return Math.round(base * 10000);
+  if (unit === '亿') return Math.round(base * 100000000);
+  if (unit === 'k') return Math.round(base * 1000);
+  if (unit === 'm') return Math.round(base * 1000000);
+  return Math.round(base);
+}
+
+function isAdOrNonVideoItem(item) {
+  if (!item || typeof item !== 'object') return true;
+  const gotoVal = String(item.goto || '').trim().toLowerCase();
+  if (gotoVal && gotoVal !== 'av') return true;
+  if (item.is_ad || item.is_ad_loc || item.is_story || item.cm_info) return true;
+  if (item.ad_info && typeof item.ad_info === 'object' && Object.keys(item.ad_info).length > 0) return true;
+  if (item.business_info && typeof item.business_info === 'object' && Object.keys(item.business_info).length > 0) return true;
+  const uri = String(item.uri || item.url || '').toLowerCase();
+  if (uri && /(?:cm\.bilibili\.com|live\.bilibili\.com|game\.bilibili\.com|mall\.bilibili\.com|show\.bilibili\.com|\/cheese\/|\/bangumi\/|\/blackboard\/|\/activity\/|\/story\/|ad_cb=)/i.test(uri)) {
+    return true;
+  }
+  const rcmdText = String(item.rcmd_reason?.content || item.rcmd_reason || '').trim();
+  if (/^(?:广告|创作推广|推广|直播中|课堂)$/i.test(rcmdText)) return true;
+  return false;
+}
+
+function evaluateRcmdItem(item, config) {
+  if (!config || !config.enabled) return { keep: true, reason: null };
+  if (config.blockAdsAndLive && isAdOrNonVideoItem(item)) {
+    return { keep: false, reason: 'adsAndLive' };
+  }
+  const author = String(item?.owner?.name || item?.author || item?.up_name || '').trim();
+  if (author && Array.isArray(config.blockedAuthors) && config.blockedAuthors.length) {
+    const authorLower = author.toLowerCase();
+    for (let i = 0; i < config.blockedAuthors.length; i++) {
+      if (String(config.blockedAuthors[i] || '').trim().toLowerCase() === authorLower) {
+        return { keep: false, reason: 'blockedAuthor' };
+      }
+    }
+  }
+  const title = String(item?.title || '').trim();
+  if (title && Array.isArray(config.blockedKeywords) && config.blockedKeywords.length) {
+    const titleLower = title.toLowerCase();
+    for (let i = 0; i < config.blockedKeywords.length; i++) {
+      const kw = String(config.blockedKeywords[i] || '').trim().toLowerCase();
+      if (kw && titleLower.includes(kw)) {
+        return { keep: false, reason: 'blockedKeyword' };
+      }
+    }
+  }
+  const minDuration = Number(config.minDurationSec) || 0;
+  if (minDuration > 0) {
+    const dur = parseDurationSec(item?.duration);
+    if (dur !== null && dur < minDuration) {
+      return { keep: false, reason: 'shortDuration' };
+    }
+  }
+  const view = parseCountNumber(item?.stat?.view ?? item?.play ?? item?.view);
+  const minViews = Number(config.minViews) || 0;
+  if (minViews > 0 && view !== null && view < minViews) {
+    return { keep: false, reason: 'lowViewsOrRatio' };
+  }
+  const minLikeRatio = Number(config.minLikeRatioPct) || 0;
+  if (minLikeRatio > 0 && view !== null && view > 0) {
+    const like = parseCountNumber(item?.stat?.like ?? item?.like);
+    if (like !== null) {
+      const ratioPct = (like / view) * 100;
+      if (ratioPct < minLikeRatio) {
+        return { keep: false, reason: 'lowViewsOrRatio' };
+      }
+    }
+  }
+  return { keep: true, reason: null };
+}
+
+function itemDedupKey(item) {
+  if (!item || typeof item !== 'object') return '';
+  if (item.bvid) return 'bv:' + String(item.bvid).trim();
+  if (item.id !== undefined && item.id !== null && String(item.id).trim()) return 'id:' + String(item.id).trim();
+  if (item.uri) return 'uri:' + String(item.uri).trim();
+  if (item.title) return 't:' + String(item.title).trim();
+  return '';
+}
+
+function filterRcmdItems(items, config, seenKeys) {
+  const list = Array.isArray(items) ? items : [];
+  const seen = seenKeys || new Set();
+  const kept = [];
+  const delta = {
+    total: 0,
+    shortDuration: 0,
+    adsAndLive: 0,
+    lowViewsOrRatio: 0,
+    blockedAuthor: 0,
+    blockedKeyword: 0,
+  };
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const key = itemDedupKey(item);
+    if (key && seen.has(key)) continue;
+    const verdict = evaluateRcmdItem(item, config);
+    if (verdict.keep) {
+      if (key) seen.add(key);
+      kept.push(item);
+    } else {
+      if (key) seen.add(key);
+      delta.total++;
+      if (verdict.reason && Object.prototype.hasOwnProperty.call(delta, verdict.reason)) {
+        delta[verdict.reason]++;
+      }
+    }
+  }
+  return { kept, delta };
+}
+
+async function backfillRcmdItems({
+  initialItems,
+  config,
+  fetchNextPage,
+  targetCount = TARGET_MIN_FEED_ITEMS,
+  maxPages = MAX_BACKFILL_PAGES,
+}) {
+  const safeMaxPages = Math.max(0, Math.min(MAX_BACKFILL_PAGES, Number(maxPages) || 0));
+  const seen = new Set();
+  const first = filterRcmdItems(initialItems, config, seen);
+  const kept = first.kept.slice();
+  const delta = { ...first.delta };
+  const target = Math.max(1, Math.min(12, Number(targetCount) || TARGET_MIN_FEED_ITEMS));
+  let pagesFetched = 0;
+  if (!config || !config.enabled || typeof fetchNextPage !== 'function') {
+    return { kept, delta, pagesFetched };
+  }
+  while (kept.length < target && pagesFetched < safeMaxPages) {
+    pagesFetched++;
+    let nextItems = null;
+    try {
+      nextItems = await fetchNextPage(pagesFetched);
+    } catch {
+      break;
+    }
+    if (!Array.isArray(nextItems) || !nextItems.length) break;
+    const beforeKept = kept.length;
+    const beforeTotal = delta.total;
+    const batch = filterRcmdItems(nextItems, config, seen);
+    for (let i = 0; i < batch.kept.length; i++) kept.push(batch.kept[i]);
+    delta.total += batch.delta.total;
+    delta.shortDuration += batch.delta.shortDuration;
+    delta.adsAndLive += batch.delta.adsAndLive;
+    delta.lowViewsOrRatio += batch.delta.lowViewsOrRatio;
+    delta.blockedAuthor += batch.delta.blockedAuthor;
+    delta.blockedKeyword += batch.delta.blockedKeyword;
+    // 若连续返回完全重复数据则提前终止，防止无效请求
+    if (kept.length === beforeKept && delta.total === beforeTotal) break;
+  }
+  return { kept, delta, pagesFetched };
+}
+
+function buildNextBackfillUrl(rawUrl, pageOffset) {
+  try {
+    const u = new URL(String(rawUrl || ''), 'https://www.bilibili.com');
+    // WBI 签名接口携带 w_rid 时不能篡改参数，直接复用原签名地址即可拿到随机新批次
+    if (u.searchParams.has('w_rid')) return u.toString();
+    const cur = Number(u.searchParams.get('fresh_idx') || 0);
+    if (Number.isFinite(cur)) u.searchParams.set('fresh_idx', String(cur + pageOffset));
+    const cur1h = Number(u.searchParams.get('fresh_idx_1h') || 0);
+    if (u.searchParams.has('fresh_idx_1h') && Number.isFinite(cur1h)) {
+      u.searchParams.set('fresh_idx_1h', String(cur1h + pageOffset));
+    }
+    return u.toString();
+  } catch {
+    return String(rawUrl || '');
+  }
+}
+
+function evaluateDomCard(cardInfo, config) {
+  if (!config || !config.enabled) return { keep: true, reason: null };
+  if (config.blockAdsAndLive && cardInfo?.isAdOrNonVideo) {
+    return { keep: false, reason: 'adsAndLive' };
+  }
+  const author = String(cardInfo?.author || '').trim();
+  if (author && Array.isArray(config.blockedAuthors) && config.blockedAuthors.length) {
+    const lower = author.toLowerCase();
+    for (let i = 0; i < config.blockedAuthors.length; i++) {
+      if (String(config.blockedAuthors[i] || '').trim().toLowerCase() === lower) {
+        return { keep: false, reason: 'blockedAuthor' };
+      }
+    }
+  }
+  const title = String(cardInfo?.title || '').trim();
+  if (title && Array.isArray(config.blockedKeywords) && config.blockedKeywords.length) {
+    const lower = title.toLowerCase();
+    for (let i = 0; i < config.blockedKeywords.length; i++) {
+      const kw = String(config.blockedKeywords[i] || '').trim().toLowerCase();
+      if (kw && lower.includes(kw)) {
+        return { keep: false, reason: 'blockedKeyword' };
+      }
+    }
+  }
+  const minDuration = Number(config.minDurationSec) || 0;
+  if (minDuration > 0) {
+    const dur = parseDurationSec(cardInfo?.durationText);
+    if (dur !== null && dur < minDuration) {
+      return { keep: false, reason: 'shortDuration' };
+    }
+  }
+  const minViews = Number(config.minViews) || 0;
+  if (minViews > 0) {
+    const views = parseCountNumber(cardInfo?.viewsText);
+    if (views !== null && views < minViews) {
+      return { keep: false, reason: 'lowViewsOrRatio' };
+    }
+  }
+  return { keep: true, reason: null };
+}
+
+// 构造 document_start 注入脚本（仅在 www.bilibili.com / bilibili.com 生效）
+function buildInjectedScript(config, bridgeToken) {
+  const safeConfig = normalizeConfig(config);
+  const helpersSource = [
+    isBiliHomePathname.toString(),
+    isRcmdApiUrl.toString(),
+    parseDurationSec.toString(),
+    parseCountNumber.toString(),
+    isAdOrNonVideoItem.toString(),
+    evaluateRcmdItem.toString(),
+    itemDedupKey.toString(),
+    filterRcmdItems.toString(),
+    backfillRcmdItems.toString(),
+    buildNextBackfillUrl.toString(),
+    evaluateDomCard.toString(),
+  ].join('\n');
+
+  return `(() => {
+  try {
+    const host = String(location.hostname || '').toLowerCase();
+    if (host !== 'www.bilibili.com' && host !== 'bilibili.com') return;
+
+    const MAX_BACKFILL_PAGES = ${MAX_BACKFILL_PAGES};
+    const TARGET_MIN_FEED_ITEMS = ${TARGET_MIN_FEED_ITEMS};
+    const BRIDGE_NAME = ${JSON.stringify(BRIDGE_NAME)};
+    const BRIDGE_TOKEN = ${JSON.stringify(String(bridgeToken || ''))};
+    let CFG = ${JSON.stringify(safeConfig)};
+
+    if (window.__kkBiliPurifyInstalled) {
+      if (typeof window.__kkBiliPurifyUpdateConfig === 'function') {
+        window.__kkBiliPurifyUpdateConfig(CFG);
+      }
+      return;
+    }
+    window.__kkBiliPurifyInstalled = true;
+
+    ${helpersSource}
+
+    const LOCAL_STATS = {
+      total: 0,
+      shortDuration: 0,
+      adsAndLive: 0,
+      lowViewsOrRatio: 0,
+      blockedAuthor: 0,
+      blockedKeyword: 0,
+    };
+
+    const isHome = () => isBiliHomePathname(location.pathname);
+
+    function sendBridge(payload) {
+      try {
+        const fn = window[BRIDGE_NAME];
+        if (typeof fn === 'function') {
+          fn(JSON.stringify({ ...payload, token: BRIDGE_TOKEN }));
+        }
+      } catch {}
+    }
+
+    function reportDelta(delta) {
+      if (!delta || !delta.total) return;
+      LOCAL_STATS.total += delta.total || 0;
+      LOCAL_STATS.shortDuration += delta.shortDuration || 0;
+      LOCAL_STATS.adsAndLive += delta.adsAndLive || 0;
+      LOCAL_STATS.lowViewsOrRatio += delta.lowViewsOrRatio || 0;
+      LOCAL_STATS.blockedAuthor += delta.blockedAuthor || 0;
+      LOCAL_STATS.blockedKeyword += delta.blockedKeyword || 0;
+      sendBridge({ type: 'stats', delta });
+    }
+
+    // ---------- 1. 拦截 fetch / XHR 推荐流接口并自动补页 ----------
+    const rawFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+
+    async function processRcmdPayload(reqUrl, initOpts, json) {
+      if (!CFG.enabled || !isHome()) return { modified: false, json };
+      const items = json && json.code === 0 && json.data && Array.isArray(json.data.item) ? json.data.item : null;
+      if (!items || !items.length) return { modified: false, json };
+      const target = Math.min(TARGET_MIN_FEED_ITEMS, Math.max(1, items.length));
+      const { kept, delta } = await backfillRcmdItems({
+        initialItems: items,
+        config: CFG,
+        targetCount: target,
+        maxPages: MAX_BACKFILL_PAGES,
+        fetchNextPage: async (pageOffset) => {
+          if (!rawFetch) return null;
+          const nextUrl = buildNextBackfillUrl(reqUrl, pageOffset);
+          const nextOpts = {
+            method: 'GET',
+            credentials: (initOpts && initOpts.credentials) || 'include',
+            mode: (initOpts && initOpts.mode) || 'cors',
+          };
+          if (initOpts && initOpts.headers) nextOpts.headers = initOpts.headers;
+          const resp = await rawFetch(nextUrl, nextOpts);
+          if (!resp || !resp.ok) return null;
+          const nextJson = await resp.json();
+          if (!nextJson || nextJson.code !== 0 || !nextJson.data || !Array.isArray(nextJson.data.item)) return null;
+          return nextJson.data.item;
+        },
+      });
+      if (delta.total > 0) reportDelta(delta);
+      const nextJson = {
+        ...json,
+        data: {
+          ...json.data,
+          item: kept,
+        },
+      };
+      return { modified: true, json: nextJson };
+    }
+
+    if (rawFetch) {
+      window.fetch = async function kkPurifyFetch(input, init) {
+        const reqUrl = typeof input === 'string' ? input : (input && typeof input.url === 'string' ? input.url : '');
+        const response = await rawFetch(input, init);
+        if (!CFG.enabled || !isHome() || !isRcmdApiUrl(reqUrl) || !response || !response.ok) {
+          return response;
+        }
+        try {
+          const cloned = response.clone();
+          const json = await cloned.json();
+          const result = await processRcmdPayload(reqUrl, init, json);
+          if (!result.modified) return response;
+          const headers = new Headers(response.headers);
+          headers.delete('content-length');
+          headers.set('content-type', 'application/json; charset=utf-8');
+          return new Response(JSON.stringify(result.json), {
+            status: response.status,
+            statusText: response.statusText,
+            headers,
+          });
+        } catch {
+          return response;
+        }
+      };
+    }
+
+    if (typeof window.XMLHttpRequest === 'function') {
+      const XHRProto = window.XMLHttpRequest.prototype;
+      const origOpen = XHRProto.open;
+      const origSend = XHRProto.send;
+      const origSetHeader = XHRProto.setRequestHeader;
+      const origAbort = XHRProto.abort;
+      XHRProto.open = function kkPurifyXhrOpen(method, url, asyncFlag) {
+        try {
+          this.__kkMethod = String(method || 'GET').toUpperCase();
+          this.__kkUrl = String(url || '');
+          this.__kkAsync = asyncFlag !== false;
+          this.__kkHeaders = {};
+          this.__kkAborted = false;
+        } catch {}
+        return origOpen.apply(this, arguments);
+      };
+      XHRProto.setRequestHeader = function kkPurifyXhrHeader(k, v) {
+        try {
+          if (this.__kkHeaders && k) this.__kkHeaders[String(k)] = String(v ?? '');
+        } catch {}
+        return origSetHeader.apply(this, arguments);
+      };
+      XHRProto.abort = function kkPurifyXhrAbort() {
+        this.__kkAborted = true;
+        return origAbort.apply(this, arguments);
+      };
+      XHRProto.send = function kkPurifyXhrSend(body) {
+        const xhr = this;
+        const reqUrl = xhr.__kkUrl || '';
+        const method = xhr.__kkMethod || 'GET';
+        if (rawFetch && CFG.enabled && isHome() && xhr.__kkAsync !== false && method === 'GET' && isRcmdApiUrl(reqUrl)) {
+          const fetchOpts = {
+            method: 'GET',
+            credentials: xhr.withCredentials ? 'include' : 'same-origin',
+            headers: xhr.__kkHeaders || {},
+          };
+          rawFetch(reqUrl, fetchOpts).then(async (resp) => {
+            if (xhr.__kkAborted) return;
+            if (!resp || !resp.ok) {
+              origSend.call(xhr, body);
+              return;
+            }
+            let json;
+            try { json = await resp.json(); } catch { origSend.call(xhr, body); return; }
+            if (xhr.__kkAborted) return;
+            const processed = await processRcmdPayload(reqUrl, fetchOpts, json);
+            if (xhr.__kkAborted) return;
+            const finalObj = processed.json;
+            const finalText = JSON.stringify(finalObj);
+            const rawHeaderLines = [];
+            const headerMap = {};
+            try {
+              resp.headers.forEach((v, k) => {
+                headerMap[k.toLowerCase()] = v;
+                rawHeaderLines.push(k + ': ' + v);
+              });
+            } catch {}
+            headerMap['content-type'] = 'application/json; charset=utf-8';
+            Object.defineProperty(xhr, 'readyState', { configurable: true, get: () => 4 });
+            Object.defineProperty(xhr, 'status', { configurable: true, get: () => resp.status });
+            Object.defineProperty(xhr, 'statusText', { configurable: true, get: () => resp.statusText || 'OK' });
+            Object.defineProperty(xhr, 'responseURL', { configurable: true, get: () => resp.url || reqUrl });
+            Object.defineProperty(xhr, 'responseText', { configurable: true, get: () => finalText });
+            Object.defineProperty(xhr, 'response', {
+              configurable: true,
+              get: () => (xhr.responseType === 'json' ? finalObj : finalText),
+            });
+            xhr.getResponseHeader = (name) => headerMap[String(name || '').toLowerCase()] ?? null;
+            xhr.getAllResponseHeaders = () => rawHeaderLines.join('\\r\\n');
+            xhr.dispatchEvent(new Event('readystatechange'));
+            xhr.dispatchEvent(new ProgressEvent('load'));
+            xhr.dispatchEvent(new ProgressEvent('loadend'));
+          }).catch(() => {
+            if (!xhr.__kkAborted) {
+              try { origSend.call(xhr, body); } catch {}
+            }
+          });
+          return;
+        }
+        return origSend.apply(this, arguments);
+      };
+    }
+
+    // ---------- 2. 禁止首页封面悬停自动预览播放（三层防线，严禁波及 /video/） ----------
+    const HOVER_PREVIEW_SELECTOR = '.bili-video-card__image--wrap, .bili-video-card__image, .bili-video-card__image--link, .v-inline-player';
+    const CARD_MEDIA_SELECTOR = '.bili-video-card, .feed-card, .bili-feed-card, .v-inline-player';
+
+    if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype && typeof HTMLMediaElement.prototype.play === 'function') {
+      const origPlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function kkPurifyPlay() {
+        try {
+          if (CFG.enabled && CFG.disableHoverPreview && isHome() && this && typeof this.closest === 'function' && this.closest(CARD_MEDIA_SELECTOR)) {
+            try { this.pause(); } catch {}
+            try { this.muted = true; } catch {}
+            return Promise.resolve();
+          }
+        } catch {}
+        return origPlay.apply(this, arguments);
+      };
+    }
+
+    function blockHoverEvent(ev) {
+      if (!CFG.enabled || !CFG.disableHoverPreview || !isHome()) return;
+      const t = ev.target;
+      if (!t || typeof t.closest !== 'function') return;
+      if (t.closest('.kk-bili-block-up-btn')) return;
+      if (t.closest(HOVER_PREVIEW_SELECTOR)) {
+        ev.stopImmediatePropagation();
+      }
+    }
+
+    for (const evtName of ['mouseenter', 'mouseover', 'pointerenter', 'pointerover']) {
+      document.addEventListener(evtName, blockHoverEvent, true);
+    }
+
+    document.addEventListener('play', (ev) => {
+      if (!CFG.enabled || !CFG.disableHoverPreview || !isHome()) return;
+      const t = ev.target;
+      if (t && typeof t.closest === 'function' && t.closest(CARD_MEDIA_SELECTOR)) {
+        try { t.pause(); } catch {}
+        try { t.muted = true; } catch {}
+      }
+    }, true);
+
+    // ---------- 3. 样式注入（隐藏被过滤卡片、禁预览层、克制的「× 屏蔽 UP」按钮） ----------
+    const STYLE_ID = 'kk-bili-purify-style';
+    function ensureStyle() {
+      const root = document.head || document.documentElement;
+      if (!root) return;
+      if (document.getElementById(STYLE_ID)) return;
+      const st = document.createElement('style');
+      st.id = STYLE_ID;
+      st.textContent = [
+        '[data-kk-bili-hidden="1"] { display: none !important; }',
+        'html.kk-bili-no-hover-preview .bili-video-card .v-inline-player,',
+        'html.kk-bili-no-hover-preview .bili-video-card .bili-video-card__image--hover,',
+        'html.kk-bili-no-hover-preview .bili-video-card video,',
+        'html.kk-bili-no-hover-preview .bili-video-card bwp-video,',
+        'html.kk-bili-no-hover-preview .bili-video-card .bpx-player-container {',
+        '  display: none !important;',
+        '  visibility: hidden !important;',
+        '  pointer-events: none !important;',
+        '}',
+        '.kk-bili-card-host { position: relative !important; }',
+        '.kk-bili-block-up-btn {',
+        '  position: absolute !important;',
+        '  top: 8px !important;',
+        '  right: 8px !important;',
+        '  z-index: 9999 !important;',
+        '  display: inline-flex !important;',
+        '  align-items: center !important;',
+        '  gap: 3px !important;',
+        '  padding: 3px 8px !important;',
+        '  border: 1px solid rgba(255, 255, 255, 0.22) !important;',
+        '  border-radius: 6px !important;',
+        '  background: rgba(18, 19, 24, 0.82) !important;',
+        '  color: #f4f5f7 !important;',
+        '  font-size: 11px !important;',
+        '  font-weight: 500 !important;',
+        '  line-height: 1.35 !important;',
+        '  cursor: pointer !important;',
+        '  opacity: 0;',
+        '  pointer-events: none;',
+        '  transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease !important;',
+        '  backdrop-filter: blur(6px) !important;',
+        '  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28) !important;',
+        '}',
+        '.bili-video-card:hover .kk-bili-block-up-btn,',
+        '.feed-card:hover .kk-bili-block-up-btn,',
+        '.bili-feed-card:hover .kk-bili-block-up-btn,',
+        '.kk-bili-block-up-btn:hover,',
+        '.kk-bili-block-up-btn:focus-visible,',
+        '.kk-bili-card-host.kk-force-hover .kk-bili-block-up-btn {',
+        '  opacity: 1 !important;',
+        '  pointer-events: auto !important;',
+        '}',
+        '.kk-bili-card-host.kk-force-hover .kk-bili-block-up-btn {',
+        '  transition: none !important;',
+        '}',
+        '.kk-bili-block-up-btn:hover {',
+        '  background: rgba(217, 54, 62, 0.92) !important;',
+        '  border-color: rgba(255, 160, 165, 0.5) !important;',
+        '  color: #ffffff !important;',
+        '}',
+      ].join('\\n');
+      root.appendChild(st);
+    }
+
+    function syncHtmlFlags() {
+      const html = document.documentElement;
+      if (!html) return;
+      const noHover = !!(CFG.enabled && CFG.disableHoverPreview && isHome());
+      html.classList.toggle('kk-bili-no-hover-preview', noHover);
+      if (noHover) {
+        try {
+          document.querySelectorAll('.bili-video-card video, .bili-video-card bwp-video, .feed-card video').forEach(v => {
+            try { v.pause(); } catch {}
+            try { v.muted = true; } catch {}
+          });
+        } catch {}
+      }
+    }
+
+    // ---------- 4. DOM 层首屏兜底过滤 + 卡片「× 屏蔽 UP」按钮 ----------
+    const countedDomKeys = new Set();
+    let cfgVersion = 1;
+
+    function resolveGridSlot(card) {
+      if (!card || !card.parentElement) return card;
+      const wrapper = card.closest('.feed-card, .bili-feed-card, .floor-single-card');
+      return wrapper || card;
+    }
+
+    function extractDomCardInfo(card) {
+      const slot = resolveGridSlot(card);
+      const isFloorOrLive = slot.classList.contains('floor-single-card')
+        || !!slot.querySelector('.bili-live-card, .floor-single-card, .bili-video-card__info--ad, .bili-video-card__info--creative-ad, .bili-video-card__info--ad-img, .ad-card, [data-ad]');
+      let isAdLink = false;
+      const links = card.querySelectorAll('a[href]');
+      let hrefKey = '';
+      for (let i = 0; i < links.length; i++) {
+        const href = String(links[i].getAttribute('href') || '');
+        if (!hrefKey && /\\/video\\/BV[0-9A-Za-z]+/i.test(href)) hrefKey = href;
+        if (/(?:cm\\.bilibili\\.com|live\\.bilibili\\.com|game\\.bilibili\\.com|mall\\.bilibili\\.com|show\\.bilibili\\.com|\\/cheese\\/|\\/bangumi\\/|\\/blackboard\\/|\\/activity\\/|\\/story\\/|ad_cb=)/i.test(href)) {
+          isAdLink = true;
+          break;
+        }
+      }
+      const badgeEl = card.querySelector('.bili-video-card__info--icon-text, .bili-video-card__info--ad, .bili-video-card__info--creative-ad, .living-tag');
+      const badgeText = String(badgeEl?.textContent || '').trim();
+      const isAdBadge = /^(?:广告|创作推广|推广|直播中|直播|课堂|番剧|国创|纪录片|电影|电视剧|综艺)$/i.test(badgeText);
+
+      const titleEl = card.querySelector('.bili-video-card__info--tit a, .bili-video-card__info--tit, h3[title]');
+      const title = String(titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+
+      const authorEl = card.querySelector('.bili-video-card__info--author');
+      const author = String(authorEl?.textContent || '').trim();
+
+      const durEl = card.querySelector('.bili-video-card__stats__duration');
+      const durationText = String(durEl?.textContent || '').trim();
+
+      const statItems = card.querySelectorAll('.bili-video-card__stats--left .bili-video-card__stats--item, .bili-video-card__stats--item');
+      const viewsText = statItems.length ? String(statItems[0].textContent || '').trim() : '';
+
+      return {
+        slot,
+        key: hrefKey || (author + '|' + title),
+        isAdOrNonVideo: isFloorOrLive || isAdLink || isAdBadge,
+        title,
+        author,
+        durationText,
+        viewsText,
+      };
+    }
+
+    function attachBlockUpButton(card, author) {
+      if (!author || !CFG.enabled) {
+        const existing = card.querySelector('.kk-bili-block-up-btn');
+        if (existing) existing.remove();
+        return;
+      }
+      // 挂在 .bili-video-card__wrap 或卡片本体上，避免嵌套进 <a> 链接内部或被封面层 stacking context 裁切
+      const host = card.querySelector('.bili-video-card__wrap')
+        || card;
+      if (!host) return;
+      host.classList.add('kk-bili-card-host');
+      let btn = host.querySelector('.kk-bili-block-up-btn');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'kk-bili-block-up-btn';
+        btn.textContent = '× 屏蔽 UP';
+        const stopOnly = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+        };
+        btn.addEventListener('pointerdown', stopOnly, true);
+        btn.addEventListener('mousedown', stopOnly, true);
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          const targetAuthor = String(btn.dataset.kkAuthor || '').trim();
+          if (!targetAuthor) return;
+          blockAuthorInPage(targetAuthor);
+        }, true);
+        host.appendChild(btn);
+      }
+      btn.dataset.kkAuthor = author;
+      btn.title = '屏蔽 UP 主「' + author + '」（不再在 B 站首页推荐）';
+      btn.setAttribute('aria-label', '屏蔽 UP 主 ' + author);
+    }
+
+    function blockAuthorInPage(author) {
+      const clean = String(author || '').trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (!CFG.blockedAuthors.some(a => String(a).trim().toLowerCase() === lower)) {
+        CFG = { ...CFG, blockedAuthors: [...CFG.blockedAuthors, clean] };
+      }
+      cfgVersion++;
+      sendBridge({ type: 'blockAuthor', author: clean });
+      scanDomCards();
+    }
+
+    function scanDomCards() {
+      ensureStyle();
+      syncHtmlFlags();
+      if (!isHome()) return;
+
+      // 1) 非视频类卡片（直播卡、分区楼层推广卡）
+      const extraNonVideo = document.querySelectorAll('.floor-single-card, .bili-live-card');
+      const delta = {
+        total: 0,
+        shortDuration: 0,
+        adsAndLive: 0,
+        lowViewsOrRatio: 0,
+        blockedAuthor: 0,
+        blockedKeyword: 0,
+      };
+
+      for (let i = 0; i < extraNonVideo.length; i++) {
+        const node = extraNonVideo[i];
+        const slot = resolveGridSlot(node);
+        if (CFG.enabled && CFG.blockAdsAndLive) {
+          if (slot.getAttribute('data-kk-bili-hidden') !== '1') {
+            slot.setAttribute('data-kk-bili-hidden', '1');
+            const k = 'nv:' + (slot.textContent || '').trim().slice(0, 60);
+            if (!countedDomKeys.has(k)) {
+              countedDomKeys.add(k);
+              delta.total++;
+              delta.adsAndLive++;
+            }
+          }
+        } else if (slot.getAttribute('data-kk-bili-hidden') === '1') {
+          slot.removeAttribute('data-kk-bili-hidden');
+        }
+      }
+
+      // 2) 常规视频推荐卡片
+      const cards = document.querySelectorAll('.bili-video-card');
+      for (let i = 0; i < cards.length; i++) {
+        const card = cards[i];
+        // 跳过骨架屏（尚未渲染出标题或链接）
+        if (card.querySelector('.bili-video-card__skeleton:not(.hide)')) continue;
+        const info = extractDomCardInfo(card);
+        if (!info.title && !info.isAdOrNonVideo) continue;
+        const verdict = evaluateDomCard(info, CFG);
+        if (!verdict.keep) {
+          info.slot.setAttribute('data-kk-bili-hidden', '1');
+          const domKey = 'card:' + (info.key || ('idx:' + i));
+          if (!countedDomKeys.has(domKey)) {
+            countedDomKeys.add(domKey);
+            delta.total++;
+            if (verdict.reason && Object.prototype.hasOwnProperty.call(delta, verdict.reason)) {
+              delta[verdict.reason]++;
+            }
+          }
+        } else {
+          if (info.slot.getAttribute('data-kk-bili-hidden') === '1') {
+            info.slot.removeAttribute('data-kk-bili-hidden');
+          }
+          attachBlockUpButton(card, info.author);
+        }
+      }
+
+      if (delta.total > 0) reportDelta(delta);
+    }
+
+    let scanTimer = null;
+    function scheduleScan() {
+      if (scanTimer) return;
+      scanTimer = setTimeout(() => {
+        scanTimer = null;
+        scanDomCards();
+      }, 80);
+    }
+
+    function startObserver() {
+      ensureStyle();
+      syncHtmlFlags();
+      scanDomCards();
+      const target = document.body || document.documentElement;
+      if (!target || typeof MutationObserver !== 'function') return;
+      const mo = new MutationObserver(() => scheduleScan());
+      mo.observe(target, { childList: true, subtree: true });
+    }
+
+    window.__kkBiliPurifyUpdateConfig = function kkUpdateConfig(nextCfg) {
+      if (!nextCfg || typeof nextCfg !== 'object') return;
+      CFG = { ...CFG, ...nextCfg };
+      cfgVersion++;
+      syncHtmlFlags();
+      scanDomCards();
+    };
+
+    window.__kkBiliPurifyDebug = function kkDebug() {
+      return {
+        installed: true,
+        isHome: isHome(),
+        config: { ...CFG },
+        stats: { ...LOCAL_STATS },
+        hiddenCards: document.querySelectorAll('[data-kk-bili-hidden="1"]').length,
+        visibleVideoCards: Array.from(document.querySelectorAll('.bili-video-card')).filter(el => {
+          const slot = resolveGridSlot(el);
+          return slot.getAttribute('data-kk-bili-hidden') !== '1' && !el.querySelector('.bili-video-card__skeleton:not(.hide)');
+        }).length,
+        blockButtons: document.querySelectorAll('.kk-bili-block-up-btn').length,
+      };
+    };
+
+    window.addEventListener('popstate', scheduleScan);
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', startObserver, { once: true });
+    } else {
+      startObserver();
+    }
+  } catch {}
+})();`;
+}
+
+function createService({ configFile, onStateChanged = () => {} } = {}) {
+  let config = normalizeConfig(DEFAULT_CONFIG);
+  let warning = '';
+  let writeQueue = Promise.resolve();
+
+  const stats = emptyStats();
+  const tabStats = new Map();
+  const boundViews = new Map(); // wc -> { tabId, token, scriptId, messageHandler, disposed }
+
+  const isWcAlive = wc => {
+    try { return !!(wc && (typeof wc.isDestroyed !== 'function' || !wc.isDestroyed())); } catch { return false; }
+  };
+
+  function snapshot() {
+    const byTab = {};
+    for (const [tid, st] of tabStats.entries()) byTab[tid] = { ...st };
+    return {
+      config: {
+        ...config,
+        blockedKeywords: [...config.blockedKeywords],
+        blockedAuthors: [...config.blockedAuthors],
+      },
+      stats: { ...stats, byTab },
+      warning,
+    };
+  }
+
+  function emitState() {
+    try { onStateChanged(snapshot()); } catch {}
+  }
+
+  function init() {
+    if (typeof configFile !== 'function') return snapshot();
+    const file = configFile();
+    try {
+      const raw = fs.readFileSync(file, 'utf8');
+      const parsed = JSON.parse(raw);
+      config = normalizeConfig(parsed, DEFAULT_CONFIG);
+      warning = '';
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        warning = '读取 B 站推荐净化配置失败：' + error.message;
+      }
+      config = normalizeConfig(DEFAULT_CONFIG);
+    }
+    return snapshot();
+  }
+
+  function persistConfig(nextConfig) {
+    const task = writeQueue.then(async () => {
+      const normalized = normalizeConfig(nextConfig, config);
+      if (typeof configFile === 'function') {
+        const file = configFile();
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        atomicWrite(file, Buffer.from(JSON.stringify(normalized, null, 2), 'utf8'));
+      }
+      config = normalized;
+      warning = '';
+      await syncAllViews();
+      emitState();
+      return snapshot();
+    });
+    writeQueue = task.catch(() => {});
+    return task;
+  }
+
+  function saveConfig(input) {
+    return persistConfig(input);
+  }
+
+  function blockAuthor(author) {
+    const clean = String(author || '').trim().slice(0, 80);
+    if (!clean) return Promise.resolve(snapshot());
+    const exists = config.blockedAuthors.some(a => a.toLowerCase() === clean.toLowerCase());
+    if (exists) return Promise.resolve(snapshot());
+    return persistConfig({ ...config, blockedAuthors: [...config.blockedAuthors, clean] });
+  }
+
+  function unblockAuthor(author) {
+    const clean = String(author || '').trim().toLowerCase();
+    if (!clean) return Promise.resolve(snapshot());
+    const nextAuthors = config.blockedAuthors.filter(a => a.toLowerCase() !== clean);
+    if (nextAuthors.length === config.blockedAuthors.length) return Promise.resolve(snapshot());
+    return persistConfig({ ...config, blockedAuthors: nextAuthors });
+  }
+
+  function addStatsDelta(tabId, delta) {
+    if (!delta || typeof delta !== 'object') return;
+    const keys = ['shortDuration', 'adsAndLive', 'lowViewsOrRatio', 'blockedAuthor', 'blockedKeyword'];
+    let addedTotal = 0;
+    const tabBucket = tabId ? (tabStats.get(tabId) || emptyStats()) : null;
+    for (const k of keys) {
+      const v = clampInt(delta[k], 0, 5000, 0);
+      if (v > 0) {
+        stats[k] += v;
+        if (tabBucket) tabBucket[k] += v;
+        addedTotal += v;
+      }
+    }
+    const reportedTotal = clampInt(delta.total, 0, 5000, 0);
+    const inc = Math.max(addedTotal, reportedTotal);
+    if (inc <= 0) return;
+    stats.total += inc;
+    if (tabBucket) {
+      tabBucket.total += inc;
+      tabStats.set(tabId, tabBucket);
+    }
+    emitState();
+  }
+
+  function resetStats(tabId) {
+    if (tabId) {
+      tabStats.delete(tabId);
+    } else {
+      Object.assign(stats, emptyStats());
+      tabStats.clear();
+    }
+    emitState();
+    return snapshot();
+  }
+
+  async function ensureCdpRegistration(wc, entry) {
+    if (!entry || entry.disposed || !isWcAlive(wc)) return;
+    const run = async () => {
+      if (entry.disposed || !isWcAlive(wc)) return;
+      const dbg = wc.debugger;
+      if (!dbg) return;
+      try {
+        if (!dbg.isAttached()) dbg.attach('1.3');
+        if (!isWcAlive(wc)) return;
+        await dbg.sendCommand('Page.enable', {});
+        await dbg.sendCommand('Runtime.enable', {});
+        await dbg.sendCommand('Runtime.addBinding', { name: BRIDGE_NAME });
+        if (entry.scriptId) {
+          try { await dbg.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier: entry.scriptId }); } catch {}
+          entry.scriptId = null;
+        }
+        const source = buildInjectedScript(config, entry.token);
+        const res = await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source });
+        entry.scriptId = res?.identifier || null;
+      } catch {}
+    };
+    entry.cdpQueue = (entry.cdpQueue || Promise.resolve()).then(run, run);
+    return entry.cdpQueue;
+  }
+
+  async function syncLoadedPage(wc, entry) {
+    if (!entry || entry.disposed || !isWcAlive(wc)) return;
+    const url = typeof wc.getURL === 'function' ? wc.getURL() : '';
+    if (!isBiliMainSiteUrl(url)) return;
+    try {
+      const updateCode = `(() => {
+        try {
+          if (typeof window.__kkBiliPurifyUpdateConfig === 'function') {
+            window.__kkBiliPurifyUpdateConfig(${JSON.stringify(config)});
+            return true;
+          }
+          return false;
+        } catch { return false; }
+      })()`;
+      const updated = await wc.executeJavaScript(updateCode, false);
+      if (!updated && isWcAlive(wc)) {
+        // 兜底：若页面在 CDP 脚本注册前已打开，直接注入一份
+        await wc.executeJavaScript(buildInjectedScript(config, entry.token), false);
+      }
+    } catch {}
+  }
+
+  async function syncAllViews() {
+    const jobs = [];
+    for (const [wc, entry] of boundViews.entries()) {
+      if (!isWcAlive(wc)) {
+        boundViews.delete(wc);
+        continue;
+      }
+      jobs.push(
+        ensureCdpRegistration(wc, entry)
+          .then(() => syncLoadedPage(wc, entry))
+          .catch(() => {})
+      );
+    }
+    await Promise.all(jobs);
+  }
+
+  function bind(wc, { tabId = '' } = {}) {
+    if (!isWcAlive(wc) || boundViews.has(wc)) return;
+    const token = randomBytes(12).toString('hex');
+    const entry = {
+      tabId: String(tabId || ''),
+      token,
+      scriptId: null,
+      disposed: false,
+      messageHandler: null,
+    };
+    boundViews.set(wc, entry);
+
+    const onDebuggerMessage = (_event, method, params) => {
+      if (entry.disposed || !isWcAlive(wc)) return;
+      if (method !== 'Runtime.bindingCalled' || params?.name !== BRIDGE_NAME) return;
+      const curUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
+      if (!isBiliMainSiteUrl(curUrl)) return;
+      let msg;
+      try { msg = JSON.parse(String(params.payload || '')); } catch { return; }
+      if (!msg || typeof msg !== 'object' || msg.token !== entry.token) return;
+      if (msg.type === 'blockAuthor' && typeof msg.author === 'string') {
+        void blockAuthor(msg.author).catch(() => {});
+      } else if (msg.type === 'stats' && msg.delta) {
+        addStatsDelta(entry.tabId, msg.delta);
+      }
+    };
+    entry.messageHandler = onDebuggerMessage;
+
+    if (wc.debugger && typeof wc.debugger.on === 'function') {
+      wc.debugger.on('message', onDebuggerMessage);
+    }
+
+    const onNavigateSync = (_e, url) => {
+      if (entry.disposed || !isWcAlive(wc)) return;
+      const targetUrl = url || (typeof wc.getURL === 'function' ? wc.getURL() : '');
+      if (isBiliMainSiteUrl(targetUrl)) {
+        void (entry.cdpQueue || Promise.resolve()).then(() => syncLoadedPage(wc, entry));
+      }
+    };
+
+    wc.on('did-navigate', onNavigateSync);
+    wc.on('did-navigate-in-page', onNavigateSync);
+    wc.on('dom-ready', () => {
+      if (entry.disposed || !isWcAlive(wc)) return;
+      const curUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
+      if (isBiliMainSiteUrl(curUrl)) void syncLoadedPage(wc, entry);
+    });
+
+    wc.once('destroyed', () => {
+      entry.disposed = true;
+      boundViews.delete(wc);
+      try {
+        if (typeof wc.isDestroyed === 'function' && !wc.isDestroyed() && wc.debugger?.removeListener) {
+          wc.debugger.removeListener('message', onDebuggerMessage);
+        }
+      } catch {}
+    });
+
+    void ensureCdpRegistration(wc, entry);
+  }
+
+  function dispose() {
+    for (const [wc, entry] of boundViews.entries()) {
+      entry.disposed = true;
+      try {
+        if (isWcAlive(wc) && wc.debugger?.removeListener && entry.messageHandler) {
+          wc.debugger.removeListener('message', entry.messageHandler);
+        }
+      } catch {}
+    }
+    boundViews.clear();
+  }
+
+  return {
+    init,
+    bind,
+    dispose,
+    getConfig: () => snapshot().config,
+    getStats: () => snapshot().stats,
+    read: () => snapshot(),
+    saveConfig,
+    blockAuthor,
+    unblockAuthor,
+    resetStats,
+  };
+}
+
+module.exports = {
+  DEFAULT_CONFIG,
+  MAX_BACKFILL_PAGES,
+  TARGET_MIN_FEED_ITEMS,
+  BRIDGE_NAME,
+  normalizeConfig,
+  isBiliMainSiteUrl,
+  isBiliHomePathname,
+  isRcmdApiUrl,
+  parseDurationSec,
+  parseCountNumber,
+  isAdOrNonVideoItem,
+  evaluateRcmdItem,
+  filterRcmdItems,
+  backfillRcmdItems,
+  buildNextBackfillUrl,
+  evaluateDomCard,
+  buildInjectedScript,
+  createService,
+};

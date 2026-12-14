@@ -19,6 +19,7 @@
 <link rel="stylesheet" href="pdf-reader.css">
 <link rel="stylesheet" href="reader-plus.css">
 <link rel="stylesheet" href="study.css">
+<link rel="stylesheet" href="bili-purify.css">
 <link rel="stylesheet" href="motion.css">
 <link rel="stylesheet" href="pet.css">
 </head>
@@ -373,6 +374,7 @@
         </div>
         <div class="bw-act-group">
           <button id="bw-favs-btn" type="button" class="vt-btn bw-favs-btn" title="收藏夹 (Ctrl+Shift+O)" aria-label="收藏夹" aria-pressed="false" aria-controls="bw-favs-panel"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 2.4l1.05 2.15 2.35.34-1.7 1.66.4 2.35-2.1-1.1-2.1 1.1.4-2.35-1.7-1.66 2.35-.34z"/><path d="M10 5.2h4M10 8.4h4M2.8 12.2h11.2"/></svg></button>
+          <button id="bw-bili-purify" type="button" class="vt-btn bw-bili-purify-btn" title="B 站推荐净化" aria-label="B 站推荐净化" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-bili-purify-panel"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 3.2h11.2L9.4 8.1v4.2l-2.8 1.3V8.1z"/></svg><span class="bw-bili-purify-dot" aria-hidden="true"></span><span id="bw-bili-purify-badge" class="bw-bili-purify-badge" hidden>0</span></button>
           <button id="bw-proxy" type="button" class="vt-btn" title="浏览器代理" aria-label="浏览器代理" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-proxy-settings"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.8" fill="var(--bg-panel)"/><circle cx="10" cy="11" r="1.8" fill="var(--bg-panel)"/></svg></button>
           <button id="bw-dark" class="vt-btn" title="网页深色模式"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/></svg></button>
           <button id="bw-immersive" class="vt-btn" title="页内全屏：收起左右侧边栏，让网页占满宽度 (F10)" aria-label="页内全屏" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 3.2v9.6M13.6 3.2v9.6"/><path d="M5.8 8h4.4M5.8 8l1.5-1.5M5.8 8l1.5 1.5M10.2 8l-1.5-1.5M10.2 8l-1.5 1.5"/></svg></button>
@@ -404,6 +406,87 @@
           <div class="bw-proxy-actions">
             <button id="bw-proxy-cancel" class="tb-btn" type="button">取消</button>
             <button id="bw-proxy-save" class="tb-btn primary" type="submit">保存</button>
+          </div>
+        </form>
+        <form id="bw-bili-purify-panel" class="bw-bili-purify-panel" role="dialog" aria-labelledby="bp-title" hidden>
+          <div class="bp-head">
+            <div class="bp-head-title">
+              <span id="bp-title" class="bp-title">B 站推荐净化</span>
+              <span class="bp-scope-pill">主浏览器首页</span>
+            </div>
+            <label class="bp-switch" title="开启或暂停 B 站首页推荐净化">
+              <input id="bp-enabled" type="checkbox" aria-label="启用 B 站推荐净化">
+              <span class="bp-switch-track"></span>
+            </label>
+          </div>
+          <div class="bp-stats">
+            <span class="bp-stats-main">本次已过滤<strong id="bp-stat-total">0</strong>条</span>
+            <div class="bp-stats-pills">
+              <span class="bp-stat-chip">短时长<b id="bp-stat-short">0</b></span>
+              <span class="bp-stat-chip">广告/直播<b id="bp-stat-ad">0</b></span>
+              <span class="bp-stat-chip">播放/赞比<b id="bp-stat-view">0</b></span>
+              <span class="bp-stat-chip">黑名单<b id="bp-stat-block">0</b></span>
+            </div>
+          </div>
+          <div id="bp-body" class="bp-body">
+            <div class="bp-field">
+              <div class="bp-label-row">
+                <label class="bp-label" for="bp-min-duration">时长下限（秒）</label>
+                <span class="bp-hint">0 为不限制</span>
+              </div>
+              <div class="bp-duration-row">
+                <input id="bp-min-duration" class="bp-num-input" type="number" min="0" max="86400" step="10" value="180">
+                <div class="bp-presets" role="group" aria-label="时长快捷预设">
+                  <button type="button" class="bp-preset" data-bp-duration="0">不限</button>
+                  <button type="button" class="bp-preset" data-bp-duration="120">2分</button>
+                  <button type="button" class="bp-preset" data-bp-duration="180">3分</button>
+                  <button type="button" class="bp-preset" data-bp-duration="300">5分</button>
+                </div>
+              </div>
+            </div>
+            <div class="bp-grid2">
+              <label class="bp-field">
+                <span class="bp-label">播放量下限</span>
+                <input id="bp-min-views" class="bp-num-input" type="number" min="0" max="1000000000" step="500" value="3000" placeholder="0 为不限制">
+              </label>
+              <label class="bp-field">
+                <span class="bp-label">赞播比下限（%）</span>
+                <input id="bp-min-like-ratio" class="bp-num-input" type="number" min="0" max="100" step="0.1" value="0" placeholder="0 为不限制">
+              </label>
+            </div>
+            <div class="bp-checks">
+              <label class="bp-check"><input id="bp-block-ads" type="checkbox" checked><span>屏蔽广告、推广、直播、课堂与竖屏卡</span></label>
+              <label class="bp-check"><input id="bp-disable-hover" type="checkbox" checked><span>禁止首页封面悬停自动预览播放</span></label>
+            </div>
+            <div class="bp-list-block">
+              <div class="bp-label-row">
+                <span class="bp-label">关键词黑名单</span>
+                <span id="bp-kw-count" class="bp-hint">0 项</span>
+              </div>
+              <div class="bp-add-row">
+                <input id="bp-kw-input" class="bp-text-input" type="text" placeholder="输入标题屏蔽关键词…" maxlength="80" autocomplete="off" spellcheck="false">
+                <button id="bp-kw-add" type="button" class="tb-btn">添加</button>
+              </div>
+              <div id="bp-kw-list" class="bp-chips"></div>
+            </div>
+            <div class="bp-list-block">
+              <div class="bp-label-row">
+                <span class="bp-label">已屏蔽 UP 主</span>
+                <span id="bp-up-count" class="bp-hint">0 位</span>
+              </div>
+              <div class="bp-add-row">
+                <input id="bp-up-input" class="bp-text-input" type="text" placeholder="输入 UP 主昵称添加…" maxlength="80" autocomplete="off" spellcheck="false">
+                <button id="bp-up-add" type="button" class="tb-btn">添加</button>
+              </div>
+              <div id="bp-up-list" class="bp-chips"></div>
+            </div>
+          </div>
+          <div class="bp-foot">
+            <button id="bp-cancel" class="tb-btn" type="button">关闭</button>
+            <div class="bp-foot-right">
+              <button id="bp-save" class="tb-btn" type="button">保存</button>
+              <button id="bp-save-reload" class="tb-btn primary" type="submit">保存并刷新</button>
+            </div>
           </div>
         </form>
       </div>

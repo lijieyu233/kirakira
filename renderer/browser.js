@@ -1913,6 +1913,7 @@ const BrowserPanel = (() => {
     '#ctx-submenu:not(.hidden)',
     '#bw-dd:not(.hidden)',
     '#bw-proxy-settings:not([hidden])',
+    '#bw-bili-purify-panel:not([hidden])',
     '#theme-menu:not([hidden])',
     '#space-switcher-menu:not([hidden])',
     '#toolbar-more-pop:not([hidden]):not(.hidden)',
@@ -1950,6 +1951,7 @@ const BrowserPanel = (() => {
     '#ctx-submenu:not(.hidden)',
     '#bw-dd:not(.hidden)',
     '#bw-proxy-settings:not([hidden])',
+    '#bw-bili-purify-panel:not([hidden])',
     '#theme-menu:not([hidden])',
     '#space-switcher-menu:not([hidden])',
     '#toolbar-more-pop:not([hidden]):not(.hidden)',
@@ -2075,7 +2077,7 @@ const BrowserPanel = (() => {
         lastSentBounds = null;
         overlayHideInFlight = true;
         const revision = ++overlayRevision;
-        const wantFocus = !themePickerOpen() && !proxySettingsOpen() && (!ddEl || ddEl.classList.contains('hidden'));
+        const wantFocus = !themePickerOpen() && !proxySettingsOpen() && !biliPurifyOpen() && (!ddEl || ddEl.classList.contains('hidden'));
         const sendStage2Hide = () => {
           if (!visible || !overlayOpen() || nativeDetachedConfirmed) return;
           overlayHideInFlight = true;
@@ -2356,6 +2358,7 @@ const BrowserPanel = (() => {
         bypass.value = result.config.bypass;
         refresh();
         closeDd();
+        closeBiliPurifyPanel();
         proxyForm.hidden = false;
         proxyButton.setAttribute('aria-expanded', 'true');
         syncOverlay();
@@ -2393,6 +2396,336 @@ const BrowserPanel = (() => {
       event.stopImmediatePropagation();
       if (!saving) closeProxySettings(true);
     }, true);
+  }
+
+  // ---------- B 站推荐净化（仅主浏览器首页） ----------
+  let biliPurifyForm, biliPurifyBtn, biliPurifyBadge;
+  let biliPurifyConfig = {
+    enabled: true,
+    minDurationSec: 180,
+    minViews: 3000,
+    minLikeRatioPct: 0,
+    blockAdsAndLive: true,
+    disableHoverPreview: true,
+    blockedKeywords: [],
+    blockedAuthors: [],
+  };
+  let biliPurifyStats = {
+    total: 0,
+    shortDuration: 0,
+    adsAndLive: 0,
+    lowViewsOrRatio: 0,
+    blockedAuthor: 0,
+    blockedKeyword: 0,
+  };
+  let biliPurifyDraft = null;
+  const biliPurifyOpen = () => biliPurifyForm?.hidden === false;
+
+  function closeBiliPurifyPanel(restoreFocus = false) {
+    if (!biliPurifyOpen()) return;
+    biliPurifyForm.hidden = true;
+    biliPurifyBtn?.classList.remove('active');
+    biliPurifyBtn?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) biliPurifyBtn?.focus({ preventScroll: true });
+    syncOverlay();
+  }
+
+  function renderBiliPurifyButton() {
+    if (!biliPurifyBtn) return;
+    const enabled = !!biliPurifyConfig.enabled;
+    const total = Math.max(0, Number(biliPurifyStats.total) || 0);
+    biliPurifyBtn.classList.toggle('is-enabled', enabled);
+    biliPurifyBtn.classList.toggle('has-count', total > 0);
+    biliPurifyBtn.classList.toggle('active', biliPurifyOpen());
+    if (biliPurifyBadge) {
+      biliPurifyBadge.hidden = total <= 0;
+      biliPurifyBadge.textContent = total > 999 ? '999+' : String(total);
+    }
+    const statusText = enabled ? '已开启' : '已暂停';
+    biliPurifyBtn.title = `B 站推荐净化（${statusText}` + (total > 0 ? ` · 已过滤 ${total} 条` : '') + '）';
+  }
+
+  function renderBiliPurifyStats() {
+    const setNum = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = String(Math.max(0, Number(val) || 0));
+    };
+    setNum('bp-stat-total', biliPurifyStats.total);
+    setNum('bp-stat-short', biliPurifyStats.shortDuration);
+    setNum('bp-stat-ad', biliPurifyStats.adsAndLive);
+    setNum('bp-stat-view', biliPurifyStats.lowViewsOrRatio);
+    setNum('bp-stat-block', (Number(biliPurifyStats.blockedAuthor) || 0) + (Number(biliPurifyStats.blockedKeyword) || 0));
+  }
+
+  function applyBiliPurifyState(state) {
+    if (!state || typeof state !== 'object') return;
+    if (state.config && typeof state.config === 'object') {
+      biliPurifyConfig = {
+        ...biliPurifyConfig,
+        ...state.config,
+        blockedKeywords: Array.isArray(state.config.blockedKeywords) ? [...state.config.blockedKeywords] : [],
+        blockedAuthors: Array.isArray(state.config.blockedAuthors) ? [...state.config.blockedAuthors] : [],
+      };
+      // 浮层打开期间若有页面内一键拉黑 UP 写入，同步补入草稿避免保存覆盖丢失
+      if (biliPurifyOpen() && biliPurifyDraft) {
+        for (const author of biliPurifyConfig.blockedAuthors) {
+          if (!biliPurifyDraft.blockedAuthors.some(a => a.toLowerCase() === author.toLowerCase())) {
+            biliPurifyDraft.blockedAuthors.push(author);
+          }
+        }
+        renderBiliPurifyLists();
+      }
+    }
+    if (state.stats && typeof state.stats === 'object') {
+      biliPurifyStats = {
+        total: Number(state.stats.total) || 0,
+        shortDuration: Number(state.stats.shortDuration) || 0,
+        adsAndLive: Number(state.stats.adsAndLive) || 0,
+        lowViewsOrRatio: Number(state.stats.lowViewsOrRatio) || 0,
+        blockedAuthor: Number(state.stats.blockedAuthor) || 0,
+        blockedKeyword: Number(state.stats.blockedKeyword) || 0,
+      };
+    }
+    renderBiliPurifyButton();
+    renderBiliPurifyStats();
+  }
+
+  function renderBiliPurifyChips(containerId, countId, list, unitLabel, emptyText, onRemove) {
+    const host = document.getElementById(containerId);
+    const cnt = document.getElementById(countId);
+    if (cnt) cnt.textContent = `${list.length} ${unitLabel}`;
+    if (!host) return;
+    host.replaceChildren();
+    if (!list.length) {
+      const tip = document.createElement('span');
+      tip.className = 'bp-empty-tip';
+      tip.textContent = emptyText;
+      host.append(tip);
+      return;
+    }
+    for (const item of list) {
+      const chip = document.createElement('span');
+      chip.className = 'bp-chip';
+      const txt = document.createElement('span');
+      txt.className = 'bp-chip-text';
+      txt.textContent = item;
+      txt.title = item;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'bp-chip-rm';
+      rm.textContent = '×';
+      rm.title = '移除「' + item + '」';
+      rm.setAttribute('aria-label', '移除 ' + item);
+      rm.onclick = () => onRemove(item);
+      chip.append(txt, rm);
+      host.append(chip);
+    }
+  }
+
+  function renderBiliPurifyLists() {
+    if (!biliPurifyDraft) return;
+    renderBiliPurifyChips(
+      'bp-kw-list',
+      'bp-kw-count',
+      biliPurifyDraft.blockedKeywords,
+      '项',
+      '暂无屏蔽关键词',
+      (kw) => {
+        biliPurifyDraft.blockedKeywords = biliPurifyDraft.blockedKeywords.filter(x => x.toLowerCase() !== kw.toLowerCase());
+        renderBiliPurifyLists();
+      }
+    );
+    renderBiliPurifyChips(
+      'bp-up-list',
+      'bp-up-count',
+      biliPurifyDraft.blockedAuthors,
+      '位',
+      '悬停 B 站首页卡片点「× 屏蔽 UP」或在此手动添加',
+      (up) => {
+        biliPurifyDraft.blockedAuthors = biliPurifyDraft.blockedAuthors.filter(x => x.toLowerCase() !== up.toLowerCase());
+        renderBiliPurifyLists();
+      }
+    );
+  }
+
+  function initBiliPurifySettings() {
+    biliPurifyForm = document.getElementById('bw-bili-purify-panel');
+    biliPurifyBtn = document.getElementById('bw-bili-purify');
+    biliPurifyBadge = document.getElementById('bw-bili-purify-badge');
+    if (!biliPurifyForm || !biliPurifyBtn) return;
+
+    const enabledEl = document.getElementById('bp-enabled');
+    const bodyEl = document.getElementById('bp-body');
+    const durEl = document.getElementById('bp-min-duration');
+    const viewsEl = document.getElementById('bp-min-views');
+    const ratioEl = document.getElementById('bp-min-like-ratio');
+    const adsEl = document.getElementById('bp-block-ads');
+    const hoverEl = document.getElementById('bp-disable-hover');
+    const kwInput = document.getElementById('bp-kw-input');
+    const kwAddBtn = document.getElementById('bp-kw-add');
+    const upInput = document.getElementById('bp-up-input');
+    const upAddBtn = document.getElementById('bp-up-add');
+    const cancelBtn = document.getElementById('bp-cancel');
+    const saveBtn = document.getElementById('bp-save');
+    const saveReloadBtn = document.getElementById('bp-save-reload');
+    const presetBtns = [...biliPurifyForm.querySelectorAll('.bp-preset[data-bp-duration]')];
+
+    let saving = false;
+
+    const syncDurationPresets = () => {
+      const cur = Math.max(0, Math.round(Number(durEl.value) || 0));
+      for (const btn of presetBtns) {
+        btn.classList.toggle('is-active', Number(btn.dataset.bpDuration) === cur);
+      }
+    };
+
+    const syncEnabledVisual = () => {
+      bodyEl?.classList.toggle('is-disabled', !enabledEl.checked);
+    };
+
+    const hydrateForm = () => {
+      biliPurifyDraft = {
+        blockedKeywords: [...biliPurifyConfig.blockedKeywords],
+        blockedAuthors: [...biliPurifyConfig.blockedAuthors],
+      };
+      enabledEl.checked = !!biliPurifyConfig.enabled;
+      durEl.value = String(biliPurifyConfig.minDurationSec ?? 180);
+      viewsEl.value = String(biliPurifyConfig.minViews ?? 3000);
+      ratioEl.value = String(biliPurifyConfig.minLikeRatioPct ?? 0);
+      adsEl.checked = !!biliPurifyConfig.blockAdsAndLive;
+      hoverEl.checked = !!biliPurifyConfig.disableHoverPreview;
+      if (kwInput) kwInput.value = '';
+      if (upInput) upInput.value = '';
+      syncEnabledVisual();
+      syncDurationPresets();
+      renderBiliPurifyStats();
+      renderBiliPurifyLists();
+    };
+
+    const addListItem = (inputEl, key) => {
+      if (!biliPurifyDraft || !inputEl) return;
+      const raw = String(inputEl.value || '').trim().slice(0, 80);
+      if (!raw) return;
+      const list = biliPurifyDraft[key];
+      if (!list.some(x => x.toLowerCase() === raw.toLowerCase())) {
+        list.push(raw);
+      }
+      inputEl.value = '';
+      renderBiliPurifyLists();
+      inputEl.focus({ preventScroll: true });
+    };
+
+    enabledEl.onchange = syncEnabledVisual;
+    durEl.oninput = syncDurationPresets;
+    for (const btn of presetBtns) {
+      btn.onclick = () => {
+        durEl.value = btn.dataset.bpDuration || '0';
+        syncDurationPresets();
+      };
+    }
+
+    kwAddBtn.onclick = () => addListItem(kwInput, 'blockedKeywords');
+    kwInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); addListItem(kwInput, 'blockedKeywords'); }
+    });
+    upAddBtn.onclick = () => addListItem(upInput, 'blockedAuthors');
+    upInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); addListItem(upInput, 'blockedAuthors'); }
+    });
+
+    const collectPayload = () => {
+      // 若输入框里还有未按添加的文本，保存时顺手收录
+      const pendingKw = String(kwInput?.value || '').trim().slice(0, 80);
+      const pendingUp = String(upInput?.value || '').trim().slice(0, 80);
+      const kws = [...(biliPurifyDraft?.blockedKeywords || [])];
+      const ups = [...(biliPurifyDraft?.blockedAuthors || [])];
+      if (pendingKw && !kws.some(x => x.toLowerCase() === pendingKw.toLowerCase())) kws.push(pendingKw);
+      if (pendingUp && !ups.some(x => x.toLowerCase() === pendingUp.toLowerCase())) ups.push(pendingUp);
+      return {
+        enabled: !!enabledEl.checked,
+        minDurationSec: Math.max(0, Math.round(Number(durEl.value) || 0)),
+        minViews: Math.max(0, Math.round(Number(viewsEl.value) || 0)),
+        minLikeRatioPct: Math.max(0, Math.min(100, Number(ratioEl.value) || 0)),
+        blockAdsAndLive: !!adsEl.checked,
+        disableHoverPreview: !!hoverEl.checked,
+        blockedKeywords: kws,
+        blockedAuthors: ups,
+      };
+    };
+
+    const commitSave = async (shouldReload) => {
+      if (saving || !biliPurifyOpen()) return;
+      const payload = collectPayload();
+      saving = saveBtn.disabled = saveReloadBtn.disabled = cancelBtn.disabled = true;
+      const prevReloadText = saveReloadBtn.textContent;
+      if (shouldReload) saveReloadBtn.textContent = '保存中…';
+      else saveBtn.textContent = '保存中…';
+      try {
+        const res = await B()?.saveBiliPurify?.(payload);
+        if (res && res.ok === false) throw Error(res.error || '保存 B 站净化配置失败');
+        if (res) applyBiliPurifyState(res);
+        else applyBiliPurifyState({ config: payload });
+        closeBiliPurifyPanel(true);
+        if (shouldReload && hasPage && /^https?:\/\/(?:www\.)?bilibili\.com\b/i.test(currentUrl || '')) {
+          reload();
+        }
+      } catch (error) {
+        MI.toast(error.message || '保存失败', 'err');
+      } finally {
+        saving = saveBtn.disabled = saveReloadBtn.disabled = cancelBtn.disabled = false;
+        saveBtn.textContent = '保存';
+        saveReloadBtn.textContent = prevReloadText;
+      }
+    };
+
+    biliPurifyBtn.onclick = async () => {
+      if (saving) return;
+      if (biliPurifyOpen()) { closeBiliPurifyPanel(true); return; }
+      biliPurifyBtn.disabled = true;
+      try {
+        const res = await B()?.getBiliPurify?.();
+        if (res && res.ok === false) throw Error(res.error || '读取 B 站净化配置失败');
+        if (!visible) return;
+        if (res) applyBiliPurifyState(res);
+        hydrateForm();
+        closeDd();
+        closeProxySettings();
+        biliPurifyForm.hidden = false;
+        biliPurifyBtn.classList.add('active');
+        biliPurifyBtn.setAttribute('aria-expanded', 'true');
+        syncOverlay();
+        if (res?.warning) MI.toast(res.warning, 'err');
+      } catch (error) {
+        MI.toast(error.message || '读取配置失败', 'err');
+      } finally {
+        biliPurifyBtn.disabled = false;
+      }
+    };
+
+    cancelBtn.onclick = () => closeBiliPurifyPanel(true);
+    saveBtn.onclick = () => void commitSave(false);
+    biliPurifyForm.onsubmit = (ev) => {
+      ev.preventDefault();
+      void commitSave(true);
+    };
+
+    document.addEventListener('pointerdown', (ev) => {
+      if (biliPurifyOpen() && !saving && !biliPurifyForm.contains(ev.target) && !biliPurifyBtn.contains(ev.target)) {
+        closeBiliPurifyPanel();
+      }
+    }, true);
+    document.addEventListener('keydown', (ev) => {
+      if (!biliPurifyOpen() || ev.key !== 'Escape' || ev.isComposing || window.Modal?.stack?.length) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      if (!saving) closeBiliPurifyPanel(true);
+    }, true);
+
+    renderBiliPurifyButton();
+    Promise.resolve(B()?.getBiliPurify?.()).then(res => {
+      if (res && res.ok !== false) applyBiliPurifyState(res);
+    }).catch(() => {});
+    B()?.onBiliPurifyState?.((st) => applyBiliPurifyState(st));
   }
 
   // ---------- 网页深色（工具栏按钮三态循环：深色 → 浅色 → 跟随系统） ----------
@@ -2565,6 +2898,7 @@ const BrowserPanel = (() => {
     overlayRevision++;
     cancelVtabsSync();
     closeProxySettings();
+    closeBiliPurifyPanel();
     renderTabs();
     if(fullscreen||fullscreenWanted)setFullscreen(false);
     if(htmlFullscreen)applyHtmlFullscreen(false);
@@ -4042,6 +4376,7 @@ const BrowserPanel = (() => {
     if (darkBtnEl) darkBtnEl.onclick = (e) => { e.stopPropagation(); cycleDarkMode(); };
     initDarkMode();
     initProxySettings();
+    initBiliPurifySettings();
     devTabStore = BrowserTabs.create(localStorage);
     // 开发空间浏览器标签：全局独立（@global），切项目不清空；同时接管旧版按项目记录（adoptLegacySession）。
     devTabStore.load(window.App?.root || null);
@@ -4355,6 +4690,7 @@ const BrowserPanel = (() => {
     observeOverlayAttr(document.getElementById('ctx-submenu'), ['class', 'hidden', 'style']);
     observeOverlayAttr(ddEl, ['class', 'hidden']);
     observeOverlayAttr(document.getElementById('bw-proxy-settings'), ['hidden', 'class']);
+    observeOverlayAttr(document.getElementById('bw-bili-purify-panel'), ['hidden', 'class']);
     observeOverlayAttr(document.getElementById('theme-menu'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('space-switcher-menu'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('toolbar-more-pop'), ['hidden', 'class', 'style']);

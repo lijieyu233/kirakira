@@ -687,6 +687,30 @@ for (const [action, handle] of [['get', browserProxy.read], ['save', browserProx
     catch (error) { return { ok: false, error: error.message }; }
   });
 }
+// 主浏览器专属 B 站推荐净化服务（严禁挂载到学习空间 ensureStudyBiliView）
+const { createService: createBiliPurify } = require('./src/main/browser/bili-purify');
+const biliPurify = createBiliPurify({
+  configFile: () => path.join(path.dirname(SETTINGS_MIRROR()), 'bili-purify.json'),
+  onStateChanged: state => {
+    if (!isMainWinAlive()) return;
+    try { mainWindow.webContents.send('browser:bili-purify-state', state); } catch {}
+  },
+});
+for (const [action, handle] of [
+  ['get', () => biliPurify.read()],
+  ['save', config => biliPurify.saveConfig(config)],
+  ['block-author', author => biliPurify.blockAuthor(author)],
+  ['unblock-author', author => biliPurify.unblockAuthor(author)],
+  ['reset-stats', tabId => biliPurify.resetStats(tabId)],
+]) {
+  ipcMain.handle('browser:bili-purify-' + action, async (event, payload) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      return { ok: false, error: '只能在 KiraKira 窗口操作 B 站推荐净化' };
+    }
+    try { return { ok: true, ...await handle(payload) }; }
+    catch (error) { return { ok: false, error: error.message }; }
+  });
+}
 
 let bwView = null; // 复用实例：隐藏仅 removeChildView，persist partition 登录态保留
 const VALID_APP_SPACES = new Set(['dev', 'study', 'bookshelf', 'browser']);
@@ -813,7 +837,7 @@ ipcMain.handle('browser:translation-keys',(event,keys)=>{
 const browserInteractions=require('./src/main/browser/browser-interactions').createService({directory:()=>path.join(app.getPath('userData'),'ai-browser-artifacts')});
 const browserFavicon=require('./src/main/browser/browser-favicon').createService();
 const browserColorScheme=require('./src/main/browser/browser-color-scheme').createService({nativeTheme,onError:error=>sendBrowserState({colorSchemeError:String(error.message||error)})});
-app.on('will-quit',()=>{closeBwPopout();browserColorScheme.dispose();stopStudyRootWatch();stopStudyCacheWatch();studyPopout.dispose();disposeStudyBiliView();});
+app.on('will-quit',()=>{closeBwPopout();browserColorScheme.dispose();biliPurify.dispose();stopStudyRootWatch();stopStudyCacheWatch();studyPopout.dispose();disposeStudyBiliView();});
 const browserFullscreen=require('./src/main/browser/browser-fullscreen').createService({getWindow:()=>mainWindow,headless:HIDDEN_WINDOW});
 ipcMain.handle('browser:fullscreen', (e,enabled)=>{
   try{if(!mainWindow||e.sender!==mainWindow.webContents)throw Error('只能由 KiraKira 窗口操作浏览器全屏');return browserFullscreen.set(enabled);}catch(error){return {error:error.message};}
@@ -849,6 +873,7 @@ function createBwView(tabId) {
   }
   browserColorScheme.bind(wc, view);
   browserInteractions.bind(wc);
+  biliPurify.bind(wc, { tabId });
   require('./src/main/browser/browser-context-menu').bind({webContents:wc,Menu,clipboard,getWindow:()=>mainWindow,
     translate:text=>{if(isMainWinAlive())try{mainWindow.webContents.send('browser:translate',text);}catch{}},
     openExternal:url=>shell.openExternal(url).catch(error=>{sendBrowserState({actionError:String(error.message||error)});})});
@@ -4764,6 +4789,7 @@ ipcMain.handle('plugins:loadAll', () => {
 // ---------- 启动 ----------
 app.whenReady().then(async () => {
   await browserProxy.init();
+  biliPurify.init();
   protocol.handle(HtmlPreview.SCHEME,request=>htmlPreview.handle(request));
   stateFile = path.join(app.getPath('userData'), 'my-ide-state.json');
   writeUsage(`===== 启动 version=${JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || '?'} electron=${process.versions.electron} node=${process.versions.node} =====\n`);
