@@ -153,6 +153,7 @@ async function test(name, fn) {
       assert.equal(res.usage.totalTokens, 1350);
       assert.equal(res.usage.cachedTokens, 900);
       assert.equal(res.usage.cache_hit, 900);
+      assert.equal(res.usage.cache_miss, 300);
       assert.deepEqual(
         events.filter(e => e.type === 'thinking_delta').map(e => e.delta),
         ['第一步思考；', '第二步验证']

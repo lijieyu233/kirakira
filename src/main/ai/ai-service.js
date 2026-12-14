@@ -365,7 +365,10 @@ function normalizeOpenAiUsage(raw) {
   const totalTokens = Number(raw.total_tokens) || (promptTokens + completionTokens);
   const cachedTokens = Number(raw.prompt_tokens_details?.cached_tokens ?? raw.prompt_cache_hit_tokens ?? 0) || 0;
   const cacheWriteTokens = Number(raw.cache_creation_input_tokens ?? 0) || 0;
-  const cacheMiss = Number(raw.prompt_cache_miss_tokens ?? 0) || 0;
+  const hasExplicitMiss = raw.prompt_cache_miss_tokens != null && Number.isFinite(Number(raw.prompt_cache_miss_tokens));
+  const cacheMiss = hasExplicitMiss
+    ? Math.max(0, Number(raw.prompt_cache_miss_tokens) || 0)
+    : Math.max(0, promptTokens - cachedTokens);
   return {
     // 兼容旧字段（ai-runs.test.js 及现有渲染层）
     prompt_tokens: promptTokens,

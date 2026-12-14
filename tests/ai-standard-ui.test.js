@@ -420,8 +420,23 @@ async function test(name, fn) {
       const ctxPop = f.w.document.querySelector('.ai-ctx-pop');
       assert(ctxPop, '应打开上下文气泡');
       assert.match(ctxPop.textContent, /128\.0k/);
-      assert.match(ctxPop.textContent, /缓存命中/);
+      assert.match(ctxPop.textContent, /累计输入/);
+      assert.match(ctxPop.textContent, /缓存命中 60%/);
+      assert.match(ctxPop.textContent, /系统指令与工具/);
       assert(ctxPop.querySelector('#cb-compact'), '上下文气泡应含压缩上下文按钮');
+      ctxPop.querySelector('#cb-x').click();
+
+      // 回归测试：兼容 API 仅返回 cached_tokens 且 cache_miss 为 0 时，命中率按总输入计算（不能虚高到 100%）
+      f.state.onEvent({
+        type: 'usage',
+        sessionId: sid,
+        usage: { prompt_tokens: 3700, completion_tokens: 411, cache_hit: 256, cache_miss: 0 },
+        contextWindow: 128000,
+      });
+      f.w.document.getElementById('ai-context-details').click();
+      const ctxPop2 = f.w.document.querySelector('.ai-ctx-pop');
+      assert.match(ctxPop2.textContent, /缓存命中 52%/); // (12000+256) / (20000+3700) = 51.7% -> 52%
+      assert(!ctxPop2.textContent.includes('100%'), '缺少 cache_miss 时不得虚标 100%');
     } finally {
       f.close();
     }

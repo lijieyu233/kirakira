@@ -812,9 +812,9 @@ const AiPanel = (() => {
     if (usageSum.in || usageSum.out) {
       parts.push('Σ 输入 ' + fmtK(usageSum.in), '输出 ' + fmtK(usageSum.out));
       const hit = usageSum.cacheHit || 0;
-      const denom = hit + (usageSum.cacheMiss || 0);
-      if (hit || usageSum.cacheMiss) {
-        const rate = denom > 0 ? Math.round(hit / denom * 100) : (usageSum.in > 0 ? Math.round(hit / usageSum.in * 100) : 0);
+      const denom = Math.max(usageSum.in || 0, hit + (usageSum.cacheMiss || 0));
+      if (hit > 0 && denom > 0) {
+        const rate = Math.min(100, Math.round(hit / denom * 100));
         parts.push('缓存命中 ' + rate + '%（' + fmtK(hit) + ' tok）');
       }
     }
@@ -860,7 +860,9 @@ const AiPanel = (() => {
     const p = Number(u.prompt_tokens ?? u.promptTokens ?? 0) || 0;
     const c = Number(u.completion_tokens ?? u.completionTokens ?? 0) || 0;
     const hit = Number(u.cache_hit ?? u.cachedTokens ?? 0) || 0;
-    const miss = Number(u.cache_miss ?? (hit > 0 && p >= hit ? p - hit : 0)) || 0;
+    const rawMiss = u.cache_miss;
+    const hasExplicitMiss = rawMiss != null && Number.isFinite(Number(rawMiss)) && (Number(rawMiss) > 0 || hit === 0 || p <= hit);
+    const miss = hasExplicitMiss ? Math.max(0, Number(rawMiss) || 0) : Math.max(0, p - hit);
     usageSum.in += p;
     usageSum.out += c;
     usageSum.cacheHit += hit;
@@ -886,6 +888,7 @@ const AiPanel = (() => {
   }
   const CTX_IC_DIR = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3.1l1.2 1.4h5.3A1.2 1.2 0 0 1 14 5.6v6.2A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8z"/></svg>';
   const CTX_IC_FILE = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5V13.5H4zM9.5 2.5v3h3"/></svg>';
+  const CTX_IC_SYS = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11M5.5 3v3M10.5 6.5v3M6.5 10v3"/></svg>';
   const CTX_IC_CHAT = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10v7H6.5L3.5 13v-2.5H3z"/></svg>';
   function fillCtxPop(pop) {
     const estOf = (n) => Math.round(n / 3.2);
@@ -897,18 +900,23 @@ const AiPanel = (() => {
     });
     let hChars = 0;
     for (const mm of contextHistory()) hChars += (typeof mm.content === 'string' ? mm.content.length : 200);
-    rows.push({ ic: CTX_IC_CHAT, nm: '对话历史（' + msgs.length + ' 条）', pin: false, auto: false, removable: false, file: null, tok: estOf(hChars) });
+    const historyTok = estOf(hChars);
+    const knownTok = rows.reduce((sum, r) => sum + r.tok, 0) + historyTok;
+    if (info.native && info.used > knownTok + 60) {
+      rows.push({ ic: CTX_IC_SYS, nm: '系统指令与工具', pin: false, auto: false, removable: false, file: null, tok: info.used - knownTok });
+    }
+    rows.push({ ic: CTX_IC_CHAT, nm: '对话历史（' + msgs.length + ' 条）', pin: false, auto: false, removable: false, file: null, tok: historyTok });
 
     const quota = info.native
       ? (fmtK(info.used) + ' / ' + fmtK(info.size))
       : ('~' + fmtK(estTokens()) + (info.size ? ' / ' + fmtK(info.size) : '') + ' tok');
     const hasCum = !!(usageSum.in || usageSum.out);
-    const cacheDenom = (usageSum.cacheHit || 0) + (usageSum.cacheMiss || 0);
-    const cacheRate = cacheDenom > 0 ? Math.round((usageSum.cacheHit || 0) / cacheDenom * 100)
-      : (usageSum.in > 0 && usageSum.cacheHit ? Math.round(usageSum.cacheHit / usageSum.in * 100) : 0);
+    const cacheHit = usageSum.cacheHit || 0;
+    const cacheDenom = Math.max(usageSum.in || 0, cacheHit + (usageSum.cacheMiss || 0));
+    const cacheRate = cacheDenom > 0 ? Math.min(100, Math.round(cacheHit / cacheDenom * 100)) : 0;
     const cumVisible = hasCum
-      ? ('输入 ' + fmtK(usageSum.in) + ' · 输出 ' + fmtK(usageSum.out)
-        + ((usageSum.cacheHit || usageSum.cacheMiss) ? ' · 缓存命中 ' + cacheRate + '%（' + fmtK(usageSum.cacheHit) + ' tok）' : ''))
+      ? ('累计输入 ' + fmtK(usageSum.in) + ' · 输出 ' + fmtK(usageSum.out)
+        + (cacheHit > 0 && cacheDenom > 0 ? ' · 缓存命中 ' + cacheRate + '%（' + fmtK(cacheHit) + ' tok）' : ''))
       : '';
     const fullUsage = contextUsageText();
     const cumSrPrefix = hasCum && fullUsage.includes(cumVisible) ? fullUsage.slice(0, fullUsage.indexOf(cumVisible)) : fullUsage;
