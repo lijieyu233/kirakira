@@ -5108,10 +5108,33 @@ body.theme-light-family #set-box .mi-motion-opt.active {
 .set-keys-clear:hover { background: var(--bg-hover); color: var(--text-bright); }
 .set-keys-clear svg.ic { width: 12px; height: 12px; position: static; transform: none; pointer-events: auto; color: currentColor; }
 
+.set-keys-modules {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-bottom: 14px;
+}
+.set-keys-mod-btn {
+  height: 24px; padding: 0 10px;
+  border: 1px solid var(--set-line, var(--ui-line));
+  border-radius: 99px;
+  background: transparent; color: var(--text-dim);
+  font: inherit; font-size: 11.5px; line-height: 1; cursor: pointer;
+  white-space: nowrap; transition: background .12s, color .12s, border-color .12s;
+}
+.set-keys-mod-btn:hover { background: var(--bg-hover); color: var(--text-bright); }
+.set-keys-mod-btn.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent); font-weight: 500;
+}
+.set-keys-count {
+  font-size: 11px; color: var(--text-dim); opacity: .7;
+  font-variant-numeric: tabular-nums;
+}
+
 #set-list { min-width: 0; }
 .set-keys-card .set-row {
   display: flex; align-items: center; gap: 10px;
-  min-height: 44px; padding: 8px 14px;
+  min-height: 38px; padding: 7px 14px;
   transition: background .1s;
 }
 .set-keys-card .set-row + .set-row { border-top: 1px solid var(--set-line, var(--ui-line)); }

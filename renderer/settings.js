@@ -109,7 +109,6 @@ const Settings = (() => {
           </div>
           <div class="set-side-label">偏好</div>
           <button type="button" class="set-cat active" data-cat="keys">${icon('M2 4h12v8H2zM4 6h.1M6.5 6h.1M9 6h.1M11.5 6h.1M4 8h.1M6.5 8h.1M9 8h.1M11.5 8h.1M5 10h6')} 快捷键</button>
-          <button type="button" class="set-cat" data-cat="markdown">${icon('M2 3h12v10H2zM4 10V6l2 2 2-2v4m2-2 1.5 2L13 8m-1.5-3v5')} Markdown</button>
           <button type="button" class="set-cat" data-cat="font">${icon('M2 3h8M6 3v10M3.5 13h5M10 7h4m-2-2v8')} 外观</button>
           <button type="button" class="set-cat" data-cat="editor">${icon('M11.2 2.6l2.2 2.2-7 7-2.6.4.4-2.6z')} 编辑器</button>
           <div class="set-side-label set-side-label-gap">工具与系统</div>
@@ -183,8 +182,15 @@ const Settings = (() => {
       else if (cat.dataset.cat === 'storage') renderStorage();
     };
     const category = initCat === 'theme' ? 'font' : initCat;
+    keysModule = 'all';
     const initialTab = category && box.querySelector('.set-cat[data-cat="' + category + '"]');
     if (initialTab) switchCat(initialTab);
+    else if (category === 'markdown') {
+      const keysTab = box.querySelector('.set-cat[data-cat="keys"]');
+      if (keysTab) switchCat(keysTab);
+      box.dataset.category = 'markdown';
+      renderKeys();
+    }
     $all('.set-cat[data-cat]').forEach((cat) => { cat.onclick = () => switchCat(cat); });
 
     const onKey = (e) => {
@@ -274,7 +280,13 @@ const Settings = (() => {
   }
 
   function $all(sel) { return [...document.querySelectorAll(sel)]; }
-  function clearKeysFilter() { document.getElementById('set-keys-filter-wrap')?.remove(); document.getElementById('set-keys-filter')?.remove(); }
+  const KEY_MODULE_ORDER = ['工作台', '工具窗口', '项目', '文件', '编辑器', 'Markdown', 'Git', '浏览器', '学习工作台', '桌面玩宠'];
+  let keysModule = 'all';
+  function clearKeysFilter() {
+    document.getElementById('set-keys-filter-wrap')?.remove();
+    document.getElementById('set-keys-filter')?.remove();
+    document.getElementById('set-keys-modules')?.remove();
+  }
   function setSub(text) {
     const el = document.getElementById('set-sub');
     if (!el) return;
@@ -2952,52 +2964,122 @@ const Settings = (() => {
     };
   }
 
-  // ---------- 快捷键列表（装进分组卡片） ----------
+  // ---------- 快捷键列表（按模块分组卡片 + 顶部模块快筛） ----------
+  function orderedKeyModules(bindings) {
+    const present = new Set(bindings.map((b) => b.category || '工作台'));
+    const out = KEY_MODULE_ORDER.filter((name) => present.has(name));
+    for (const name of present) if (!out.includes(name)) out.push(name);
+    return out;
+  }
+  function renderKeysModulesBar(allBindings) {
+    const list = document.getElementById('set-list');
+    if (!list) return;
+    const markdown = activeBox?.dataset.category === 'markdown';
+    const existing = document.getElementById('set-keys-modules');
+    if (markdown) { existing?.remove(); return; }
+    const modules = orderedKeyModules(allBindings);
+    if (keysModule !== 'all' && !modules.includes(keysModule)) keysModule = 'all';
+    const bar = existing || document.createElement('div');
+    bar.id = 'set-keys-modules';
+    bar.className = 'set-keys-modules';
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', '快捷键模块筛选');
+    bar.replaceChildren();
+    const entries = [['all', '全部'], ...modules.map((m) => [m, m])];
+    for (const [id, label] of entries) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'set-keys-mod-btn' + (keysModule === id ? ' active' : '');
+      btn.dataset.keyModule = id;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(keysModule === id));
+      btn.textContent = label;
+      btn.onclick = () => {
+        if (keysModule === id) return;
+        keysModule = id;
+        renderList();
+      };
+      bar.appendChild(btn);
+    }
+    if (!existing) list.parentElement.insertBefore(bar, list);
+  }
   function renderList() {
     const list = document.getElementById('set-list');
     if (!list) return;
     list.innerHTML = '';
-    const q = (activeBox?.dataset.category === 'markdown' ? markdownFilter : keysFilter).trim().toLowerCase();
-    const card = document.createElement('div');
-    card.className = 'set-card set-keys-card';
-    for (const b of Shortcuts.bindings()) {
-      if (activeBox?.dataset.category === 'markdown' && b.category !== 'Markdown') continue;
-      if (q && !(b.desc + ' ' + b.id + ' ' + b.combos.join(' ')).toLowerCase().includes(q)) continue;
-      const row = document.createElement('div');
-      row.className = 'set-row';
-      row.dataset.keyAction = b.id;
-      const info = document.createElement('div');
-      info.className = 'set-info';
-      info.innerHTML = `<div class="set-name">${esc(b.desc)}</div><div class="set-desc">${esc(b.scope || b.category || '工作台')}${b.combos.length !== b.effectiveCombos.length ? ' · 配置的键位未全部生效，请重新设置' : ''}</div>`;
-      const comboBtn = document.createElement('button');
-      comboBtn.type = 'button';
-      comboBtn.className = 'set-combo' + (listening === b.id ? ' listening' : '');
-      comboBtn.setAttribute('aria-label', `修改「${b.desc}」的快捷键，当前${b.effectiveCombos.join(' 或 ') || '未绑定'}`);
-      if (listening === b.id) comboBtn.textContent = '按下新组合键…';
-      else if (!b.effectiveCombos.length) { comboBtn.textContent = '未绑定'; comboBtn.classList.add('unbound'); }
-      else for (const combo of b.effectiveCombos) {
-        const option = document.createElement('span'); option.className = 'set-key-option';
-        option.textContent = combo.replace(/\+/g, ' + '); comboBtn.append(option);
-      }
-      comboBtn.onclick = () => startListen(b.id, comboBtn);
-      const resetBtn = document.createElement('button');
-      resetBtn.type = 'button';
-      resetBtn.className = 'set-reset' + (b.custom ? '' : ' hidden');
-      resetBtn.textContent = '恢复默认';
-      resetBtn.onclick = () => changeKeys(b.id, Shortcuts.defaultsFor(b.id), () => Shortcuts.reset(b.id));
-      const clearBtn = document.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.className = 'set-reset';
-      clearBtn.textContent = '取消绑定';
-      clearBtn.disabled = !b.combos.length;
-      clearBtn.onclick = () => changeKeys(b.id, [], () => Shortcuts.setBinding(b.id, null));
-      const actions = document.createElement('div'); actions.className = 'set-actions';
-      actions.append(resetBtn, clearBtn);
-      row.append(info, actions, comboBtn);
-      card.appendChild(row);
+    const markdown = activeBox?.dataset.category === 'markdown';
+    const q = (markdown ? markdownFilter : keysFilter).trim().toLowerCase();
+    const allBindings = Shortcuts.bindings();
+    renderKeysModulesBar(allBindings);
+
+    const grouped = new Map();
+    for (const b of allBindings) {
+      const mod = b.category || '工作台';
+      if (markdown && mod !== 'Markdown') continue;
+      if (!markdown && keysModule !== 'all' && mod !== keysModule) continue;
+      if (q && !(b.desc + ' ' + b.id + ' ' + mod + ' ' + b.combos.join(' ')).toLowerCase().includes(q)) continue;
+      if (!grouped.has(mod)) grouped.set(mod, []);
+      grouped.get(mod).push(b);
     }
-    if (card.children.length) list.appendChild(card);
-    else list.innerHTML = '<div class="set-empty"><strong>没有匹配的快捷键</strong><span>试试动作名称，或缩短搜索词。</span></div>';
+    const mods = orderedKeyModules(allBindings).filter((m) => grouped.has(m));
+    for (const mod of grouped.keys()) if (!mods.includes(mod)) mods.push(mod);
+
+    if (!mods.length) {
+      list.innerHTML = '<div class="set-empty"><strong>没有匹配的快捷键</strong><span>试试动作名称，或缩短搜索词。</span></div>';
+      return;
+    }
+
+    const showGroupHeaders = !markdown && (keysModule === 'all' || mods.length > 1);
+    for (const mod of mods) {
+      const items = grouped.get(mod);
+      const card = document.createElement('div');
+      card.className = 'set-card set-keys-card';
+      for (const b of items) {
+        const row = document.createElement('div');
+        row.className = 'set-row';
+        row.dataset.keyAction = b.id;
+        const info = document.createElement('div');
+        info.className = 'set-info';
+        const warn = b.combos.length !== b.effectiveCombos.length ? '配置的键位未全部生效，请重新设置' : '';
+        info.innerHTML = `<div class="set-name">${esc(b.desc)}</div>${warn ? `<div class="set-desc">${esc(warn)}</div>` : ''}`;
+        const comboBtn = document.createElement('button');
+        comboBtn.type = 'button';
+        comboBtn.className = 'set-combo' + (listening === b.id ? ' listening' : '');
+        comboBtn.setAttribute('aria-label', `修改「${b.desc}」的快捷键，当前${b.effectiveCombos.join(' 或 ') || '未绑定'}`);
+        if (listening === b.id) comboBtn.textContent = '按下新组合键…';
+        else if (!b.effectiveCombos.length) { comboBtn.textContent = '未绑定'; comboBtn.classList.add('unbound'); }
+        else for (const combo of b.effectiveCombos) {
+          const option = document.createElement('span'); option.className = 'set-key-option';
+          option.textContent = combo.replace(/\+/g, ' + '); comboBtn.append(option);
+        }
+        comboBtn.onclick = () => startListen(b.id, comboBtn);
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'set-reset' + (b.custom ? '' : ' hidden');
+        resetBtn.textContent = '恢复默认';
+        resetBtn.onclick = () => changeKeys(b.id, Shortcuts.defaultsFor(b.id), () => Shortcuts.reset(b.id));
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'set-reset';
+        clearBtn.textContent = '取消绑定';
+        clearBtn.disabled = !b.combos.length;
+        clearBtn.onclick = () => changeKeys(b.id, [], () => Shortcuts.setBinding(b.id, null));
+        const actions = document.createElement('div'); actions.className = 'set-actions';
+        actions.append(resetBtn, clearBtn);
+        row.append(info, actions, comboBtn);
+        card.appendChild(row);
+      }
+      if (showGroupHeaders) {
+        const sec = document.createElement('section');
+        sec.className = 'set-group set-keys-group';
+        sec.dataset.keyGroup = mod;
+        sec.innerHTML = `<div class="set-group-head"><h3 class="set-group-title">${esc(mod)}</h3><span class="set-keys-count">${items.length}</span></div>`;
+        sec.appendChild(card);
+        list.appendChild(sec);
+      } else {
+        list.appendChild(card);
+      }
+    }
   }
 
   // ---------- 本地设置视图 ----------

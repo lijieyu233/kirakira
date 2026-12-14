@@ -456,8 +456,21 @@ async function test(name, fn) {
       assert(!f.q('#set-list').textContent.includes('Calm UI'));
       assert(!f.q('#set-list').textContent.includes('Pico 贴纸'));
 
-      // 快捷键搜索清空按钮
+      // 快捷键按模块分组展示、模块快筛胶囊切换、侧栏不重复单独列 Markdown，且行内不堆叠重复分类小字
       f.q('.set-cat[data-cat="keys"]').click();
+      assert.equal(f.q('.set-cat[data-cat="markdown"]'), null, 'Markdown 已归并到快捷键模块，侧栏不再单独列重复标签');
+      const groups = [...f.doc.querySelectorAll('.set-keys-group')].map(el => el.dataset.keyGroup);
+      assert.deepEqual(groups, ['工作台', '文件', 'Markdown'], '快捷键应按模块分组卡片渲染');
+      assert.equal(f.doc.querySelectorAll('.set-keys-card .set-desc').length, 0, '无冲突时行内不再重复显示模块小字');
+      const mdModBtn = f.q('#set-keys-modules [data-key-module="Markdown"]');
+      assert(mdModBtn, '应提供 Markdown 模块快筛按钮');
+      mdModBtn.click();
+      assert.equal(f.doc.querySelectorAll('.set-row').length, 1);
+      assert.equal(f.q('.set-row').dataset.keyAction, 'md-table');
+      f.q('#set-keys-modules [data-key-module="all"]').click();
+      assert.equal(f.doc.querySelectorAll('.set-row').length, 3);
+
+      // 快捷键搜索清空按钮
       const filter = f.q('#set-keys-filter');
       const clearBtn = f.q('#set-keys-clear');
       assert(clearBtn && clearBtn.hidden === true, '空搜索词时清空按钮应隐藏');

@@ -328,35 +328,35 @@ Shortcuts.register('toggle-sidebar-right', { desc: '收起 / 展开右侧栏（A
 Shortcuts.register('chrome-autohide-top', { desc: '自动收起 / 固定顶部栏', run: () => window.ToolStrip?.autoHide?.toggleTop?.() });
 Shortcuts.register('chrome-autohide-left', { desc: '自动收起 / 固定左侧工具条', run: () => window.ToolStrip?.autoHide?.toggleLeft?.() });
 Shortcuts.register('chrome-autohide-both', { desc: '自动收起 / 固定顶部与左侧边框', run: () => window.ToolStrip?.autoHide?.toggleBoth?.() });
-Shortcuts.register('open-folder', { desc: '打开项目', keys: ['ctrl+o'], run: () => App.openFolder() });
-Shortcuts.register('new-project', { desc: '新建项目', run: () => App.createProject() });
-Shortcuts.register('quick-open', { desc: '快速打开文件', keys: ['ctrl+p', 'ctrl+shift+n'], run: () => QuickOpen.open() });
-Shortcuts.register('copy-path', { desc: '复制当前文件完整路径', keys: ['ctrl+shift+c'], run: copyActivePath });
+Shortcuts.register('open-folder', { desc: '打开项目', category: '项目', keys: ['ctrl+o'], run: () => App.openFolder() });
+Shortcuts.register('new-project', { desc: '新建项目', category: '项目', run: () => App.createProject() });
+Shortcuts.register('quick-open', { desc: '快速打开文件', category: '项目', keys: ['ctrl+p', 'ctrl+shift+n'], run: () => QuickOpen.open() });
+Shortcuts.register('copy-path', { desc: '复制当前文件完整路径', category: '文件', keys: ['ctrl+shift+c'], run: copyActivePath });
 // Ctrl+K / Alt+I = 「提交」动作（PyCharm）：打开面板 **并聚焦提交消息框**
 // Alt+0 / Ctrl+3 / Ctrl+4 = 只打开提交工具窗口（不抢焦点）
-Shortcuts.register('commit', { desc: '提交（打开提交窗口并聚焦提交消息）', keys: ['ctrl+k', 'alt+i'], run: () => {
+Shortcuts.register('commit', { desc: '提交（打开提交窗口并聚焦提交消息）', category: 'Git', keys: ['ctrl+k', 'alt+i'], run: () => {
   App.showTool('git');
   if (window.GitPanel && GitPanel.focusMessage) setTimeout(() => GitPanel.focusMessage(), 0);
 } });
 // 新建文件 / 文件夹（2026-10-28 用户要求）：Alt+Enter 在文件树当前选中项下新建文件。
 // 语义与右键菜单的「新建文件」完全一致 —— 直接复用 Tree.createItemAt，不再写第二套创建逻辑。
 // 没有选中项时落到项目根，选中文件时落到它所在目录（与右键行为对齐）。
-Shortcuts.register('tree-new-file', { desc: '新建文件（文件树）', keys: ['alt+enter'], run: () => {
+Shortcuts.register('tree-new-file', { desc: '新建文件（文件树）', category: '项目', keys: ['alt+enter'], run: () => {
   if (!window.Tree || !Tree.createItemAt) return;
   return Tree.createItemAt('file');
 } });
-Shortcuts.register('tree-new-folder', { desc: '新建文件夹（文件树）', keys: ['alt+shift+enter'], run: () => {
+Shortcuts.register('tree-new-folder', { desc: '新建文件夹（文件树）', category: '项目', keys: ['alt+shift+enter'], run: () => {
   if (!window.Tree || !Tree.createItemAt) return;
   return Tree.createItemAt('dir');
 } });
-Shortcuts.register('commit-tool-window', { desc: '提交工具窗口（左侧停靠：上半变更文件树 · 下半提交信息）', keys: ['alt+0', 'ctrl+3', 'ctrl+4'], run: () => App.showTool('git') });
+Shortcuts.register('commit-tool-window', { desc: '提交工具窗口（左侧停靠：上半变更文件树 · 下半提交信息）', category: 'Git', keys: ['alt+0', 'ctrl+3', 'ctrl+4'], run: () => App.showTool('git') });
 // Ctrl+Shift+K / Alt+P = 提交并推送（PyCharm 默认键位）；Ctrl+Alt+K 保留为兼容别名（旧 tooltip 一直写的是它）
-Shortcuts.register('commit-push', { desc: '提交并推送', keys: ['ctrl+shift+k', 'alt+p', 'ctrl+alt+k'], run: () => {
+Shortcuts.register('commit-push', { desc: '提交并推送', category: 'Git', keys: ['ctrl+shift+k', 'alt+p', 'ctrl+alt+k'], run: () => {
   App.showTool('git');
   if (window.GitPanel && GitPanel.doCommit) return GitPanel.doCommit(true);
 } });
 // Ctrl+Alt+P = 提交面板：切换分组方式（按目录 ↔ 平铺）—— PyCharm 同款键位
-Shortcuts.register('commit-group-by-dir', { desc: '提交面板：切换分组方式（按目录 / 平铺）', keys: ['ctrl+alt+p'], run: () => {
+Shortcuts.register('commit-group-by-dir', { desc: '提交面板：切换分组方式（按目录 / 平铺）', category: 'Git', keys: ['ctrl+alt+p'], run: () => {
   if (!window.GitPanel || !GitPanel.isOpen()) return;
   App.showTool('git');
   GitPanel.toggleGroupByDir();
@@ -367,34 +367,34 @@ Shortcuts.register('editor-unsplit', {desc:'编辑区：合并分屏',category:'
 Shortcuts.register('editor-next-pane', {desc:'编辑区：切换编辑组',category:'编辑器',keys:[],run:()=>Viewer.focusPaneByIndex(Viewer.paneState().active===0?1:0)});
 Shortcuts.register('editor-fullscreen', {desc:'编辑区：切换全屏',category:'编辑器',aliases:['fullscreen','zen','专注','全屏'],keys:['f11'],palette:true,panelToggle:true,run:()=>App.toggleEditorFullscreen()});
 Shortcuts.register('export-md-html', { desc: '导出当前 Markdown 为 HTML', keys: ['ctrl+shift+e'], palette: true, category: '编辑器', run: () => window.MdExport?.exportTab(Viewer.activeTab) });
-Shortcuts.register('save', { desc: '保存当前文件', keys: ['ctrl+s'], run: () => Viewer.saveTab(Viewer.openTabs.indexOf(Viewer.activeTab)) });
-Shortcuts.register('close-tab', { desc: '关闭当前标签', keys: ['ctrl+w'], run: () => { const t = Viewer.activeTab; if (t) return Viewer.closeTab(Viewer.openTabs.indexOf(t)); } });
-Shortcuts.register('next-tab', { desc: '切换到下一个标签', keys: ['ctrl+tab'], run: () => { const n = Viewer.openTabs.length; if (n > 1) { const cur = Viewer.openTabs.indexOf(Viewer.activeTab); Viewer.activate((cur + 1) % n); } } });
+Shortcuts.register('save', { desc: '保存当前文件', category: '文件', keys: ['ctrl+s'], run: () => Viewer.saveTab(Viewer.openTabs.indexOf(Viewer.activeTab)) });
+Shortcuts.register('close-tab', { desc: '关闭当前标签', category: '文件', keys: ['ctrl+w'], run: () => { const t = Viewer.activeTab; if (t) return Viewer.closeTab(Viewer.openTabs.indexOf(t)); } });
+Shortcuts.register('next-tab', { desc: '切换到下一个标签', category: '文件', keys: ['ctrl+tab'], run: () => { const n = Viewer.openTabs.length; if (n > 1) { const cur = Viewer.openTabs.indexOf(Viewer.activeTab); Viewer.activate((cur + 1) % n); } } });
 // 工具条按钮要能「点」，靠这里注册 + tool-strip.js 的 actions 映射。
 // 两边少一处按钮就是死的（剪贴板历史最初只加了 HTML 与 ALL_TOOLS，
 // 这两处都漏了，真实点击完全没反应 —— 端到端直接调 showTool 才没暴露）。
 for (const [id, name, label] of [['tool-study','study','学习工作台'],['tool-bookshelf','bookshelf','书架'],['tool-remote','remote','远程服务器'],['tool-clipboard','clipboard','剪贴板历史'],['tool-launch','launch','服务进程']]) {
-  Shortcuts.register(id,{desc:'工具窗口：'+label,keys:[],palette:true,category:'工作台',run:()=>App.showTool(name)});
+  Shortcuts.register(id,{desc:'工具窗口：'+label,keys:[],palette:true,category:'工具窗口',run:()=>App.showTool(name)});
 }
-Shortcuts.register('tool-sessions', { desc: '工具窗口：会话', keys: [], palette: true, category: '工作台', aliases: ['sessions', '会话导航'], run: () => App.showTool('sessions') });
-Shortcuts.register('tool-project', { desc: '工具窗口：项目', keys: ['ctrl+1'], run: () => App.showTool('project') });
-Shortcuts.register('tool-outline', { desc: '工具窗口：大纲', keys: ['ctrl+2'], run: () => App.showTool('outline') });
-Shortcuts.register('git-log', { desc: 'Git 日志窗口', keys: ['alt+9', 'ctrl+5'], run: () => App.showTool('log') });
-Shortcuts.register('hide-log', { desc: '关闭 Git 日志窗口', keys: ['shift+escape'], run: () => { if (window.GitLog && GitLog.isOpen()) { if (App.getTool() === 'log') App.switchTool('log'); else GitLog.hide(); } } });
-Shortcuts.register('tool-browser', { desc: '工具窗口：内置浏览器', keys: ['ctrl+6'], run: () => App.showTool('browser') });
+Shortcuts.register('tool-sessions', { desc: '工具窗口：会话', keys: [], palette: true, category: '工具窗口', aliases: ['sessions', '会话导航'], run: () => App.showTool('sessions') });
+Shortcuts.register('tool-project', { desc: '工具窗口：项目', category: '工具窗口', keys: ['ctrl+1'], run: () => App.showTool('project') });
+Shortcuts.register('tool-outline', { desc: '工具窗口：大纲', category: '工具窗口', keys: ['ctrl+2'], run: () => App.showTool('outline') });
+Shortcuts.register('git-log', { desc: 'Git 日志窗口', category: 'Git', keys: ['alt+9', 'ctrl+5'], run: () => App.showTool('log') });
+Shortcuts.register('hide-log', { desc: '关闭 Git 日志窗口', category: 'Git', keys: ['shift+escape'], run: () => { if (window.GitLog && GitLog.isOpen()) { if (App.getTool() === 'log') App.switchTool('log'); else GitLog.hide(); } } });
+Shortcuts.register('tool-browser', { desc: '工具窗口：内置浏览器', category: '工具窗口', keys: ['ctrl+6'], run: () => App.showTool('browser') });
 Shortcuts.register('browser-favbar', { desc: '内置浏览器：显示 / 隐藏收藏夹栏', keys: ['ctrl+shift+b'], category: '浏览器', palette: true, isEnabled: () => (App.getTool() === 'browser' && !!window.BrowserPanel?.visible) || '请先打开内置浏览器', run: () => window.BrowserPanel?.toggleFavBar?.() });
 Shortcuts.register('browser-favs-panel', { desc: '内置浏览器：打开 / 关闭收藏夹面板', keys: ['ctrl+shift+o'], category: '浏览器', palette: true, isEnabled: () => (App.getTool() === 'browser' && !!window.BrowserPanel?.visible) || '请先打开内置浏览器', run: () => window.BrowserPanel?.toggleFavsPanel?.() });
-Shortcuts.register('tool-db', { desc: '工具窗口：数据库（侧栏连接/表 + 右侧数据/SQL）', keys: ['ctrl+7'], run: () => App.showTool('db') });
-Shortcuts.register('tool-ai', { desc: '工具窗口：AI 助手（展开 / 收起右侧对话）', keys: ['alt+1', 'ctrl+8'], panelToggle: true, run: () => App.toggleAi() });
+Shortcuts.register('tool-db', { desc: '工具窗口：数据库（侧栏连接/表 + 右侧数据/SQL）', category: '工具窗口', keys: ['ctrl+7'], run: () => App.showTool('db') });
+Shortcuts.register('tool-ai', { desc: '工具窗口：AI 助手（展开 / 收起右侧对话）', category: '工具窗口', keys: ['alt+1', 'ctrl+8'], panelToggle: true, run: () => App.toggleAi() });
 // 兼容快捷方式：同样用于展开 / 收起 AI 助手面板
-Shortcuts.register('ai-toggle', { desc: '收起 / 展开 AI 助手面板', keys: ['ctrl+shift+a'], panelToggle: true, run: () => App.toggleAi() });
-Shortcuts.register('refresh', { desc: '刷新项目', keys: ['ctrl+r'], run: () => App.refreshAll() });
+Shortcuts.register('ai-toggle', { desc: '收起 / 展开 AI 助手面板', category: '工具窗口', keys: ['ctrl+shift+a'], panelToggle: true, run: () => App.toggleAi() });
+Shortcuts.register('refresh', { desc: '刷新项目', category: '项目', keys: ['ctrl+r'], run: () => App.refreshAll() });
 Shortcuts.register('theme', { desc: '切换主题（深色族 → 浅色族依次循环）', keys: ['ctrl+shift+t'], run: () => { Theme.toggle(); } });
 Shortcuts.register('settings', { desc: '打开设置', keys: ['ctrl+alt+s', 'ctrl+,'], run: () => Settings.open() });
-Shortcuts.register('find', { desc: '编辑器查找', keys: ['ctrl+f'], run: () => Viewer.openFind(false) });
+Shortcuts.register('find', { desc: '编辑器查找', category: '编辑器', keys: ['ctrl+f'], run: () => Viewer.openFind(false) });
 Shortcuts.register('md-mode', { desc: 'Markdown 实时预览 / 源码切换', keys: ['ctrl+e'], category: 'Markdown', run: () => Viewer.toggleMdMode() });
-Shortcuts.register('font-inc', { desc: '字号增大（文档编辑区）', keys: ['ctrl+shift++', 'ctrl+shift+='], run: () => Viewer.zoomFont(1) });
-Shortcuts.register('font-dec', { desc: '字号减小（文档编辑区）', keys: ['ctrl+shift+_', 'ctrl+shift+-'], run: () => Viewer.zoomFont(-1) });
+Shortcuts.register('font-inc', { desc: '字号增大（文档编辑区）', category: '编辑器', keys: ['ctrl+shift++', 'ctrl+shift+='], run: () => Viewer.zoomFont(1) });
+Shortcuts.register('font-dec', { desc: '字号减小（文档编辑区）', category: '编辑器', keys: ['ctrl+shift+_', 'ctrl+shift+-'], run: () => Viewer.zoomFont(-1) });
 // 整窗缩放（原 Chromium 菜单加速键已在主进程移除，由此接管）。编辑器内不触发：
 // CM6 的 Ctrl+± 是代码折叠（事件已被其消费，defaultPrevented）；焦点在输入框时也让位。
 const zoomOK = () => {
@@ -404,13 +404,13 @@ const zoomOK = () => {
 Shortcuts.register('win-zoom-in', { desc: '整窗放大（编辑器内为展开折叠块）', keys: ['ctrl+='], run: () => { if (zoomOK() && window.myIDE && myIDE.win && myIDE.win.zoom) myIDE.win.zoom(1); } });
 Shortcuts.register('win-zoom-out', { desc: '整窗缩小（编辑器内为折叠代码块）', keys: ['ctrl+-'], run: () => { if (zoomOK() && window.myIDE && myIDE.win && myIDE.win.zoom) myIDE.win.zoom(-1); } });
 Shortcuts.register('win-zoom-reset', { desc: '整窗缩放重置', keys: ['ctrl+0'], run: () => { if (window.myIDE && myIDE.win && myIDE.win.zoom) myIDE.win.zoom(0); } });
-Shortcuts.register('hunk-next', { desc: '下一个 diff hunk', keys: ['alt+arrowdown'], run: () => { const b = document.querySelector('.df-nav .vt-btn[title="下一个 hunk"]'); if (b) b.click(); } });
-Shortcuts.register('hunk-prev', { desc: '上一个 diff hunk', keys: ['alt+arrowup'], run: () => { const b = document.querySelector('.df-nav .vt-btn[title="上一个 hunk"]'); if (b) b.click(); } });
-Shortcuts.register('replace', { desc: '编辑器替换', keys: ['ctrl+h'], run: () => Viewer.openFind(true) });
-Shortcuts.register('copy-files', { desc: '复制选中的文件', keys: ['ctrl+c'], run: () => Tree.copySelected() });
-Shortcuts.register('cut-files', { desc: '剪切选中的文件（粘贴时移动）', keys: ['ctrl+x'], run: () => Tree.cutSelected() });
-Shortcuts.register('paste-files', { desc: '粘贴文件到目标位置', keys: ['ctrl+v'], run: () => Tree.pasteTo(Tree.getPasteTarget()) });
-Shortcuts.register('undo-file', { desc: '撤销文件操作', keys: ['ctrl+z'], run: () => Tree.undo() });
+Shortcuts.register('hunk-next', { desc: '下一个 diff hunk', category: 'Git', keys: ['alt+arrowdown'], run: () => { const b = document.querySelector('.df-nav .vt-btn[title="下一个 hunk"]'); if (b) b.click(); } });
+Shortcuts.register('hunk-prev', { desc: '上一个 diff hunk', category: 'Git', keys: ['alt+arrowup'], run: () => { const b = document.querySelector('.df-nav .vt-btn[title="上一个 hunk"]'); if (b) b.click(); } });
+Shortcuts.register('replace', { desc: '编辑器替换', category: '编辑器', keys: ['ctrl+h'], run: () => Viewer.openFind(true) });
+Shortcuts.register('copy-files', { desc: '复制选中的文件', category: '文件', keys: ['ctrl+c'], run: () => Tree.copySelected() });
+Shortcuts.register('cut-files', { desc: '剪切选中的文件（粘贴时移动）', category: '文件', keys: ['ctrl+x'], run: () => Tree.cutSelected() });
+Shortcuts.register('paste-files', { desc: '粘贴文件到目标位置', category: '文件', keys: ['ctrl+v'], run: () => Tree.pasteTo(Tree.getPasteTarget()) });
+Shortcuts.register('undo-file', { desc: '撤销文件操作', category: '文件', keys: ['ctrl+z'], run: () => Tree.undo() });
 // Shift+F6 = 重命名（PyCharm 同款）；Ctrl+Shift+F6 保留为旧键位兼容。
 Shortcuts.register('rename-file', { desc: '重命名（目录树选中项 / 当前文件）', keys: ['shift+f6', 'ctrl+shift+f6'], palette: true, category: '文件', aliases: ['rename', '重命名'], run: () => Tree.renameSelected() });
 
@@ -432,7 +432,7 @@ const paletteActions = {
   'open-folder': { category: '项目', aliases: ['open project', '打开文件夹'] },
   'new-project': { category: '项目', aliases: ['new project', 'create project'] },
   'quick-open': { category: '项目', aliases: ['go to file', '查找文件'], requiresProject: true },
-  'git-log': { category: '项目', aliases: ['git log', '提交历史'], requiresProject: true },
+  'git-log': { category: 'Git', aliases: ['git log', '提交历史'], requiresProject: true },
   save: { category: '文件', aliases: ['save'], requiresDocument: true, requiresText: true },
   'close-tab': { category: '文件', aliases: ['close file'], requiresDocument: true },
   'tree-new-file': { category: '项目', aliases: ['new file', '新建文件'], requiresProject: true },
@@ -445,11 +445,11 @@ const paletteActions = {
   'chrome-autohide-top': { category: '工作台', aliases: ['toolbar', 'titlebar', '顶部', '自动收起'] },
   'chrome-autohide-left': { category: '工作台', aliases: ['toolstrip', '左侧', '工具条', '自动收起'] },
   'chrome-autohide-both': { category: '工作台', aliases: ['autohide', 'immersive', '边框', '自动收起'] },
-  'tool-project': { category: '工作台', aliases: ['project', '文件树'], requiresProject: true },
-  'tool-outline': { category: '工作台', aliases: ['outline', '标题'], requiresDocument: true, requiresText: true },
-  'tool-browser': { category: '工作台', aliases: ['browser', '浏览器'] },
-  'tool-db': { category: '工作台', aliases: ['database', 'SQL', '数据库'] },
-  'tool-ai': { category: '工作台', aliases: ['AI', '对话'] },
+  'tool-project': { category: '工具窗口', aliases: ['project', '文件树'], requiresProject: true },
+  'tool-outline': { category: '工具窗口', aliases: ['outline', '标题'], requiresDocument: true, requiresText: true },
+  'tool-browser': { category: '工具窗口', aliases: ['browser', '浏览器'] },
+  'tool-db': { category: '工具窗口', aliases: ['database', 'SQL', '数据库'] },
+  'tool-ai': { category: '工具窗口', aliases: ['AI', '对话'] },
 };
 for (const binding of Shortcuts.bindings()) {
   const metadata = paletteActions[binding.id];
@@ -476,27 +476,27 @@ for(const [id,direction,label,combo] of [['navigation-back','back','返回','alt
 Shortcuts.register('file-history', { desc: '显示文件历史', keys: [], palette: true, category: '文件', aliases: ['file history', 'history', '文件版本'],
   requiresProject: true, requiresDocument: true, allowBackgroundDocument: true,
   isEnabled: ctx => DocumentPaths.contains(ctx.root, ctx.path) || '当前文件不在此项目内', run: ctx => GitLog.showFileHistory(ctx.path) });
-Shortcuts.register('pet-toggle', { desc: '桌面玩宠：显示 / 隐藏', keys: [], palette: true, category: '工作台', aliases: ['pet', 'toggle pet', '桌面玩宠', '隐藏玩宠', '显示玩宠'],
+Shortcuts.register('pet-toggle', { desc: '桌面玩宠：显示 / 隐藏', keys: [], palette: true, category: '桌面玩宠', aliases: ['pet', 'toggle pet', '桌面玩宠', '隐藏玩宠', '显示玩宠'],
   isEnabled: () => !!window.Pet || '桌面玩宠未加载', run: () => window.Pet.toggleOn() });
-Shortcuts.register('pet-next-role', { desc: '桌面玩宠：切换形象', keys: [], palette: true, category: '工作台', aliases: ['pet role', 'switch pet', '切换玩宠', '换形象'],
+Shortcuts.register('pet-next-role', { desc: '桌面玩宠：切换形象', keys: [], palette: true, category: '桌面玩宠', aliases: ['pet role', 'switch pet', '切换玩宠', '换形象'],
   isEnabled: () => !!window.Pet || '桌面玩宠未加载', run: () => window.Pet.nextRole() });
-Shortcuts.register('pet-reset-pos', { desc: '桌面玩宠：重置默认位置', keys: [], palette: true, category: '工作台', aliases: ['pet reset', '复位玩宠', '重置位置'],
+Shortcuts.register('pet-reset-pos', { desc: '桌面玩宠：重置默认位置', keys: [], palette: true, category: '桌面玩宠', aliases: ['pet reset', '复位玩宠', '重置位置'],
   isEnabled: () => !!window.Pet || '桌面玩宠未加载', run: () => window.Pet.resetPosition() });
-Shortcuts.register('pet-size-up', { desc: '桌面玩宠：放大尺寸', keys: [], palette: true, category: '工作台', aliases: ['pet larger', 'pet zoom in', '放大玩宠', '调大宠物'],
+Shortcuts.register('pet-size-up', { desc: '桌面玩宠：放大尺寸', keys: [], palette: true, category: '桌面玩宠', aliases: ['pet larger', 'pet zoom in', '放大玩宠', '调大宠物'],
   isEnabled: () => !!window.Pet || '桌面玩宠未加载', run: () => window.Pet.adjustSize(window.Pet.SIZE_STEP || 8, { showHud: true }) });
-Shortcuts.register('pet-size-down', { desc: '桌面玩宠：缩小尺寸', keys: [], palette: true, category: '工作台', aliases: ['pet smaller', 'pet zoom out', '缩小玩宠', '调小宠物'],
+Shortcuts.register('pet-size-down', { desc: '桌面玩宠：缩小尺寸', keys: [], palette: true, category: '桌面玩宠', aliases: ['pet smaller', 'pet zoom out', '缩小玩宠', '调小宠物'],
   isEnabled: () => !!window.Pet || '桌面玩宠未加载', run: () => window.Pet.adjustSize(-(window.Pet.SIZE_STEP || 8), { showHud: true }) });
-Shortcuts.register('pet-size-reset', { desc: '桌面玩宠：恢复默认尺寸 (60px)', keys: [], palette: true, category: '工作台', aliases: ['pet reset size', '重置玩宠大小', '恢复默认大小'],
+Shortcuts.register('pet-size-reset', { desc: '桌面玩宠：恢复默认尺寸 (60px)', keys: [], palette: true, category: '桌面玩宠', aliases: ['pet reset size', '重置玩宠大小', '恢复默认大小'],
   isEnabled: () => !!window.Pet || '桌面玩宠未加载', run: () => window.Pet.resetSize({ showHud: true }) });
-Shortcuts.register('pet-pomodoro', { desc: '桌面玩宠：开启 / 停止番茄钟 (25 分钟)', keys: [], palette: true, category: '工作台', aliases: ['pomodoro', '番茄钟', '专注计时'],
+Shortcuts.register('pet-pomodoro', { desc: '桌面玩宠：开启 / 停止番茄钟 (25 分钟)', keys: [], palette: true, category: '桌面玩宠', aliases: ['pomodoro', '番茄钟', '专注计时'],
   isEnabled: () => !!window.Pet || '桌面玩宠未加载', run: () => window.Pet.togglePomodoro() });
-Shortcuts.register('pet-peek', { desc: '桌面玩宠：贴边隐藏 / 探出', keys: [], palette: true, category: '工作台', aliases: ['pet peek', '贴边躲起来'],
+Shortcuts.register('pet-peek', { desc: '桌面玩宠：贴边隐藏 / 探出', keys: [], palette: true, category: '桌面玩宠', aliases: ['pet peek', '贴边躲起来'],
   isEnabled: () => !!window.Pet || '桌面玩宠未加载', run: () => window.Pet.togglePeek() });
-Shortcuts.register('pet-settings', { desc: '桌面玩宠：外观与联动设置', keys: [], palette: true, category: '工作台', aliases: ['pet settings', '玩宠设置'],
+Shortcuts.register('pet-settings', { desc: '桌面玩宠：外观与联动设置', keys: [], palette: true, category: '桌面玩宠', aliases: ['pet settings', '玩宠设置'],
   isEnabled: () => !!(window.Pet && window.Settings) || '桌面玩宠设置未加载', run: () => window.Pet.openSettings() });
-Shortcuts.register('study-ask-segment', { desc: '学习工作台：携带当前视频片段追问 AI', keys: [], palette: true, category: '工作台', aliases: ['study ask', '问这一段', '学习追问'],
+Shortcuts.register('study-ask-segment', { desc: '学习工作台：携带当前视频片段追问 AI', keys: [], palette: true, category: '学习工作台', aliases: ['study ask', '问这一段', '学习追问'],
   isEnabled: () => !!window.StudyPanel || '学习工作台未加载', run: () => { App.showTool('study'); window.StudyPanel.askAi('explain'); } });
-Shortcuts.register('study-capture-frame', { desc: '学习工作台：截取当前视频帧插入笔记', keys: [], palette: true, category: '工作台', aliases: ['study frame', '视频截帧', '截帧插笔记'],
+Shortcuts.register('study-capture-frame', { desc: '学习工作台：截取当前视频帧插入笔记', keys: [], palette: true, category: '学习工作台', aliases: ['study frame', '视频截帧', '截帧插笔记'],
   isEnabled: () => !!window.StudyPanel || '学习工作台未加载', run: () => { App.showTool('study'); window.StudyPanel.insertFrameIntoNotes(); } });
-Shortcuts.register('study-import-video', { desc: '学习工作台：导入本地学习视频', keys: [], palette: true, category: '工作台', aliases: ['study video', '导入视频', '本地视频'],
+Shortcuts.register('study-import-video', { desc: '学习工作台：导入本地学习视频', keys: [], palette: true, category: '学习工作台', aliases: ['study video', '导入视频', '本地视频'],
   isEnabled: () => !!window.StudyPanel || '学习工作台未加载', run: () => { App.showTool('study'); window.StudyPanel.importLocalVideo(); } });
