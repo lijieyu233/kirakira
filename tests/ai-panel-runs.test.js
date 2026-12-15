@@ -1441,7 +1441,8 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     assert.equal(f.w.App.root,f.A);
     assert.equal(f.binds.at(-1).state.rootId,f.B);
     assert(!f.element('#ai-input').readOnly);
-    assert(f.element('#ai-session-open-project'));
+    assert(!f.element('#ai-session-open-project'));
+    assert(f.element('#ai-session-preview-bar').classList.contains('hidden'));
     f.renameSession('跨工程新标题',foreign());
     await until(()=>f.element('#ai-current-session').textContent==='跨工程新标题');
     assert.deepEqual(f.renames,[{id:hostId,title:'跨工程新标题'}]);
@@ -1597,7 +1598,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     f.element('[data-hist-refresh]').click();await tick();await tick();assert.equal(f.element('.ai-hist-dock'),pop);assert(!f.element('[data-id="host:session-foreign"]').closest('.ai-hist-items').hidden);assert(!f.element('.ai-hist-status'));assert(!pop.textContent.includes('网络暂时不可用'));assert.equal(f.notifications.filter(item=>item.type==='err'&&item.message.includes('网络暂时不可用')).length,1);assert(f.element('[data-id="host:session-foreign"]'));
     f.catalogRead=async()=>({ok:true,items:f.dshCatalog});f.element('[data-hist-refresh]').click();await tick();await tick();assert(!f.element('.ai-hist-status'));f.element('[data-hist-close]').click();assert(f.element('#panel-sessions').classList.contains('hidden'));assert.equal(f.aborts.length,0);
   });
-  await test('打开所属工程只切编辑项目，右侧保留原会话身份',async()=>{
+  await test('跨工程会话不显示打开所属工程横条，切换编辑项目后右侧保留原会话身份',async()=>{
     for(const canOpen of [false,true]){
       const f=fixture();await f.w.AiPanel.setConfig({engine:'dsh'});
       const switched=[],hostId='session-project-switch';
@@ -1616,7 +1617,9 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       f.openSessions();await until(()=>f.element('[data-id="host:'+hostId+'"]'));
       f.sessionAction('open',f.element('[data-id="host:'+hostId+'"]'));
       await until(()=>f.w.AiPanel.aiState().dshSession?.state==='ready');
-      f.element('#ai-session-open-project').click();
+      assert(!f.element('#ai-session-open-project'));
+      assert(f.element('#ai-session-preview-bar').classList.contains('hidden'));
+      await f.w.App.openProject(f.B);
       assert.deepEqual(switched,[f.B]);
       if(canOpen){
         await until(()=>f.w.App.root===f.B&&!f.element('#ai-session-open-project'));

@@ -7566,19 +7566,8 @@ const AiPanel = (() => {
       origin.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h5l2 2h5v7H2zM2 4V2h5l2 2h5v2"/></svg><span>'+(showOrigin ? '<span class="ai-origin-scope">会话工程 · </span>' : '')+'<b>'+esc(label)+'</b></span>';
     }
     if (bar) {
-      const openDshProject = foreign && detached && isDsh();
-      bar.classList.toggle('hidden', !openDshProject);
-      bar.innerHTML = openDshProject ? '<button id="ai-session-open-project" type="button">打开所属工程</button>' : '';
-      const button = bar.querySelector('#ai-session-open-project');
-      if (button) button.onclick = async () => {
-        const { rootDir, hostId } = dshSessionAccess;
-        button.disabled = true;
-        try {
-          const opened = await App.openProject(rootDir);
-          if (opened && isDsh() && dshSessionAccess?.hostId === hostId) renderSessionOrigin();
-        } catch (error) { MI.toast('未切换工程：'+(error?.message || '项目打开失败'),'err'); }
-        finally { button.disabled = false; }
-      };
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
     }
     if (inputEl) inputEl.readOnly = !!foreign && dshSessionAccess.state !== 'ready';
   }
