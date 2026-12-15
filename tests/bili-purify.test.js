@@ -514,7 +514,7 @@ const makeItem = (overrides = {}) => ({
     }
   });
 
-  await test('按需懒激活 CDP：非 B 站标签页零激活、无 Page.enable、同 URL 短时去重', async () => {
+  await test('按需懒激活 CDP：非 B 站标签页零激活、命中 B 站并行下发 CDP（含 Page.enable 保障首跳 document_start）、同 URL 短时去重', async () => {
     const svc = bp.createService({});
     svc.init();
 
@@ -576,14 +576,14 @@ const makeItem = (overrides = {}) => ({
     otherTab.dbg.sendCommand = origSendCmd;
     assert.equal(otherTab.dbg.isAttached(), true, '命中 bilibili.com 后懒激活 CDP');
     assert.equal(svc.isCdpActivated(otherTab.wc), true);
-    assert(!otherTab.cdpCalls.some(c => c.method === 'Page.enable'), '省略不必要的 Page.enable');
+    assert(otherTab.cdpCalls.some(c => c.method === 'Page.enable'), '命中 B 站时必须并行开启 Page.enable，否则跨进程导航首次 document_start 不执行');
     assert(otherTab.cdpCalls.some(c => c.method === 'Runtime.enable'));
     assert(otherTab.cdpCalls.some(c => c.method === 'Runtime.addBinding' && c.params.name === bp.BRIDGE_NAME));
     assert(otherTab.cdpCalls.some(c => c.method === 'Page.addScriptToEvaluateOnNewDocument'));
-    assert.equal(cdpStartTimes.length, 3, '首次初始化下发 3 条 CDP 命令');
+    assert.equal(cdpStartTimes.length, 4, '首次初始化并行下发 4 条 CDP 命令');
     assert(
       Math.max(...cdpStartTimes.map(x => x.start)) - Math.min(...cdpStartTimes.map(x => x.start)) < 20,
-      'Runtime.enable / Runtime.addBinding / addScriptToEvaluateOnNewDocument 必须并行下发'
+      'Page.enable / Runtime.enable / Runtime.addBinding / addScriptToEvaluateOnNewDocument 必须并行下发'
     );
     assert(cdpTotal < 110, '并行 CDP 初始化总耗时接近单次往返（实际 ' + cdpTotal + 'ms）');
 
@@ -1082,7 +1082,7 @@ const makeItem = (overrides = {}) => ({
       });
       dbg.emit('message', {}, 'Runtime.bindingCalled', {
         name: bp.BRIDGE_NAME,
-        payload: JSON.stringify({ type: 'stats', delta: { total: 5, shortDuration: 3, adsAndLive: 2 }, token }),
+        payload: JSON.stringify({ type: 'stats', delta: { total: 5, shortDuration: 3, adsAndLive: 2, softFallbacks: 4 }, token }),
       });
       await new Promise(r => setTimeout(r, 30));
 
@@ -1090,6 +1090,7 @@ const makeItem = (overrides = {}) => ({
       assert.equal(svc.getStats().total, 5);
       assert.equal(svc.getStats().shortDuration, 3);
       assert.equal(svc.getStats().adsAndLive, 2);
+      assert.equal(svc.getStats().softFallbacks, 4, 'softFallbacks 统计独立累加不混入已过滤总数');
       assert(fs.existsSync(cfgFile), '配置文件已原子落盘');
 
       // 4) 保存配置（新增关键词、改阈值）并重新从磁盘实例化验证持久化
@@ -1245,14 +1246,338 @@ const makeItem = (overrides = {}) => ({
       assert(calls.some(c => c.op === 'nav' && c.cmd === 'reload'), 'B 站页保存并刷新触发 reload');
       assert(calls.some(c => c.op === 'open'), '关闭面板后恢复原生视图挂载');
 
-      // 主进程推送状态更新实时反映到工具栏计数
+      // 主进程推送状态更新实时反映到工具栏计数与软保底温和提示
+      const fbNote = d.getElementById('bp-soft-fallback-note');
+      const ratioHint = d.getElementById('bp-ratio-hint');
+      assert(fbNote && ratioHint);
+      assert.equal(fbNote.hidden, true, '未触发软保底时不显示提示条');
       stateCb({
         config: savedConfig,
-        stats: { total: 17, shortDuration: 8, adsAndLive: 5, lowViewsOrRatio: 2, blockedAuthor: 1, blockedKeyword: 1 },
+        stats: { total: 17, shortDuration: 8, adsAndLive: 5, lowViewsOrRatio: 2, blockedAuthor: 1, blockedKeyword: 1, softFallbacks: 4 },
       });
       assert.equal(badge.textContent, '17');
+      assert.equal(fbNote.hidden, false, '触发软保底后显示温和提示条');
+      assert(fbNote.textContent.includes('保底展示 4 条'), '提示条准确显示保底展示条数');
+
+      // 赞播比输入框 >= 8 实时给出偏高提醒，< 8 恢复参考区间文案
+      const ratioInput = d.getElementById('bp-min-like-ratio');
+      ratioInput.value = '10';
+      ratioInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+      assert.equal(ratioHint.classList.contains('is-warn'), true, '赞播比 >= 8 实时高亮温和提醒');
+      assert(ratioHint.textContent.includes('10%'));
+      ratioInput.value = '3.5';
+      ratioInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+      assert.equal(ratioHint.classList.contains('is-warn'), false, '赞播比回落到合理区间后恢复普通提示');
+      assert(ratioHint.textContent.includes('3%–5%'));
     } finally {
       w.BrowserPanel.hide();
+      w.close();
+    }
+  });
+
+  await test('根治 1：极端高赞播比(10%)绝不返回空数组，按质量高分软保底放行且严守硬拦截与 DOM 不二次误杀', async () => {
+    const dom = new JSDOM('<!doctype html><html><head></head><body><div id="feed"></div></body></html>', {
+      url: 'https://www.bilibili.com/',
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
+    });
+    const w = dom.window;
+    const d = w.document;
+    if (typeof w.Headers !== 'function' && typeof globalThis.Headers === 'function') w.Headers = globalThis.Headers;
+    if (typeof w.Response !== 'function' && typeof globalThis.Response === 'function') w.Response = globalThis.Response;
+    if (typeof w.AbortController !== 'function' && typeof globalThis.AbortController === 'function') w.AbortController = globalThis.AbortController;
+
+    const bridgeMsgs = [];
+    w[bp.BRIDGE_NAME] = (raw) => bridgeMsgs.push(JSON.parse(raw));
+    let scenario = 'strict-ratio';
+    let callIdx = 0;
+
+    w.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.url;
+      callIdx++;
+      let bodyObj;
+      if (scenario === 'strict-ratio') {
+        if (callIdx === 1) {
+          // 模拟 B 站首页真实分布：广告+黑名单+正常视频但赞播比均 < 10%
+          bodyObj = {
+            code: 0,
+            data: {
+              item: [
+                makeItem({ bvid: 'BV1hardAd01', goto: 'ad', title: '推广广告', duration: 600, stat: { view: 900000, like: 300000 } }),
+                makeItem({ bvid: 'BV1hardUp01', owner: { name: '拉黑营销号' }, title: '高赞拉黑UP', duration: 600, stat: { view: 100000, like: 25000 } }),
+                makeItem({ bvid: 'BV1hardKw01', title: '震惊标题党视频', duration: 600, stat: { view: 100000, like: 25000 } }),
+                // 正常视频但赞播比不足 10%（3%~6%），同时满足 minViews & minDurationSec
+                makeItem({ bvid: 'BV1softTop1', title: '高分保底1号', duration: 520, stat: { view: 50000, like: 3100 } }), // 6.2%
+                makeItem({ bvid: 'BV1softTop2', title: '高分保底2号', duration: 480, stat: { view: 80000, like: 4400 } }), // 5.5%
+                makeItem({ bvid: 'BV1softLow1', title: '普通视频3号', duration: 300, stat: { view: 10000, like: 200 } }),  // 2.0%
+                // 时长不足的正常视频（层级低于同时满足 minViews & minDurationSec 的视频）
+                makeItem({ bvid: 'BV1softShort', title: '短视频保底候选', duration: 95, stat: { view: 60000, like: 4800 } }),
+              ],
+            },
+          };
+        } else {
+          // 0 条兜底补页同样全被 10% 赞播比拦下，提供一条高分 6.0% + 一条低分 1.5%
+          bodyObj = {
+            code: 0,
+            data: {
+              item: [
+                makeItem({ bvid: 'BV1softTop3', title: '补页高分保底', duration: 400, stat: { view: 40000, like: 2400 } }), // 6.0%
+                makeItem({ bvid: 'BV1softLow2', title: '补页普通候选', duration: 240, stat: { view: 5000, like: 75 } }),    // 1.5%
+                makeItem({ bvid: 'BV1hardLive', goto: 'live', title: '直播间', duration: 0, stat: { view: 100000, like: 50000 } }),
+              ],
+            },
+          };
+        }
+      } else {
+        // 整批全是硬拦截（广告 + 拉黑 UP + 黑名单词），0 条正常视频
+        bodyObj = {
+          code: 0,
+          data: {
+            item: [
+              makeItem({ bvid: 'BV1onlyAd', goto: 'ad', title: '纯广告' }),
+              makeItem({ bvid: 'BV1onlyUp', owner: { name: '拉黑营销号' }, title: '拉黑UP' }),
+              makeItem({ bvid: 'BV1onlyKw', title: '震惊全网' }),
+            ],
+          },
+        };
+      }
+      const text = JSON.stringify(bodyObj);
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        url,
+        headers: new w.Headers({ 'content-type': 'application/json' }),
+        clone() { return this; },
+        async json() { return bodyObj; },
+        async text() { return text; },
+      };
+    };
+
+    try {
+      const cfg = bp.normalizeConfig({
+        enabled: true,
+        minDurationSec: 180,
+        minViews: 3000,
+        minLikeRatioPct: 10,
+        blockAdsAndLive: true,
+        blockedAuthors: ['拉黑营销号'],
+        blockedKeywords: ['震惊'],
+      });
+      w.eval(bp.buildInjectedScript(cfg, 'tok-soft'));
+
+      const wbiUrl = 'https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?ps=12&w_rid=soft1&wts=1700000000';
+      const resp = await w.fetch(wbiUrl, { method: 'GET', credentials: 'include' });
+      const data = await resp.json();
+      const ids = data.data.item.map(x => x.bvid);
+
+      assert.equal(ids.length, 4, '空批必须自动软保底放行 4 条正常视频，绝不返回空数组锁死首页');
+      assert.deepEqual(
+        ids,
+        ['BV1softTop1', 'BV1softTop3', 'BV1softTop2', 'BV1softLow1'],
+        '保底排序：优先同时满足 minViews 与 minDurationSec，再按赞播比降序'
+      );
+      assert(data.data.item.every(x => x.softFallback === true), '保底放行项带 softFallback: true 标记');
+      assert(!ids.includes('BV1hardAd01') && !ids.includes('BV1hardUp01') && !ids.includes('BV1hardKw01') && !ids.includes('BV1hardLive'), '硬拦截项（广告/直播/拉黑 UP/黑名单词）永不保底放行');
+
+      const dbg = w.__kkBiliPurifyDebug();
+      assert.equal(dbg.stats.softFallbacks, 4, '本地统计记录 softFallbacks = 4');
+      assert(bridgeMsgs.some(m => m.type === 'stats' && m.delta && m.delta.softFallbacks === 4), 'softFallbacks 通过 bridge 上报主进程');
+
+      // DOM 层绝不把刚通过软保底放行的视频再次隐藏（即使其时长/播放量低于软阈值）
+      const fbSlot = d.createElement('div');
+      fbSlot.className = 'feed-card';
+      fbSlot.id = 'fb-dom-card';
+      fbSlot.innerHTML = `<div class="bili-video-card"><div class="bili-video-card__wrap">
+        <a href="/video/BV1softTop1"><h3 class="bili-video-card__info--tit" title="高分保底1号">高分保底1号</h3></a>
+        <span class="bili-video-card__info--author">正常UP</span>
+        <span class="bili-video-card__stats__duration">01:30</span>
+        <span class="bili-video-card__stats--item">500</span>
+      </div></div>`;
+      const hardSlot = d.createElement('div');
+      hardSlot.className = 'feed-card';
+      hardSlot.id = 'hard-dom-card';
+      hardSlot.innerHTML = `<div class="bili-video-card"><div class="bili-video-card__wrap">
+        <a href="/video/BV1hardKw99"><h3 class="bili-video-card__info--tit" title="震惊！硬拦截标题">震惊！硬拦截标题</h3></a>
+        <span class="bili-video-card__info--author">正常UP</span>
+        <span class="bili-video-card__stats__duration">10:00</span>
+        <span class="bili-video-card__stats--item">5万</span>
+      </div></div>`;
+      d.getElementById('feed').append(fbSlot, hardSlot);
+      await new Promise(r => setTimeout(r, 45));
+      assert.equal(fbSlot.getAttribute('data-kk-bili-hidden'), null, '软保底放行卡片在 DOM 层不被软阈值二次隐藏');
+      assert.equal(hardSlot.getAttribute('data-kk-bili-hidden'), '1', '硬拦截卡片在 DOM 层仍立即隐藏');
+
+      // 整批仅含硬拦截（0 条正常视频）时绝不放行任何广告或黑名单
+      scenario = 'only-hard';
+      callIdx = 0;
+      const respHard = await w.fetch(wbiUrl, { method: 'GET', credentials: 'include' });
+      const dataHard = await respHard.json();
+      assert.equal(dataHard.data.item.length, 0, '整批全为硬拦截时 0 条放行，严守广告与黑名单红线');
+    } finally {
+      try { w.__kkBiliPurifyUpdateConfig({ enabled: false }); } catch {}
+      w.close();
+    }
+  });
+
+  await test('根治 2：冷启动 loadURL 命中 B 站前先完成 document_start CDP 注册，非 B 站与禁用态零附着', async () => {
+    const svc = bp.createService({});
+    svc.init();
+
+    const makeLoadWc = (initialUrl = '') => {
+      const wc = new EventEmitter();
+      const dbg = new EventEmitter();
+      let attached = false;
+      const events = [];
+      let curUrl = initialUrl;
+      dbg.isAttached = () => attached;
+      dbg.attach = () => { attached = true; events.push('cdp:attach'); };
+      dbg.sendCommand = async (method) => {
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+          await new Promise(r => setTimeout(r, 20));
+          events.push('cdp:addScript');
+          return { identifier: 'sc-1' };
+        }
+        events.push('cdp:' + method);
+        return {};
+      };
+      wc.debugger = dbg;
+      wc.isDestroyed = () => false;
+      wc.getURL = () => curUrl;
+      const origLoadURL = async (url) => {
+        curUrl = url;
+        events.push('origLoadURL:' + url);
+      };
+      wc.loadURL = origLoadURL;
+      wc.executeJavaScript = async () => true;
+      return { wc, dbg, events, origLoadURL };
+    };
+
+    // 1) 普通网站 loadURL：零 CDP 附着、直接透传
+    const tab = makeLoadWc('');
+    svc.bind(tab.wc, { tabId: 'tab-cold' });
+    await tab.wc.loadURL('https://example.com/');
+    assert.equal(tab.dbg.isAttached(), false, '导航非 B 站零 CDP 附着');
+    assert.deepEqual(tab.events, ['origLoadURL:https://example.com/']);
+
+    // 2) 首次导航 B 站 loadURL：空视图先预热 about:blank 并完成 Page.enable + cdp:addScript，再发出 B 站主文档请求
+    const freshBiliTab = makeLoadWc('');
+    svc.bind(freshBiliTab.wc, { tabId: 'tab-fresh-bili' });
+    await freshBiliTab.wc.loadURL('https://www.bilibili.com/');
+    assert.equal(freshBiliTab.dbg.isAttached(), true, '首次导航 B 站完成 CDP 附着');
+    const blankIdx = freshBiliTab.events.indexOf('origLoadURL:about:blank');
+    const pageEnableIdx = freshBiliTab.events.indexOf('cdp:Page.enable');
+    const addScriptIdx = freshBiliTab.events.indexOf('cdp:addScript');
+    const loadIdx = freshBiliTab.events.indexOf('origLoadURL:https://www.bilibili.com/');
+    assert(blankIdx !== -1 && blankIdx < addScriptIdx, '空视图直跳 B 站时先预热 about:blank 创建 RenderFrameHost');
+    assert(pageEnableIdx !== -1 && addScriptIdx !== -1 && loadIdx !== -1 && pageEnableIdx < loadIdx && addScriptIdx < loadIdx, '必须在发出 B 站主文档请求前完成 Page.enable 与 Page.addScriptToEvaluateOnNewDocument，确保 100% 命中 document_start');
+
+    // 2.5) 已有网页（example.com）切到 B 站时无需 about:blank 预热，直接完成 CDP 注册再跳转
+    tab.events.length = 0;
+    await tab.wc.loadURL('https://www.bilibili.com/');
+    assert.equal(tab.events.includes('origLoadURL:about:blank'), false, '已有文档的标签页切 B 站无需 about:blank 预热');
+    assert(tab.events.indexOf('cdp:addScript') < tab.events.indexOf('origLoadURL:https://www.bilibili.com/'));
+
+    // 3) dispose 还原原始 loadURL
+    svc.dispose();
+    assert.equal(tab.wc.loadURL, tab.origLoadURL, 'dispose 还原原始 wc.loadURL');
+    assert.equal(freshBiliTab.wc.loadURL, freshBiliTab.origLoadURL);
+
+    // 4) enabled: false 时导航 B 站依然零 CDP 附着
+    const svcOff = bp.createService({});
+    svcOff.init();
+    await svcOff.saveConfig({ enabled: false });
+    const offTab = makeLoadWc('');
+    svcOff.bind(offTab.wc, { tabId: 'tab-off' });
+    await offTab.wc.loadURL('https://www.bilibili.com/');
+    assert.equal(offTab.dbg.isAttached(), false, 'enabled: false 时 loadURL 访问 B 站零 CDP 附着');
+    svcOff.dispose();
+  });
+
+  await test('根治 3：首屏 SSR 过滤后非破坏性折叠挡路空占位骨架让 .load-more-anchor 上浮，补满后自动还原', async () => {
+    const goodCards = Array.from({ length: 6 }, (_, i) => `
+      <div class="feed-card" id="ssr-good-${i}">
+        <div class="bili-video-card"><div class="bili-video-card__wrap">
+          <a href="/video/BV1ssrG000${i}"><h3 class="bili-video-card__info--tit" title="首屏好视频${i}">首屏好视频${i}</h3></a>
+          <span class="bili-video-card__info--author">UP${i}</span>
+          <span class="bili-video-card__stats__duration">08:00</span>
+          <span class="bili-video-card__stats--item">2万</span>
+        </div></div>
+      </div>`).join('');
+    const shortCards = Array.from({ length: 4 }, (_, i) => `
+      <div class="feed-card" id="ssr-short-${i}">
+        <div class="bili-video-card"><div class="bili-video-card__wrap">
+          <a href="/video/BV1ssrS000${i}"><h3 class="bili-video-card__info--tit" title="首屏短视频${i}">首屏短视频${i}</h3></a>
+          <span class="bili-video-card__info--author">水UP${i}</span>
+          <span class="bili-video-card__stats__duration">00:35</span>
+          <span class="bili-video-card__stats--item">2万</span>
+        </div></div>
+      </div>`).join('');
+    const placeholders = Array.from({ length: 4 }, (_, i) => `
+      <div class="bili-video-card" id="placeholder-skel-${i}">
+        <div class="bili-video-card__skeleton"></div>
+        <div class="bili-video-card__wrap"></div>
+      </div>`).join('');
+
+    const dom = new JSDOM(`<!doctype html><html><head></head><body>
+      <div class="bili-feed4-layout">
+        <div class="container is-version8" id="grid">
+          <div class="recommended-swipe-shim">
+            <div class="bili-video-card" id="swipe-shim-skel"><div class="bili-video-card__skeleton"></div></div>
+          </div>
+          ${goodCards}
+          ${shortCards}
+          ${placeholders}
+          <div class="load-more-anchor" id="anchor"></div>
+        </div>
+      </div>
+    </body></html>`, {
+      url: 'https://www.bilibili.com/',
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
+    });
+    const w = dom.window;
+    const d = w.document;
+    Object.defineProperty(w, 'innerHeight', { configurable: true, value: 820 });
+    d.getElementById('anchor').getBoundingClientRect = () => ({ top: 980, bottom: 1200, left: 0, right: 200, width: 200, height: 220 });
+    for (let i = 0; i < 4; i++) {
+      d.getElementById('placeholder-skel-' + i).getBoundingClientRect = () => ({ top: 695, bottom: 930, left: 0, right: 200, width: 200, height: 235 });
+    }
+
+    try {
+      w.eval(bp.buildInjectedScript({ ...bp.DEFAULT_CONFIG, minDurationSec: 180, minViews: 3000 }, 'tok-skel'));
+      if (d.readyState === 'loading') {
+        await new Promise((resolve) => {
+          d.addEventListener('DOMContentLoaded', resolve, { once: true });
+          setTimeout(resolve, 100);
+        });
+      }
+
+      assert.equal(d.getElementById('swipe-shim-skel').getAttribute('data-kk-bili-skel-collapse'), null, '绝不折叠轮播图 recommended-swipe-shim 占位骨架');
+      for (let i = 0; i < 4; i++) {
+        const el = d.getElementById('placeholder-skel-' + i);
+        assert(el && el.isConnected, '绝不删除 Vue DOM 节点');
+        assert.equal(el.getAttribute('data-kk-bili-skel-collapse'), '1', '挡在 .load-more-anchor 前的空占位骨架被非破坏性折叠');
+      }
+      assert.equal(w.__kkBiliPurifyDebug().collapsedSkeletons, 4);
+
+      // 模拟 .load-more-anchor 上浮后 B 站补入 5 张新真实视频卡（总可见真实卡达到 11 >= 10）-> 自动还原底部空骨架供后续无限滚动
+      const anchor = d.getElementById('anchor');
+      for (let i = 0; i < 5; i++) {
+        const card = d.createElement('div');
+        card.className = 'feed-card';
+        card.innerHTML = `<div class="bili-video-card"><div class="bili-video-card__wrap">
+          <a href="/video/BV1fill000${i}"><h3 class="bili-video-card__info--tit" title="补齐视频${i}">补齐视频${i}</h3></a>
+          <span class="bili-video-card__info--author">新UP${i}</span>
+          <span class="bili-video-card__stats__duration">09:00</span>
+          <span class="bili-video-card__stats--item">3万</span>
+        </div></div>`;
+        d.getElementById('grid').insertBefore(card, anchor);
+      }
+      await new Promise(r => setTimeout(r, 50));
+      assert.equal(w.__kkBiliPurifyDebug().collapsedSkeletons, 0, '首屏补满后自动解除占位骨架折叠，保持原生无限滚动');
+    } finally {
+      try { w.__kkBiliPurifyUpdateConfig({ enabled: false }); } catch {}
       w.close();
     }
   });

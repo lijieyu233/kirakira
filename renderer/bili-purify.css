@@ -213,6 +213,41 @@ body.theme-light-family .bw-bili-purify-panel {
   margin-left: 2px;
 }
 
+.bp-soft-fallback-note {
+  padding: 6px 14px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--yellow, #d29922);
+  background: color-mix(in srgb, var(--yellow, #d29922) 10%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--yellow, #d29922) 24%, transparent);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.bp-soft-fallback-note[hidden] {
+  display: none;
+}
+
+body.theme-light-family .bp-soft-fallback-note {
+  color: #9a6700;
+  background: color-mix(in srgb, #d29922 12%, transparent);
+}
+
+.bp-field-hint {
+  margin-top: -5px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.bp-field-hint.is-warn {
+  color: var(--yellow, #d29922);
+}
+
+body.theme-light-family .bp-field-hint.is-warn {
+  color: #9a6700;
+}
+
 /* 表单主体 */
 .bp-body {
   flex: 1;

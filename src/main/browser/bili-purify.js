@@ -27,7 +27,10 @@ const EMPTY_BACKFILL_TIMEOUT_MS = 400;
 const PREFETCH_POOL_MAX = 30;
 const PREFETCH_POOL_TTL_MS = 30000;
 const GLOBAL_SEEN_MAX = 500;
+const SOFT_FALLBACK_MIN_ITEMS = 4;
+const SOFT_FALLBACK_KEYS_MAX = 200;
 const SYNC_DEDUP_WINDOW_MS = 1200;
+const LOAD_URL_CDP_WAIT_MS = 500;
 const BRIDGE_NAME = '__kkBiliPurifyBridge';
 
 function clampInt(value, min, max, fallback) {
@@ -93,6 +96,7 @@ function emptyStats() {
     lowViewsOrRatio: 0,
     blockedAuthor: 0,
     blockedKeyword: 0,
+    softFallbacks: 0,
   };
 }
 
@@ -242,6 +246,10 @@ function evaluateRcmdItem(item, config) {
   return { keep: true, reason: null };
 }
 
+function isHardBlockReason(reason) {
+  return reason === 'adsAndLive' || reason === 'blockedAuthor' || reason === 'blockedKeyword';
+}
+
 function itemDedupKey(item) {
   if (!item || typeof item !== 'object') return '';
   if (item.bvid) return 'bv:' + String(item.bvid).trim();
@@ -251,10 +259,57 @@ function itemDedupKey(item) {
   return '';
 }
 
+function selectSoftFallbackItems(candidates, config, maxCount) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  if (!list.length) return [];
+  const limit = Math.max(1, Number(maxCount) || 4);
+  const minViews = Number(config?.minViews) || 0;
+  const minDuration = Number(config?.minDurationSec) || 0;
+  const seen = new Set();
+  const scored = [];
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    const item = entry && entry.item ? entry.item : entry;
+    const reason = entry && entry.reason ? entry.reason : '';
+    if (!item || typeof item !== 'object' || isHardBlockReason(reason)) continue;
+    // 二次确认绝不放行任何硬拦截项（广告/直播/拉黑 UP/黑名单词）
+    const recheck = evaluateRcmdItem(item, config);
+    if (!recheck.keep && isHardBlockReason(recheck.reason)) continue;
+    const key = (entry && entry.key) || itemDedupKey(item);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+
+    const dur = parseDurationSec(item.duration);
+    const view = parseCountNumber(item.stat?.view ?? item.play ?? item.view);
+    const like = parseCountNumber(item.stat?.like ?? item.like);
+    const meetsViews = minViews <= 0 || view === null || view >= minViews;
+    const meetsDuration = minDuration <= 0 || dur === null || dur >= minDuration;
+    const tier = (meetsViews && meetsDuration) ? 3 : (meetsViews ? 2 : (meetsDuration ? 1 : 0));
+    const ratio = (view !== null && view > 0 && like !== null) ? (like / view) : -1;
+    scored.push({
+      entry: { item, reason: reason || recheck.reason || 'lowViewsOrRatio', key },
+      tier,
+      ratio,
+      view: view !== null ? view : -1,
+      dur: dur !== null ? dur : -1,
+      idx: i,
+    });
+  }
+  scored.sort((a, b) => {
+    if (b.tier !== a.tier) return b.tier - a.tier;
+    if (b.ratio !== a.ratio) return b.ratio - a.ratio;
+    if (b.view !== a.view) return b.view - a.view;
+    if (b.dur !== a.dur) return b.dur - a.dur;
+    return a.idx - b.idx;
+  });
+  return scored.slice(0, Math.min(limit, scored.length)).map(s => s.entry);
+}
+
 function filterRcmdItems(items, config, seenKeys) {
   const list = Array.isArray(items) ? items : [];
   const seen = seenKeys || new Set();
   const kept = [];
+  const softRejected = [];
   const delta = {
     total: 0,
     shortDuration: 0,
@@ -277,9 +332,12 @@ function filterRcmdItems(items, config, seenKeys) {
       if (verdict.reason && Object.prototype.hasOwnProperty.call(delta, verdict.reason)) {
         delta[verdict.reason]++;
       }
+      if (!isHardBlockReason(verdict.reason)) {
+        softRejected.push({ item, reason: verdict.reason, key });
+      }
     }
   }
-  return { kept, delta };
+  return { kept, delta, softRejected };
 }
 
 async function backfillRcmdItems({
@@ -295,6 +353,7 @@ async function backfillRcmdItems({
   const seen = new Set();
   const first = filterRcmdItems(initialItems, config, seen);
   const kept = first.kept.slice();
+  const softRejected = first.softRejected.slice();
   const delta = { ...first.delta };
   const rawTarget = Math.max(1, Math.min(12, Number(targetCount) || TARGET_MIN_FEED_ITEMS));
   // WBI 签名接口无法安全改翻页参数，首批已有 >= 4 条有效视频直接 0ms 放行，避免无谓阻塞首屏
@@ -302,10 +361,10 @@ async function backfillRcmdItems({
   let pagesFetched = 0;
   let timedOut = false;
   if (!config || !config.enabled || typeof fetchNextPage !== 'function' || safeMaxPages <= 0) {
-    return { kept, delta, pagesFetched, timedOut };
+    return { kept, delta, softRejected, pagesFetched, timedOut };
   }
   if (kept.length >= target) {
-    return { kept, delta, pagesFetched, timedOut };
+    return { kept, delta, softRejected, pagesFetched, timedOut };
   }
 
   // WBI 接口最多发 1 路（严禁并发 2 路打同一 URL 浪费带宽）；非 WBI 接口 < 3 条时并发 2 路（总耗时仍为 1 次 RTT）
@@ -358,6 +417,7 @@ async function backfillRcmdItems({
     if (!Array.isArray(nextItems) || !nextItems.length) continue;
     const batch = filterRcmdItems(nextItems, config, seen);
     for (let i = 0; i < batch.kept.length; i++) kept.push(batch.kept[i]);
+    for (let i = 0; i < batch.softRejected.length; i++) softRejected.push(batch.softRejected[i]);
     delta.total += batch.delta.total;
     delta.shortDuration += batch.delta.shortDuration;
     delta.adsAndLive += batch.delta.adsAndLive;
@@ -366,7 +426,7 @@ async function backfillRcmdItems({
     delta.blockedKeyword += batch.delta.blockedKeyword;
   }
 
-  return { kept, delta, pagesFetched, timedOut };
+  return { kept, delta, softRejected, pagesFetched, timedOut };
 }
 
 function buildNextBackfillUrl(rawUrl, pageOffset) {
@@ -438,8 +498,10 @@ function buildInjectedScript(config, bridgeToken) {
     parseDurationSec.toString(),
     parseCountNumber.toString(),
     isAdOrNonVideoItem.toString(),
+    isHardBlockReason.toString(),
     evaluateRcmdItem.toString(),
     itemDedupKey.toString(),
+    selectSoftFallbackItems.toString(),
     filterRcmdItems.toString(),
     backfillRcmdItems.toString(),
     buildNextBackfillUrl.toString(),
@@ -460,6 +522,8 @@ function buildInjectedScript(config, bridgeToken) {
     const PREFETCH_POOL_MAX = ${PREFETCH_POOL_MAX};
     const PREFETCH_POOL_TTL_MS = ${PREFETCH_POOL_TTL_MS};
     const GLOBAL_SEEN_MAX = ${GLOBAL_SEEN_MAX};
+    const SOFT_FALLBACK_MIN_ITEMS = ${SOFT_FALLBACK_MIN_ITEMS};
+    const SOFT_FALLBACK_KEYS_MAX = ${SOFT_FALLBACK_KEYS_MAX};
     const BRIDGE_NAME = ${JSON.stringify(BRIDGE_NAME)};
     const BRIDGE_TOKEN = ${JSON.stringify(String(bridgeToken || ''))};
     let CFG = ${JSON.stringify(safeConfig)};
@@ -481,6 +545,7 @@ function buildInjectedScript(config, bridgeToken) {
       lowViewsOrRatio: 0,
       blockedAuthor: 0,
       blockedKeyword: 0,
+      softFallbacks: 0,
     };
 
     const PERF = {
@@ -498,13 +563,21 @@ function buildInjectedScript(config, bridgeToken) {
       rcmdBackfillRounds: 0,
       rcmdBackfillPages: 0,
       rcmdZeroKeptBackfills: 0,
+      rcmdSoftFallbackRounds: 0,
+      rcmdSoftFallbackItems: 0,
       rcmdPrefetchTriggered: 0,
       rcmdPrefetchHits: 0,
       rcmdTimedOutCount: 0,
       rcmdTotalMs: 0,
       rcmdMaxMs: 0,
+      skelCollapseCount: 0,
     };
     const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+    const INSTALL_META = {
+      readyState: typeof document !== 'undefined' ? String(document.readyState || '') : '',
+      hasBody: typeof document !== 'undefined' ? !!document.body : false,
+      perfNowMs: Math.round(nowMs()),
+    };
 
     const isHome = () => {
       try { return isBiliHomePathname(location.pathname); } catch { return false; }
@@ -520,34 +593,66 @@ function buildInjectedScript(config, bridgeToken) {
     }
 
     function reportDelta(delta) {
-      if (!delta || !delta.total) return;
+      if (!delta || (!delta.total && !delta.softFallbacks)) return;
       LOCAL_STATS.total += delta.total || 0;
       LOCAL_STATS.shortDuration += delta.shortDuration || 0;
       LOCAL_STATS.adsAndLive += delta.adsAndLive || 0;
       LOCAL_STATS.lowViewsOrRatio += delta.lowViewsOrRatio || 0;
       LOCAL_STATS.blockedAuthor += delta.blockedAuthor || 0;
       LOCAL_STATS.blockedKeyword += delta.blockedKeyword || 0;
+      LOCAL_STATS.softFallbacks += delta.softFallbacks || 0;
       sendBridge({ type: 'stats', delta });
     }
 
-    // ---------- 1. 拦截 fetch / XHR 推荐流接口：0ms 零阻塞放行 + 异步预取池 + 跨批去重 ----------
+    // ---------- 1. 拦截 fetch / XHR 推荐流接口：0ms 零阻塞放行 + 异步预取池 + 跨批去重 + 空批软保底 ----------
     const rawFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
     const globalSeen = new Set();
+    const softFallbackKeys = new Set();
     const prefetchPool = [];
     let prefetchInFlight = false;
+    let skelCollapseRounds = 0;
+
+    function trimBoundedSet(setObj, maxSize) {
+      while (setObj.size > maxSize) {
+        const oldest = setObj.values().next().value;
+        if (oldest === undefined) break;
+        setObj.delete(oldest);
+      }
+    }
 
     function trimGlobalSeen() {
-      while (globalSeen.size > GLOBAL_SEEN_MAX) {
-        const oldest = globalSeen.values().next().value;
-        if (oldest === undefined) break;
-        globalSeen.delete(oldest);
-      }
+      trimBoundedSet(globalSeen, GLOBAL_SEEN_MAX);
     }
 
     function addGlobalSeen(key) {
       if (!key) return;
       globalSeen.add(key);
       if (globalSeen.size > GLOBAL_SEEN_MAX) trimGlobalSeen();
+    }
+
+    function extractBvLower(str) {
+      const m = /(BV[0-9A-Za-z]+)/i.exec(String(str || ''));
+      return m ? m[1].toLowerCase() : '';
+    }
+
+    function addSoftFallbackItem(item) {
+      if (!item || typeof item !== 'object') return;
+      const bv = extractBvLower(item.bvid || item.uri || item.url);
+      if (bv) softFallbackKeys.add('bv:' + bv);
+      const title = String(item.title || '').trim();
+      if (title) softFallbackKeys.add('t:' + title);
+      if (softFallbackKeys.size > SOFT_FALLBACK_KEYS_MAX) {
+        trimBoundedSet(softFallbackKeys, SOFT_FALLBACK_KEYS_MAX);
+      }
+    }
+
+    function isSoftFallbackDomCard(info) {
+      if (!softFallbackKeys.size || !info) return false;
+      const bv = extractBvLower(info.key);
+      if (bv && softFallbackKeys.has('bv:' + bv)) return true;
+      const title = String(info.title || '').trim();
+      if (title && softFallbackKeys.has('t:' + title)) return true;
+      return false;
     }
 
     function prunePrefetchPool(now) {
@@ -562,6 +667,8 @@ function buildInjectedScript(config, bridgeToken) {
     function resetFeedCaches() {
       prefetchPool.length = 0;
       globalSeen.clear();
+      softFallbackKeys.clear();
+      skelCollapseRounds = 0;
     }
 
     function buildRcmdFetchOpts(initOpts, signal) {
@@ -649,7 +756,8 @@ function buildInjectedScript(config, bridgeToken) {
       const first = filterRcmdItems(items, CFG, globalSeen);
       trimGlobalSeen();
       const kept = first.kept.slice();
-      const delta = { ...first.delta };
+      const softCandidates = first.softRejected.slice();
+      const delta = { ...first.delta, softFallbacks: 0 };
 
       // 2) 零等待合并后台预取池中尚未展示且未过期的合规卡片
       const nowTs = Date.now();
@@ -662,6 +770,9 @@ function buildInjectedScript(config, bridgeToken) {
         const recheck = evaluateRcmdItem(entry.item, CFG);
         if (!recheck.keep) {
           if (entry.key) addGlobalSeen(entry.key);
+          if (!isHardBlockReason(recheck.reason)) {
+            softCandidates.push({ item: entry.item, reason: recheck.reason, key: entry.key });
+          }
           continue;
         }
         if (entry.key) addGlobalSeen(entry.key);
@@ -699,12 +810,39 @@ function buildInjectedScript(config, bridgeToken) {
           if (key) addGlobalSeen(key);
           kept.push(item);
         }
+        if (Array.isArray(fallbackRes.softRejected)) {
+          for (let i = 0; i < fallbackRes.softRejected.length; i++) {
+            softCandidates.push(fallbackRes.softRejected[i]);
+          }
+        }
         delta.total += fallbackRes.delta.total;
         delta.shortDuration += fallbackRes.delta.shortDuration;
         delta.adsAndLive += fallbackRes.delta.adsAndLive;
         delta.lowViewsOrRatio += fallbackRes.delta.lowViewsOrRatio;
         delta.blockedAuthor += fallbackRes.delta.blockedAuthor;
         delta.blockedKeyword += fallbackRes.delta.blockedKeyword;
+      }
+
+      // 3.5) 空批软降级保底：绝不向 B 站前端返回 item: []（会锁死 Pinia/Vue 为永久灰骨架且卸载 .load-more-anchor）
+      // 仅从通过硬拦截（非广告/直播/拉黑 UP/黑名单词）的正常视频中按质量高分保底放行至少 min(4, candidates) 条
+      if (kept.length === 0 && softCandidates.length > 0) {
+        const picked = selectSoftFallbackItems(softCandidates, CFG, SOFT_FALLBACK_MIN_ITEMS);
+        for (let i = 0; i < picked.length; i++) {
+          const entry = picked[i];
+          const fbItem = { ...entry.item, softFallback: true };
+          kept.push(fbItem);
+          addSoftFallbackItem(entry.item);
+          if (entry.key) addGlobalSeen(entry.key);
+          if (delta.total > 0) delta.total--;
+          if (entry.reason && Object.prototype.hasOwnProperty.call(delta, entry.reason) && delta[entry.reason] > 0) {
+            delta[entry.reason]--;
+          }
+        }
+        if (picked.length > 0) {
+          delta.softFallbacks += picked.length;
+          PERF.rcmdSoftFallbackRounds++;
+          PERF.rcmdSoftFallbackItems += picked.length;
+        }
       }
 
       const elapsed = nowMs() - t0;
@@ -716,10 +854,10 @@ function buildInjectedScript(config, bridgeToken) {
         PERF.rcmdBackfillPages += pagesFetched;
       }
       if (timedOut) PERF.rcmdTimedOutCount++;
-      if (delta.total > 0) reportDelta(delta);
+      if (delta.total > 0 || delta.softFallbacks > 0) reportDelta(delta);
 
-      // 4) 响应放行后，若本轮未触发兜底补页且放行条数不足 TARGET_MIN_FEED_ITEMS，后台异步静默预取 1 批供下一轮 0ms 命中
-      if (pagesFetched === 0 && !timedOut && kept.length < TARGET_MIN_FEED_ITEMS && prefetchPool.length < TARGET_MIN_FEED_ITEMS) {
+      // 4) 响应放行后，若本轮未触发兜底补页且未触发软保底且放行条数不足 TARGET_MIN_FEED_ITEMS，后台异步静默预取 1 批供下一轮 0ms 命中
+      if (pagesFetched === 0 && !timedOut && delta.softFallbacks === 0 && kept.length < TARGET_MIN_FEED_ITEMS && prefetchPool.length < TARGET_MIN_FEED_ITEMS) {
         triggerBackgroundPrefetch(reqUrl, initOpts);
       }
 
@@ -938,6 +1076,7 @@ function buildInjectedScript(config, bridgeToken) {
       st.id = STYLE_ID;
       st.textContent = [
         '[data-kk-bili-hidden="1"] { display: none !important; }',
+        '[data-kk-bili-skel-collapse="1"] { display: none !important; }',
         'html.kk-bili-no-hover-preview .bili-video-card .v-inline-player,',
         'html.kk-bili-no-hover-preview .bili-video-card .bili-video-card__image--hover,',
         'html.kk-bili-no-hover-preview .bili-video-card video,',
@@ -1144,12 +1283,20 @@ function buildInjectedScript(config, bridgeToken) {
       }
     }
 
+    function restoreCollapsedSkeletons() {
+      const collapsed = document.querySelectorAll('[data-kk-bili-skel-collapse="1"]');
+      for (let i = 0; i < collapsed.length; i++) {
+        collapsed[i].removeAttribute('data-kk-bili-skel-collapse');
+      }
+    }
+
     function clearAllPurifyMarks() {
       const hidden = document.querySelectorAll('[data-kk-bili-hidden="1"]');
       for (let i = 0; i < hidden.length; i++) {
         hidden[i].removeAttribute('data-kk-bili-hidden');
         hidden[i].__kkPurifyNvVer = 0;
       }
+      restoreCollapsedSkeletons();
       const btns = document.querySelectorAll('.kk-bili-block-up-btn');
       for (let i = 0; i < btns.length; i++) btns[i].remove();
       const cards = document.querySelectorAll('.bili-video-card');
@@ -1384,7 +1531,10 @@ function buildInjectedScript(config, bridgeToken) {
           card.__kkPurifyFp = info.fingerprint;
           PERF.processedCards++;
 
-          const verdict = evaluateDomCard(info, CFG);
+          let verdict = evaluateDomCard(info, CFG);
+          if (!verdict.keep && !isHardBlockReason(verdict.reason) && isSoftFallbackDomCard(info)) {
+            verdict = { keep: true, reason: null };
+          }
           const curHidden = info.slot.getAttribute('data-kk-bili-hidden') === '1';
           cardOps.push({ card, info, verdict, curHidden, idx: i });
         }
@@ -1408,6 +1558,9 @@ function buildInjectedScript(config, bridgeToken) {
 
       for (let i = 0; i < cardOps.length; i++) {
         const op = cardOps[i];
+        if (op.info.slot.getAttribute('data-kk-bili-skel-collapse') === '1') {
+          op.info.slot.removeAttribute('data-kk-bili-skel-collapse');
+        }
         if (!op.verdict.keep) {
           if (!op.curHidden) {
             op.info.slot.setAttribute('data-kk-bili-hidden', '1');
@@ -1439,7 +1592,97 @@ function buildInjectedScript(config, bridgeToken) {
         tryNarrowObserver(sampleCard);
       }
 
+      reconcileViewportSkeletons();
+
       if (delta.total > 0) reportDelta(delta);
+    }
+
+    // 首屏 SSR 过滤后若将屏外空占位骨架拉入视口而 .load-more-anchor 仍卡在屏外，非破坏性折叠挡路空占位骨架，
+    // 让 .load-more-anchor 自然上浮进入视口触发 B 站原生 IntersectionObserver 自动补满首屏（绝不删除 Vue DOM 节点）
+    function isPlaceholderSkeletonCard(card) {
+      if (!card || !card.isConnected) return false;
+      if (card.closest && card.closest('.recommended-swipe, .recommended-swipe-shim')) return false;
+      const skel = card.querySelector('.bili-video-card__skeleton:not(.hide)');
+      if (!skel) return false;
+      const titleEl = card.querySelector('.bili-video-card__info--tit a, .bili-video-card__info--tit, h3[title]');
+      const title = String(titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+      if (title) return false;
+      if (card.querySelector('a[href*="/video/BV"]')) return false;
+      return true;
+    }
+
+    function reconcileViewportSkeletons() {
+      if (!CFG.enabled || !isHome()) {
+        restoreCollapsedSkeletons();
+        return;
+      }
+      const anchor = document.querySelector('.load-more-anchor');
+      if (!anchor || !anchor.isConnected) {
+        // 无 .load-more-anchor（例如点击「换一换」整页刷新过渡态）时绝不折叠骨架
+        restoreCollapsedSkeletons();
+        return;
+      }
+      const scopeRoot = anchor.parentElement || document;
+      const cards = scopeRoot.querySelectorAll('.bili-video-card');
+      let visibleReal = 0;
+      let hiddenCount = 0;
+      const placeholders = [];
+      for (let i = 0; i < cards.length; i++) {
+        const card = cards[i];
+        if (card.closest && card.closest('.recommended-swipe, .recommended-swipe-shim')) continue;
+        const slot = resolveGridSlot(card);
+        if (slot.getAttribute('data-kk-bili-hidden') === '1') {
+          hiddenCount++;
+          continue;
+        }
+        if (isPlaceholderSkeletonCard(card)) {
+          placeholders.push({ card, slot });
+        } else {
+          const titleEl = card.querySelector('.bili-video-card__info--tit a, .bili-video-card__info--tit, h3[title]');
+          const title = String(titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+          if (title) visibleReal++;
+        }
+      }
+      // 首屏已补满 (>= 10 张真实视频) 或从未执行过任何 DOM/API 过滤时，恢复屏外占位骨架以保持后续无限滚动 100% 原生
+      const hasFiltered = hiddenCount > 0 || LOCAL_STATS.total > 0 || LOCAL_STATS.softFallbacks > 0;
+      if (visibleReal >= 10 || !hasFiltered) {
+        restoreCollapsedSkeletons();
+        return;
+      }
+      if (visibleReal < 1 || !placeholders.length || skelCollapseRounds >= 4) return;
+
+      const vh = window.innerHeight || document.documentElement?.clientHeight || 800;
+      const anchorRect = typeof anchor.getBoundingClientRect === 'function' ? anchor.getBoundingClientRect() : null;
+      const anchorBelowViewport = !anchorRect || anchorRect.top >= (vh - 20);
+      let anyPlaceholderVisible = false;
+      const toCollapse = [];
+      for (let i = 0; i < placeholders.length; i++) {
+        const { card, slot } = placeholders[i];
+        const beforeAnchor = typeof slot.compareDocumentPosition === 'function'
+          ? !!(slot.compareDocumentPosition(anchor) & 4)
+          : true;
+        const rect = typeof slot.getBoundingClientRect === 'function' ? slot.getBoundingClientRect() : null;
+        const inView = !!(rect && rect.height > 0 && rect.top < vh && rect.bottom > 0);
+        if (inView) anyPlaceholderVisible = true;
+        if (beforeAnchor || inView) {
+          toCollapse.push({ card, slot });
+        }
+      }
+      if (!anchorBelowViewport && !anyPlaceholderVisible) return;
+      let newlyCollapsed = 0;
+      for (let i = 0; i < toCollapse.length; i++) {
+        const { card, slot } = toCollapse[i];
+        if (slot.getAttribute('data-kk-bili-skel-collapse') !== '1') {
+          slot.setAttribute('data-kk-bili-skel-collapse', '1');
+          newlyCollapsed++;
+        }
+        const skelEl = card.querySelector('.bili-video-card__skeleton:not(.hide)');
+        if (skelEl) trackSkeletonCard(card, skelEl);
+      }
+      if (newlyCollapsed > 0) {
+        skelCollapseRounds++;
+        PERF.skelCollapseCount += newlyCollapsed;
+      }
     }
 
     function cancelPendingScan() {
@@ -1791,11 +2034,14 @@ function buildInjectedScript(config, bridgeToken) {
     window.__kkBiliPurifyDebug = function kkDebug() {
       return {
         installed: true,
+        installMeta: { ...INSTALL_META },
         isHome: isHome(),
         observerActive: moObserving,
         observerNarrowed: !!(moTarget && moTarget !== document.body && moTarget !== document.documentElement),
         prefetchPoolSize: prefetchPool.length,
         globalSeenSize: globalSeen.size,
+        softFallbackKeysSize: softFallbackKeys.size,
+        collapsedSkeletons: document.querySelectorAll('[data-kk-bili-skel-collapse="1"]').length,
         config: { ...CFG },
         stats: { ...LOCAL_STATS },
         perf: {
@@ -1968,12 +2214,19 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
         addedTotal += v;
       }
     }
+    const softFb = clampInt(delta.softFallbacks, 0, 5000, 0);
+    if (softFb > 0) {
+      stats.softFallbacks += softFb;
+      if (tabBucket) tabBucket.softFallbacks += softFb;
+    }
     const reportedTotal = clampInt(delta.total, 0, 5000, 0);
     const inc = Math.max(addedTotal, reportedTotal);
-    if (inc <= 0) return;
-    stats.total += inc;
+    if (inc <= 0 && softFb <= 0) return;
+    if (inc > 0) {
+      stats.total += inc;
+      if (tabBucket) tabBucket.total += inc;
+    }
     if (tabBucket) {
-      tabBucket.total += inc;
       tabStats.set(tabId, tabBucket);
     }
     emitState();
@@ -2026,9 +2279,11 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
         if (needRuntime || needScript) {
           const tasks = [];
           if (needRuntime) {
-            // Runtime.addBinding 回传事件依赖 Runtime.enable，但 Page.addScriptToEvaluateOnNewDocument 无需 Page.enable
-            // 与脚本注册通过 Promise.all 并行下发，大幅降低首次导航错过 document_start 的概率
+            // 实测结论（Electron 跨进程导航）：若省略 Page.enable，从 about:blank/他站跨进程切换到 bilibili.com
+            // 时新 RenderFrameHost 的 InspectorPageAgent 默认未启用，Page.addScriptToEvaluateOnNewDocument 会在首次
+            // 冷启动静默不执行；因此命中 B 站主站按需懒激活时必须与 Runtime.enable / addBinding / addScript 并行下发。
             tasks.push(
+              dbg.sendCommand('Page.enable', {}),
               dbg.sendCommand('Runtime.enable', {}),
               dbg.sendCommand('Runtime.addBinding', { name: BRIDGE_NAME })
             );
@@ -2162,11 +2417,53 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       syncInFlightVer: 0,
       syncInFlightFp: '',
       disposed: false,
+      loadSeq: 0,
+      warmedUpBlank: false,
+      origLoadURL: null,
       messageHandler: null,
       detachHandler: null,
       cdpQueue: null,
     };
     boundViews.set(wc, entry);
+
+    // 拦截 loadURL：导航到 B 站主站前先完成 CDP document_start 脚本注册，根治冷启动延迟注入与首屏闪退；
+    // 实测结论：全新未导航的 WebContents（getURL() === ''）尚未创建 RenderFrameHost，直接发 CDP 命令会挂到文档
+    // 提交后才生效从而错过首次 document_start，因此仅在首次空视图直跳 B 站时先约 ~100ms 预热 about:blank 再注册；
+    // 非 B 站网址 0ms 透传、零 CDP 附着。
+    if (typeof wc.loadURL === 'function') {
+      const origLoadURL = wc.loadURL;
+      entry.origLoadURL = origLoadURL;
+      wc.loadURL = function kkBiliPurifyLoadURL(url, options) {
+        const seq = ++entry.loadSeq;
+        const callOrig = () => (options === undefined ? origLoadURL.call(wc, url) : origLoadURL.call(wc, url, options));
+        if (!entry.disposed && isWcAlive(wc) && config.enabled && isBiliMainSiteUrl(url)) {
+          const needCdp = !entry.cdpActivated || !entry.scriptId || entry.scriptConfigVer !== configVersion;
+          if (needCdp) {
+            let waitTimer = null;
+            const guard = new Promise((resolve) => {
+              waitTimer = setTimeout(resolve, LOAD_URL_CDP_WAIT_MS);
+            });
+            const prepare = (async () => {
+              const curUrl = typeof wc.getURL === 'function' ? String(wc.getURL() || '') : '';
+              if (!curUrl) {
+                try {
+                  await origLoadURL.call(wc, 'about:blank');
+                  entry.warmedUpBlank = true;
+                } catch {}
+              }
+              if (entry.disposed || !isWcAlive(wc) || entry.loadSeq !== seq) return;
+              await ensureCdpRegistration(wc, entry).catch(() => {});
+            })();
+            return Promise.race([prepare, guard]).then(() => {
+              if (waitTimer) clearTimeout(waitTimer);
+              if (entry.disposed || !isWcAlive(wc) || entry.loadSeq !== seq) return;
+              return callOrig();
+            });
+          }
+        }
+        return callOrig();
+      };
+    }
 
     const onDebuggerMessage = (_event, method, params) => {
       if (entry.disposed || !isWcAlive(wc)) return;
@@ -2211,6 +2508,18 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       if (entry.disposed || !isWcAlive(wc) || !config.enabled) return;
       const targetUrl = url || (typeof wc.getURL === 'function' ? wc.getURL() : '');
       if (isBiliMainSiteUrl(targetUrl)) {
+        if (entry.warmedUpBlank) {
+          entry.warmedUpBlank = false;
+          try {
+            const nh = wc.navigationHistory;
+            if (nh && typeof nh.getEntryAtIndex === 'function' && typeof nh.removeEntryAtIndex === 'function') {
+              const firstEntry = nh.getEntryAtIndex(0);
+              if (firstEntry && firstEntry.url === 'about:blank') {
+                nh.removeEntryAtIndex(0);
+              }
+            }
+          } catch {}
+        }
         void ensureCdpRegistration(wc, entry).then(() => syncLoadedPage(wc, entry));
       }
     };
@@ -2231,6 +2540,9 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       entry.disposed = true;
       boundViews.delete(wc);
       try {
+        if (entry.origLoadURL && isWcAlive(wc)) wc.loadURL = entry.origLoadURL;
+      } catch {}
+      try {
         if (entry.listenersAttached && typeof wc.isDestroyed === 'function' && !wc.isDestroyed() && wc.debugger?.removeListener) {
           wc.debugger.removeListener('message', onDebuggerMessage);
           wc.debugger.removeListener('detach', onDebuggerDetach);
@@ -2248,6 +2560,9 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
   function dispose() {
     for (const [wc, entry] of boundViews.entries()) {
       entry.disposed = true;
+      try {
+        if (entry.origLoadURL && isWcAlive(wc)) wc.loadURL = entry.origLoadURL;
+      } catch {}
       try {
         if (entry.listenersAttached && isWcAlive(wc) && wc.debugger?.removeListener) {
           if (entry.messageHandler) wc.debugger.removeListener('message', entry.messageHandler);
@@ -2284,6 +2599,7 @@ module.exports = {
   PREFETCH_POOL_MAX,
   PREFETCH_POOL_TTL_MS,
   GLOBAL_SEEN_MAX,
+  SOFT_FALLBACK_MIN_ITEMS,
   BRIDGE_NAME,
   normalizeConfig,
   configFingerprint,
@@ -2294,7 +2610,9 @@ module.exports = {
   parseDurationSec,
   parseCountNumber,
   isAdOrNonVideoItem,
+  isHardBlockReason,
   evaluateRcmdItem,
+  selectSoftFallbackItems,
   filterRcmdItems,
   backfillRcmdItems,
   buildNextBackfillUrl,

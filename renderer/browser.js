@@ -2422,6 +2422,7 @@ const BrowserPanel = (() => {
     lowViewsOrRatio: 0,
     blockedAuthor: 0,
     blockedKeyword: 0,
+    softFallbacks: 0,
   };
   let biliPurifyDraft = null;
   let biliPurifyDraftDirty = false;
@@ -2472,6 +2473,14 @@ const BrowserPanel = (() => {
     setNum('bp-stat-ad', biliPurifyStats.adsAndLive);
     setNum('bp-stat-view', biliPurifyStats.lowViewsOrRatio);
     setNum('bp-stat-block', (Number(biliPurifyStats.blockedAuthor) || 0) + (Number(biliPurifyStats.blockedKeyword) || 0));
+    const fbNote = document.getElementById('bp-soft-fallback-note');
+    if (fbNote) {
+      const fb = Math.max(0, Number(biliPurifyStats.softFallbacks) || 0);
+      fbNote.hidden = fb <= 0;
+      fbNote.textContent = fb > 0
+        ? `阈值偏严，已按高分保底展示 ${fb} 条（避免首页空白卡死）`
+        : '';
+    }
   }
 
   function applyBiliPurifyState(state) {
@@ -2501,6 +2510,7 @@ const BrowserPanel = (() => {
         lowViewsOrRatio: Number(state.stats.lowViewsOrRatio) || 0,
         blockedAuthor: Number(state.stats.blockedAuthor) || 0,
         blockedKeyword: Number(state.stats.blockedKeyword) || 0,
+        softFallbacks: Number(state.stats.softFallbacks) || 0,
       };
     }
     renderBiliPurifyButton();
@@ -2578,6 +2588,7 @@ const BrowserPanel = (() => {
     const durEl = document.getElementById('bp-min-duration');
     const viewsEl = document.getElementById('bp-min-views');
     const ratioEl = document.getElementById('bp-min-like-ratio');
+    const ratioHintEl = document.getElementById('bp-ratio-hint');
     const adsEl = document.getElementById('bp-block-ads');
     const hoverEl = document.getElementById('bp-disable-hover');
     const kwInput = document.getElementById('bp-kw-input');
@@ -2605,6 +2616,16 @@ const BrowserPanel = (() => {
       bodyEl?.classList.toggle('is-disabled', !enabledEl.checked);
     };
 
+    const syncRatioHint = () => {
+      if (!ratioHintEl || !ratioEl) return;
+      const val = Number(ratioEl.value);
+      const isStrict = Number.isFinite(val) && val >= 8;
+      ratioHintEl.classList.toggle('is-warn', isStrict);
+      ratioHintEl.textContent = isStrict
+        ? `当前 ${val}% 偏高（B 站首页中位数约 3%–5%），易滤空并自动按高分保底`
+        : 'B 站首页中位数约 3%–5%，建议 2–5%；设过高将自动按高分保底';
+    };
+
     const hydrateForm = () => {
       biliPurifyDraftDirty = false;
       biliPurifyDraft = {
@@ -2621,6 +2642,7 @@ const BrowserPanel = (() => {
       if (upInput) upInput.value = '';
       syncEnabledVisual();
       syncDurationPresets();
+      syncRatioHint();
       renderBiliPurifyStats();
       renderBiliPurifyLists();
     };
@@ -2642,7 +2664,7 @@ const BrowserPanel = (() => {
     enabledEl.onchange = () => { markDraftDirty(); syncEnabledVisual(); };
     durEl.oninput = () => { markDraftDirty(); syncDurationPresets(); };
     viewsEl.oninput = markDraftDirty;
-    ratioEl.oninput = markDraftDirty;
+    ratioEl.oninput = () => { markDraftDirty(); syncRatioHint(); };
     adsEl.onchange = markDraftDirty;
     hoverEl.onchange = markDraftDirty;
     kwInput?.addEventListener('input', markDraftDirty);
