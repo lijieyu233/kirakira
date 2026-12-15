@@ -50,6 +50,7 @@ const AiPanel = (() => {
   const ENGINE_META = [
     { id: 'standard', name: '普通助手', badge: 'API', desc: '自定义服务商与 API Key 对话' },
     { id: 'dsh', name: 'DeepSeek Harness', badge: '原生', desc: '连接本机 Harness 原生会话与 MCP' },
+    { id: 'dsh-cli', name: 'DeepSeek Harness（CLI）', badge: 'CLI', desc: '后台常驻 DSH CLI 运行任务' },
     { id: 'codex', name: 'Codex（原生连接）', badge: '桌面联动', desc: '复用本机 Codex 登录态与权限' },
     { id: 'codex-cli', name: 'Codex（CLI）', badge: 'CLI', desc: '后台常驻 Codex CLI 运行任务' },
     { id: 'antigravity', name: 'Antigravity（CLI）', badge: 'CLI', desc: '连接本机 Antigravity CLI 双向会话' },
@@ -96,11 +97,13 @@ const AiPanel = (() => {
     return ENGINE_IDS.filter(id => visibleIds.includes(id) || id === activeId);
   }
   function engineQuickLabel(id, displayIds) {
+    const bothDsh = displayIds.includes('dsh') && displayIds.includes('dsh-cli');
     const bothCodex = displayIds.includes('codex') && displayIds.includes('codex-cli');
     const bothAgy = displayIds.includes('antigravity') && displayIds.includes('antigravity-desktop');
     const compact = displayIds.length >= 3;
     if (id === 'standard') return compact ? '普通' : '普通助手';
-    if (id === 'dsh') return 'DSH';
+    if (id === 'dsh') return bothDsh ? 'DSH 原生' : 'DSH';
+    if (id === 'dsh-cli') return 'DSH CLI';
     if (id === 'codex') return bothCodex ? 'Codex 原生' : 'Codex';
     if (id === 'codex-cli') return 'Codex CLI';
     if (id === 'antigravity') return bothAgy ? 'AGY CLI' : (compact ? 'AGY' : 'Antigravity');
@@ -398,8 +401,9 @@ const AiPanel = (() => {
   }
 
   const isAgyDesktop = (...args) => (args.length ? args[0] : getConfig().engine) === 'antigravity-desktop';
+  const isDsh = (...args) => ['dsh','dsh-cli'].includes(args.length ? args[0] : getConfig().engine);
   const isCodex = (...args) => ['codex','codex-cli'].includes(args.length ? args[0] : getConfig().engine);
-  const nativeEngine = (...args) => ['dsh','codex','codex-cli','antigravity','antigravity-desktop'].includes(args.length ? args[0] : getConfig().engine);
+  const nativeEngine = (...args) => ['dsh','dsh-cli','codex','codex-cli','antigravity','antigravity-desktop'].includes(args.length ? args[0] : getConfig().engine);
   const isStandardEngine = (...args) => !nativeEngine(...args);
   const hasStandardRuntime = () => typeof window.myIDE?.ai?.standard?.run === 'function';
   const useStandardRuntime = (...args) => isStandardEngine(...args) && hasStandardRuntime();
@@ -503,13 +507,13 @@ const AiPanel = (() => {
     } catch {}
   }
   const STD_EFFORT_OPTS_LABEL = {
-    '': '思考: 默认',
-    off: '思考: 关',
-    low: '思考: low',
-    medium: '思考: medium',
-    high: '思考: high',
-    xhigh: '思考: xhigh',
-    max: '思考: max',
+    '': '默认',
+    off: '关',
+    low: 'low',
+    medium: 'medium',
+    high: 'high',
+    xhigh: 'xhigh',
+    max: 'max',
   };
   function standardEffortChoices(cfg = getConfig()) {
     const cat = standardCatalogEntry(cfg, cfg?.model);
@@ -547,17 +551,17 @@ const AiPanel = (() => {
     lbl?.classList.toggle('hidden', !show);
     if (!show) return;
     const choices = standardEffortChoices(cfg);
-    sel.innerHTML = choices.map(v => '<option value="' + esc(v) + '">' + esc(STD_EFFORT_OPTS_LABEL[v] || ('思考: ' + v)) + '</option>').join('');
+    sel.innerHTML = choices.map(v => '<option value="' + esc(v) + '">' + esc(STD_EFFORT_OPTS_LABEL[v] || v) + '</option>').join('');
     const cur = standardEffectiveEffort(cfg, cfg.model);
     sel.value = choices.includes(cur) ? cur : '';
     sel.title = '当前模型思考强度（' + (cfg.model || '') + '）';
     sel.disabled = !!busy;
   }
-  const nativeLabel = engine => ({codex:'Codex','codex-cli':'Codex CLI',dsh:'DSH',antigravity:'Antigravity','antigravity-desktop':'Antigravity 桌面端'})[engine ?? getConfig().engine] || '原生代理';
+  const nativeLabel = engine => ({codex:'Codex','codex-cli':'Codex CLI',dsh:'DSH','dsh-cli':'DSH CLI',antigravity:'Antigravity','antigravity-desktop':'Antigravity 桌面端'})[engine ?? getConfig().engine] || '原生代理';
   const nativeModelKey = () => ({codex:'codexModel','codex-cli':'codexModel',antigravity:'antigravityModel'})[getConfig().engine] || 'dshModel';
   const nativeReasoningKey = () => ({codex:'codexReasoning','codex-cli':'codexReasoning',antigravity:'antigravityReasoning'})[getConfig().engine] || 'dshReasoning';
   const nativeCall = (engine,method,...args) => {
-    const prefix = engine === 'codex-cli' ? 'codex' : engine;
+    const prefix = engine === 'codex-cli' ? 'codex' : engine === 'dsh-cli' ? 'dsh' : engine;
     if (!nativeEngine(engine) || typeof window.myIDE.ai[prefix+method] !== 'function') return Promise.reject(Error(nativeLabel(engine)+' 不支持此操作'));
     return window.myIDE.ai[prefix+method](...args);
   };
@@ -678,7 +682,7 @@ const AiPanel = (() => {
     const inputStatus = status === 'queued' ? '已排队' : status === 'occupied'
       ? run.codexInputStatus || '原会话正在 Codex 中打开' : '';
     const antigravityOutcome=run.engine==='antigravity'?(run.antigravityUnknown?'提交或停止状态待核对':{cancelled:'Antigravity 已停止',incomplete:'Antigravity 本轮未完整完成',failed:'Antigravity 生成失败',completed:'Antigravity 已完成'}[status]):'';
-    setRunState(run, antigravityOutcome || inputStatus || (status === 'limited' ? '已达本次工具操作上限，可继续处理剩余任务' : status === 'cancelled' ? run.engine==='dsh'?'已停止本地派发；DSH 停止和队列撤回状态请刷新确认':isCodex(run.engine)?'已请求停止 Codex；以原生回执为准':'已停止' : status === 'incomplete' ? '回复未完成，未执行工具' : status === 'failed' ? '生成失败' : '已完成'), true);
+    setRunState(run, antigravityOutcome || inputStatus || (status === 'limited' ? '已达本次工具操作上限，可继续处理剩余任务' : status === 'cancelled' ? isDsh(run.engine)?'已停止本地派发；DSH 停止和队列撤回状态请刷新确认':isCodex(run.engine)?'已请求停止 Codex；以原生回执为准':'已停止' : status === 'incomplete' ? '回复未完成，未执行工具' : status === 'failed' ? '生成失败' : '已完成'), true);
     if (curStream === run.stream?.element) { curStream = null; curText = ''; }
     if (status === 'completed') {
       saveHistoryCompletion(historyCompletionKey(run), run.nativeState?.turnId || run.identity.requestId, !canSeeHistoryReply());
@@ -1409,7 +1413,7 @@ const AiPanel = (() => {
       b.title=['Antigravity 权限：'+text,antigravitySandboxLabel(state),reason,'点击管理权限档位与 CLI 规则'].filter(Boolean).join('\n');
       if(label)label.textContent=text;return;
     }
-    if (getConfig().engine === 'dsh') {
+    if (isDsh()) {
       const preset = nativePermissionTarget() && dshPermissionSelection?.key === inputScopeKey() ? dshPermissionSelection : null;
       b.classList.remove('on');
       b.title = preset ? 'DSH 会话权限：' + preset.label : '当前 DSH 会话权限';
@@ -1599,7 +1603,7 @@ const AiPanel = (() => {
     }
     const pop = document.createElement('div');
     const engine = getConfig().engine;
-    const native = engine === 'dsh';
+    const native = isDsh(engine);
     const compactStandard = !native && !isCodex(engine);
     pop.className = (compactStandard || isCodex(engine)) ? 'ai-perm-pop ai-perm-pop--compact' : 'ai-perm-pop';
     pop.dataset.scope = inputViewKey();
@@ -1698,7 +1702,7 @@ const AiPanel = (() => {
   async function renderDshPermissionPresets(pop) {
     const section = pop.querySelector('.ai-native-permissions');
     const key = inputViewKey(), scope = inputScopeKey(), target = nativePermissionTarget();
-    const stillCurrent = () => key === inputViewKey() && getConfig().engine === 'dsh';
+    const stillCurrent = () => key === inputViewKey() && isDsh();
     const labelFor = (value, options) => dshPermissionLabels[value] || options.find(option => option.value === value)?.name || value;
     function show(state) {
       const {currentValue, options} = state;
@@ -3391,8 +3395,8 @@ const AiPanel = (() => {
     if(getConfig().engine==='antigravity')return antigravityConnectionInfo();
     if(backgroundView || dshScopeMismatch())return;
     if(isCodex()){const info=document.getElementById('ai-dsh-info'),name=nativeLabel();if(info){info.textContent=dshModelUnavailable()?name+' 原模型不可用':name+' 已连接';info.title=sessionId?'当前 '+name+' 会话：'+sessionId:(getConfig().engine==='codex-cli'?'独立 Codex CLI 模式（不依赖共享后台，不触碰 Codex 桌面端）；首次发送时创建会话':'首次发送时创建原生 Codex 会话；不读取或复制认证信息');}syncConnectionStatusUI(dshModelUnavailable()?'warn':'ok');return;}
-    const info=document.getElementById('ai-dsh-info'),model=dshConfigOptions.find(option=>option.id==='model');
-    if(info){info.textContent=dshModelUnavailable()?'DSH 已连接 · 原模型不可用':'DSH 已连接';info.title=dshModelUnavailable()?model.unavailableReason||'原模型不可用，请选择可用模型':sessionId?'当前 DSH 会话：'+sessionId:'首次发送消息时创建 DSH 会话';}
+    const info=document.getElementById('ai-dsh-info'),model=dshConfigOptions.find(option=>option.id==='model'),name=nativeLabel();
+    if(info){info.textContent=dshModelUnavailable()?name+' 已连接 · 原模型不可用':name+' 已连接';info.title=dshModelUnavailable()?model.unavailableReason||'原模型不可用，请选择可用模型':sessionId?'当前 '+name+' 会话：'+sessionId:(getConfig().engine==='dsh-cli'?'独立 DSH CLI 模式（不依赖桌面程序）；首次发送消息时创建会话':'首次发送消息时创建 DSH 会话');}
     syncConnectionStatusUI(dshModelUnavailable()?'warn':'ok');
   }
 
@@ -3454,8 +3458,8 @@ const AiPanel = (() => {
   function initAiLifecycleButtons() {
     const status = document.querySelector('.ai-dsh-status');
     const api = window.myIDE.ai;
-    const lifecycleFor = engine => engine === 'antigravity' ? api.antigravityLifecycle : isCodex(engine) ? api.codexLifecycle : null;
-    if (!status || !(api.codexLifecycle || api.antigravityLifecycle || api.antigravityAccount)) return;
+    const lifecycleFor = engine => engine === 'antigravity' ? api.antigravityLifecycle : engine === 'dsh-cli' ? api.dshLifecycle : isCodex(engine) ? api.codexLifecycle : null;
+    if (!status || !(api.codexLifecycle || api.dshLifecycle || api.antigravityLifecycle || api.antigravityAccount)) return;
 
     const account = document.createElement('button');
     account.id = 'ai-codex-account';
@@ -3583,6 +3587,7 @@ const AiPanel = (() => {
       { id: 'backend', engine: 'codex', state: 'backendRunning', start: '启动后台', stop: '停止后台' },
       { id: 'desktop', engine: 'codex', state: 'desktopRunning', start: '打开桌面端', stop: '退出桌面端' },
       { id: 'cli', engine: 'codex-cli', state: 'cliRunning', start: '启动 CLI', stop: '关闭 CLI' },
+      { id: 'cli', engine: 'dsh-cli', state: 'cliRunning', start: '启动 CLI', stop: '关闭 CLI' },
       { id: 'cli', engine: 'antigravity', state: 'cliRunning', start: '启动 CLI', stop: '关闭 CLI' },
     ];
     let visible = false, activeEngine = '', snapshot, statusPending;
@@ -3630,7 +3635,7 @@ const AiPanel = (() => {
       const request = { revision: observed };
       statusPending = request;
       try {
-        const result = await lifecycleFor(engine)(engine === 'codex-cli' ? 'cli-status' : 'status');
+        const result = await lifecycleFor(engine)(['codex-cli', 'dsh-cli'].includes(engine) ? 'cli-status' : 'status');
         // 同步窗口状态的回执可能比用户刚执行的启停操作更晚到达。
         if (observed === revision && engine === activeEngine && result?.ok) {
           snapshot = result; render();
@@ -3653,7 +3658,7 @@ const AiPanel = (() => {
         let failed = false;
         try {
           const result = await lifecycleFor(engine)(action, ...args);
-          if (!result?.ok || !result.supported) throw Error(result?.error || (engine === 'antigravity' ? 'Antigravity CLI 操作失败' : '当前系统不支持管理 Codex 进程'));
+          if (!result?.ok || !result.supported) throw Error(result?.error || (engine === 'antigravity' ? 'Antigravity CLI 操作失败' : engine === 'dsh-cli' ? '当前系统不支持管理 DSH CLI 进程' : '当前系统不支持管理 Codex 进程'));
           if (engine === activeEngine) snapshot = result;
           if (engine === 'antigravity') applyAntigravityCliStatus(result, true);
         } catch (error) {
@@ -3669,6 +3674,9 @@ const AiPanel = (() => {
         } else if (target.engine === 'codex-cli' && getConfig().engine === 'codex-cli') {
           if (action === 'start-cli') void refreshCodexOptions().then(() => refreshCodexCatalog()).catch(error => MI.toast(error.message, 'err'));
           else void refreshCodexOptions();
+        } else if (target.engine === 'dsh-cli' && getConfig().engine === 'dsh-cli') {
+          if (action === 'start-cli') void refreshDshOptions().then(() => refreshDshCatalog()).catch(error => MI.toast(error.message, 'err'));
+          else void refreshDshOptions();
         }
       });
     }
@@ -3676,7 +3684,7 @@ const AiPanel = (() => {
     for (const target of targets) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.id = (target.engine === 'antigravity' ? 'ai-antigravity-' : 'ai-codex-') + target.id;
+      button.id = (target.engine === 'antigravity' ? 'ai-antigravity-' : target.engine === 'dsh-cli' ? 'ai-dsh-' : 'ai-codex-') + target.id;
       button.className = 'vt-btn';
       button.onclick = () => submit(target);
       const text = document.createElement('span');
@@ -3737,7 +3745,7 @@ const AiPanel = (() => {
       return retry&&dshSessionAccess?.state==='blocked'&&dshSessionAccess?.hostId?openAntigravitySession({id:curSessionId,nativeSessionId:dshSessionAccess.hostId},retry):refreshAntigravityOptions(apply);
     }
     if(isCodex())return refreshCodexOptions(apply);
-    if(getConfig().engine!=='dsh'||panel?.classList.contains('hidden'))return;
+    if(!isDsh()||panel?.classList.contains('hidden'))return;
     // 初始化时页面通知可能早于项目恢复；先还原该项目对话，不能先生成空身份覆盖当前选择。
     if(loadedSessionKey!==sessKey()){onProjectChange();return;}
     // 阅读页的主进程身份隔离为 reader key；不能拿项目正文经 inspect/发送悄悄新建一条替代会话。
@@ -3758,14 +3766,14 @@ const AiPanel = (() => {
     if(!window.myIDE.ai.dshOptions)return;
     const own=++dshOptionsTicket,page=currentPage(),root=sessionRoot(),foreignHostId=dshView().foreignHostId;
     dshOptionsState='loading';refreshModelSel();setBusyUI(busy);
-    const info=document.getElementById('ai-dsh-info');if(info){info.textContent='正在连接 DSH…';info.title='读取桌面 DSH 的实际模型与推理选项';}
+    const info=document.getElementById('ai-dsh-info'),name=nativeLabel();if(info){info.textContent='正在连接 '+name+'…';info.title=getConfig().engine==='dsh-cli'?'读取独立 DSH CLI 的实际模型与推理选项':'读取桌面 DSH 的实际模型与推理选项';}
     syncConnectionStatusUI('busy');
     if(!curSessionId){curSessionId='s-'+(window.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2));rememberSession();}
     const sessionId=curSessionId;let result;
     try{result=await window.myIDE.ai.dshOptions(getConfig(),sessionId,foreignHostId ? [] : TOOLS.filter(tool=>page.projectContext||!isProjectTool(tool.function.name)),apply,foreignHostId);}catch(error){result={ok:false,error:error.message};}
-    if(own!==dshOptionsTicket||getConfig().engine!=='dsh'||curSessionId!==sessionId||sessionRoot()!==root||currentPage().id!==page.id)return;
-    if(result?.ok){dshOptionsState='ready';dshConfigOptions=result.configOptions||[];MI.log?.('INFO','ai.dsh','连接成功，模型 '+(dshConfigOptions.find(option=>option.id==='model')?.currentValue||'未提供')+'，会话 '+(result.sessionId||'首次发送时创建'));showDshConnectedInfo(result.sessionId || dshSessionAccess?.hostId);}
-    else{dshOptionsState='error';MI.log?.('WARN','ai.dsh',result?.error||'Harness 未连接');if(info){info.textContent='DSH 连接失败';info.title=result?.error||'Harness 未连接';}syncConnectionStatusUI('err');}
+    if(own!==dshOptionsTicket||!isDsh()||curSessionId!==sessionId||sessionRoot()!==root||currentPage().id!==page.id)return;
+    if(result?.ok){dshOptionsState='ready';dshConfigOptions=result.configOptions||[];MI.log?.('INFO','ai.'+getConfig().engine,'连接成功，模型 '+(dshConfigOptions.find(option=>option.id==='model')?.currentValue||'未提供')+'，会话 '+(result.sessionId||'首次发送时创建'));showDshConnectedInfo(result.sessionId || dshSessionAccess?.hostId);}
+    else{const cliOff=result?.errorCode==='DSH_CLI_OFF';dshOptionsState='error';MI.log?.('WARN','ai.'+getConfig().engine,result?.error||'Harness 未连接');if(info){info.textContent=cliOff?'CLI 未启动':name+' 连接失败';info.title=result?.error||'Harness 未连接';}syncConnectionStatusUI(cliOff?'idle':'err');}
     refreshModelSel();setBusyUI(busy);
     if (result?.ok) {
       if (result.sessionId && dshSessionAccess?.state === 'ready') dshSessionAccess.hostId = result.sessionId;
@@ -3806,7 +3814,7 @@ const AiPanel = (() => {
       // 下架的是这条宿主会话的旧选择；全局缓存中另一个可用模型不能伪装成它已被替换。
       sel.value=['codex','codex-cli','antigravity'].includes(cfg.engine)?model?.currentValue||'':!dshModelUnavailable()&&choices.some(choice=>choice.value===cfg[nativeModelKey()])?cfg[nativeModelKey()]:model?.currentValue||'';
       const selectedGroup=sel.selectedOptions[0]?.parentElement;
-      sel.title=(cfg.engine==='antigravity'?'模型和实际配置来自 Antigravity ACP':isCodex(cfg.engine)?'模型来自本机 Codex app-server；登录与原生沙箱由 Codex 管理':'模型来自正在运行的桌面 DSH，与其原生插件和配置共用')+(selectedGroup?.tagName==='OPTGROUP'?'\n当前分类：'+selectedGroup.label:'');
+      sel.title=(cfg.engine==='antigravity'?'模型和实际配置来自 Antigravity ACP':isCodex(cfg.engine)?'模型来自本机 Codex app-server；登录与原生沙箱由 Codex 管理':cfg.engine==='dsh-cli'?'模型来自独立 DSH CLI 后台，与其原生插件和配置共用':'模型来自正在运行的桌面 DSH，与其原生插件和配置共用')+(selectedGroup?.tagName==='OPTGROUP'?'\n当前分类：'+selectedGroup.label:'');
       const reasoning=dshModelUnavailable()?null:dshConfigOptions.find(option=>option.id==='reasoning_effort'),select=document.getElementById('ai-dsh-reasoning');
       if(select){const available=!!reasoning?.options?.length;select.classList.toggle('hidden',!available);document.querySelector('label[for="ai-dsh-reasoning"]')?.classList.toggle('hidden',!available);select.disabled=isCodex(cfg.engine)?!available||!codexEffortEditable():!ready;select.innerHTML=(reasoning?.options||[]).map(option=>'<option value="'+esc(option.value)+'">'+esc(option.name)+'</option>').join('');select.value=['codex','codex-cli','antigravity'].includes(cfg.engine)?reasoning?.currentValue||'':reasoning?.options?.some(choice=>choice.value===cfg[nativeReasoningKey()])?cfg[nativeReasoningKey()]:reasoning?.currentValue||'';}
       const reconnect=document.getElementById('ai-dsh-reconnect');if(reconnect)reconnect.disabled=dshOptionsState==='loading'||busy||cfg.engine==='antigravity'&&(antigravityCliStopped||antigravityAccountBusy||!sessionRoot());
@@ -5583,7 +5591,7 @@ const AiPanel = (() => {
       const item = codexSelectedHistoryItem();
       return item && !item.archived ? { kind: 'codex', sessionId: curSessionId, threadId: item.threadId, turnId: codexSharedTurn() } : null;
     }
-    if(getConfig().engine!=='dsh'||dshScopeMismatch()||!dshCanSend()||historyReplayJob)return null;
+    if(!isDsh()||dshScopeMismatch()||!dshCanSend()||historyReplayJob)return null;
     if(dshOwnRun())return runIsLive(currentRun)&&currentRun.stream&&currentPage().id===currentRun.pageId?{kind:'run',context:{...currentRun.stream.context},page:{...currentPage()}}:null;
     if(dshWatch&&dshWatchWanted(dshWatch)&&!dshWatch.stopping&&dshWatch.state?.connected!==false)
       return {kind:'watch',watchId:dshWatch.watchId,runId:dshWatch.state?.runId||''};
@@ -5720,7 +5728,7 @@ const AiPanel = (() => {
       const effort = document.getElementById('ai-dsh-reasoning');
       if (effort) effort.disabled = !effort.options.length || !codexEffortEditable();
     }
-    const running = codex ? codexRunningInput() : getConfig().engine === 'dsh' && (busy || dshObservedRunning());
+    const running = codex ? codexRunningInput() : isDsh() && (busy || dshObservedRunning());
     const target = nativeInputTarget(), queue = nativeQueueSource();
     const canInsertQueuedCodex = codex && running && !!(target?.run || target?.turnId);
     const draftConflict = codexConflictForCurrentDraft();
@@ -7449,11 +7457,11 @@ const AiPanel = (() => {
     const access = dshSessionAccess?.sessionId === id ? dshSessionAccess : null;
     const saved = id && !access?.foreign ? loadSessions().find(item => item.id === id) : null;
     const codex = isCodex(engine) ? codexSelectedHistoryItem() : null;
-    const dsh = engine === 'dsh' && id ? catalogOf(id) : null;
+    const dsh = isDsh(engine) && id ? catalogOf(id) : null;
     const title = codex?.title || dsh?.title || (access?.foreign ? access.title : saved?.title) || sessTitle(msgs) || '新对话';
     const target = { id, title, rootDir: sessionRoot(), foreign: access?.foreign === true };
     const codexThreadId = isCodex(engine) && (codex?.threadId || access?.hostId);
-    const hostId = engine === 'dsh' && (dsh?.sessionId || access?.hostId || saved?.hostId);
+    const hostId = isDsh(engine) && (dsh?.sessionId || access?.hostId || saved?.hostId);
     if (codexThreadId) return { title, target: { ...target, codexThreadId, archived: codex?.archived === true } };
     if (hostId) return { title, target: { ...target, hostId } };
     return { title, target: saved ? { ...target, localOnly: true } : null };
@@ -7524,12 +7532,12 @@ const AiPanel = (() => {
       const label = foreign || detached || page.projectContext ? sessionRootLabel(root) : page.name;
       origin.title = foreign || detached ? '会话工程：'+root : page.projectContext ? '当前工程：'+(root || '未打开工程') : page.name+'（未附带项目文件）';
       const engine = getConfig().engine;
-      const showOrigin = (foreign && engine === 'dsh') || (detached && engine === 'antigravity');
+      const showOrigin = (foreign && isDsh(engine)) || (detached && engine === 'antigravity');
       origin.classList.toggle('is-detached', showOrigin);
       origin.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h5l2 2h5v7H2zM2 4V2h5l2 2h5v2"/></svg><span>'+(showOrigin ? '<span class="ai-origin-scope">会话工程 · </span>' : '')+'<b>'+esc(label)+'</b></span>';
     }
     if (bar) {
-      const openDshProject = foreign && detached && getConfig().engine === 'dsh';
+      const openDshProject = foreign && detached && isDsh();
       bar.classList.toggle('hidden', !openDshProject);
       bar.innerHTML = openDshProject ? '<button id="ai-session-open-project" type="button">打开所属工程</button>' : '';
       const button = bar.querySelector('#ai-session-open-project');
@@ -7538,7 +7546,7 @@ const AiPanel = (() => {
         button.disabled = true;
         try {
           const opened = await App.openProject(rootDir);
-          if (opened && getConfig().engine === 'dsh' && dshSessionAccess?.hostId === hostId) renderSessionOrigin();
+          if (opened && isDsh() && dshSessionAccess?.hostId === hostId) renderSessionOrigin();
         } catch (error) { MI.toast('未切换工程：'+(error?.message || '项目打开失败'),'err'); }
         finally { button.disabled = false; }
       };
@@ -7768,7 +7776,7 @@ const AiPanel = (() => {
   function visibleHistoryRefresh() {
     if(isAgyDesktop() && (histSidebarVisible || panel&&!panel.classList.contains('hidden')))return refreshAntigravityDesktopCatalog;
     if(getConfig().engine==='antigravity' && (histSidebarVisible || panel&&!panel.classList.contains('hidden')))return refreshAntigravityCatalog;
-    if (histSidebarVisible && getConfig().engine === 'dsh') return refreshDshCatalog;
+    if (histSidebarVisible && isDsh()) return refreshDshCatalog;
     if (codexProjectHistory() && (histSidebarVisible || panel && !panel.classList.contains('hidden'))) return refreshCodexCatalog;
     return null;
   }
@@ -7792,15 +7800,15 @@ const AiPanel = (() => {
   }
 
   // DSH 会话和工作区共用宿主目录，切换 IDE 项目不重读。
-  let dshCatalog = { launcher: null, items: [], workspaces: new Map(), archivedIds: new Set(), pinnedIds: new Set() }, dshCatalogRequest = null;
+  let dshCatalog = { engine: null, launcher: null, items: [], workspaces: new Map(), archivedIds: new Set(), pinnedIds: new Set() }, dshCatalogRequest = null;
   function refreshDshCatalog({ background = false, manual = false } = {}) {
-    const config = getConfig(), launcher = config.dshPath || '';
-    if (config.engine !== 'dsh') return;
-    if (dshCatalogRequest?.launcher === launcher) {
+    const config = getConfig(), engine = config.engine, launcher = config.dshPath || '';
+    if (!isDsh(engine)) return;
+    if (dshCatalogRequest?.engine === engine && dshCatalogRequest?.launcher === launcher) {
       if (manual) dshCatalogRequest.manual = true;
       return dshCatalogRequest.promise;
     }
-    const request = { launcher, background, manual };
+    const request = { engine, launcher, background, manual };
     dshCatalogRequest = request;
     if (!background) refreshHistInPlace();
     request.promise = (async () => {
@@ -7808,8 +7816,9 @@ const AiPanel = (() => {
         const result = await window.myIDE.ai.dshSessions({...config, catalogScope:'all'});
         if (dshCatalogRequest !== request) return;
         if (result?.ok) {
-          catalogFailures.delete('dsh');
+          catalogFailures.delete(engine);
           dshCatalog = {
+            engine,
             launcher,
             items: Array.isArray(result.items) ? result.items : [],
             workspaces: new Map((Array.isArray(result.workspaces) ? result.workspaces : []).map(workspace => [pathKey(workspace.rootDir), workspace])),
@@ -7818,7 +7827,7 @@ const AiPanel = (() => {
           };
         } else throw Error(result?.error || '未能读取 DSH 会话目录');
       } catch (error) {
-        if (dshCatalogRequest === request) reportCatalogFailure('dsh', launcher, request, error);
+        if (dshCatalogRequest === request) reportCatalogFailure(engine, launcher, request, error);
       } finally {
         if (dshCatalogRequest === request) {
           dshCatalogRequest = null;
@@ -7831,12 +7840,12 @@ const AiPanel = (() => {
   }
   function ensureDshCatalog() {
     const config = getConfig();
-    if (config.engine === 'dsh' && !catalogUsable()) return refreshDshCatalog();
+    if (isDsh(config.engine) && !catalogUsable()) return refreshDshCatalog();
   }
   const pathKey = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   function catalogUsable() {
     const config = getConfig();
-    return config.engine === 'dsh' && dshCatalog.launcher === (config.dshPath || '');
+    return isDsh(config.engine) && dshCatalog.engine === config.engine && dshCatalog.launcher === (config.dshPath || '');
   }
   const bindingsOf = item => (item.bindings || []).filter(binding => binding.scope !== 'reader' && pathKey(binding.rootId) === pathKey(workspaceRoot()));
   function catalogOf(sessionId) {
@@ -7967,11 +7976,11 @@ const AiPanel = (() => {
         cwd:item.cwd || '',rootDir,archived:archived.has(item.sessionId),foreign:true,unknownRoot:!rootDir,running:running.has(id),virtual:true});
     }
     // 保持按时间排列，避免点击/切换会话时行顺序跟着跳动。
-    const currentOnly = getConfig().engine !== 'dsh';
+    const currentOnly = !isDsh();
     all.sort((a, b) => (currentOnly ? Number(!!b.running) - Number(!!a.running) : 0)
       || (toEpochMs(b.ts) - toEpochMs(a.ts))
       || String(a.hostId || a.id || '').localeCompare(String(b.hostId || b.id || '')));
-    const filter = getConfig().engine === 'dsh' ? historyPrefs.archive : 'active';
+    const filter = isDsh() ? historyPrefs.archive : 'active';
     return { all: all.filter(item => filter === 'all' || !!item.archived === (filter === 'archived')), running };
   }
   const historyIcon = path => '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="' + path + '"/></svg>';
@@ -8171,7 +8180,7 @@ const AiPanel = (() => {
     historySelectionScope = scope;
   }
   function historyArchiveOnly(config) {
-    if (config.engine === 'dsh') return historyPrefs.archive === 'archived';
+    if (isDsh(config.engine)) return historyPrefs.archive === 'archived';
     if (config.engine === 'antigravity') return antigravityArchiveOnly;
     if (isAgyDesktop(config.engine)) return agyDesktopArchiveOnly;
     return codexProjectHistory() && codexArchiveOnly;
@@ -8282,10 +8291,10 @@ const AiPanel = (() => {
     const config = getConfig(), scope = sessKey(), ticket = sessionLoadTicket;
     const result = await window.myIDE.ai.dshWorkspace(config, operation, target);
     if (!result?.ok) throw Error(result?.error || '工作区操作失败');
-    if (getConfig().engine !== 'dsh' || getConfig().dshPath !== config.dshPath) return;
+    if (getConfig().engine !== config.engine || getConfig().dshPath !== config.dshPath) return;
     if (operation !== 'editor') {
       await dshCatalogRequest?.promise;
-      if (getConfig().engine !== 'dsh' || getConfig().dshPath !== config.dshPath) return;
+      if (getConfig().engine !== config.engine || getConfig().dshPath !== config.dshPath) return;
       await refreshDshCatalog();
     }
     if (!result.sessionId || scope !== sessKey() || ticket !== sessionLoadTicket) return;
@@ -8419,10 +8428,10 @@ const AiPanel = (() => {
         refreshCodexCatalog({ background: true });
       },
     });
-    if (getConfig().engine === 'dsh') {
+    if (isDsh()) {
       options.push({ label: '添加 DSH 工作区…', run: async () => {
         const rootDir = await window.myIDE.fs.openFolder();
-        if (rootDir && getConfig().engine === 'dsh') await manageHistory('add', { rootDir });
+        if (rootDir && isDsh()) await manageHistory('add', { rootDir });
       } });
       for (const [key, choices] of Object.entries(historyChoices)) {
         options.push({
@@ -8479,7 +8488,7 @@ const AiPanel = (() => {
       } });
       actions.push(archiveAction);
     }
-    if (engine === 'dsh') {
+    if (isDsh(engine)) {
       const workspace = catalogUsable() && dshCatalog.workspaces.get(pathKey(rootDir));
       const run = (operation, extra) => manageHistory(operation, { rootDir, ...extra });
       actions.unshift({ label: '新建会话', run: () => run('new') });
@@ -8521,7 +8530,7 @@ const AiPanel = (() => {
 
   function renderHistRows(sidebar, all, running) {
     const rows = sidebar.querySelector('.ai-hist-rows');
-    const config = getConfig(), dsh = config.engine === 'dsh', codex = codexProjectHistory();
+    const config = getConfig(), dsh = isDsh(config.engine), codex = codexProjectHistory();
     syncHistorySelection(config);
     const title = sidebar.querySelector('[data-hist-title]');
     const panelTitle = (codex && codexArchiveOnly) || (isAgyDesktop(config.engine) && agyDesktopArchiveOnly) || (config.engine === 'antigravity' && antigravityArchiveOnly) ? '已归档' : '会话';
@@ -8859,7 +8868,7 @@ const AiPanel = (() => {
         const rootDir = addBtn.dataset.histAddSession || '';
         const projectId = addBtn.dataset.codexProject || '';
         const engine = getConfig().engine;
-        if (engine === 'dsh') {
+        if (isDsh(engine)) {
           await manageHistory('new', { rootDir });
         } else if (isCodex(engine) && projectId) {
           const project = currentCodexCatalog()?.projects.find(item => item.id === projectId);
@@ -8921,7 +8930,7 @@ const AiPanel = (() => {
           refreshHistInPlace();
           return;
         }
-        if (getConfig().engine === 'dsh' && historyPrefs.group === 'tree' && !historySearch && historyPrefs.archive !== 'archived') {
+        if (isDsh() && historyPrefs.group === 'tree' && !historySearch && historyPrefs.archive !== 'archived') {
           const state = historyWorkspaces.get(historyGroupKey(group));
           state.expanded = !state.expanded;
           refreshHistInPlace();
@@ -8964,7 +8973,7 @@ const AiPanel = (() => {
   function batchHistoryActions(targets) {
     const config = getConfig(), scope = sessKey(), selectionScope = historySelectionScope;
     const current = () => scope === sessKey() && selectionScope === selectionScopeFor(getConfig());
-    const nativeDsh = item => config.engine === 'dsh' && item.hostId && !item.localOnly;
+    const nativeDsh = item => isDsh(config.engine) && item.hostId && !item.localOnly;
     const dsh = (item, operation, extra) => window.myIDE.ai.dshWorkspace(config, operation, { id: item.hostId, rootDir: item.rootDir, ...extra });
     const actions = [];
     const action = (key, label, items, task, prepare) => {
@@ -8986,7 +8995,7 @@ const AiPanel = (() => {
           }
           if (current()) {
             if (isCodex(config.engine)) await refreshCodexCatalog({ background: true });
-            if (config.engine === 'dsh') await refreshDshCatalog();
+            if (isDsh(config.engine)) await refreshDshCatalog();
             refreshHistInPlace();
             if (failed) MI.toast(`已完成 ${done} 项，失败 ${failed} 项。${firstError}`, 'err');
           }
@@ -9012,7 +9021,7 @@ const AiPanel = (() => {
         deleteHistoryRecords(new Set(local.map(item => item.id)));
       }
     } });
-    if (config.engine === 'dsh' && catalogUsable()) {
+    if (isDsh(config.engine) && catalogUsable()) {
       const active = catalogued.filter(item => nativeDsh(item) && !item.archived);
       action('pin', '置顶', active.filter(item => !dshCatalog.pinnedIds.has(item.hostId)), item => dsh(item, 'pin'));
       action('unpin', '取消置顶', active.filter(item => dshCatalog.pinnedIds.has(item.hostId)), item => dsh(item, 'unpin'));
@@ -9095,7 +9104,7 @@ const AiPanel = (() => {
     ] : [action('ren', '重命名')];
     if (target.foreign) actions.unshift(action('open', '打开会话'));
     if (!target.foreign && !target.virtual) actions.push(action('del', '删除本地记录'));
-    if (engine === 'dsh' && target.hostId && !target.localOnly) {
+    if (isDsh(engine) && target.hostId && !target.localOnly) {
       const id = target.hostId, rootDir = target.rootDir;
       const run = (operation, extra) => manageHistory(operation, { id, rootDir, ...extra });
       if (!target.archived) {
@@ -9157,7 +9166,7 @@ const AiPanel = (() => {
       if (target.codexThreadId) return manageCodexRename(target, title, !batchTitle);
       // 用户要求「这里的名称修改和 DSH 同步」：写成以宿主为准。
       // 先写 DSH，再写本地副本（本地那份只用于离线回放，不参与显示优先级）。
-      if (engine === 'dsh' && (!batchTitle || !target.localOnly)) {
+      if (isDsh(engine) && (!batchTitle || !target.localOnly)) {
         const hostId = target.hostId || id;
         const result = await window.myIDE.ai.dshRename(getConfig(), hostId, title).catch(error => ({ ok: false, error: error.message }));
         if (scope !== sessKey() || engine !== getConfig().engine) return;
@@ -9178,7 +9187,7 @@ const AiPanel = (() => {
     if (!root) return null;
     for (const [key, record] of backgroundRuns) {
       const view = record.view, run = record.run;
-      if (run.engine === 'dsh' && pathKey(run.identity.rootId) === pathKey(root)
+      if (run.engine === getConfig().engine && isDsh(run.engine) && pathKey(run.identity.rootId) === pathKey(root)
           && (view.dshSessionAccess?.hostId === hostId || ['host:' + hostId, hostId].includes(view.curSessionId))) return { key, record };
     }
     return null;
@@ -9198,7 +9207,7 @@ const AiPanel = (() => {
     }
     beginDshSessionLoad(id,hostId,target);
     // 会话使用自己的工作区，当前 IDE 工具页变化不会作废读取。
-    const wanted = () => ticket === sessionLoadTicket && getConfig().engine === 'dsh' && curSessionId === id && dshSessionAccess?.foreign && workspaceRoot() === root;
+    const wanted = () => ticket === sessionLoadTicket && isDsh() && curSessionId === id && dshSessionAccess?.foreign && workspaceRoot() === root;
     const result = await window.myIDE.ai.dshHistory({...getConfig(),catalogScope:'all',catalogRoot:target.rootDir},hostId).catch(error => ({ok:false,error:error.message}));
     if (!wanted()) return false;
     if (!result?.ok || result.readOnly !== true || pathKey(result.rootDir) !== pathKey(target.rootDir) || result.sessionId !== hostId) {
@@ -9389,14 +9398,14 @@ const AiPanel = (() => {
       ? { ...cached, id, title: codexHistory.title, ts: codexHistory.ts, msgs: codexHistory.messages }
       : cached)
       || (sessionDrafts.has(draftKey) && id === localStorage.getItem(sessKey()+':active') ? {id,title:'新会话',msgs:[]} : null);
-    if (getConfig().engine === 'dsh' && se && (se.hostId || se.msgs?.length || /^(session-|myide-|host:)/.test(id))) {
+    if (isDsh() && se && (se.hostId || se.msgs?.length || /^(session-|myide-|host:)/.test(id))) {
       restoreDshSession(id,ticket);return;
     }
     if (!se) {
       // 本地没有正文 ≠ 没有这条会话：DSH 里发起的会话只存在于宿主目录。
       // 以前这里直接 toast「找不到该会话」，用户看到的就是「切过去还是空的」。
       // 现在从宿主把正文读回来渲染（用户要求：切过去要能看见他的输出）。
-      if (getConfig().engine === 'dsh') { loadHostSession(id, id, ticket); return; }
+      if (isDsh()) { loadHostSession(id, id, ticket); return; }
       MI.toast('找不到该会话', 'err'); return;
     }
     // 2026-10-28：切到别的历史会话时，正在跑的 DSH 任务改为挂起而不是中断；
@@ -9435,11 +9444,11 @@ const AiPanel = (() => {
    */
   // 观察宿主运行与本地 own-run 分开：历史快照不是流，不得覆盖已派发的工具和未落盘的回复。
   function dshOwnRun() {
-    return currentRun?.engine === 'dsh' && ['active','stopping'].includes(currentRun.status)
+    return isDsh(currentRun?.engine) && ['active','stopping'].includes(currentRun.status)
       && currentRun.identity.sessionId === curSessionId;
   }
   function dshWatchWanted(watch) {
-    return dshWatch === watch && watch.generation === dshWatchGeneration && getConfig().engine === 'dsh'
+    return dshWatch === watch && watch.generation === dshWatchGeneration && isDsh()
       && curSessionId === watch.sessionId && pathKey(sessionRoot()) === pathKey(watch.rootId)
       && dshScope() === watch.scope && !dshScopeMismatch();
   }
@@ -9738,7 +9747,7 @@ const AiPanel = (() => {
     try { await pending; } finally { if (watch.syncing === pending) watch.syncing = null; }
   }
   async function ensureDshWatch(sync = false) {
-    if (!window.myIDE.ai.dshWatch || getConfig().engine !== 'dsh' || !curSessionId || dshScopeMismatch()
+    if (!window.myIDE.ai.dshWatch || !isDsh() || !curSessionId || dshScopeMismatch()
       || dshSessionAccess?.state !== 'ready' || panel?.classList.contains('hidden')) return;
     const hostId = dshSessionAccess.hostId || catalogOf(curSessionId)?.sessionId || loadSessions().find(item => item.id === curSessionId)?.hostId
       || (/^(session-|myide-|host:)/.test(curSessionId) ? curSessionId.replace(/^host:/,'') : '');
@@ -9761,7 +9770,7 @@ const AiPanel = (() => {
     clearDshWatchTransient(dshWatch);
   }
   async function reconcileDshAfterOwn(run) {
-    if (backgroundView || run.engine !== 'dsh' || run.identity.sessionId !== curSessionId || pathKey(run.identity.rootId) !== pathKey(sessionRoot())) return;
+    if (backgroundView || !isDsh(run.engine) || run.engine !== getConfig().engine || run.identity.sessionId !== curSessionId || pathKey(run.identity.rootId) !== pathKey(sessionRoot())) return;
     if (dshWatch && dshWatchWanted(dshWatch)) { dshWatch.needsSync = true;updateDshWatchStatus(dshWatch); await syncDshWatch(); return; }
     const selected = curSessionId, root = sessionRoot(), scope = dshScope(), generation = dshWatchGeneration;
     await refreshDshCatalog();
@@ -9808,7 +9817,7 @@ const AiPanel = (() => {
     const root=workspaceRoot(),scope=dshScope();
     beginDshSessionLoad(id,'');
     await (retry ? refreshDshCatalog() : ensureDshCatalog());
-    if(ticket!==sessionLoadTicket||getConfig().engine!=='dsh'||root!==workspaceRoot()||scope!==dshScope())return false;
+    if(ticket!==sessionLoadTicket||!isDsh()||root!==workspaceRoot()||scope!==dshScope())return false;
     const saved=loadSessions().find(item=>item.id===id),host=catalogOf(id);
     if(host&&(!host.cwd||pathKey(host.cwd)!==pathKey(root))){
       blockDshSession('该会话属于其他工作区，不能在当前项目续聊');clearMessageView();MI.toast(dshSessionAccess.error,'err');return false;
@@ -9825,7 +9834,7 @@ const AiPanel = (() => {
     const root = workspaceRoot();
     beginDshSessionLoad(id,hostId);
     const scope = dshScope();
-    const stillWanted = () => ticket === sessionLoadTicket && getConfig().engine === 'dsh' && workspaceRoot() === root && dshScope() === scope;
+    const stillWanted = () => ticket === sessionLoadTicket && isDsh() && workspaceRoot() === root && dshScope() === scope;
     const result = await window.myIDE.ai.dshHistory(getConfig(), hostId).catch(error => ({ ok: false, error: error.message }));
     if (!stillWanted()) return;
     if (!result?.ok) {
@@ -10199,7 +10208,7 @@ const AiPanel = (() => {
       refreshDshOptions();
     }
     else if(getConfig().engine==='antigravity'&&!restored&&curSessionId){void openAntigravitySession(saved || {id:curSessionId});}
-    else if(getConfig().engine==='dsh'&&!restored&&curSessionId&&(saved?.hostId||saved?.msgs?.length||/^(session-|myide-|host:)/.test(curSessionId)))
+    else if(isDsh()&&!restored&&curSessionId&&(saved?.hostId||saved?.msgs?.length||/^(session-|myide-|host:)/.test(curSessionId)))
       restoreDshSession(curSessionId,sessionLoadTicket);
     else {
       if(!restored){if(saved){msgs=saved.msgs||[];replayMsgs();}else showWelcome();renderUsage();}
@@ -11632,7 +11641,7 @@ const AiPanel = (() => {
           run.thoughtPart={kind:'thought',text:''};run.stream.timeline.push(run.thoughtPart);run.thought=renderDshThought(run.thoughtPart);
         }
         run.thoughtPart.text+=update.content.text;
-        paintLiveText(run.thought.querySelector('pre'),run.thoughtPart.text,{plain:true});toolRows.get(run.thought).tx.textContent=' · '+firstActivityLine(run.thoughtPart.text);setRunState(run, run.engine !== 'dsh' ? run.nativeActivity || '正在思考' : '深度求索');
+        paintLiveText(run.thought.querySelector('pre'),run.thoughtPart.text,{plain:true});toolRows.get(run.thought).tx.textContent=' · '+firstActivityLine(run.thoughtPart.text);setRunState(run, !isDsh(run.engine) ? run.nativeActivity || '正在思考' : '深度求索');
       }
       if(['tool_call','tool_call_update'].includes(update.sessionUpdate)){
         run.dshRows ||= new Map();let entry=run.dshRows.get(update.toolCallId);
@@ -11878,7 +11887,7 @@ const AiPanel = (() => {
         e.preventDefault();
         const agyRunning = getConfig().engine==='antigravity'&&(busy||agyCurrentBgRunning());
         const stdRunning = isStandardEngine() && currentRun?.standardRuntime && currentRun.status === 'active';
-        const running = stdRunning || agyRunning || codexRunningInput() || (getConfig().engine === 'dsh' && (busy || dshObservedRunning()));
+        const running = stdRunning || agyRunning || codexRunningInput() || (isDsh() && (busy || dshObservedRunning()));
         if (insert) {
           if (running) void submitRunningInput('steer');
           return;
