@@ -87,7 +87,7 @@ async function test(name, run) { const f = fixture(); try { await run(f); passed
     assert.equal(w.document.querySelectorAll('#bw-rail-tabs .bw-rail-tab').length, foldedBefore, '折叠组在收起图标条中仍保留所有打开标签');
     head.click();
     assert.equal(w.document.querySelectorAll('.bw-live-group .bw-live-tab').length, 1, '展开后标签回来');
-    q('#bw-side-favorites').click(); assert(!q('#bw-sb-list').classList.contains('hidden')); assert(q('#bw-groups-list').classList.contains('hidden')); assert.equal(q('#bw-sb-add-folder').title, '新建收藏文件夹'); q('#bw-side-groups').click(); assert.equal(q('#bw-sb-add-folder').title, '保存当前标签组');
+    q('#bw-side-favorites').click(); assert(!q('#bw-sb-list').classList.contains('hidden')); assert(q('#bw-groups-list').classList.contains('hidden')); assert(!q('#bw-sb-add-folder').classList.contains('hidden')); assert.equal(q('#bw-sb-add-folder').title, '新建收藏文件夹'); q('#bw-side-groups').click(); assert(q('#bw-sb-add-folder').classList.contains('hidden'));
     // 再次点击顶部收起按钮折回 40px 图标条
     q('#bw-vtabs-toggle').click();
     assert(!q('#bw-vtabs').classList.contains('expanded'), '再次点击收起');
@@ -626,7 +626,7 @@ async function test(name, run) { const f = fixture(); try { await run(f); passed
 
     const toggleBtn = q('#bw-vtabs-toggle');
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
-    assert.equal(toggleBtn.title, '展开标签组与收藏');
+    assert.equal(toggleBtn.title, '展开标签页与收藏');
     assert(toggleBtn.querySelector('svg.ic'), '顶部展开按钮为线性 SVG');
 
     // 无 favicon 时显示默认网页线性 SVG；推送 favicon 后在图片加载完成前不隐藏兜底 SVG（绝不空白），加载成功后显示，报错/空像素自动回退

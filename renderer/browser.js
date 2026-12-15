@@ -681,7 +681,7 @@ const BrowserPanel = (() => {
     if (drawer) drawer.classList.toggle('hidden', !next);
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-expanded', String(next));
-      const title = next ? '收起垂直标签栏' : '展开标签组与收藏';
+      const title = next ? '收起垂直标签栏' : '展开标签页与收藏';
       toggleBtn.title = title;
       toggleBtn.setAttribute('aria-label', title);
       toggleBtn.innerHTML = next ? IC_VTABS_COLLAPSE : IC_VTABS_EXPAND;
@@ -1421,7 +1421,12 @@ const BrowserPanel = (() => {
     document.getElementById('bw-side-groups').setAttribute('aria-selected', String(mode === 'groups'));
     document.getElementById('bw-side-favorites').setAttribute('aria-selected', String(mode === 'favorites'));
     document.getElementById('bw-groups-list').classList.toggle('hidden', mode !== 'groups'); sbListEl.classList.toggle('hidden', mode !== 'favorites');
-    const add = document.getElementById('bw-sb-add-folder'); add.title = mode === 'groups' ? '保存当前标签组' : '新建收藏文件夹'; add.setAttribute('aria-label', add.title);
+    const add = document.getElementById('bw-sb-add-folder');
+    if (add) {
+      add.classList.toggle('hidden', mode !== 'favorites');
+      add.title = '新建收藏文件夹';
+      add.setAttribute('aria-label', add.title);
+    }
     renderGroups(); renderSidebar(); syncVtabsScrollHint();
   }
   // 侧栏「标签组」列表：与 Edge 一样是**内联**的 —— 组头和组内标签在同一个列表里
@@ -4618,7 +4623,7 @@ const BrowserPanel = (() => {
     // 收藏列表新建文件夹（真正落盘：空文件夹也常驻显示，右键收藏可移动进去）
     const sbAdd = document.getElementById('bw-sb-add-folder');
     if (sbAdd) sbAdd.onclick = async () => {
-      if (sidebarMode === 'groups') { saveTabGroup(); return; }
+      if (sidebarMode !== 'favorites') return;
       const name = await Modal.prompt('新建收藏文件夹', '文件夹名称', '');
       if (!name || !name.trim()) return;
       const v = name.trim().slice(0, 30);

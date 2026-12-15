@@ -506,13 +506,13 @@
         <!-- 垂直标签栏：默认收起为 ~40px 极窄图标条，点击展开为 ~236px 完整标签组与收藏面板 -->
         <aside id="bw-vtabs" class="bw-vtabs" data-expanded="false" aria-label="垂直标签栏">
           <div class="bw-vtabs-head">
-            <button id="bw-vtabs-toggle" type="button" class="vt-btn bw-vtabs-toggle" aria-expanded="false" aria-controls="bw-vtabs-drawer" title="展开标签组与收藏" aria-label="展开标签组与收藏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M5.6 2.6v10.8M8.4 6.2L10.4 8 8.4 9.8"/></svg></button>
+            <button id="bw-vtabs-toggle" type="button" class="vt-btn bw-vtabs-toggle" aria-expanded="false" aria-controls="bw-vtabs-drawer" title="展开标签页与收藏" aria-label="展开标签页与收藏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M5.6 2.6v10.8M8.4 6.2L10.4 8 8.4 9.8"/></svg></button>
             <div class="bw-sidebar-switch" role="tablist" aria-label="垂直标签栏视图">
-              <button id="bw-side-groups" role="tab" aria-selected="true">标签组</button><button id="bw-side-favorites" role="tab" aria-selected="false">收藏</button>
+              <button id="bw-side-groups" role="tab" aria-selected="true">标签页</button><button id="bw-side-favorites" role="tab" aria-selected="false">收藏</button>
             </div>
             <span class="bw-vtabs-head-actions">
               <button id="bw-vtabs-layout-btn" type="button" class="bw-sb-act bw-vtabs-layout-btn" title="切换为顶部水平标签页 (Ctrl+Shift+,)" aria-label="切换为顶部水平标签页"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M2 6h12"/></svg></button>
-              <button id="bw-sb-add-folder" type="button" class="bw-sb-act" title="保存当前标签组" aria-label="保存当前标签组"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+              <button id="bw-sb-add-folder" type="button" class="bw-sb-act hidden" title="新建收藏文件夹" aria-label="新建收藏文件夹"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
             </span>
           </div>
           <div id="bw-vtabs-rail" class="bw-vtabs-rail">
@@ -732,6 +732,7 @@
               <button id="ai-attach" title="添加截图或图片（也可粘贴、拖入，@ 引用文件）" aria-label="添加截图或图片"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button><input id="ai-image-picker" type="file" accept="image/*" multiple hidden>
               <button id="ai-context-details" class="ai-ctx-ring-btn ring-ok" title="上下文占用" aria-label="上下文占用" aria-expanded="false"><svg class="ai-ctx-ring-svg" viewBox="0 0 18 18" aria-hidden="true"><circle class="ai-ctx-ring-track" cx="9" cy="9" r="7"/><circle class="ai-ctx-ring-arc" cx="9" cy="9" r="7"/></svg><span class="ai-ctx-ring-pct">0%</span></button>
               <button id="ai-perm" class="ai-perm-control" title="访问权限" aria-label="访问权限"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.1l4.3 1.6v3.5c0 2.7-1.8 4.6-4.3 5.7-2.5-1.1-4.3-3-4.3-5.7V3.7z"/><path d="M6.2 7.9l1.3 1.3 2.5-2.6"/></svg><span class="ai-perm-text">每次确认</span><svg class="ic ai-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3 3 3-3"/></svg></button>
+              <select id="ai-std-mode" class="ai-std-mode-sel hidden" title="普通助手工作模式（执行 / 规划只读 / 问答只读）" aria-label="助手模式"><option value="agent">执行</option><option value="plan">规划</option><option value="ask">问答</option></select>
             </div>
             <div class="ai-config">
               <div class="ai-model-row"><label for="ai-model" class="ai-control-label">模型</label><select id="ai-model" title="切换模型" aria-label="AI 模型"></select></div>
