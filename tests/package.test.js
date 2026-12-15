@@ -55,6 +55,8 @@ async function test(name, fn) {
       'src/main/antigravity/antigravity-desktop-reader.js', 'src/main/antigravity/antigravity-desktop-bridge.js');
     production.push('src/main/app/window-toggle.js', 'src/main/browser/browser-favicon.js', 'src/main/files/clipboard-win.js', 'src/main/git/git-ignore.js', 'src/main/study/study-cache.js', 'src/main/study/study-popout.js');
     production.push(
+      'src/main/dsh/dsh-cli-host.js',
+      'src/main/ai/ai-edit-diagnostics.js',
       'src/main/ai/ai-tool-router.js',
       'src/main/ai/ai-compaction.js',
       'src/main/ai/ai-checkpoint.js',
