@@ -1305,6 +1305,128 @@ async function test(name, fn) {
     }
   });
 
+  await test('9. 顶栏 #ai-history 下拉弹层支持在学习/全空间原地切换、搜索、新建、改名与删除历史会话', async () => {
+    const f = createPanelFixture();
+    const studyRoot = 'D:/study-hist-space';
+    const otherDevRoot = 'D:/other-dev-project';
+    let spaceMode = 'study';
+    try {
+      f.w.App.getSpaceMode = () => spaceMode;
+      f.w.App.getPageContext = () => ({ id: 'project', name: '项目', tool: 'study', projectContext: true });
+      f.w.App.root = studyRoot;
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+
+      await f.w.AiPanel.setConfig({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
+      const doc = f.w.document;
+      const input = doc.getElementById('ai-input');
+
+      // 在其他工程预置 1 条跨工作区历史会话
+      f.w.localStorage.setItem('myide-ai-sessions:' + otherDevRoot, JSON.stringify([{
+        id: 's-other-1',
+        title: '其他项目旧讨论',
+        ts: Date.now() - 60000,
+        msgs: [
+          { role: 'user', content: '其他项目旧讨论', _text: '其他项目旧讨论' },
+          { role: 'assistant', content: '其他项目回答内容' },
+        ],
+      }]));
+
+      // 在当前学习目录创建第 1 条会话
+      input.value = '学习第一课笔记';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 1);
+      const s1 = f.state.runs[0].sessionId;
+      f.state.onEvent({ type: 'run_start', sessionId: s1, runId: 'r_h1', turnId: f.state.runs[0].turnId });
+      f.state.onEvent({ type: 'text_delta', sessionId: s1, delta: '第一课回复正文' });
+      f.state.onEvent({ type: 'run_end', sessionId: s1, turnId: f.state.runs[0].turnId, status: 'done', text: '第一课回复正文' });
+      await tick();
+
+      // 点顶部「+」新建并在同一学习目录创建第 2 条会话
+      doc.getElementById('ai-new').click();
+      await tick();
+      input.value = '学习第二课问题';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 2);
+      const s2 = f.state.runs[1].sessionId;
+      f.state.onEvent({ type: 'run_start', sessionId: s2, runId: 'r_h2', turnId: f.state.runs[1].turnId });
+      f.state.onEvent({ type: 'text_delta', sessionId: s2, delta: '第二课回复正文' });
+      f.state.onEvent({ type: 'run_end', sessionId: s2, turnId: f.state.runs[1].turnId, status: 'done', text: '第二课回复正文' });
+      await tick();
+
+      // 左侧 #panel-sessions 始终隐藏，直接点击右侧 AI 顶栏 #ai-history 打开弹层
+      assert.equal(doc.getElementById('panel-sessions').classList.contains('hidden'), true);
+      const histBtn = doc.getElementById('ai-history');
+      assert(histBtn, 'AI 面板顶栏存在 #ai-history 按钮');
+      histBtn.click();
+      await tick();
+
+      const pop = doc.querySelector('.ai-history-pop');
+      assert(pop, '点击后弹出 .ai-history-pop');
+      assert.equal(histBtn.getAttribute('aria-expanded'), 'true');
+      let rows = [...pop.querySelectorAll('.ai-history-pop-row')];
+      assert.equal(rows.length, 2, '默认仅列出当前学习目录的 2 条会话');
+      assert.equal(pop.querySelector('.ai-history-pop-row.is-active')?.dataset.sessionId, s2);
+
+      // 搜索过滤并点击第 1 条会话切换（同时自动关闭弹层，且停留在 study 空间）
+      const filterInput = pop.querySelector('.ai-history-pop-filter');
+      filterInput.value = '第一课';
+      filterInput.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      rows = [...pop.querySelectorAll('.ai-history-pop-row')];
+      assert.equal(rows.length, 1);
+      rows[0].querySelector('.ai-history-pop-open').click();
+      await until(() => f.w.AiPanel.aiState().current === s1);
+      assert.equal(doc.querySelector('.ai-history-pop'), null, '点击切换后自动关闭弹层');
+      assert(doc.getElementById('ai-msgs').textContent.includes('第一课回复正文'));
+      assert.equal(spaceMode, 'study', '原地切换会话后仍留在学习空间');
+
+      // 重新打开弹层：行内重命名 s2
+      histBtn.click();
+      await tick();
+      const pop2 = doc.querySelector('.ai-history-pop');
+      const rowS2 = [...pop2.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
+      rowS2.querySelector('[data-pop-act="ren"]').click();
+      const renameInput = pop2.querySelector('.ai-history-pop-rename');
+      assert(renameInput, '展开行内重命名输入框');
+      renameInput.value = '第二课精讲-已改名';
+      renameInput.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await until(() => [...doc.querySelectorAll('.ai-history-pop-title')].some(el => el.textContent === '第二课精讲-已改名'));
+
+      // 行内删除已改名的 s2
+      const rowRenamed = [...doc.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
+      rowRenamed.querySelector('[data-pop-act="del"]').click();
+      await tick();
+      assert.equal(doc.querySelectorAll('.ai-history-pop-row').length, 1, '删除后当前目录仅剩 1 条会话');
+      const savedStudy = JSON.parse(f.w.localStorage.getItem('myide-ai-sessions:' + studyRoot) || '[]');
+      assert.equal(savedStudy.some(x => x.id === s2), false);
+
+      // 切换到「全部」标签并点击跨工程会话 s-other-1
+      doc.querySelector('.ai-history-pop [data-history-scope="all"]').click();
+      await tick();
+      const rowOther = [...doc.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === 's-other-1');
+      assert(rowOther, '全部视图包含其他工作区会话');
+      rowOther.querySelector('.ai-history-pop-open').click();
+      await until(() => f.w.AiPanel.aiState().current === 's-other-1');
+      assert(doc.getElementById('ai-msgs').textContent.includes('其他项目回答内容'));
+
+      // 再次打开后点弹层「+ 新建」，开启新对话并关闭弹层；再开按 Escape 关闭
+      histBtn.click();
+      await tick();
+      doc.querySelector('.ai-history-pop [data-history-new]').click();
+      await tick();
+      assert.equal(doc.querySelector('.ai-history-pop'), null);
+      assert.notEqual(f.w.AiPanel.aiState().current, 's-other-1');
+
+      histBtn.click();
+      await tick();
+      doc.querySelector('.ai-history-pop').dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      assert.equal(doc.querySelector('.ai-history-pop'), null, 'Escape 关闭弹层');
+      assert.equal(histBtn.getAttribute('aria-expanded'), 'false');
+    } finally {
+      f.close();
+    }
+  });
+
   console.log(`ai-standard-ui: ${passed} 通过 / 0 失败`);
 })().catch(err => {
   console.error(err.stack || err);

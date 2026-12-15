@@ -31,6 +31,7 @@ const AiPanel = (() => {
     event?.stopPropagation();
     if(readingPop){closeReadingSettings();return;}
     closeEnginePop();
+    closeHistoryPop();
     const box=document.createElement('div');box.className='ai-reading-pop';box.setAttribute('role','dialog');box.setAttribute('aria-label','AI 助手字号');
     box.innerHTML='<div class="ai-reading-head"><strong>AI 助手字号</strong><button id="ai-font-reset" type="button" title="恢复默认字号 (13 px)">恢复默认</button></div><div class="ai-font-controls"><button id="ai-font-dec" type="button" aria-label="减小 AI 助手字号"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button><output id="ai-font-value" aria-live="polite"></output><button id="ai-font-inc" type="button" aria-label="增大 AI 助手字号"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg></button></div><p>仅调整对话与输入区文字大小，不影响侧栏与编辑器。</p>';
     panel.appendChild(box);readingPop=box;applyAiFont(aiFontSize);
@@ -43,6 +44,363 @@ const AiPanel = (() => {
     box.querySelector(aiFontSize===AI_FONT_MAX?'#ai-font-dec':'#ai-font-inc').focus();
     readingOutside=click=>{if(!box.contains(click.target)&&!click.target.closest('#ai-reading-settings'))closeReadingSettings();};
     document.addEventListener('pointerdown',readingOutside);
+  }
+
+  // ---------- 顶栏历史会话下拉弹层（全空间原地切换/搜索/新建/改名/删除） ----------
+  let historyPop = null, historyOutside = null;
+  let historyPopScope = 'current', historyPopQuery = '', historyPopEditingId = '';
+
+  function closeHistoryPop(focus = false) {
+    if (!historyPop && !historyOutside) return;
+    historyPop?.remove();
+    historyPop = null;
+    historyPopEditingId = '';
+    if (historyOutside) {
+      document.removeEventListener('pointerdown', historyOutside);
+      historyOutside = null;
+    }
+    const trigger = document.getElementById('ai-history');
+    trigger?.setAttribute('aria-expanded', 'false');
+    trigger?.classList.remove('is-open');
+    window.BrowserPanel?.syncOverlay?.();
+    window.StudyPanel?.syncDockBounds?.();
+    if (focus) trigger?.focus();
+  }
+
+  function historyPopItems() {
+    const { all, running } = sessionsForHist();
+    const engine = getConfig().engine;
+    const curRoot = normalizeConversationRoot(workspaceRoot());
+    const curKey = pathKey(curRoot);
+    const baseList = Array.isArray(all) ? all.slice() : [];
+    // 空书库独立阅读会话（myide-ai-sessions:reader）不在工程目录列表中，补入弹层以便原生切换与管理
+    if (isStandardEngine(engine) && !curRoot && sessKey() === LS_SESS + ':reader') {
+      const seenIds = new Set(baseList.filter(x => !normalizeConversationRoot(x?.rootDir || x?.cwd)).map(x => x.id));
+      for (const s of loadSessions(sessKey())) {
+        if (!s?.id || s.archived || deletedSessionIds.has(s.id) || seenIds.has(s.id)) continue;
+        seenIds.add(s.id);
+        baseList.push({
+          ...s,
+          rootDir: '',
+          cwd: '',
+          localOnly: true,
+          standardCrossProject: false,
+          readerScope: true,
+          running: running.has(s.id) || (currentRun?.status === 'active' && curSessionId === s.id),
+        });
+      }
+    }
+    const isCurrentScope = (item) => {
+      if (!item || item.foreign || item.standardCrossProject) return false;
+      const itemRoot = normalizeConversationRoot(item.rootDir || item.cwd || '');
+      if (!curKey) return !itemRoot;
+      return pathKey(itemRoot) === curKey;
+    };
+    const currentItems = baseList.filter(isCurrentScope);
+    return { currentItems, allItems: baseList, running };
+  }
+
+  function startHistoryPopRename(row, item) {
+    if (!row || !item || !historyPop?.isConnected) return;
+    historyPopEditingId = item.id;
+    const openBtn = row.querySelector('.ai-history-pop-open');
+    const actsEl = row.querySelector('.ai-history-pop-acts');
+    if (openBtn) openBtn.hidden = true;
+    if (actsEl) actsEl.hidden = true;
+
+    const form = document.createElement('form');
+    form.className = 'ai-history-pop-rename-form';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'ai-history-pop-rename';
+    inp.maxLength = 120;
+    inp.autocomplete = 'off';
+    inp.setAttribute('aria-label', '重命名会话');
+    inp.value = item.title || '';
+    form.appendChild(inp);
+    row.appendChild(form);
+
+    let finished = false;
+    const cleanup = (rerender = true) => {
+      if (finished) return;
+      finished = true;
+      historyPopEditingId = '';
+      form.remove();
+      if (rerender && historyPop?.isConnected) renderHistoryPopList();
+    };
+    const commit = async () => {
+      if (finished) return;
+      const next = inp.value.trim().slice(0, 120);
+      finished = true;
+      historyPopEditingId = '';
+      form.remove();
+      if (next && next !== (item.title || '')) {
+        try {
+          await actOnHistorySession(item, 'ren', null, next);
+        } catch (error) {
+          MI.toast(error?.message || String(error), 'err');
+        }
+      }
+      if (historyPop?.isConnected) renderHistoryPopList();
+    };
+
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      void commit();
+    });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cleanup(true);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        void commit();
+      }
+    });
+    inp.addEventListener('blur', () => {
+      cleanup(true);
+    });
+    inp.focus();
+    inp.select();
+  }
+
+  function renderHistoryPopList() {
+    if (!historyPop || !historyPop.isConnected || historyPopEditingId) return;
+    const { currentItems, allItems, running } = historyPopItems();
+    const curRoot = normalizeConversationRoot(workspaceRoot());
+    const curKey = pathKey(curRoot);
+    const hasCross = allItems.length > currentItems.length;
+    if (historyPopScope === 'all' && !hasCross) historyPopScope = 'current';
+    const activeTab = historyPopScope === 'all' ? 'all' : 'current';
+
+    const scopeLabel = curRoot
+      ? sessionRootLabel(curRoot)
+      : (currentSpaceMode() === 'bookshelf' ? '阅读空间' : '当前会话');
+    const headScopeEl = historyPop.querySelector('[data-history-scope-label]');
+    if (headScopeEl) {
+      headScopeEl.textContent = scopeLabel;
+      headScopeEl.title = curRoot || scopeLabel;
+    }
+
+    const tabsEl = historyPop.querySelector('.ai-history-pop-tabs');
+    if (tabsEl) {
+      tabsEl.hidden = !hasCross;
+      const curBtn = tabsEl.querySelector('[data-history-scope="current"]');
+      const allBtn = tabsEl.querySelector('[data-history-scope="all"]');
+      if (curBtn) {
+        curBtn.textContent = `当前 (${currentItems.length})`;
+        curBtn.classList.toggle('is-active', activeTab === 'current');
+        curBtn.setAttribute('aria-selected', String(activeTab === 'current'));
+      }
+      if (allBtn) {
+        allBtn.textContent = `全部 (${allItems.length})`;
+        allBtn.classList.toggle('is-active', activeTab === 'all');
+        allBtn.setAttribute('aria-selected', String(activeTab === 'all'));
+      }
+    }
+
+    const source = activeTab === 'all' ? allItems : currentItems;
+    const q = historyPopQuery.trim().toLowerCase();
+    const filtered = q
+      ? source.filter(item => {
+          const title = String(item?.title || '').toLowerCase();
+          const rootLabel = item?.rootDir ? sessionRootLabel(item.rootDir).toLowerCase() : '';
+          return title.includes(q) || (activeTab === 'all' && rootLabel.includes(q));
+        })
+      : source;
+
+    const listEl = historyPop.querySelector('.ai-history-pop-list');
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ai-history-pop-empty';
+      empty.textContent = q ? '无匹配会话' : (activeTab === 'current' ? '当前目录暂无历史会话' : '暂无历史会话');
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const item of filtered) {
+      const row = document.createElement('div');
+      const itemRootKey = pathKey(item.rootDir || item.cwd || '');
+      const isSelected = item.id === curSessionId && itemRootKey === curKey;
+      const isRunning = item.running === true || running.has(item.id);
+      const isUnread = !isRunning && historyReplyUnread(getConfig().engine, item);
+      row.className = 'ai-history-pop-row'
+        + (isSelected ? ' is-active' : '')
+        + (isRunning ? ' is-running' : '')
+        + (isUnread ? ' is-unread' : '');
+      row.dataset.sessionId = item.id;
+
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'ai-history-pop-open';
+      openBtn.setAttribute('role', 'option');
+      openBtn.setAttribute('aria-selected', String(isSelected));
+      openBtn.title = (item.title || '（未命名会话）') + (item.rootDir ? ' · ' + item.rootDir : '');
+      if (item.unknownRoot) openBtn.disabled = true;
+
+      if (isRunning || isUnread) {
+        const dot = document.createElement('span');
+        dot.className = 'ai-history-pop-dot ' + (isRunning ? 'running' : 'unread');
+        dot.setAttribute('aria-hidden', 'true');
+        openBtn.appendChild(dot);
+      }
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'ai-history-pop-title';
+      titleSpan.textContent = item.title || '（未命名会话）';
+      openBtn.appendChild(titleSpan);
+
+      if (activeTab === 'all' && item.rootDir && itemRootKey !== curKey) {
+        const scopeTag = document.createElement('span');
+        scopeTag.className = 'ai-history-pop-ws';
+        scopeTag.textContent = sessionRootLabel(item.rootDir);
+        openBtn.appendChild(scopeTag);
+      }
+
+      const tsText = shortRelTime(item.ts || item.updatedAt);
+      if (tsText) {
+        const tsSpan = document.createElement('span');
+        tsSpan.className = 'ai-history-pop-ts';
+        tsSpan.textContent = tsText;
+        openBtn.appendChild(tsSpan);
+      }
+
+      openBtn.onclick = async () => {
+        if (item.unknownRoot) return;
+        closeHistoryPop();
+        await actOnHistorySession(item, 'open');
+      };
+      row.appendChild(openBtn);
+
+      if (!item.unknownRoot) {
+        const acts = document.createElement('div');
+        acts.className = 'ai-history-pop-acts';
+
+        const renBtn = document.createElement('button');
+        renBtn.type = 'button';
+        renBtn.className = 'ai-history-pop-act';
+        renBtn.dataset.popAct = 'ren';
+        renBtn.title = '重命名';
+        renBtn.setAttribute('aria-label', '重命名会话');
+        renBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.6 2.6a1.4 1.4 0 0 1 2 2L5.4 12.8 2.4 13.6l.8-3z"/></svg>';
+        renBtn.onclick = e => {
+          e.stopPropagation();
+          startHistoryPopRename(row, item);
+        };
+        acts.appendChild(renBtn);
+
+        const canDelete = !item.foreign && (!item.virtual || isStandardEngine());
+        if (canDelete) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'ai-history-pop-act is-danger';
+          delBtn.dataset.popAct = 'del';
+          delBtn.title = '删除本地记录';
+          delBtn.setAttribute('aria-label', '删除本地记录');
+          delBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M5.2 4.5l.5 8h4.6l.5-8"/></svg>';
+          delBtn.onclick = async e => {
+            e.stopPropagation();
+            await actOnHistorySession(item, 'del');
+            if (historyPop?.isConnected) renderHistoryPopList();
+          };
+          acts.appendChild(delBtn);
+        }
+        row.appendChild(acts);
+      }
+
+      listEl.appendChild(row);
+    }
+  }
+
+  function openHistoryPop() {
+    if (!panel) return;
+    closeReadingSettings();
+    closeEnginePop();
+    historyPopScope = 'current';
+    historyPopQuery = '';
+    historyPopEditingId = '';
+
+    const box = document.createElement('div');
+    box.className = 'ai-history-pop';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', '历史会话');
+    box.innerHTML =
+      '<div class="ai-history-pop-head">' +
+        '<div class="ai-history-pop-brand"><strong>历史会话</strong><span class="ai-history-pop-scope" data-history-scope-label></span></div>' +
+        '<div class="ai-history-pop-tools">' +
+          '<div class="ai-history-pop-tabs" role="tablist" hidden>' +
+            '<button type="button" class="ai-history-pop-tab is-active" role="tab" data-history-scope="current" aria-selected="true">当前</button>' +
+            '<button type="button" class="ai-history-pop-tab" role="tab" data-history-scope="all" aria-selected="false">全部</button>' +
+          '</div>' +
+          '<button type="button" class="ai-history-pop-new" data-history-new title="开始新对话">+ 新建</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="ai-history-pop-search-wrap">' +
+        '<input type="search" class="ai-history-pop-filter" placeholder="搜索会话…" aria-label="搜索历史会话">' +
+      '</div>' +
+      '<div class="ai-history-pop-list" role="listbox" aria-label="会话列表"></div>';
+
+    panel.appendChild(box);
+    historyPop = box;
+    const trigger = document.getElementById('ai-history');
+    trigger?.setAttribute('aria-expanded', 'true');
+    trigger?.classList.add('is-open');
+
+    const filterInput = box.querySelector('.ai-history-pop-filter');
+    filterInput?.addEventListener('input', () => {
+      historyPopQuery = filterInput.value || '';
+      renderHistoryPopList();
+    });
+    box.querySelectorAll('[data-history-scope]').forEach(btn => {
+      btn.onclick = () => {
+        historyPopScope = btn.dataset.historyScope === 'all' ? 'all' : 'current';
+        renderHistoryPopList();
+      };
+    });
+    const newBtn = box.querySelector('[data-history-new]');
+    if (newBtn) {
+      newBtn.onclick = () => {
+        closeHistoryPop();
+        startNewSession();
+      };
+    }
+
+    box.addEventListener('keydown', key => {
+      if (key.key === 'Escape') {
+        if (historyPopEditingId) return;
+        key.preventDefault();
+        key.stopPropagation();
+        closeHistoryPop(true);
+      }
+    });
+
+    historyOutside = click => {
+      if (!box.contains(click.target) && !click.target.closest('#ai-history')) closeHistoryPop();
+    };
+    document.addEventListener('pointerdown', historyOutside);
+
+    renderHistoryPopList();
+    window.BrowserPanel?.syncOverlay?.();
+    window.StudyPanel?.syncDockBounds?.();
+    filterInput?.focus();
+
+    if (isStandardEngine()) void refreshStandardDiskCatalog();
+    else if (typeof visibleHistoryRefresh() === 'function') void visibleHistoryRefresh()({ background: true });
+  }
+
+  function toggleHistoryPop(event) {
+    event?.stopPropagation();
+    if (historyPop && historyPop.isConnected) {
+      closeHistoryPop();
+      return;
+    }
+    openHistoryPop();
   }
 
   // ---------- 执行模式自适应切换器（多选下拉 / 2–3 个快捷分段 / 单选精简 + 可配置显示项） ----------
@@ -253,6 +611,7 @@ const AiPanel = (() => {
       return;
     }
     closeReadingSettings();
+    closeHistoryPop();
     enginePopMode = mode;
     if (enginePop && enginePop.isConnected) {
       positionEnginePop(enginePop);
@@ -4011,6 +4370,7 @@ const AiPanel = (() => {
     // 2026-11-01 用户明确「只有点停止按钮才中断」，这里的 stopRun 回退一并去掉。
     if (!v) {
       closeReadingSettings();
+      closeHistoryPop();
       closeEnginePop();
       if (aiContextMenu?.kind === 'reply') aiContextMenu.close();
       resetDshWatch();
@@ -7914,6 +8274,7 @@ const AiPanel = (() => {
   let otherWorkspacesExpanded;
   function refreshHistInPlace() {
     markViewedHistoryReply();
+    if (historyPop && historyPop.isConnected && !historyPopEditingId) renderHistoryPopList();
     if (!histSidebarVisible || !histSidebar?.isConnected) return false;
     // Catalog updates may arrive while a session is running. Keep the drag source attached until drop or cancel.
     if (codexHistoryDrag) return true;
@@ -9699,9 +10060,9 @@ const AiPanel = (() => {
 
   function deleteHistoryRecords(ids, targetRoot = workspaceRoot()) {
     const std = isStandardEngine();
-    const resolvedRoot = normalizeConversationRoot(targetRoot) || workspaceRoot();
+    const resolvedRoot = normalizeConversationRoot(targetRoot) || normalizeConversationRoot(workspaceRoot());
     const rk = pathKey(resolvedRoot);
-    const targetKey = std ? (LS_SESS + ':' + resolvedRoot) : sessKey();
+    const targetKey = std ? (resolvedRoot ? (LS_SESS + ':' + resolvedRoot) : sessKey()) : sessKey();
     for (const id of ids) {
       deletedSessionIds.add(id);
       standardTodos.delete((std ? targetKey : sessKey()) + '::' + id);
@@ -9717,7 +10078,7 @@ const AiPanel = (() => {
           Promise.resolve(window.myIDE?.ai?.standard?.abort?.(id)).catch(() => {});
         }
       }
-      if (typeof window.myIDE?.ai?.standard?.sessions?.delete === 'function') {
+      if (resolvedRoot && typeof window.myIDE?.ai?.standard?.sessions?.delete === 'function') {
         Promise.resolve(window.myIDE.ai.standard.sessions.delete(resolvedRoot, id)).catch(() => {});
       }
     }
@@ -9763,7 +10124,7 @@ const AiPanel = (() => {
   async function openStandardSession(target) {
     const id = target?.id;
     if (!id) return;
-    const targetRoot = normalizeConversationRoot(target?.rootDir) || workspaceRoot();
+    const targetRoot = normalizeConversationRoot(target?.rootDir) || normalizeConversationRoot(workspaceRoot());
     if (id === curSessionId && currentRun?.status === 'active' && pathKey(currentRun.identity?.rootId) === pathKey(targetRoot)) return;
     const parked = parkedStandardRecordOf(id, targetRoot);
     if (parked) {
@@ -9785,9 +10146,9 @@ const AiPanel = (() => {
       conversationPage = sameEditor ? null : { id: 'project', name: sessionRootLabel(targetRoot), projectContext: true };
       loadedSessionKey = sessKey();
     }
-    const targetKey = LS_SESS + ':' + targetRoot;
+    const targetKey = targetRoot ? (LS_SESS + ':' + targetRoot) : sessKey();
     let se = loadSessions(targetKey).find(x => x.id === id);
-    if ((!se || !Array.isArray(se.msgs) || !se.msgs.length) && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function') {
+    if (targetRoot && (!se || !Array.isArray(se.msgs) || !se.msgs.length) && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function') {
       try {
         const got = await window.myIDE.ai.standard.sessions.get(targetRoot, id);
         if (ticket !== sessionLoadTicket || !isStandardEngine()) return;
@@ -9836,7 +10197,7 @@ const AiPanel = (() => {
       return;
     }
     const all2 = loadSessions(), scope = sessKey(), engine = getConfig().engine;
-    const stdTargetRoot = isStandardEngine(engine) ? (normalizeConversationRoot(target.rootDir) || workspaceRoot()) : '';
+    const stdTargetRoot = isStandardEngine(engine) ? (normalizeConversationRoot(target.rootDir) || normalizeConversationRoot(workspaceRoot())) : '';
     const stdTargetKey = stdTargetRoot ? (LS_SESS + ':' + stdTargetRoot) : scope;
     const stdDiskHit = stdTargetRoot
       ? standardDiskSessionsCache.find(x => x?.id === id && pathKey(x?.projectRoot || x?.rootDir) === pathKey(stdTargetRoot))
@@ -9883,7 +10244,7 @@ const AiPanel = (() => {
           cached.title = title;
           cached.renamed = true;
         }
-        if (typeof window.myIDE?.ai?.standard?.sessions?.get === 'function' && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
+        if (stdTargetRoot && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function' && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
           try {
             const got = await window.myIDE.ai.standard.sessions.get(stdTargetRoot, id);
             const record = (got?.ok && got.session) ? { ...got.session, title, renamed: true } : existing ? { ...existing, title, renamed: true } : null;
@@ -12678,6 +13039,7 @@ const AiPanel = (() => {
       event.stopPropagation();
       editCurrentSessionTitle(sessionTitle);
     });
+    document.getElementById('ai-history')?.addEventListener('click', toggleHistoryPop);
     document.getElementById('ai-reading-settings')?.addEventListener('click',toggleReadingSettings);
     initMessageNavigation();
     msgsEl?.addEventListener('click', event => {
