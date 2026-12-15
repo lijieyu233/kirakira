@@ -23,6 +23,10 @@ const TARGET_MIN_FEED_ITEMS = 6;
 const WBI_MIN_FEED_ITEMS = 4;
 const BACKFILL_TIMEOUT_MS = 700;
 const WBI_BACKFILL_TIMEOUT_MS = 650;
+const EMPTY_BACKFILL_TIMEOUT_MS = 400;
+const PREFETCH_POOL_MAX = 30;
+const PREFETCH_POOL_TTL_MS = 30000;
+const GLOBAL_SEEN_MAX = 500;
 const SYNC_DEDUP_WINDOW_MS = 1200;
 const BRIDGE_NAME = '__kkBiliPurifyBridge';
 
@@ -452,6 +456,10 @@ function buildInjectedScript(config, bridgeToken) {
     const WBI_MIN_FEED_ITEMS = ${WBI_MIN_FEED_ITEMS};
     const BACKFILL_TIMEOUT_MS = ${BACKFILL_TIMEOUT_MS};
     const WBI_BACKFILL_TIMEOUT_MS = ${WBI_BACKFILL_TIMEOUT_MS};
+    const EMPTY_BACKFILL_TIMEOUT_MS = ${EMPTY_BACKFILL_TIMEOUT_MS};
+    const PREFETCH_POOL_MAX = ${PREFETCH_POOL_MAX};
+    const PREFETCH_POOL_TTL_MS = ${PREFETCH_POOL_TTL_MS};
+    const GLOBAL_SEEN_MAX = ${GLOBAL_SEEN_MAX};
     const BRIDGE_NAME = ${JSON.stringify(BRIDGE_NAME)};
     const BRIDGE_TOKEN = ${JSON.stringify(String(bridgeToken || ''))};
     let CFG = ${JSON.stringify(safeConfig)};
@@ -483,9 +491,15 @@ function buildInjectedScript(config, bridgeToken) {
       maxScanMs: 0,
       skippedCards: 0,
       processedCards: 0,
+      onMutationsCount: 0,
+      onMutationsTotalMs: 0,
+      onMutationsMaxMs: 0,
       rcmdCount: 0,
       rcmdBackfillRounds: 0,
       rcmdBackfillPages: 0,
+      rcmdZeroKeptBackfills: 0,
+      rcmdPrefetchTriggered: 0,
+      rcmdPrefetchHits: 0,
       rcmdTimedOutCount: 0,
       rcmdTotalMs: 0,
       rcmdMaxMs: 0,
@@ -516,43 +530,183 @@ function buildInjectedScript(config, bridgeToken) {
       sendBridge({ type: 'stats', delta });
     }
 
-    // ---------- 1. 拦截 fetch / XHR 推荐流接口并单轮并发补页（带超时兜底） ----------
+    // ---------- 1. 拦截 fetch / XHR 推荐流接口：0ms 零阻塞放行 + 异步预取池 + 跨批去重 ----------
     const rawFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+    const globalSeen = new Set();
+    const prefetchPool = [];
+    let prefetchInFlight = false;
+
+    function trimGlobalSeen() {
+      while (globalSeen.size > GLOBAL_SEEN_MAX) {
+        const oldest = globalSeen.values().next().value;
+        if (oldest === undefined) break;
+        globalSeen.delete(oldest);
+      }
+    }
+
+    function addGlobalSeen(key) {
+      if (!key) return;
+      globalSeen.add(key);
+      if (globalSeen.size > GLOBAL_SEEN_MAX) trimGlobalSeen();
+    }
+
+    function prunePrefetchPool(now) {
+      for (let i = prefetchPool.length - 1; i >= 0; i--) {
+        const entry = prefetchPool[i];
+        if (!entry || (now - entry.ts) > PREFETCH_POOL_TTL_MS || (entry.key && globalSeen.has(entry.key))) {
+          prefetchPool.splice(i, 1);
+        }
+      }
+    }
+
+    function resetFeedCaches() {
+      prefetchPool.length = 0;
+      globalSeen.clear();
+    }
+
+    function buildRcmdFetchOpts(initOpts, signal) {
+      const nextOpts = {
+        method: 'GET',
+        credentials: (initOpts && initOpts.credentials) || 'include',
+        mode: (initOpts && initOpts.mode) || 'cors',
+        cache: 'no-store',
+      };
+      if (initOpts && initOpts.headers) nextOpts.headers = initOpts.headers;
+      if (signal) nextOpts.signal = signal;
+      return nextOpts;
+    }
+
+    function triggerBackgroundPrefetch(reqUrl, initOpts) {
+      if (!rawFetch || !CFG.enabled || !isHome() || prefetchInFlight) return;
+      const now = Date.now();
+      prunePrefetchPool(now);
+      if (prefetchPool.length >= TARGET_MIN_FEED_ITEMS) return;
+      const startFp = currentConfigFp;
+      prefetchInFlight = true;
+      PERF.rcmdPrefetchTriggered++;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = setTimeout(() => {
+        try { if (controller) controller.abort(); } catch {}
+      }, 2500);
+      const nextUrl = buildNextBackfillUrl(reqUrl, 1);
+      const nextOpts = buildRcmdFetchOpts(initOpts, controller ? controller.signal : undefined);
+      Promise.resolve()
+        .then(() => rawFetch(nextUrl, nextOpts))
+        .then((resp) => (resp && resp.ok ? resp.json() : null))
+        .then((nextJson) => {
+          if (!CFG.enabled || !isHome() || currentConfigFp !== startFp) return;
+          const nextItems = nextJson && nextJson.code === 0 && nextJson.data && Array.isArray(nextJson.data.item)
+            ? nextJson.data.item
+            : null;
+          if (!nextItems || !nextItems.length) return;
+          const tsNow = Date.now();
+          prunePrefetchPool(tsNow);
+          const poolKeys = new Set();
+          for (let i = 0; i < prefetchPool.length; i++) {
+            if (prefetchPool[i].key) poolKeys.add(prefetchPool[i].key);
+          }
+          const preDelta = {
+            total: 0,
+            shortDuration: 0,
+            adsAndLive: 0,
+            lowViewsOrRatio: 0,
+            blockedAuthor: 0,
+            blockedKeyword: 0,
+          };
+          for (let i = 0; i < nextItems.length; i++) {
+            const item = nextItems[i];
+            const key = itemDedupKey(item);
+            if (key && (globalSeen.has(key) || poolKeys.has(key))) continue;
+            const verdict = evaluateRcmdItem(item, CFG);
+            if (verdict.keep) {
+              if (key) poolKeys.add(key);
+              prefetchPool.push({ item, key, ts: tsNow });
+              while (prefetchPool.length > PREFETCH_POOL_MAX) prefetchPool.shift();
+            } else {
+              if (key) addGlobalSeen(key);
+              preDelta.total++;
+              if (verdict.reason && Object.prototype.hasOwnProperty.call(preDelta, verdict.reason)) {
+                preDelta[verdict.reason]++;
+              }
+            }
+          }
+          if (preDelta.total > 0) reportDelta(preDelta);
+        })
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(timer);
+          prefetchInFlight = false;
+        });
+    }
 
     async function processRcmdPayload(reqUrl, initOpts, json) {
       if (!CFG.enabled || !isHome()) return { modified: false, json };
       const items = json && json.code === 0 && json.data && Array.isArray(json.data.item) ? json.data.item : null;
       if (!items || !items.length) return { modified: false, json };
       const t0 = nowMs();
-      const wbi = isWbiRcmdUrl(reqUrl);
-      const target = wbi
-        ? Math.min(WBI_MIN_FEED_ITEMS, Math.max(1, items.length))
-        : Math.min(TARGET_MIN_FEED_ITEMS, Math.max(1, items.length));
-      const { kept, delta, pagesFetched, timedOut } = await backfillRcmdItems({
-        initialItems: items,
-        config: CFG,
-        targetCount: target,
-        maxPages: wbi ? 1 : MAX_BACKFILL_PAGES,
-        timeoutMs: wbi ? WBI_BACKFILL_TIMEOUT_MS : BACKFILL_TIMEOUT_MS,
-        isWbi: wbi,
-        fetchNextPage: async (pageOffset, opts) => {
-          if (!rawFetch) return null;
-          const nextUrl = buildNextBackfillUrl(reqUrl, pageOffset);
-          const nextOpts = {
-            method: 'GET',
-            credentials: (initOpts && initOpts.credentials) || 'include',
-            mode: (initOpts && initOpts.mode) || 'cors',
-            cache: 'no-store',
-          };
-          if (initOpts && initOpts.headers) nextOpts.headers = initOpts.headers;
-          if (opts && opts.signal) nextOpts.signal = opts.signal;
-          const resp = await rawFetch(nextUrl, nextOpts);
-          if (!resp || !resp.ok) return null;
-          const nextJson = await resp.json();
-          if (!nextJson || nextJson.code !== 0 || !nextJson.data || !Array.isArray(nextJson.data.item)) return null;
-          return nextJson.data.item;
-        },
-      });
+
+      // 1) 同步过滤当前批次并写入跨批次有界 globalSeen 去重集合
+      const first = filterRcmdItems(items, CFG, globalSeen);
+      trimGlobalSeen();
+      const kept = first.kept.slice();
+      const delta = { ...first.delta };
+
+      // 2) 零等待合并后台预取池中尚未展示且未过期的合规卡片
+      const nowTs = Date.now();
+      prunePrefetchPool(nowTs);
+      const mergeLimit = Math.max(TARGET_MIN_FEED_ITEMS, items.length);
+      while (prefetchPool.length > 0 && kept.length < mergeLimit) {
+        const entry = prefetchPool.shift();
+        if (!entry || (nowTs - entry.ts) > PREFETCH_POOL_TTL_MS) continue;
+        if (entry.key && globalSeen.has(entry.key)) continue;
+        const recheck = evaluateRcmdItem(entry.item, CFG);
+        if (!recheck.keep) {
+          if (entry.key) addGlobalSeen(entry.key);
+          continue;
+        }
+        if (entry.key) addGlobalSeen(entry.key);
+        kept.push(entry.item);
+        PERF.rcmdPrefetchHits++;
+      }
+
+      // 3) 只要 kept.length >= 1 即 0ms 放行渲染；仅整批全军覆没 (0 条) 时做最多 1 次 400ms 极短兜底补页
+      let pagesFetched = 0;
+      let timedOut = false;
+      if (kept.length === 0 && rawFetch) {
+        PERF.rcmdZeroKeptBackfills++;
+        const fallbackRes = await backfillRcmdItems({
+          initialItems: [],
+          config: CFG,
+          targetCount: 1,
+          maxPages: 1,
+          timeoutMs: EMPTY_BACKFILL_TIMEOUT_MS,
+          isWbi: true,
+          fetchNextPage: async (pageOffset, opts) => {
+            const nextUrl = buildNextBackfillUrl(reqUrl, pageOffset);
+            const resp = await rawFetch(nextUrl, buildRcmdFetchOpts(initOpts, opts && opts.signal));
+            if (!resp || !resp.ok) return null;
+            const nextJson = await resp.json();
+            if (!nextJson || nextJson.code !== 0 || !nextJson.data || !Array.isArray(nextJson.data.item)) return null;
+            return nextJson.data.item;
+          },
+        });
+        pagesFetched = fallbackRes.pagesFetched;
+        timedOut = fallbackRes.timedOut;
+        for (let i = 0; i < fallbackRes.kept.length; i++) {
+          const item = fallbackRes.kept[i];
+          const key = itemDedupKey(item);
+          if (key && globalSeen.has(key)) continue;
+          if (key) addGlobalSeen(key);
+          kept.push(item);
+        }
+        delta.total += fallbackRes.delta.total;
+        delta.shortDuration += fallbackRes.delta.shortDuration;
+        delta.adsAndLive += fallbackRes.delta.adsAndLive;
+        delta.lowViewsOrRatio += fallbackRes.delta.lowViewsOrRatio;
+        delta.blockedAuthor += fallbackRes.delta.blockedAuthor;
+        delta.blockedKeyword += fallbackRes.delta.blockedKeyword;
+      }
+
       const elapsed = nowMs() - t0;
       PERF.rcmdCount++;
       PERF.rcmdTotalMs += elapsed;
@@ -563,6 +717,12 @@ function buildInjectedScript(config, bridgeToken) {
       }
       if (timedOut) PERF.rcmdTimedOutCount++;
       if (delta.total > 0) reportDelta(delta);
+
+      // 4) 响应放行后，若本轮未触发兜底补页且放行条数不足 TARGET_MIN_FEED_ITEMS，后台异步静默预取 1 批供下一轮 0ms 命中
+      if (pagesFetched === 0 && !timedOut && kept.length < TARGET_MIN_FEED_ITEMS && prefetchPool.length < TARGET_MIN_FEED_ITEMS) {
+        triggerBackgroundPrefetch(reqUrl, initOpts);
+      }
+
       const nextJson = {
         ...json,
         data: {
@@ -612,6 +772,7 @@ function buildInjectedScript(config, bridgeToken) {
           this.__kkAsync = asyncFlag !== false;
           this.__kkHeaders = {};
           this.__kkAborted = false;
+          this.__kkAbortController = null;
         } catch {}
         return origOpen.apply(this, arguments);
       };
@@ -623,6 +784,12 @@ function buildInjectedScript(config, bridgeToken) {
       };
       XHRProto.abort = function kkPurifyXhrAbort() {
         this.__kkAborted = true;
+        try {
+          if (this.__kkAbortController) {
+            this.__kkAbortController.abort();
+            this.__kkAbortController = null;
+          }
+        } catch {}
         return origAbort.apply(this, arguments);
       };
       function completeXhrFromFetch(xhr, resp, reqUrl, finalText, finalObj, forceJsonHeader) {
@@ -661,12 +828,16 @@ function buildInjectedScript(config, bridgeToken) {
         const reqUrl = xhr.__kkUrl || '';
         const method = xhr.__kkMethod || 'GET';
         if (rawFetch && CFG.enabled && isHome() && xhr.__kkAsync !== false && method === 'GET' && isRcmdApiUrl(reqUrl)) {
+          const controller = typeof AbortController === 'function' ? new AbortController() : null;
+          xhr.__kkAbortController = controller;
           const fetchOpts = {
             method: 'GET',
             credentials: xhr.withCredentials ? 'include' : 'same-origin',
             headers: xhr.__kkHeaders || {},
           };
+          if (controller) fetchOpts.signal = controller.signal;
           rawFetch(reqUrl, fetchOpts).then(async (resp) => {
+            if (xhr.__kkAbortController === controller) xhr.__kkAbortController = null;
             if (xhr.__kkAborted) return;
             if (!resp) {
               origSend.call(xhr, body);
@@ -702,7 +873,8 @@ function buildInjectedScript(config, bridgeToken) {
             const finalText = processed.modified ? JSON.stringify(finalObj) : rawText;
             completeXhrFromFetch(xhr, resp, reqUrl, finalText, finalObj, true);
           }).catch(() => {
-            // 仅在 rawFetch 本身抛网络异常（未拿到任何响应）时才回退原生 XHR
+            if (xhr.__kkAbortController === controller) xhr.__kkAbortController = null;
+            // 仅在 rawFetch 本身抛网络异常（未拿到任何响应）且未被主动 abort 时才回退原生 XHR
             if (!xhr.__kkAborted) {
               try { origSend.call(xhr, body); } catch {}
             }
@@ -845,10 +1017,23 @@ function buildInjectedScript(config, bridgeToken) {
     let cfgVersion = 1;
     let currentConfigFp = configFingerprint(CFG);
 
+    const FEED_GRID_CONTAINER_SELECTOR = '.feed2, .bili-feed4-layout, .container.is-version8, .recommended-container_floor-aside, .feed-list, .video-card-list';
+    const FEED_OBSERVER_CONTAINERS = ['.feed2', '.bili-feed4-layout', '.recommended-container_floor-aside', '#i_cecream main'];
+
     function resolveGridSlot(card) {
       if (!card || !card.parentElement) return card;
       const wrapper = card.closest('.feed-card, .bili-feed-card, .floor-single-card');
-      return wrapper || card;
+      if (wrapper) return wrapper;
+      const parent = card.parentElement;
+      if (parent && parent !== document.body && parent !== document.documentElement && parent.childElementCount === 1) {
+        const grand = parent.parentElement;
+        if (grand && grand.matches) {
+          const isGrid = grand.matches(FEED_GRID_CONTAINER_SELECTOR)
+            || (grand.classList && grand.classList.contains('container') && !!grand.closest('.feed2, .bili-feed4-layout, .recommended-container_floor-aside'));
+          if (isGrid) return parent;
+        }
+      }
+      return card;
     }
 
     // 轻量 O(1) 指纹（缓存标题/UP/时长节点引用，避免已扫描卡片反复 7 次 querySelector）
@@ -982,6 +1167,7 @@ function buildInjectedScript(config, bridgeToken) {
       }
       currentConfigFp = configFingerprint(CFG);
       cfgVersion++;
+      resetFeedCaches();
       sendBridge({ type: 'blockAuthor', author: clean });
       cancelPendingScan();
       scanDomCards(null, null);
@@ -989,21 +1175,32 @@ function buildInjectedScript(config, bridgeToken) {
 
     const pendingCards = new Set();
     const pendingNonVideo = new Set();
+    const pendingAddedNodes = new Set();
+    const pendingMutTargets = new Set();
     const pendingSkeletonCards = new Set();
+    const skelToCard = typeof WeakMap === 'function' ? new WeakMap() : new Map();
     let pendingFullScan = false;
     let scanRaf = null;
     let scanRafFallback = null;
-    let skeletonRecheckTimer = null;
+    let skeletonFallbackTimer = null;
     let mo = null;
     let moObserving = false;
     let moTarget = null;
+    let containerGuardMo = null;
     let skeletonMo = null;
     let skeletonMoObserving = false;
 
+    function disconnectContainerGuard() {
+      if (containerGuardMo) {
+        try { containerGuardMo.disconnect(); } catch {}
+        containerGuardMo = null;
+      }
+    }
+
     function clearSkeletonTracking() {
-      if (skeletonRecheckTimer) {
-        clearTimeout(skeletonRecheckTimer);
-        skeletonRecheckTimer = null;
+      if (skeletonFallbackTimer) {
+        clearTimeout(skeletonFallbackTimer);
+        skeletonFallbackTimer = null;
       }
       if (skeletonMo && skeletonMoObserving) {
         try { skeletonMo.disconnect(); } catch {}
@@ -1011,8 +1208,8 @@ function buildInjectedScript(config, bridgeToken) {
       }
       for (const card of pendingSkeletonCards) {
         try {
-          card.__kkSkelRetries = 0;
           if (card.__kkSkelEl) {
+            skelToCard.delete(card.__kkSkelEl);
             card.__kkSkelEl.__kkSkelObs = false;
             card.__kkSkelEl = null;
           }
@@ -1025,16 +1222,16 @@ function buildInjectedScript(config, bridgeToken) {
       if (!pendingSkeletonCards.has(card)) return;
       pendingSkeletonCards.delete(card);
       try {
-        card.__kkSkelRetries = 0;
         if (card.__kkSkelEl) {
+          skelToCard.delete(card.__kkSkelEl);
           card.__kkSkelEl.__kkSkelObs = false;
           card.__kkSkelEl = null;
         }
       } catch {}
       if (!pendingSkeletonCards.size) {
-        if (skeletonRecheckTimer) {
-          clearTimeout(skeletonRecheckTimer);
-          skeletonRecheckTimer = null;
+        if (skeletonFallbackTimer) {
+          clearTimeout(skeletonFallbackTimer);
+          skeletonFallbackTimer = null;
         }
         if (skeletonMo && skeletonMoObserving) {
           try { skeletonMo.disconnect(); } catch {}
@@ -1043,10 +1240,11 @@ function buildInjectedScript(config, bridgeToken) {
       }
     }
 
-    function scheduleSkeletonRecheck() {
-      if (!CFG.enabled || !pendingSkeletonCards.size || skeletonRecheckTimer) return;
-      skeletonRecheckTimer = setTimeout(() => {
-        skeletonRecheckTimer = null;
+    // 单次轻量兜底（彻底移除 80ms 全集合轮询），仅防极少数骨架 DOM 静默脱离未触发属性变更
+    function scheduleSkeletonSingleFallback() {
+      if (!CFG.enabled || !pendingSkeletonCards.size || skeletonFallbackTimer) return;
+      skeletonFallbackTimer = setTimeout(() => {
+        skeletonFallbackTimer = null;
         if (!CFG.enabled || !isHome() || !pendingSkeletonCards.size) {
           if (!CFG.enabled) clearSkeletonTracking();
           return;
@@ -1057,39 +1255,43 @@ function buildInjectedScript(config, bridgeToken) {
             releaseSkeletonCard(card);
             continue;
           }
-          const retries = (card.__kkSkelRetries || 0) + 1;
-          card.__kkSkelRetries = retries;
-          if (retries > 20) {
+          const skel = card.__kkSkelEl;
+          const gone = !skel || !skel.isConnected
+            || (skel.classList && skel.classList.contains('hide'))
+            || (skel.style && skel.style.display === 'none');
+          if (gone) {
             releaseSkeletonCard(card);
-            continue;
-          }
-          if (!card.querySelector('.bili-video-card__skeleton:not(.hide)')) {
             pendingCards.add(card);
             queued = true;
           }
         }
-        if (queued) {
-          scheduleScan(false);
-        } else if (pendingSkeletonCards.size) {
-          scheduleSkeletonRecheck();
-        }
-      }, 80);
+        if (queued) scheduleScan(false);
+      }, 1000);
     }
 
     function trackSkeletonCard(card, skelEl) {
       if (!card || !card.isConnected) return;
       pendingSkeletonCards.add(card);
       if (skelEl && typeof MutationObserver === 'function') {
+        skelToCard.set(skelEl, card);
+        card.__kkSkelEl = skelEl;
         if (!skeletonMo) {
-          skeletonMo = new MutationObserver(() => {
-            if (!CFG.enabled || !isHome() || !pendingSkeletonCards.size) return;
+          skeletonMo = new MutationObserver((muts) => {
+            if (!CFG.enabled || !isHome()) return;
             let queued = false;
-            for (const c of Array.from(pendingSkeletonCards)) {
-              if (!c || !c.isConnected) {
+            for (let i = 0; i < muts.length; i++) {
+              const skel = muts[i].target;
+              const c = skelToCard.get(skel);
+              if (!c) continue;
+              if (!c.isConnected) {
                 releaseSkeletonCard(c);
                 continue;
               }
-              if (!c.querySelector('.bili-video-card__skeleton:not(.hide)')) {
+              const hidden = !skel.isConnected
+                || (skel.classList && skel.classList.contains('hide'))
+                || (skel.style && skel.style.display === 'none');
+              if (hidden) {
+                releaseSkeletonCard(c);
                 pendingCards.add(c);
                 queued = true;
               }
@@ -1101,12 +1303,11 @@ function buildInjectedScript(config, bridgeToken) {
           try {
             skeletonMo.observe(skelEl, { attributes: true, attributeFilter: ['class', 'style'] });
             skelEl.__kkSkelObs = true;
-            card.__kkSkelEl = skelEl;
             skeletonMoObserving = true;
           } catch {}
         }
       }
-      scheduleSkeletonRecheck();
+      scheduleSkeletonSingleFallback();
     }
 
     // 传入 cardsList / nonVideoList 时仅局部增量扫描；传入 null 时做全页扫描（仅首次、配置变更、popstate）
@@ -1152,6 +1353,7 @@ function buildInjectedScript(config, bridgeToken) {
       }
 
       const cardOps = [];
+      let sampleCard = null;
       const cards = cardsList || (isFull ? document.querySelectorAll('.bili-video-card') : null);
       if (cards) {
         const cardArr = Array.isArray(cards) ? cards : Array.from(cards);
@@ -1161,6 +1363,7 @@ function buildInjectedScript(config, bridgeToken) {
             releaseSkeletonCard(card);
             continue;
           }
+          if (!sampleCard) sampleCard = card;
           if (card.__kkPurifyVer === cfgVersion) {
             const quickFp = getCardQuickFingerprint(card);
             if (quickFp === card.__kkPurifyFp) {
@@ -1168,7 +1371,7 @@ function buildInjectedScript(config, bridgeToken) {
               continue;
             }
           }
-          // 骨架屏尚未渲染出标题时先挂轻量属性监听 + 80ms 短兜底，骨架一退立刻隐藏
+          // 骨架屏尚未渲染出标题时挂 O(1) WeakMap 属性监听，骨架一退立刻隐藏
           const skelEl = card.querySelector('.bili-video-card__skeleton:not(.hide)');
           if (skelEl) {
             trackSkeletonCard(card, skelEl);
@@ -1232,6 +1435,10 @@ function buildInjectedScript(config, bridgeToken) {
       PERF.totalScanMs += elapsed;
       if (elapsed > PERF.maxScanMs) PERF.maxScanMs = elapsed;
 
+      if (sampleCard && (!moTarget || moTarget === document.body || moTarget === document.documentElement || !moTarget.isConnected)) {
+        tryNarrowObserver(sampleCard);
+      }
+
       if (delta.total > 0) reportDelta(delta);
     }
 
@@ -1246,13 +1453,92 @@ function buildInjectedScript(config, bridgeToken) {
       }
       pendingCards.clear();
       pendingNonVideo.clear();
+      pendingAddedNodes.clear();
+      pendingMutTargets.clear();
       pendingFullScan = false;
+    }
+
+    // 在单次 rAF 批处理回调中统一对 pendingAddedNodes 做祖先去重裁剪，再提取待扫卡片（彻底消除微任务同步查询风暴）
+    function drainPendingNodes() {
+      if (moObserving && moTarget && moTarget !== document.body && moTarget !== document.documentElement && !moTarget.isConnected) {
+        ensureObserver(true);
+      }
+      if (pendingAddedNodes.size) {
+        const roots = [];
+        for (const node of pendingAddedNodes) {
+          if (!node || !node.isConnected) continue;
+          let p = node.parentElement;
+          let covered = false;
+          while (p) {
+            if (pendingAddedNodes.has(p)) {
+              covered = true;
+              break;
+            }
+            p = p.parentElement;
+          }
+          if (!covered) roots.push(node);
+        }
+        pendingAddedNodes.clear();
+        const parentCardCache = new Map();
+        const resolveParentCard = (el) => {
+          const parent = el.parentElement;
+          if (!parent) return null;
+          if (parentCardCache.has(parent)) return parentCardCache.get(parent);
+          const found = parent.closest ? parent.closest('.bili-video-card') : null;
+          parentCardCache.set(parent, found);
+          return found;
+        };
+        for (let i = 0; i < roots.length; i++) {
+          const n = roots[i];
+          if (!n.isConnected) continue;
+          const cls = typeof n.className === 'string' ? n.className : '';
+          if (cls.indexOf('bili-video-card') !== -1 && n.matches && n.matches('.bili-video-card')) {
+            pendingCards.add(n);
+            continue;
+          }
+          if (
+            (cls.indexOf('floor-single-card') !== -1 || cls.indexOf('bili-live-card') !== -1)
+            && n.matches && n.matches('.floor-single-card, .bili-live-card')
+          ) {
+            pendingNonVideo.add(n);
+            continue;
+          }
+          const parentCard = resolveParentCard(n);
+          if (parentCard) {
+            pendingCards.add(parentCard);
+            continue;
+          }
+          if (n.childElementCount > 0 && n.querySelectorAll) {
+            const subCards = n.querySelectorAll('.bili-video-card');
+            for (let k = 0; k < subCards.length; k++) pendingCards.add(subCards[k]);
+            const subNv = n.querySelectorAll('.floor-single-card, .bili-live-card');
+            for (let k = 0; k < subNv.length; k++) pendingNonVideo.add(subNv[k]);
+          }
+        }
+      }
+      if (pendingMutTargets.size) {
+        const targetCardCache = new Map();
+        for (const t of pendingMutTargets) {
+          if (!t || !t.isConnected) continue;
+          let tc;
+          if (targetCardCache.has(t)) {
+            tc = targetCardCache.get(t);
+          } else {
+            tc = t.closest ? t.closest('.bili-video-card') : null;
+            targetCardCache.set(t, tc);
+          }
+          if (tc) pendingCards.add(tc);
+        }
+        pendingMutTargets.clear();
+      }
     }
 
     function flushPendingScan() {
       if (!CFG.enabled || !isHome()) {
         pendingCards.clear();
         pendingNonVideo.clear();
+        pendingAddedNodes.clear();
+        pendingMutTargets.clear();
         pendingFullScan = false;
         return;
       }
@@ -1260,9 +1546,12 @@ function buildInjectedScript(config, bridgeToken) {
         pendingFullScan = false;
         pendingCards.clear();
         pendingNonVideo.clear();
+        pendingAddedNodes.clear();
+        pendingMutTargets.clear();
         scanDomCards(null, null);
         return;
       }
+      drainPendingNodes();
       if (!pendingCards.size && !pendingNonVideo.size) return;
       const cardsBatch = pendingCards.size ? Array.from(pendingCards) : [];
       const nvBatch = pendingNonVideo.size ? Array.from(pendingNonVideo) : [];
@@ -1296,134 +1585,165 @@ function buildInjectedScript(config, bridgeToken) {
       }
     }
 
-    // 热路径快速跳过纯媒体/样式/脚本等叶子节点，减少无效 matches / querySelectorAll
+    // 热路径快速跳过纯媒体/样式/脚本叶子节点与明显无关顶层区域（零同步 querySelectorAll / closest）
     const SKIP_LEAF_TAGS = {
       SVG: 1, PATH: 1, CIRCLE: 1, RECT: 1, LINE: 1, POLYGON: 1, G: 1, USE: 1, DEFS: 1,
       IMG: 1, PICTURE: 1, SOURCE: 1, SCRIPT: 1, STYLE: 1, LINK: 1, META: 1,
       BR: 1, HR: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1, IFRAME: 1, NOSCRIPT: 1, TEMPLATE: 1,
     };
+    const SKIP_REGION_TAGS = {
+      HEADER: 1, FOOTER: 1, NAV: 1,
+    };
 
     function onMutations(mutations) {
       if (!CFG.enabled || !isHome()) return;
-      let addedAny = false;
+      const t0 = nowMs();
+      let queued = false;
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
         if (m.type !== 'childList') continue;
         const target = m.target;
-        let targetCardResolved = false;
-        let cachedTargetCard = null;
-        const getTargetCard = () => {
-          if (!targetCardResolved) {
-            targetCardResolved = true;
-            if (target && target.nodeType === 1 && !(target.classList && target.classList.contains('kk-bili-block-up-btn'))) {
-              cachedTargetCard = target.closest ? target.closest('.bili-video-card') : null;
-            }
-          }
-          return cachedTargetCard;
-        };
-
+        if (target && target.nodeType === 1) {
+          const tTag = target.tagName;
+          if (tTag && SKIP_REGION_TAGS[tTag]) continue;
+          const tCls = target.className;
+          if (typeof tCls === 'string' && tCls.indexOf('kk-bili-block-up-btn') !== -1) continue;
+        }
         const added = m.addedNodes;
-        let matchedAdded = false;
-        let onlySelfBtnMutation = false;
         if (added && added.length) {
-          let sawSelfBtn = false;
-          let sawOtherNode = false;
+          let sawNonSelf = false;
           for (let j = 0; j < added.length; j++) {
             const n = added[j];
             if (!n) continue;
-            if (n.nodeType === 1 && n.classList && n.classList.contains('kk-bili-block-up-btn')) {
-              sawSelfBtn = true;
-              continue;
-            }
-            sawOtherNode = true;
-            if (n.nodeType !== 1) continue;
-            const tag = n.tagName;
-            if (tag && SKIP_LEAF_TAGS[tag]) {
-              const tc = getTargetCard();
-              if (tc && tc.__kkPurifyVer !== cfgVersion) {
-                pendingCards.add(tc);
-                matchedAdded = true;
-                addedAny = true;
+            if (n.nodeType === 1) {
+              const cls = n.className;
+              if (typeof cls === 'string' && cls.indexOf('kk-bili-block-up-btn') !== -1) continue;
+              sawNonSelf = true;
+              const tag = n.tagName;
+              if (tag && (SKIP_LEAF_TAGS[tag] || SKIP_REGION_TAGS[tag])) {
+                if (target && target.nodeType === 1) {
+                  pendingMutTargets.add(target);
+                  queued = true;
+                }
+                continue;
               }
-              continue;
-            }
-            if (n.matches && n.matches('.bili-video-card')) {
-              pendingCards.add(n);
-              matchedAdded = true;
-              addedAny = true;
-              continue;
-            }
-            if (n.matches && n.matches('.floor-single-card, .bili-live-card')) {
-              pendingNonVideo.add(n);
-              matchedAdded = true;
-              addedAny = true;
-              continue;
-            }
-            const parentCard = getTargetCard();
-            if (parentCard) {
-              pendingCards.add(parentCard);
-              matchedAdded = true;
-              addedAny = true;
-              continue;
-            }
-            if (n.childElementCount > 0 && n.querySelectorAll) {
-              const subCards = n.querySelectorAll('.bili-video-card');
-              for (let k = 0; k < subCards.length; k++) {
-                pendingCards.add(subCards[k]);
-                matchedAdded = true;
-                addedAny = true;
-              }
-              const subNv = n.querySelectorAll('.floor-single-card, .bili-live-card');
-              for (let k = 0; k < subNv.length; k++) {
-                pendingNonVideo.add(subNv[k]);
-                matchedAdded = true;
-                addedAny = true;
+              pendingAddedNodes.add(n);
+              queued = true;
+            } else if (n.nodeType === 3) {
+              sawNonSelf = true;
+              if (target && target.nodeType === 1) {
+                pendingMutTargets.add(target);
+                queued = true;
               }
             }
           }
-          if (sawSelfBtn && !sawOtherNode) onlySelfBtnMutation = true;
+          if (!sawNonSelf) continue;
         } else if (m.removedNodes && m.removedNodes.length) {
           let allSelfBtn = true;
           for (let j = 0; j < m.removedNodes.length; j++) {
             const rn = m.removedNodes[j];
-            if (!(rn && rn.nodeType === 1 && rn.classList && rn.classList.contains('kk-bili-block-up-btn'))) {
+            const rCls = rn && rn.nodeType === 1 ? rn.className : '';
+            if (!(typeof rCls === 'string' && rCls.indexOf('kk-bili-block-up-btn') !== -1)) {
               allSelfBtn = false;
               break;
             }
           }
-          if (allSelfBtn) onlySelfBtnMutation = true;
-        }
-        if (onlySelfBtnMutation) continue;
-        // 换一换若就地复用卡片 DOM 修改文本子节点，通过 m.target.closest 兜底精准定位单卡
-        if (!matchedAdded) {
-          const tc = getTargetCard();
-          if (tc) {
-            pendingCards.add(tc);
-            addedAny = true;
+          if (allSelfBtn) continue;
+          if (target && target.nodeType === 1) {
+            pendingMutTargets.add(target);
+            queued = true;
           }
         }
       }
-      if (addedAny) scheduleScan(false);
+      const dt = nowMs() - t0;
+      PERF.onMutationsCount++;
+      PERF.onMutationsTotalMs += dt;
+      if (dt > PERF.onMutationsMaxMs) PERF.onMutationsMaxMs = dt;
+      if (queued) scheduleScan(false);
     }
 
-    function ensureObserver() {
-      if (!CFG.enabled) return;
-      const target = document.body || document.documentElement;
-      if (!target || typeof MutationObserver !== 'function') return;
-      if (moObserving && moTarget === target) return;
+    function findFeedContainer(sampleCard) {
+      for (let i = 0; i < FEED_OBSERVER_CONTAINERS.length; i++) {
+        const el = document.querySelector(FEED_OBSERVER_CONTAINERS[i]);
+        if (!el || !el.isConnected) continue;
+        if (sampleCard && sampleCard.isConnected) {
+          if (el.contains(sampleCard)) return el;
+        } else if (el.querySelector('.bili-video-card')) {
+          return el;
+        }
+      }
+      return null;
+    }
+
+    function watchNarrowedContainer(container) {
+      disconnectContainerGuard();
+      if (!container || container === document.body || container === document.documentElement) return;
+      const parent = container.parentElement;
+      if (!parent || typeof MutationObserver !== 'function') return;
+      containerGuardMo = new MutationObserver(() => {
+        if (!moTarget || !moTarget.isConnected) {
+          disconnectContainerGuard();
+          if (CFG.enabled && isHome()) {
+            ensureObserver(true);
+            scheduleScan(true);
+          }
+        }
+      });
+      try {
+        containerGuardMo.observe(parent, { childList: true, subtree: false });
+      } catch {
+        disconnectContainerGuard();
+      }
+    }
+
+    function tryNarrowObserver(sampleCard) {
+      if (!CFG.enabled || !isHome()) return;
+      const container = findFeedContainer(sampleCard);
+      if (!container || container === moTarget) return;
       if (mo && moObserving) {
         try { mo.disconnect(); } catch {}
         moObserving = false;
       }
       if (!mo) mo = new MutationObserver(onMutations);
+      mo.observe(container, { childList: true, subtree: true });
+      moObserving = true;
+      moTarget = container;
+      watchNarrowedContainer(container);
+    }
+
+    function ensureObserver(forceFallbackBody) {
+      if (!CFG.enabled) return;
+      if (typeof MutationObserver !== 'function') return;
+      const bodyTarget = document.body || document.documentElement;
+      if (!bodyTarget) return;
+      let target = bodyTarget;
+      if (!forceFallbackBody) {
+        if (moTarget && moTarget.isConnected && moTarget !== document.body && moTarget !== document.documentElement) {
+          target = moTarget;
+        } else {
+          const narrowed = findFeedContainer(null);
+          if (narrowed) target = narrowed;
+        }
+      }
+      if (moObserving && moTarget === target) return;
+      if (mo && moObserving) {
+        try { mo.disconnect(); } catch {}
+        moObserving = false;
+      }
+      disconnectContainerGuard();
+      if (!mo) mo = new MutationObserver(onMutations);
       mo.observe(target, { childList: true, subtree: true });
       moObserving = true;
       moTarget = target;
+      if (target !== document.body && target !== document.documentElement) {
+        watchNarrowedContainer(target);
+      }
     }
 
     function stopObserver() {
       cancelPendingScan();
       clearSkeletonTracking();
+      disconnectContainerGuard();
       if (mo && moObserving) {
         try { mo.disconnect(); } catch {}
         moObserving = false;
@@ -1440,7 +1760,7 @@ function buildInjectedScript(config, bridgeToken) {
       ensureStyle();
       syncHtmlFlags(true);
       scanDomCards(null, null);
-      ensureObserver();
+      ensureObserver(false);
     }
 
     window.__kkBiliPurifyUpdateConfig = function kkUpdateConfig(nextCfg) {
@@ -1453,6 +1773,7 @@ function buildInjectedScript(config, bridgeToken) {
       CFG = merged;
       currentConfigFp = nextFp;
       cfgVersion++;
+      resetFeedCaches();
       if (!CFG.enabled) {
         stopObserver();
         syncHtmlFlags(false);
@@ -1464,7 +1785,7 @@ function buildInjectedScript(config, bridgeToken) {
       cancelPendingScan();
       clearSkeletonTracking();
       scanDomCards(null, null);
-      ensureObserver();
+      ensureObserver(false);
     };
 
     window.__kkBiliPurifyDebug = function kkDebug() {
@@ -1472,6 +1793,9 @@ function buildInjectedScript(config, bridgeToken) {
         installed: true,
         isHome: isHome(),
         observerActive: moObserving,
+        observerNarrowed: !!(moTarget && moTarget !== document.body && moTarget !== document.documentElement),
+        prefetchPoolSize: prefetchPool.length,
+        globalSeenSize: globalSeen.size,
         config: { ...CFG },
         stats: { ...LOCAL_STATS },
         perf: {
@@ -1491,7 +1815,7 @@ function buildInjectedScript(config, bridgeToken) {
     window.addEventListener('popstate', () => {
       syncHtmlFlags(true);
       if (CFG.enabled && isHome()) {
-        ensureObserver();
+        ensureObserver(!moTarget || !moTarget.isConnected);
         scheduleScan(true);
       }
     });
@@ -1499,7 +1823,7 @@ function buildInjectedScript(config, bridgeToken) {
     if (CFG.enabled) {
       ensureStyle();
       syncHtmlFlags(false);
-      ensureObserver();
+      ensureObserver(false);
     }
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', startObserver, { once: true });
@@ -1666,14 +1990,25 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
     return snapshot();
   }
 
-  // 仅在命中 B 站主站时按需懒激活 CDP，且省略不必要的 Page.enable 以消除非 B 站标签页性能税与主进程事件风暴
+  // 仅在开启净化且命中 B 站主站时按需懒激活 CDP，且省略不必要的 Page.enable 以消除非 B 站标签页性能税与主进程事件风暴
   async function ensureCdpRegistration(wc, entry) {
     if (!entry || entry.disposed || !isWcAlive(wc)) return;
+    if (!config.enabled && !entry.cdpActivated) return;
     const run = async () => {
       if (entry.disposed || !isWcAlive(wc)) return;
       const dbg = wc.debugger;
       if (!dbg) return;
       try {
+        if (!config.enabled) {
+          // 净化已关闭且此前注册过 document_start 脚本：仅移除脚本注册，不再开启 Runtime.enable
+          if (entry.scriptId && dbg.isAttached()) {
+            const oldScriptId = entry.scriptId;
+            entry.scriptId = null;
+            entry.scriptConfigVer = configVersion;
+            try { await dbg.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier: oldScriptId }); } catch {}
+          }
+          return;
+        }
         if (!entry.listenersAttached && typeof dbg.on === 'function') {
           if (entry.messageHandler) dbg.on('message', entry.messageHandler);
           if (entry.detachHandler) dbg.on('detach', entry.detachHandler);
@@ -1799,6 +2134,8 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       const curUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
       // 严禁因为修改配置而唤醒从未访问过 B 站的非 B 站标签页 CDP
       if (!entry.cdpActivated && !isBiliMainSiteUrl(curUrl)) continue;
+      // 净化关闭且该视图从未激活过 CDP 时，保持零 CDP / 零脚本注入
+      if (!config.enabled && !entry.cdpActivated) continue;
       // 并行非阻塞：立即推送当前页热更新 + 后台刷新下次导航的 CDP 注入脚本
       void syncLoadedPage(wc, entry, { force: true }).catch(() => {});
       void ensureCdpRegistration(wc, entry).catch(() => {});
@@ -1853,7 +2190,7 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
     entry.messageHandler = onDebuggerMessage;
     entry.detachHandler = onDebuggerDetach;
 
-    // 导航即将/开始命中 B 站主站时，提前按需注册 document_start 注入（不阻塞导航）
+    // 导航即将/开始命中 B 站主站时，提前按需注册 document_start 注入（不阻塞导航；关闭净化时零 CDP 注入）
     const onPotentialBiliNav = (e, url, isInPlace, isMainFrame) => {
       if (entry.disposed || !isWcAlive(wc)) return;
       const mainFrame = isMainFrame !== undefined ? isMainFrame : e?.isMainFrame;
@@ -1863,6 +2200,7 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
         entry.lastSyncedAt = 0;
         entry.lastSyncedConfigFp = '';
       }
+      if (!config.enabled) return;
       const targetUrl = url || e?.url || (typeof wc.getURL === 'function' ? wc.getURL() : '');
       if (isBiliMainSiteUrl(targetUrl)) {
         void ensureCdpRegistration(wc, entry);
@@ -1870,7 +2208,7 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
     };
 
     const onNavigateSync = (_e, url) => {
-      if (entry.disposed || !isWcAlive(wc)) return;
+      if (entry.disposed || !isWcAlive(wc) || !config.enabled) return;
       const targetUrl = url || (typeof wc.getURL === 'function' ? wc.getURL() : '');
       if (isBiliMainSiteUrl(targetUrl)) {
         void ensureCdpRegistration(wc, entry).then(() => syncLoadedPage(wc, entry));
@@ -1882,7 +2220,7 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
     wc.on('did-navigate', onNavigateSync);
     wc.on('did-navigate-in-page', onNavigateSync);
     wc.on('dom-ready', () => {
-      if (entry.disposed || !isWcAlive(wc)) return;
+      if (entry.disposed || !isWcAlive(wc) || !config.enabled) return;
       const curUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
       if (isBiliMainSiteUrl(curUrl)) {
         void ensureCdpRegistration(wc, entry).then(() => syncLoadedPage(wc, entry));
@@ -1900,9 +2238,9 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       } catch {}
     });
 
-    // 若绑定时标签页已停留在 B 站主站则立即激活；非 B 站标签页保持零 CDP 开销
+    // 若绑定时开启净化且标签页已停留在 B 站主站则立即激活；未开启或非 B 站标签页保持零 CDP 开销
     const initialUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
-    if (isBiliMainSiteUrl(initialUrl)) {
+    if (config.enabled && isBiliMainSiteUrl(initialUrl)) {
       void ensureCdpRegistration(wc, entry);
     }
   }
@@ -1942,6 +2280,10 @@ module.exports = {
   WBI_MIN_FEED_ITEMS,
   BACKFILL_TIMEOUT_MS,
   WBI_BACKFILL_TIMEOUT_MS,
+  EMPTY_BACKFILL_TIMEOUT_MS,
+  PREFETCH_POOL_MAX,
+  PREFETCH_POOL_TTL_MS,
+  GLOBAL_SEEN_MAX,
   BRIDGE_NAME,
   normalizeConfig,
   configFingerprint,

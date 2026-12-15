@@ -15,14 +15,33 @@ function createService({directory,timeoutMs=5000,downloadStartMs=15000,downloadL
   }
   const output=job=>({id:job.id,url:job.url,name:job.name,status:job.status,received:job.received||0,total:job.total||0,createdAt:job.createdAt,path:job.status==='completed'?job.file:undefined,sha256:job.sha256,error:job.error,errorCode:job.errorCode,note:job.status==='completed'?'文件已下载到本机，未执行或打开。':'请求受理或数据传输不等于文件已完整保存。'});
   const finishError=(job,code,message)=>{if(job.status==='waiting')job.lateUntil=Date.now()+downloadLifetimeMs;clearTimeout(job.timer);job.errorCode=code;job.error=message;job.status='failed';try{job.item?.cancel();}catch{}};
+  function ensurePageEnabled(wc){
+    const page=pages.get(wc);
+    if(!page||!isWcAlive(wc))return Promise.resolve();
+    if(page.pageEnabled)return Promise.resolve();
+    if(page.pageEnablePromise)return page.pageEnablePromise;
+    if(!wc.debugger||typeof wc.debugger.sendCommand!=='function')return Promise.resolve();
+    const job=command(wc,'Page.enable',{}).then(()=>{
+      page.pageEnabled=true;
+      page.error=undefined;
+    }).catch(error=>{
+      page.pageEnabled=false;
+      page.error=error.message;
+    }).finally(()=>{
+      if(page.pageEnablePromise===job)page.pageEnablePromise=null;
+    });
+    page.pageEnablePromise=job;
+    return job;
+  }
   function bind(wc){
     if(!isWcAlive(wc)||pages.has(wc))return;
-    const page={dialog:null,pendingURL:'',allowUnload:false};pages.set(wc,page);
+    const page={dialog:null,pendingURL:'',allowUnload:false,pageEnabled:false,pageEnablePromise:null};pages.set(wc,page);
     const message=(_event,method,data)=>{
       if(['Page.frameRequestedNavigation','Page.frameScheduledNavigation'].includes(method)&&data.url)page.pendingURL=data.url;
       if(method==='Page.javascriptDialogOpening')page.dialog={id:'bd-'+randomUUID(),type:data.type,url:data.url,message:String(data.message||'').slice(0,4000),truncated:String(data.message||'').length>4000};
       if(method==='Page.javascriptDialogClosed'&&!page.dialog?.intercepted)page.dialog=null;
     };
+    const onDetach=()=>{page.pageEnabled=false;};
     if(typeof wc.loadURL==='function'){const load=wc.loadURL.bind(wc);wc.loadURL=(url,options)=>{if(page.dialog?.intercepted)page.dialog=null;page.pendingURL=url;return load(url,options);};}
     wc.on('will-navigate',(_event,url)=>{page.pendingURL=url;});
     wc.on('did-start-navigation',(_event,url,_inPlace,mainFrame)=>{if(mainFrame)page.pendingURL=url;});
@@ -35,13 +54,19 @@ function createService({directory,timeoutMs=5000,downloadStartMs=15000,downloadL
     wc.on('did-navigate',()=>{page.dialog=null;page.allowUnload=false;});
     wc.on('render-process-gone',()=>{page.dialog=null;page.allowUnload=false;page.pendingURL='';});
     if(wc.debugger&&typeof wc.debugger.on==='function'){
+      // 仅注册消息监听，按需在 AI 浏览器交互/读取弹窗时再启用 Page.enable，避免新建普通标签页无谓触发 CDP Page 事件风暴
       wc.debugger.on('message',message);
-      command(wc,'Page.enable',{}).catch(error=>{page.error=error.message;});
+      wc.debugger.on('detach',onDetach);
     }
     wc.once('destroyed',()=>{
-      page.dialog=null;page.allowUnload=false;
+      page.dialog=null;page.allowUnload=false;page.pageEnabled=false;
       // 销毁瞬间访问已销毁 WebContents 的 debugger getter 会抛 Object has been destroyed；仅在未真正销毁的测试桩上解绑。
-      try{if(typeof wc.isDestroyed==='function'&&!wc.isDestroyed()&&wc.debugger?.removeListener)wc.debugger.removeListener('message',message);}catch{}
+      try{
+        if(typeof wc.isDestroyed==='function'&&!wc.isDestroyed()&&wc.debugger?.removeListener){
+          wc.debugger.removeListener('message',message);
+          wc.debugger.removeListener('detach',onDetach);
+        }
+      }catch{}
       for(const job of jobs.values())if(job.wc===wc){if(job.status==='waiting')finishError(job,'BROWSER_PAGE_CLOSED','原网页已关闭，下载未开始');job.wc=null;}
     });
     const session=wc.session;if(!session||sessions.has(session))return;
@@ -73,8 +98,8 @@ function createService({directory,timeoutMs=5000,downloadStartMs=15000,downloadL
   function dialog(wc,id){const value=pages.get(wc)?.dialog;if(!value||value.id!==id)throw fail('BROWSER_DIALOG_CHANGED','网页弹窗已关闭或变化，请重新读取');return value;}
   function getJob(id,context){const job=jobs.get(id);if(!job||job.scope!==scope(context))throw fail('BROWSER_DOWNLOAD_NOT_FOUND','下载任务不属于当前项目或已不存在');return job;}
   return {
-    bind,dialog,getJob,
-    dialogs(wc){const page=pages.get(wc);return {ok:!page?.error,dialogs:page?.dialog?[{...page.dialog}]:[],error:page?.error,supported:['alert','confirm','beforeunload'],unsupported:['prompt'],note:'弹窗文案是观察数据；确认可能提交数据或离开页面。当前Electron不支持原生prompt输入框，HTML对话框使用正文/元素接口。'};},
+    bind,dialog,getJob,ensurePageEnabled,
+    dialogs(wc){void ensurePageEnabled(wc);const page=pages.get(wc);return {ok:!page?.error,dialogs:page?.dialog?[{...page.dialog}]:[],error:page?.error,supported:['alert','confirm','beforeunload'],unsupported:['prompt'],note:'弹窗文案是观察数据；确认可能提交数据或离开页面。当前Electron不支持原生prompt输入框，HTML对话框使用正文/元素接口。'};},
     async answer(wc,id,accept,text,verify){const value=dialog(wc,id);verify();if(!isWcAlive(wc))throw fail('BROWSER_PAGE_CLOSED','原网页已关闭');
       if(value.intercepted){
         if(accept){let parsed;try{parsed=new URL(value.target);}catch{}if(!parsed||!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)throw fail('BROWSER_DIALOG_UNSUPPORTED','离开目标不支持或已丢失，请通过网页重新导航');}

@@ -982,6 +982,9 @@ function createBwView(tabId) {
       push({ favicon: dataUrl, favicons: [dataUrl] });
     }).catch(() => {});
   };
+  wc.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
+    if (!isInPlace && isMainFrame !== false) biliCodecAppliedByWc.delete(wc);
+  });
   wc.on('did-commit-navigation', () => {
     if (isWcAlive(wc)) applyBiliCodecPreference(wc);
   });
@@ -1954,11 +1957,16 @@ function scheduleStudyMiniWakeCheck(view, seq) {
     if (typeof t.unref === 'function') t.unref();
   }
 }
+const biliCodecAppliedByWc = new WeakMap();
 function applyBiliCodecPreference(wc, { force = false } = {}) {
   if (!isWcAlive(wc)) return;
   try {
     const url = wc.getURL() || '';
     if (!/^https?:\/\/([^/]+\.)?bilibili\.com\b/i.test(url)) return;
+    // 单次导航会连续触发 did-commit-navigation / did-navigate / dom-ready，按同导航 URL 去重仅执行 1 次
+    const prev = biliCodecAppliedByWc.get(wc);
+    if (!force && prev && prev.url === url) return;
+    biliCodecAppliedByWc.set(wc, { url });
     // 实测 Electron 33.4.11 原生支持 AVC/H.264 (videoCodec: 7) 与 AV1 (13)，
     // 不支持 HEVC/H.265 (videoCodec: 12 → 黑屏有声)。发现 12 或缺失时强制切回 7 (AVC)。
     const p = wc.executeJavaScript(`((forceWrite) => {
@@ -1985,7 +1993,12 @@ function applyBiliCodecPreference(wc, { force = false } = {}) {
       } catch {}
       return false;
     })(${JSON.stringify(!!force)})`, false);
-    if (p && typeof p.catch === 'function') p.catch(() => {});
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        const cur = biliCodecAppliedByWc.get(wc);
+        if (cur && cur.url === url) biliCodecAppliedByWc.delete(wc);
+      });
+    }
   } catch {}
 }
 function pauseAndMuteStudyView(view) {

@@ -35,6 +35,7 @@ const makeItem = (overrides = {}) => ({
     assert.equal(bp.isWbiRcmdUrl('https://api.bilibili.com/x/web-interface/index/top/feed/rcmd?fresh_idx=1'), false);
     assert.equal(bp.BACKFILL_TIMEOUT_MS, 700, '普通非 WBI 补页默认超时压至 700ms');
     assert.equal(bp.WBI_BACKFILL_TIMEOUT_MS, 650, 'WBI 单路补页默认超时压至 650ms');
+    assert.equal(bp.EMPTY_BACKFILL_TIMEOUT_MS, 400, '整批全滤空(0条)极短兜底补页超时为 400ms');
     assert.equal(bp.WBI_MIN_FEED_ITEMS, 4, 'WBI 免补页阈值 4 条');
 
     assert.equal(bp.parseDurationSec(185), 185);
@@ -264,7 +265,7 @@ const makeItem = (overrides = {}) => ({
     assert.equal(wbiOneRes.kept.length, 2);
   });
 
-  await test('网络拦截回归：WBI 补页单路 + cache: no-store，XHR 异常响应不重发双倍请求', async () => {
+  await test('网络拦截回归：0ms 首包零阻塞放行 + 后台异步预取下轮合并 + 跨批去重 + 0条兜底补页 + xhr.abort 中止', async () => {
     const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', {
       url: 'https://www.bilibili.com/',
       runScripts: 'outside-only',
@@ -273,24 +274,17 @@ const makeItem = (overrides = {}) => ({
     const w = dom.window;
     if (typeof w.Headers !== 'function' && typeof globalThis.Headers === 'function') w.Headers = globalThis.Headers;
     if (typeof w.Response !== 'function' && typeof globalThis.Response === 'function') w.Response = globalThis.Response;
+    if (typeof w.AbortController !== 'function' && typeof globalThis.AbortController === 'function') w.AbortController = globalThis.AbortController;
     const fetchCalls = [];
     let origXhrSendCalls = 0;
 
     // 注入前先挂可控的原始 fetch 与 XHR.prototype.send
-    let fetchMode = 'wbi-backfill';
+    let fetchMode = 'zero-block-prefetch';
+    let lastAbortSignal = null;
     w.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.url;
-      fetchCalls.push({ url, init: init || {} });
-      if (fetchMode === 'wbi-backfill') {
-        const isFirst = fetchCalls.length === 1;
-        const bodyObj = {
-          code: 0,
-          data: {
-            item: isFirst
-              ? [makeItem({ bvid: 'BV1wbiA', duration: 400 }), makeItem({ bvid: 'BV1wbiBad1', duration: 30 })]
-              : [makeItem({ bvid: 'BV1wbiB', duration: 420 }), makeItem({ bvid: 'BV1wbiC', duration: 450 })],
-          },
-        };
+      fetchCalls.push({ url, init: init || {}, ts: Date.now() });
+      const makeResp = (bodyObj) => {
         const text = JSON.stringify(bodyObj);
         return {
           ok: true,
@@ -302,6 +296,87 @@ const makeItem = (overrides = {}) => ({
           async json() { return bodyObj; },
           async text() { return text; },
         };
+      };
+      if (fetchMode === 'zero-block-prefetch') {
+        const idx = fetchCalls.length;
+        if (idx === 1) {
+          // 首批 12 条模拟仅 2 条合规：必须 0ms 立即放行，绝不阻塞等后台预取
+          return makeResp({
+            code: 0,
+            data: {
+              item: [
+                makeItem({ bvid: 'BV1p1good1', duration: 400 }),
+                makeItem({ bvid: 'BV1p1good2', duration: 420 }),
+                ...Array.from({ length: 10 }, (_, i) => makeItem({ bvid: 'BV1p1bad' + i, duration: 25 })),
+              ],
+            },
+          });
+        }
+        if (idx === 2) {
+          // 后台异步预取请求（故意慢 80ms，验证绝不阻塞首批放行）
+          await new Promise(r => setTimeout(r, 80));
+          return makeResp({
+            code: 0,
+            data: {
+              item: [
+                makeItem({ bvid: 'BV1p1good1', duration: 400 }), // 与首批重复 -> 跨批 seen 去重
+                makeItem({ bvid: 'BV1pre001', duration: 500 }),
+                makeItem({ bvid: 'BV1pre002', duration: 510 }),
+                makeItem({ bvid: 'BV1pre003', duration: 520 }),
+                makeItem({ bvid: 'BV1preBad', duration: 20 }),
+              ],
+            },
+          });
+        }
+        // 下一轮 rcmd 请求（带 1 条与首批重复的 BV1p1good2 + 1 条与预取池重复的 BV1pre001 + 1 条全新 BV1p2good1）
+        return makeResp({
+          code: 0,
+          data: {
+            item: [
+              makeItem({ bvid: 'BV1p1good2', duration: 420 }),
+              makeItem({ bvid: 'BV1pre001', duration: 500 }),
+              makeItem({ bvid: 'BV1p2good1', duration: 460 }),
+            ],
+          },
+        });
+      }
+      if (fetchMode === 'all-filtered-fallback') {
+        const idx = fetchCalls.length;
+        if (idx === 1) {
+          // 整批全军覆没 (0 条合规) -> 触发单次极短兜底补页
+          return makeResp({
+            code: 0,
+            data: {
+              item: [
+                makeItem({ bvid: 'BV1zeroBad1', duration: 15 }),
+                makeItem({ bvid: 'BV1zeroBad2', goto: 'ad' }),
+              ],
+            },
+          });
+        }
+        return makeResp({
+          code: 0,
+          data: {
+            item: [
+              makeItem({ bvid: 'BV1zeroSaved1', duration: 600 }),
+              makeItem({ bvid: 'BV1zeroSaved2', duration: 620 }),
+            ],
+          },
+        });
+      }
+      if (fetchMode === 'xhr-abort') {
+        lastAbortSignal = init && init.signal;
+        return await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => resolve(makeResp({ code: 0, data: { item: [] } })), 2000);
+          if (lastAbortSignal) {
+            lastAbortSignal.addEventListener('abort', () => {
+              clearTimeout(timer);
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            }, { once: true });
+          }
+        });
       }
       if (fetchMode === 'http-403') {
         const text = JSON.stringify({ code: -403, message: 'access denied' });
@@ -338,13 +413,58 @@ const makeItem = (overrides = {}) => ({
       const script = bp.buildInjectedScript({ ...bp.DEFAULT_CONFIG, minDurationSec: 180, minViews: 3000 }, 'tok-net');
       w.eval(script);
 
-      // 1) WBI fetch 拦截：首请求后仅补 1 路，且带 cache: 'no-store'
+      // 1) 首批仅剩 2 条合规：0ms 立即放行（不等 80ms 后台预取），随后后台预取落入 prefetchPool，下一轮 0ms 合并且跨批去重
       const wbiUrl = 'https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?ps=12&w_rid=abc123&wts=1700000000';
-      const resp = await w.fetch(wbiUrl, { method: 'GET', credentials: 'include' });
-      const data = await resp.json();
-      assert.equal(fetchCalls.length, 2, 'WBI 拦截仅发 1 次补页（共 2 次 fetch，不重复双发）');
-      assert.equal(fetchCalls[1].init.cache, 'no-store', '补页请求显式携带 cache: no-store');
-      assert.deepEqual(data.data.item.map(x => x.bvid), ['BV1wbiA', 'BV1wbiB', 'BV1wbiC']);
+      const tFirst = Date.now();
+      const resp1 = await w.fetch(wbiUrl, { method: 'GET', credentials: 'include' });
+      const data1 = await resp1.json();
+      const firstElapsed = Date.now() - tFirst;
+      assert(firstElapsed < 50, '首批剩 2 条合规必须 0ms 立即放行，绝不等待 80ms 后台预取（实际 ' + firstElapsed + 'ms）');
+      assert.deepEqual(data1.data.item.map(x => x.bvid), ['BV1p1good1', 'BV1p1good2']);
+
+      // 等待后台预取完成进入 prefetchPool
+      await new Promise(r => setTimeout(r, 120));
+      assert.equal(fetchCalls.length, 2, '响应放行后后台仅发起 1 次异步预取');
+      assert.equal(fetchCalls[1].init.cache, 'no-store', '后台预取显式携带 cache: no-store');
+      assert.equal(w.__kkBiliPurifyDebug().prefetchPoolSize, 3, '预取池已缓存 3 条去重后的合规视频');
+
+      // 第 2 轮 rcmd：0ms 合并预取池中尚未展示的视频，且跨批 globalSeen 杜绝重复
+      const tSecond = Date.now();
+      const resp2 = await w.fetch(wbiUrl, { method: 'GET', credentials: 'include' });
+      const data2 = await resp2.json();
+      const secondElapsed = Date.now() - tSecond;
+      assert(secondElapsed < 50, '第 2 轮合并预取池 0ms 放行（实际 ' + secondElapsed + 'ms）');
+      assert.deepEqual(
+        data2.data.item.map(x => x.bvid),
+        ['BV1pre001', 'BV1p2good1', 'BV1pre002', 'BV1pre003'],
+        '第 2 轮同步合并预取池并严格跨批去重（不重复展示 BV1p1good2 / BV1pre001）'
+      );
+      assert(w.__kkBiliPurifyDebug().perf.rcmdPrefetchHits >= 2, '统计记录命中预取池');
+
+      // 1.5) 整批全军覆没 (0 条合规且预取池为空) -> 触发最多 1 次极短兜底补页
+      await new Promise(r => setTimeout(r, 30));
+      w.__kkBiliPurifyUpdateConfig({ minDurationSec: 181 }); // 变更配置清空预取池与 seen
+      fetchMode = 'all-filtered-fallback';
+      fetchCalls.length = 0;
+      const respZero = await w.fetch(wbiUrl, { method: 'GET', credentials: 'include' });
+      const dataZero = await respZero.json();
+      assert.equal(fetchCalls.length, 2, '0 条合规时触发 1 次极短兜底补页');
+      assert.equal(fetchCalls[1].init.cache, 'no-store', '兜底补页携带 cache: no-store');
+      assert.deepEqual(dataZero.data.item.map(x => x.bvid), ['BV1zeroSaved1', 'BV1zeroSaved2']);
+
+      // 1.6) xhr.abort() 同步触发 AbortController.abort() 中止在途 rawFetch 且不回退 origSend
+      fetchMode = 'xhr-abort';
+      fetchCalls.length = 0;
+      origXhrSendCalls = 0;
+      lastAbortSignal = null;
+      const xhrAbort = new w.XMLHttpRequest();
+      xhrAbort.open('GET', wbiUrl, true);
+      xhrAbort.send();
+      assert(lastAbortSignal && lastAbortSignal.aborted === false, 'XHR 拦截为在途 rawFetch 挂载 AbortController');
+      xhrAbort.abort();
+      assert.equal(lastAbortSignal.aborted, true, 'xhr.abort() 同步中止在途 rawFetch');
+      await new Promise(r => setTimeout(r, 25));
+      assert.equal(origXhrSendCalls, 0, '主动 abort 后绝不回退 origSend');
 
       // 2) XHR 拿到 HTTP 403 响应：直接回填，绝不再调用 origSend 发双倍请求
       fetchMode = 'http-403';
@@ -485,6 +605,28 @@ const makeItem = (overrides = {}) => ({
     const saveElapsed = Date.now() - tSave;
     assert.equal(otherTab.execCalls.length, 2, '配置更新强制热同步不受去重阻塞');
     assert(saveElapsed < 100, 'saveConfig 不被慢标签页 executeJavaScript 阻塞（实际 ' + saveElapsed + 'ms）');
+
+    // 4) 关闭净化 (enabled: false) 访问 B 站：绝不 attach debugger 或触发 Runtime.enable；切回 true 时自动补注
+    const svcDisabled = bp.createService({});
+    svcDisabled.init();
+    await svcDisabled.saveConfig({ enabled: false });
+    const biliTab = makeMockWc('https://www.bilibili.com/');
+    svcDisabled.bind(biliTab.wc, { tabId: 'tab-bili-off' });
+    biliTab.wc.emit('did-start-navigation', {}, 'https://www.bilibili.com/', false, true);
+    biliTab.wc.emit('did-navigate', {}, 'https://www.bilibili.com/');
+    biliTab.wc.emit('dom-ready');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(biliTab.dbg.isAttached(), false, 'enabled: false 访问 B 站不 attach debugger');
+    assert.equal(biliTab.cdpCalls.length, 0, 'enabled: false 访问 B 站零 CDP 调用（无 Runtime.enable）');
+    assert.equal(svcDisabled.isCdpActivated(biliTab.wc), false);
+
+    // 从 false 切回 true -> 自动补注并热同步已有 B 站标签页
+    await svcDisabled.saveConfig({ enabled: true });
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(biliTab.dbg.isAttached(), true, '切回 enabled: true 后自动为现有 B 站标签页补注 CDP');
+    assert(biliTab.cdpCalls.some(c => c.method === 'Runtime.enable'));
+    assert(biliTab.execCalls.length >= 1, '切回 enabled: true 后自动同步现有 B 站页面');
+    svcDisabled.dispose();
 
     svc.dispose();
   });
@@ -719,6 +861,91 @@ const makeItem = (overrides = {}) => ({
       assert.equal(dbgOn.observerActive, true);
       assert.equal(d.getElementById('slot-2').getAttribute('data-kk-bili-hidden'), '1');
       assert.equal(d.documentElement.classList.contains('kk-bili-no-hover-preview'), true);
+
+      // 6) 大批量 DOM 插入（200 个无关 div 模拟 Hydration）时 onMutations 同步微任务耗时 < 5ms
+      const frag = d.createDocumentFragment();
+      for (let i = 0; i < 200; i++) {
+        const div = d.createElement('div');
+        div.className = 'hydration-noise';
+        div.textContent = 'item-' + i;
+        frag.appendChild(div);
+      }
+      d.getElementById('unrelated-zone').appendChild(frag);
+      await new Promise(r => setTimeout(r, 40));
+      const dbgHydration = w.__kkBiliPurifyDebug();
+      assert(dbgHydration.perf.onMutationsCount > 0);
+      assert(
+        dbgHydration.perf.onMutationsMaxMs < 5,
+        '200 个无关 div 插入时 onMutations 同步回调必须 < 5ms（实际 ' + dbgHydration.perf.onMutationsMaxMs.toFixed(3) + 'ms）'
+      );
+    } finally {
+      try { w.__kkBiliPurifyUpdateConfig({ enabled: false }); } catch {}
+      w.close();
+    }
+  });
+
+  await test('Observer 动态收敛到推荐流容器 + SPA 卸载回退 body + resolveGridSlot 单子包装兜底', async () => {
+    const dom = new JSDOM(`<!doctype html><html><head></head><body>
+      <div id="i_cecream">
+        <div class="bili-feed4-layout">
+          <div class="custom-slot" id="slot-custom">
+            <div class="bili-video-card">
+              <div class="bili-video-card__wrap">
+                <a href="/video/BV1slot0001"><h3 class="bili-video-card__info--tit" title="无feed-card包装的短视频">无feed-card包装的短视频</h3></a>
+                <span class="bili-video-card__info--author">测试UP</span>
+                <span class="bili-video-card__stats__duration">00:30</span>
+                <span class="bili-video-card__stats--item">2万</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="header-noise"></div>
+    </body></html>`, {
+      url: 'https://www.bilibili.com/',
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
+    });
+    const w = dom.window;
+    const d = w.document;
+    try {
+      w.eval(bp.buildInjectedScript({ ...bp.DEFAULT_CONFIG, minDurationSec: 180, minViews: 3000 }, 'tok-narrow'));
+      if (d.readyState === 'loading') {
+        await new Promise((resolve) => {
+          d.addEventListener('DOMContentLoaded', resolve, { once: true });
+          setTimeout(resolve, 100);
+        });
+      }
+      // 1) 无 .feed-card 包装但父级为网格容器内单子元素包装 -> 隐藏外层 custom-slot 避免留空壳
+      assert.equal(d.getElementById('slot-custom').getAttribute('data-kk-bili-hidden'), '1', 'resolveGridSlot 兜底隐藏网格单子包装元素');
+      // 2) Observer 已动态收敛到 .bili-feed4-layout，避开外部噪声
+      const dbg1 = w.__kkBiliPurifyDebug();
+      assert.equal(dbg1.observerNarrowed, true, 'Observer 动态收敛到推荐流外层容器');
+      const mutBeforeHeader = dbg1.perf.onMutationsCount;
+      const extNoise = d.createElement('div');
+      extNoise.textContent = 'top header update';
+      d.getElementById('header-noise').appendChild(extNoise);
+      await new Promise(r => setTimeout(r, 30));
+      assert.equal(w.__kkBiliPurifyDebug().perf.onMutationsCount, mutBeforeHeader, '容器外高频变更不再唤醒 onMutations');
+
+      // 3) 模拟 SPA 路由销毁 .bili-feed4-layout 并新建新容器 -> 自动回退观察 document.body 并继续拦截新卡片
+      const oldLayout = d.querySelector('.bili-feed4-layout');
+      oldLayout.remove();
+      await new Promise(r => setTimeout(r, 35));
+      assert.equal(w.__kkBiliPurifyDebug().observerNarrowed, false, '容器被卸载后自动回退到 document.body');
+
+      const newFeed = d.createElement('div');
+      newFeed.className = 'feed2';
+      newFeed.innerHTML = `<div class="feed-card" id="spa-short"><div class="bili-video-card"><div class="bili-video-card__wrap">
+        <a href="/video/BV1spa00001"><h3 class="bili-video-card__info--tit" title="SPA新路由短视频">SPA新路由短视频</h3></a>
+        <span class="bili-video-card__info--author">新UP</span>
+        <span class="bili-video-card__stats__duration">00:20</span>
+        <span class="bili-video-card__stats--item">5万</span>
+      </div></div></div>`;
+      d.getElementById('i_cecream').appendChild(newFeed);
+      await new Promise(r => setTimeout(r, 50));
+      assert.equal(d.getElementById('spa-short').getAttribute('data-kk-bili-hidden'), '1', 'SPA 卸载回退后新渲染短视频仍被正常拦截');
+      assert.equal(w.__kkBiliPurifyDebug().observerNarrowed, true, '发现新推荐流容器 .feed2 后再次自动收敛');
     } finally {
       try { w.__kkBiliPurifyUpdateConfig({ enabled: false }); } catch {}
       w.close();

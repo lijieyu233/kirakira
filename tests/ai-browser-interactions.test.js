@@ -70,5 +70,23 @@ function item(url){const value=new EventEmitter();Object.assign(value,{url,recei
   assert.doesNotThrow(()=>wc.emit('destroyed'));
   assert.equal(service.downloads({rootId:'A'}).jobs.find(j=>j.id===start.job.id).errorCode,'BROWSER_PAGE_CLOSED');
  });
+ await test('按需启用 Page.enable：bind 时零 CDP 开销，调用 dialogs/ensurePageEnabled 才按需启用且仅发一次',async()=>{
+  const session=new EventEmitter(),wc=new EventEmitter(),debug=new EventEmitter();
+  const cdpCalls=[];
+  debug.isAttached=()=>true;debug.sendCommand=async(name,args)=>{cdpCalls.push({name,args});return {};};
+  wc.debugger=debug;wc.session=session;wc.downloadURL=()=>{};wc.isDestroyed=()=>false;
+  const service=createService({directory:()=>temp});
+  service.bind(wc);
+  await sleep(10);
+  assert.equal(cdpCalls.length,0,'新建普通标签页 bind 时不无条件发送 Page.enable');
+  service.dialogs(wc);
+  await sleep(10);
+  assert.equal(cdpCalls.filter(c=>c.name==='Page.enable').length,1,'调用 dialogs 时按需发送 1 次 Page.enable');
+  await service.ensurePageEnabled(wc);
+  assert.equal(cdpCalls.filter(c=>c.name==='Page.enable').length,1,'已启用后重复调用不再重发 Page.enable');
+  debug.emit('detach');
+  await service.ensurePageEnabled(wc);
+  assert.equal(cdpCalls.filter(c=>c.name==='Page.enable').length,2,'debugger detach 后再次按需启用可恢复');
+ });
  console.log('AI网页弹窗与传输 '+passed+' 通过 / 0 失败');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

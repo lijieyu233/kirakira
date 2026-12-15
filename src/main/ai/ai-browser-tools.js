@@ -13,6 +13,7 @@ function createService({getView,ensureView,panel,interactions,openExternal,artif
   function prepare(call,context={}){
     if(!Names.has(call.name))throw fail('INVALID_TOOL_ARGS','不是内置浏览器工具');
     const before=state(),wc=getView()?.webContents,a=call.args,operation=call.name.slice(8),real=path.resolve(os.homedir());
+    if(wc)void interactions?.ensurePageEnabled?.(wc);
     const tabControl=operation.startsWith('tab_'),tabList=operation==='tabs';
     const tabSnapshot=tabControl?tabSnapshots.get(a.snapshot):null;
     if(tabControl&&!tabSnapshot)throw fail('BROWSER_TABS_CHANGED','请先读取browser_tabs并使用最新snapshot');
@@ -106,7 +107,7 @@ function createService({getView,ensureView,panel,interactions,openExternal,artif
     }
     if(operation.startsWith('favorite_')){const result=await panel(operation,a);return {...result,committed:!!result.changed};}
     if(operation==='open'){
-      const v=ensureView();state();const loading=v.webContents.loadURL(a.url);loading.catch(()=>{});
+      const v=ensureView();state();void interactions?.ensurePageEnabled?.(v.webContents);const loading=v.webContents.loadURL(a.url);loading.catch(()=>{});
       let displayError;try{await panel('reveal',{url:a.url});}catch(error){displayError=error.message;}
       return {ok:true,committed:true,url:a.url,displayError,note:'导航已发起，请查看browser_state并读取网页核对加载结果。'};
     }

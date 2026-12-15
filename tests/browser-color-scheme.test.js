@@ -31,6 +31,28 @@ const assert=require('assert/strict'),{EventEmitter}=require('events'),{createSe
  assert.equal(errors.length,1,'页面销毁期间不触发错误提示');
  wc.isDestroyed=()=>false;
  wc.debugger.sendCommand=async()=>{throw Error('protocol failed');};
- await assert.rejects(service.set('dark'),/protocol failed/);service.dispose();assert.equal(theme.listenerCount('updated'),0);
- console.log('网页深色：三态、独立视图、防白屏底色、跨源导航、快速切换和错误反馈通过');
+ await assert.rejects(service.set('dark'),/protocol failed/);
+ // 同一次导航周期内 URL 与深浅模式未变时，跳过 did-navigate / dom-ready / did-finish-load 重复 3×3 条 CDP 命令
+ const wc2=new EventEmitter(),cmds2=[];let att2=false,url2='https://www.bilibili.com/';
+ wc2.isDestroyed=()=>false;wc2.getURL=()=>url2;
+ wc2.debugger={isAttached:()=>att2,attach:()=>{att2=true;},sendCommand:async(name,args)=>cmds2.push({name,args})};
+ const service2=createService({nativeTheme:theme,onError:e=>errors.push(e)});
+ service2.bind(wc2,{setBackgroundColor(){}});
+ await new Promise(r=>setImmediate(r));
+ cmds2.length=0;
+ wc2.emit('did-start-navigation',{},url2,false,true);
+ wc2.emit('did-navigate',{},url2);
+ wc2.emit('dom-ready');
+ wc2.emit('did-finish-load');
+ await new Promise(r=>setTimeout(r,15));
+ assert.equal(cmds2.length,3,'同一导航周期 4 个事件仅下发 1 轮 (3 条) CDP 命令');
+ // 刷新/新跨文档导航或切换主题时必须重新下发
+ wc2.emit('did-start-navigation',{},url2,false,true);
+ await new Promise(r=>setTimeout(r,15));
+ assert.equal(cmds2.length,6,'新导航/刷新会重新下发 1 轮 CDP 命令');
+ await service2.set('light');
+ assert.equal(cmds2.length,9,'主题切换立即重新下发 1 轮 CDP 命令');
+ service2.dispose();
+ service.dispose();assert.equal(theme.listenerCount('updated'),0);
+ console.log('网页深色：三态、独立视图、防白屏底色、跨源导航、同导航去重、快速切换和错误反馈通过');
 })().catch(e=>{console.error(e);process.exitCode=1;});
