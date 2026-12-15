@@ -20,6 +20,30 @@ window.ReadingSpace = (() => {
   let drawerOpen = false;
   let drawerTab = 'companion'; // 'companion' | 'ai' | 'glossary'
   let drawerWidth = 420;
+  let studySubTab = 'flashcards'; // 'flashcards' | 'glossary'
+  const flashcardState = {
+    bookKey: '',
+    cards: [],
+    stats: null,
+    dueCards: [],
+    previews: {},
+    query: '',
+    reviewing: false,
+    reviewIndex: 0,
+    flipped: false,
+    creating: false,
+    editingId: null,
+    draft: null,
+  };
+  const glossaryState = {
+    bookKey: '',
+    terms: [],
+    query: '',
+    creating: false,
+    editingTerm: null,
+    draft: null,
+  };
+  let thumbObserver = null;
   try {
     const sw = Number(localStorage.getItem(RAIL_WIDTH_KEY));
     if (Number.isFinite(sw) && sw >= 200 && sw <= 420) railWidth = sw;
@@ -93,6 +117,9 @@ window.ReadingSpace = (() => {
     if (ext === 'docx') return 'DOCX';
     if (ext === 'pdf') return 'PDF';
     if (ext === 'epub') return 'EPUB';
+    if (ext === 'mobi') return 'MOBI';
+    if (ext === 'azw3') return 'AZW3';
+    if (ext === 'cbr') return 'CBR';
     if (ext === 'cbz' || ext === 'zip') return 'CBZ';
     return 'TXT';
   }
@@ -133,6 +160,7 @@ window.ReadingSpace = (() => {
             '<div class="rs-book-panel-body"></div>' +
             '<div class="rs-book-rail-foot" role="tablist" aria-label="书籍导航">' +
               '<button type="button" class="rs-foot-tab active" data-rs-btab="toc" role="tab" title="目录" aria-label="目录"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 4.2h10.4M2.8 8h10.4M2.8 11.8h6.4"/></svg></button>' +
+              '<button type="button" class="rs-foot-tab" data-rs-btab="thumbs" role="tab" title="页面缩略图" aria-label="页面缩略图" hidden><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1"/><rect x="9" y="9" width="4.8" height="4.8" rx="1"/></svg></button>' +
               '<button type="button" class="rs-foot-tab" data-rs-btab="notes" role="tab" title="笔记与摘录" aria-label="笔记与摘录"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.2" width="10" height="11.6" rx="1.4"/><path d="M5.5 5.6h5M5.5 8.2h5M5.5 10.8h3"/></svg></button>' +
               '<button type="button" class="rs-foot-tab" data-rs-btab="bookmarks" role="tab" title="书签" aria-label="书签"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.4h7.6v11.2L8 10.6l-3.8 3z"/></svg></button>' +
             '</div>' +
@@ -619,7 +647,10 @@ window.ReadingSpace = (() => {
 
   function syncBookRailTabs() {
     if (!initialized) return;
+    const isPdf = Boolean(currentBook?.isPdf);
+    if (!isPdf && bookTab === 'thumbs') bookTab = 'toc';
     rootEl.querySelectorAll('[data-rs-btab]').forEach((b) => {
+      if (b.dataset.rsBtab === 'thumbs') b.hidden = !isPdf;
       const on = b.dataset.rsBtab === bookTab;
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', String(on));
@@ -628,12 +659,96 @@ window.ReadingSpace = (() => {
 
   async function renderBookRailContent() {
     if (!bookPanelBodyEl) return;
+    if (thumbObserver) { thumbObserver.disconnect(); thumbObserver = null; }
     bookPanelBodyEl.replaceChildren();
     if (!currentBook) {
       bookPanelBodyEl.innerHTML = '<div class="rs-outline-empty">打开书籍后此处显示目录、笔记与书签</div>';
       return;
     }
     renderBookMeta();
+
+    if (bookTab === 'thumbs' && currentBook.isPdf) {
+      const pdfApi = currentBook.domEl?.__pdfApi;
+      const st = window.Reader?.getPdfState?.(currentBook.path) || { index: 0, total: 0 };
+      const total = pdfApi?.getTotalPages?.() || st.total || 0;
+      const curIdx = pdfApi?.getCurrentPage?.() ?? st.index ?? 0;
+      if (!total) {
+        bookPanelBodyEl.innerHTML = '<div class="rs-outline-empty">正在载入 PDF 页面缩略图…</div>';
+        return;
+      }
+      const head = document.createElement('div');
+      head.className = 'rs-thumb-head';
+      head.textContent = `共 ${total} 页 · 当前第 ${curIdx + 1} 页`;
+      const grid = document.createElement('div');
+      grid.className = 'rs-pdf-thumb-grid';
+      grid.setAttribute('role', 'listbox');
+      grid.setAttribute('aria-label', 'PDF 页面缩略图');
+
+      const renderThumbCard = (card) => {
+        if (!card.isConnected || card.dataset.rendered === '1') return;
+        card.dataset.rendered = '1';
+        const pgIdx = Number(card.dataset.thumbPage);
+        const canvas = card.querySelector('canvas');
+        if (canvas && pdfApi?.renderPageThumbnail) {
+          void pdfApi.renderPageThumbnail(pgIdx, canvas, 112).then((ok) => {
+            if (ok && card.isConnected) card.classList.add('is-loaded');
+          }).catch(() => {});
+        }
+      };
+
+      if (typeof IntersectionObserver === 'function') {
+        thumbObserver = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              thumbObserver?.unobserve(entry.target);
+              renderThumbCard(entry.target);
+            }
+          }
+        }, { root: bookPanelBodyEl, rootMargin: '240px 0px' });
+      }
+
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < total; i++) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'rs-pdf-thumb-card' + (i === curIdx ? ' active' : '');
+        card.dataset.thumbPage = String(i);
+        card.setAttribute('role', 'option');
+        card.setAttribute('aria-selected', String(i === curIdx));
+        card.title = `跳至第 ${i + 1} 页`;
+        const canvasWrap = document.createElement('div');
+        canvasWrap.className = 'rs-pdf-thumb-canvas-wrap';
+        const cv = document.createElement('canvas');
+        cv.className = 'rs-pdf-thumb-canvas';
+        cv.width = 112;
+        cv.height = 146;
+        canvasWrap.append(cv);
+        const num = document.createElement('span');
+        num.className = 'rs-pdf-thumb-num';
+        num.textContent = String(i + 1);
+        card.append(canvasWrap, num);
+        card.onclick = () => {
+          window.Reader?.gotoPdfPage?.(currentBook.path, i);
+          grid.querySelectorAll('.rs-pdf-thumb-card').forEach((el) => {
+            const on = Number(el.dataset.thumbPage) === i;
+            el.classList.toggle('active', on);
+            el.setAttribute('aria-selected', String(on));
+          });
+          head.textContent = `共 ${total} 页 · 当前第 ${i + 1} 页`;
+        };
+        frag.append(card);
+        if (thumbObserver) thumbObserver.observe(card);
+        else if (i < 12) renderThumbCard(card);
+      }
+      grid.append(frag);
+      bookPanelBodyEl.append(head, grid);
+      const activeCard = grid.querySelector('.rs-pdf-thumb-card.active');
+      if (activeCard) {
+        renderThumbCard(activeCard);
+        requestAnimationFrame(() => { if (activeCard.isConnected) activeCard.scrollIntoView?.({ block: 'nearest' }); });
+      }
+      return;
+    }
 
     if (bookTab === 'toc') {
       if (currentBook.isPdf) {
@@ -1334,53 +1449,9 @@ window.ReadingSpace = (() => {
       drawerBodyEl.replaceChildren();
     }
 
-    // Tab 3: 闪卡与术语
+    // Tab 3: 闪卡与术语（间隔复习闪卡 + 全书术语表）
     if (drawerTab === 'glossary') {
-      const wrap = document.createElement('div');
-      wrap.className = 'rs-glossary-wrap';
-      const glossaryFile = compState.files.find((f) => f.relPath.toLowerCase() === 'glossary.md');
-      if (glossaryFile) {
-        const head = document.createElement('div');
-        head.className = 'rs-glossary-head';
-        const title = document.createElement('span');
-        title.textContent = '术语表 · glossary.md';
-        const editBtn = document.createElement('button');
-        editBtn.type = 'button';
-        editBtn.className = 'rs-chip-btn';
-        editBtn.textContent = '去编辑';
-        editBtn.onclick = () => { void openCompanionFile('glossary.md', 'edit'); };
-        head.append(title, editBtn);
-        const body = document.createElement('div');
-        body.className = 'rs-comp-md-preview rs-glossary-body';
-        wrap.append(head, body);
-        drawerBodyEl.append(wrap);
-        const res = await window.myIDE.reader.companionReadFile(ctx.root, ctx.book, glossaryFile.relPath);
-        if (res?.ok && body.isConnected) renderMarkdownPreviewHtml(body, res.content || '');
-      } else {
-        const card = document.createElement('div');
-        card.className = 'rs-glossary-empty';
-        card.innerHTML =
-          '<div class="rs-glossary-icon" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.6"/><path d="M5.2 6.5h5.6M5.2 9.5h3.6"/></svg></div>' +
-          '<h4>闪卡与术语表</h4>' +
-          '<p>在阅读过程中沉淀核心概念、术语定义与自测问答，便于跨章回顾与间隔复习。</p>';
-        const createBtn = document.createElement('button');
-        createBtn.type = 'button';
-        createBtn.className = 'rs-primary-btn';
-        createBtn.textContent = '+ 创建 glossary.md 术语表';
-        createBtn.onclick = async () => {
-          const tpl = `# 《${currentBook.title || currentBook.name}》术语与概念卡\n\n## 核心术语\n\n- **术语名**：在此补充定义与原文语境\n`;
-          const res = await window.myIDE.reader.companionCreateFile(ctx.root, ctx.book, 'glossary.md', 'md', tpl);
-          if (res?.ok) {
-            await loadCompanionDirectory('glossary.md');
-            void renderDrawerContent();
-          } else {
-            window.MI?.toast?.(res?.error || '创建失败', 'err');
-          }
-        };
-        card.append(createBtn);
-        wrap.append(card);
-        drawerBodyEl.append(wrap);
-      }
+      await renderStudyDrawerTab(ctx);
       return;
     }
 
@@ -1691,6 +1762,683 @@ window.ReadingSpace = (() => {
     return wRes;
   }
 
+  function formatNextIntervalLabel(sched) {
+    if (!sched) return '';
+    const days = Number(sched.intervalDays || 0);
+    if (days <= 0) return '10 分钟';
+    if (days < 1) return Math.max(1, Math.round(days * 24)) + ' 小时';
+    return days >= 30 ? `${Math.round((days / 30) * 10) / 10} 个月` : `${days} 天`;
+  }
+
+  function formatDueRelative(dueAt) {
+    const ts = Number(dueAt || 0);
+    if (!ts) return '立即复习';
+    const diff = ts - Date.now();
+    if (diff <= 0) return '已到期';
+    const mins = Math.round(diff / 60000);
+    if (mins < 60) return `${mins} 分钟后`;
+    const hours = Math.round(diff / 3600000);
+    if (hours < 24) return `${hours} 小时后`;
+    const days = Math.round(diff / 86400000);
+    return `${days} 天后`;
+  }
+
+  async function loadFlashcardsForBook(ctx, { force = false } = {}) {
+    if (!ctx?.root || !ctx?.book || !window.myIDE?.reader?.flashcardsList) return;
+    const key = `${normalize(ctx.root)}|${ctx.book}`;
+    if (!force && flashcardState.bookKey === key && flashcardState.stats) return;
+    const [listRes, dueRes] = await Promise.all([
+      window.myIDE.reader.flashcardsList({ workspaceRoot: ctx.root, bookId: ctx.book }),
+      window.myIDE.reader.flashcardsDue({ workspaceRoot: ctx.root, bookId: ctx.book }),
+    ]);
+    if (listRes?.ok) {
+      flashcardState.bookKey = key;
+      flashcardState.cards = Array.isArray(listRes.cards) ? listRes.cards : [];
+      flashcardState.stats = listRes.stats || { total: flashcardState.cards.length, dueCount: 0, reviewedTodayCount: 0, masteredCount: 0 };
+    }
+    if (dueRes?.ok) {
+      flashcardState.dueCards = Array.isArray(dueRes.cards) ? dueRes.cards : [];
+      flashcardState.previews = dueRes.previews || {};
+      if (dueRes.stats) flashcardState.stats = dueRes.stats;
+    }
+  }
+
+  async function loadGlossaryForBook(ctx, { force = false } = {}) {
+    if (!ctx?.root || !ctx?.book || !window.myIDE?.reader?.glossaryLoad) return;
+    const key = `${normalize(ctx.root)}|${ctx.book}`;
+    if (!force && glossaryState.bookKey === key) return;
+    const res = await window.myIDE.reader.glossaryLoad({ workspaceRoot: ctx.root, bookId: ctx.book });
+    if (res?.ok) {
+      glossaryState.bookKey = key;
+      glossaryState.terms = Array.isArray(res.terms) ? res.terms : [];
+    }
+  }
+
+  function emitGlossaryChanged(bookId, terms) {
+    window.dispatchEvent(new CustomEvent('reader-glossary-changed', { detail: { bookId, terms: terms || [] } }));
+    window.Reader?.refreshGlossaryMarks?.();
+  }
+
+  async function renderStudyDrawerTab(ctx) {
+    if (!drawerBodyEl || !ctx) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'rs-study-wrap';
+
+    const subHeader = document.createElement('div');
+    subHeader.className = 'rs-study-subtabs';
+    subHeader.setAttribute('role', 'tablist');
+    subHeader.setAttribute('aria-label', '闪卡与术语子视图');
+    for (const [id, label] of [['flashcards', '间隔复习闪卡'], ['glossary', '全书术语表']]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rs-study-subtab' + (studySubTab === id ? ' active' : '');
+      btn.dataset.rsStudyTab = id;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(studySubTab === id));
+      btn.textContent = label;
+      btn.onclick = () => {
+        if (studySubTab === id) return;
+        studySubTab = id;
+        void renderDrawerContent();
+      };
+      subHeader.append(btn);
+    }
+
+    const content = document.createElement('div');
+    content.className = 'rs-study-content';
+    wrap.append(subHeader, content);
+    drawerBodyEl.append(wrap);
+
+    if (studySubTab === 'flashcards') {
+      await loadFlashcardsForBook(ctx, { force: true });
+      if (!content.isConnected || drawerTab !== 'glossary' || studySubTab !== 'flashcards') return;
+      renderFlashcardsPane(content, ctx);
+    } else {
+      await loadGlossaryForBook(ctx, { force: true });
+      if (!content.isConnected || drawerTab !== 'glossary' || studySubTab !== 'glossary') return;
+      renderGlossaryPane(content, ctx);
+    }
+  }
+
+  function renderFlashcardsPane(container, ctx) {
+    container.replaceChildren();
+    const st = flashcardState.stats || { total: 0, dueCount: 0, reviewedTodayCount: 0, masteredCount: 0 };
+    const dueList = flashcardState.dueCards || [];
+
+    // 统计条
+    const statsBar = document.createElement('div');
+    statsBar.className = 'rs-fc-stats';
+    statsBar.innerHTML =
+      `<div class="rs-fc-stat"><span class="rs-fc-stat-num is-due" data-fc-due-count>${st.dueCount || 0}</span><span class="rs-fc-stat-lbl">待复习</span></div>` +
+      `<div class="rs-fc-stat"><span class="rs-fc-stat-num" data-fc-total-count>${st.total || 0}</span><span class="rs-fc-stat-lbl">总卡数</span></div>` +
+      `<div class="rs-fc-stat"><span class="rs-fc-stat-num">${st.reviewedTodayCount || 0}</span><span class="rs-fc-stat-lbl">今日已复</span></div>` +
+      `<div class="rs-fc-stat"><span class="rs-fc-stat-num">${st.masteredCount || 0}</span><span class="rs-fc-stat-lbl">已掌握</span></div>`;
+
+    const actionBar = document.createElement('div');
+    actionBar.className = 'rs-fc-actions';
+    const reviewBtn = document.createElement('button');
+    reviewBtn.type = 'button';
+    reviewBtn.className = 'rs-primary-btn rs-fc-review-start';
+    reviewBtn.dataset.fcStartReview = '1';
+    reviewBtn.textContent = flashcardState.reviewing ? '退出抽查' : (dueList.length ? `开始抽查复习 (${dueList.length})` : '开始抽查复习');
+    reviewBtn.disabled = !flashcardState.reviewing && !dueList.length;
+    reviewBtn.onclick = () => {
+      if (flashcardState.reviewing) {
+        flashcardState.reviewing = false;
+        flashcardState.flipped = false;
+      } else {
+        flashcardState.reviewing = true;
+        flashcardState.reviewIndex = 0;
+        flashcardState.flipped = false;
+        flashcardState.creating = false;
+      }
+      renderFlashcardsPane(container, ctx);
+    };
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.className = 'rs-comp-btn accent';
+    newBtn.dataset.fcNewBtn = '1';
+    newBtn.textContent = flashcardState.creating ? '收起表单' : '+ 新建闪卡';
+    newBtn.onclick = () => {
+      flashcardState.creating = !flashcardState.creating;
+      flashcardState.editingId = null;
+      if (flashcardState.creating) {
+        flashcardState.reviewing = false;
+        const curAnchor = buildBookAnchorUri(ctx.book, { ch: ctx.isPdf ? ctx.index : (ctx.index || 0), block: ctx.anchor?.block || 0, page: (ctx.index || 0) + 1 });
+        flashcardState.draft = flashcardState.draft || { front: '', back: '', sourceQuote: '', anchorUri: curAnchor, tags: '', cardType: 'basic' };
+      } else {
+        flashcardState.draft = null;
+      }
+      renderFlashcardsPane(container, ctx);
+    };
+    actionBar.append(reviewBtn, newBtn);
+    container.append(statsBar, actionBar);
+
+    // 内联新建 / 编辑闪卡表单
+    if (flashcardState.creating || flashcardState.editingId) {
+      const d = flashcardState.draft || { front: '', back: '', sourceQuote: '', anchorUri: '', tags: '', cardType: 'basic' };
+      const form = document.createElement('div');
+      form.className = 'rs-fc-form';
+      form.dataset.fcForm = '1';
+      form.innerHTML =
+        `<div class="rs-fc-form-title">${flashcardState.editingId ? '编辑闪卡' : '新建闪卡'}</div>` +
+        `<label class="rs-fc-field"><span>正面提问 / 提示</span><textarea data-fc-front rows="2" maxlength="4000" placeholder="写下想考自己的问题或概念…"></textarea></label>` +
+        `<label class="rs-fc-field"><span>背面答案 / 核心要点</span><textarea data-fc-back rows="3" maxlength="10000" placeholder="写下清晰简练的参考答案…"></textarea></label>` +
+        `<label class="rs-fc-field"><span>原文摘录（可选）</span><textarea data-fc-quote rows="2" maxlength="4000" placeholder="引用原书片段…"></textarea></label>` +
+        `<div class="rs-fc-form-row">` +
+          `<label class="rs-fc-field"><span>类型</span><select data-fc-type><option value="basic">问答卡</option><option value="feynman">费曼自测</option><option value="cloze">填空卡</option></select></label>` +
+          `<label class="rs-fc-field"><span>标签（逗号分隔）</span><input type="text" data-fc-tags maxlength="200" placeholder="如 核心概念, 第一章"/></label>` +
+        `</div>` +
+        `<div class="rs-fc-form-ops">` +
+          `<button type="button" class="rs-comp-btn" data-fc-cancel>取消</button>` +
+          `<button type="button" class="rs-primary-btn" data-fc-save>${flashcardState.editingId ? '保存修改' : '保存闪卡'}</button>` +
+        `</div>`;
+      const frontInp = form.querySelector('[data-fc-front]');
+      const backInp = form.querySelector('[data-fc-back]');
+      const quoteInp = form.querySelector('[data-fc-quote]');
+      const typeSel = form.querySelector('[data-fc-type]');
+      const tagsInp = form.querySelector('[data-fc-tags]');
+      frontInp.value = d.front || '';
+      backInp.value = d.back || '';
+      quoteInp.value = d.sourceQuote || '';
+      typeSel.value = d.cardType || 'basic';
+      tagsInp.value = Array.isArray(d.tags) ? d.tags.join(', ') : (d.tags || '');
+
+      form.querySelector('[data-fc-cancel]').onclick = () => {
+        flashcardState.creating = false;
+        flashcardState.editingId = null;
+        flashcardState.draft = null;
+        renderFlashcardsPane(container, ctx);
+      };
+      form.querySelector('[data-fc-save]').onclick = async () => {
+        const front = frontInp.value.trim();
+        const back = backInp.value.trim();
+        if (!front) { window.MI?.toast?.('请填写闪卡正面问题', 'warn'); frontInp.focus(); return; }
+        if (!back) { window.MI?.toast?.('请填写闪卡背面答案', 'warn'); backInp.focus(); return; }
+        const payload = {
+          workspaceRoot: ctx.root,
+          bookId: ctx.book,
+          bookTitle: currentBook?.title || currentBook?.name || '',
+        };
+        let res;
+        if (flashcardState.editingId) {
+          res = await window.myIDE.reader.flashcardsUpdate({
+            ...payload,
+            cardId: flashcardState.editingId,
+            patch: {
+              front,
+              back,
+              sourceQuote: quoteInp.value.trim(),
+              anchorUri: d.anchorUri || '',
+              cardType: typeSel.value,
+              tags: tagsInp.value.trim(),
+            },
+          });
+        } else {
+          res = await window.myIDE.reader.flashcardsAdd({
+            ...payload,
+            card: {
+              front,
+              back,
+              sourceQuote: quoteInp.value.trim(),
+              anchorUri: d.anchorUri || buildBookAnchorUri(ctx.book, { ch: ctx.index || 0, block: ctx.anchor?.block || 0, page: (ctx.index || 0) + 1 }),
+              cardType: typeSel.value,
+              tags: tagsInp.value.trim(),
+            },
+          });
+        }
+        if (!res?.ok) {
+          window.MI?.toast?.(res?.error || '保存闪卡失败', 'err');
+          return;
+        }
+        flashcardState.creating = false;
+        flashcardState.editingId = null;
+        flashcardState.draft = null;
+        await loadFlashcardsForBook(ctx, { force: true });
+        renderFlashcardsPane(container, ctx);
+      };
+      container.append(form);
+    }
+
+    // 抽查复习模式
+    if (flashcardState.reviewing) {
+      const card = dueList[flashcardState.reviewIndex];
+      if (!card) {
+        const doneBox = document.createElement('div');
+        doneBox.className = 'rs-fc-done';
+        doneBox.innerHTML = '<h4>本轮待复习已全部完成</h4><p>所有到期闪卡已按记忆曲线安排好下次复习时间。</p>';
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'rs-comp-btn accent';
+        backBtn.textContent = '返回闪卡列表';
+        backBtn.onclick = () => {
+          flashcardState.reviewing = false;
+          flashcardState.flipped = false;
+          renderFlashcardsPane(container, ctx);
+        };
+        doneBox.append(backBtn);
+        container.append(doneBox);
+        return;
+      }
+
+      const stage = document.createElement('div');
+      stage.className = 'rs-fc-review-stage';
+      stage.dataset.fcReviewCard = card.id;
+      const stateMap = { new: '新卡', learning: '学习中', relearning: '重学', review: '复习' };
+      const topRow = document.createElement('div');
+      topRow.className = 'rs-fc-review-meta';
+      topRow.innerHTML = `<span>进度 ${flashcardState.reviewIndex + 1} / ${dueList.length}</span><span class="rs-fc-state-pill">${stateMap[card.state] || '复习'}</span>`;
+
+      const cardBox = document.createElement('div');
+      cardBox.className = 'rs-fc-card-box' + (flashcardState.flipped ? ' is-flipped' : '');
+      const frontEl = document.createElement('div');
+      frontEl.className = 'rs-fc-card-front';
+      frontEl.textContent = card.front;
+      cardBox.append(frontEl);
+
+      if (!flashcardState.flipped) {
+        const flipBtn = document.createElement('button');
+        flipBtn.type = 'button';
+        flipBtn.className = 'rs-primary-btn rs-fc-flip-btn';
+        flipBtn.dataset.fcFlip = '1';
+        flipBtn.textContent = '点击翻面显示答案';
+        flipBtn.onclick = () => {
+          flashcardState.flipped = true;
+          renderFlashcardsPane(container, ctx);
+        };
+        cardBox.onclick = (e) => {
+          if (e.target.closest('button')) return;
+          flashcardState.flipped = true;
+          renderFlashcardsPane(container, ctx);
+        };
+        stage.append(topRow, cardBox, flipBtn);
+      } else {
+        const divider = document.createElement('div');
+        divider.className = 'rs-fc-card-sep';
+        const backEl = document.createElement('div');
+        backEl.className = 'rs-fc-card-back';
+        backEl.textContent = card.back;
+        cardBox.append(divider, backEl);
+        if (card.sourceQuote) {
+          const quoteEl = document.createElement('blockquote');
+          quoteEl.className = 'rs-fc-card-quote';
+          quoteEl.textContent = card.sourceQuote;
+          cardBox.append(quoteEl);
+        }
+        if (card.anchorUri) {
+          const jumpBtn = document.createElement('button');
+          jumpBtn.type = 'button';
+          jumpBtn.className = 'rs-anchor-pill rs-fc-anchor-btn';
+          jumpBtn.textContent = '回跳原文定位';
+          jumpBtn.onclick = () => { void window.Reader?.navigateBookAnchor?.(card.anchorUri); };
+          cardBox.append(jumpBtn);
+        }
+
+        const prevs = flashcardState.previews?.[card.id] || {};
+        const rateRow = document.createElement('div');
+        rateRow.className = 'rs-fc-rate-row';
+        for (const [rating, label, cls] of [[1, '重来', 'is-again'], [2, '困难', 'is-hard'], [3, '良好', 'is-good'], [4, '简单', 'is-easy']]) {
+          const rb = document.createElement('button');
+          rb.type = 'button';
+          rb.className = 'rs-fc-rate-btn ' + cls;
+          rb.dataset.fcRate = String(rating);
+          const nextLbl = formatNextIntervalLabel(prevs[rating]);
+          rb.innerHTML = `<strong>${label}</strong><span>${escHtml(nextLbl || '')}</span>`;
+          rb.onclick = async () => {
+            const res = await window.myIDE.reader.flashcardsReview({
+              workspaceRoot: ctx.root,
+              bookId: ctx.book,
+              cardId: card.id,
+              rating,
+            });
+            if (!res?.ok) {
+              window.MI?.toast?.(res?.error || '复习评分保存失败', 'err');
+              return;
+            }
+            flashcardState.flipped = false;
+            await loadFlashcardsForBook(ctx, { force: true });
+            if (flashcardState.reviewIndex >= flashcardState.dueCards.length) {
+              flashcardState.reviewIndex = 0;
+            }
+            renderFlashcardsPane(container, ctx);
+          };
+          rateRow.append(rb);
+        }
+        stage.append(topRow, cardBox, rateRow);
+      }
+
+      container.append(stage);
+      return;
+    }
+
+    // 卡片列表视图
+    const searchRow = document.createElement('div');
+    searchRow.className = 'rs-study-search';
+    const searchInp = document.createElement('input');
+    searchInp.type = 'search';
+    searchInp.placeholder = '搜索闪卡问题、答案或标签…';
+    searchInp.value = flashcardState.query || '';
+    searchInp.oninput = () => {
+      flashcardState.query = searchInp.value;
+      renderDeckItems();
+    };
+    searchRow.append(searchInp);
+    container.append(searchRow);
+
+    const listEl = document.createElement('div');
+    listEl.className = 'rs-fc-list';
+    container.append(listEl);
+
+    const renderDeckItems = () => {
+      listEl.replaceChildren();
+      const q = String(flashcardState.query || '').trim().toLowerCase();
+      const filtered = (flashcardState.cards || []).filter((c) => {
+        if (!q) return true;
+        return `${c.front} ${c.back} ${c.sourceQuote || ''} ${(c.tags || []).join(' ')}`.toLowerCase().includes(q);
+      });
+      if (!filtered.length) {
+        const empty = document.createElement('div');
+        empty.className = 'rs-glossary-empty';
+        empty.innerHTML =
+          '<h4>暂无闪卡</h4>' +
+          '<p>划选正文点击「制卡」，或点击上方「+ 新建闪卡」沉淀关键问题，按 SM-2 记忆曲线定期复习。</p>';
+        listEl.append(empty);
+        return;
+      }
+      for (const c of filtered) {
+        const item = document.createElement('div');
+        item.className = 'rs-fc-item';
+        item.dataset.fcId = c.id;
+        const head = document.createElement('div');
+        head.className = 'rs-fc-item-head';
+        const front = document.createElement('div');
+        front.className = 'rs-fc-item-front';
+        front.textContent = c.front;
+        const due = document.createElement('span');
+        due.className = 'rs-fc-due-tag' + (Number(c.dueAt) <= Date.now() ? ' is-due' : '');
+        due.textContent = formatDueRelative(c.dueAt);
+        head.append(front, due);
+
+        const back = document.createElement('div');
+        back.className = 'rs-fc-item-back';
+        back.textContent = c.back;
+
+        const foot = document.createElement('div');
+        foot.className = 'rs-fc-item-foot';
+        if (c.anchorUri) {
+          const jBtn = document.createElement('button');
+          jBtn.type = 'button';
+          jBtn.className = 'rs-mini-link';
+          jBtn.textContent = '回跳原文';
+          jBtn.onclick = () => { void window.Reader?.navigateBookAnchor?.(c.anchorUri); };
+          foot.append(jBtn);
+        }
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'rs-mini-link';
+        editBtn.textContent = '编辑';
+        editBtn.onclick = () => {
+          flashcardState.editingId = c.id;
+          flashcardState.creating = false;
+          flashcardState.draft = {
+            front: c.front,
+            back: c.back,
+            sourceQuote: c.sourceQuote || '',
+            anchorUri: c.anchorUri || '',
+            tags: c.tags || [],
+            cardType: c.cardType || 'basic',
+          };
+          renderFlashcardsPane(container, ctx);
+        };
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'rs-mini-link is-danger';
+        delBtn.textContent = '删除';
+        delBtn.onclick = async () => {
+          const res = await window.myIDE.reader.flashcardsDelete({ workspaceRoot: ctx.root, bookId: ctx.book, cardId: c.id });
+          if (res?.ok) {
+            await loadFlashcardsForBook(ctx, { force: true });
+            renderFlashcardsPane(container, ctx);
+          } else {
+            window.MI?.toast?.(res?.error || '删除闪卡失败', 'err');
+          }
+        };
+        foot.append(editBtn, delBtn);
+        item.append(head, back, foot);
+        listEl.append(item);
+      }
+    };
+    renderDeckItems();
+  }
+
+  function renderGlossaryPane(container, ctx) {
+    container.replaceChildren();
+    const toolbar = document.createElement('div');
+    toolbar.className = 'rs-gl-toolbar';
+    const searchInp = document.createElement('input');
+    searchInp.type = 'search';
+    searchInp.className = 'rs-gl-search';
+    searchInp.placeholder = '搜索术语、别名或释义…';
+    searchInp.value = glossaryState.query || '';
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'rs-comp-btn accent';
+    addBtn.dataset.glAddBtn = '1';
+    addBtn.textContent = glossaryState.creating ? '收起' : '+ 添加术语';
+    addBtn.onclick = () => {
+      glossaryState.creating = !glossaryState.creating;
+      glossaryState.editingTerm = null;
+      if (glossaryState.creating) {
+        const curAnchor = buildBookAnchorUri(ctx.book, { ch: ctx.index || 0, block: ctx.anchor?.block || 0, page: (ctx.index || 0) + 1 });
+        glossaryState.draft = glossaryState.draft || { term: '', aliases: '', category: '概念', definition: '', anchorUri: curAnchor };
+      } else {
+        glossaryState.draft = null;
+      }
+      renderGlossaryPane(container, ctx);
+    };
+    const openRawBtn = document.createElement('button');
+    openRawBtn.type = 'button';
+    openRawBtn.className = 'rs-comp-btn';
+    openRawBtn.title = '在伴读目录中直接编辑 glossary.md 源文件';
+    openRawBtn.textContent = '原文件';
+    openRawBtn.onclick = () => { void openCompanionFile('glossary.md', 'edit'); };
+    toolbar.append(searchInp, addBtn, openRawBtn);
+    container.append(toolbar);
+
+    if (glossaryState.creating || glossaryState.editingTerm) {
+      const d = glossaryState.draft || { term: '', aliases: '', category: '概念', definition: '', anchorUri: '' };
+      const form = document.createElement('div');
+      form.className = 'rs-fc-form';
+      form.dataset.glForm = '1';
+      form.innerHTML =
+        `<div class="rs-fc-form-title">${glossaryState.editingTerm ? '编辑术语' : '添加术语（实时写入 glossary.md）'}</div>` +
+        `<div class="rs-fc-form-row">` +
+          `<label class="rs-fc-field"><span>术语名称</span><input type="text" data-gl-term maxlength="120" placeholder="如：注意力机制"/></label>` +
+          `<label class="rs-fc-field"><span>分类</span><input type="text" data-gl-cat maxlength="60" placeholder="概念 / 人物 / 地点"/></label>` +
+        `</div>` +
+        `<label class="rs-fc-field"><span>别名 / 缩写（逗号或顿号分隔）</span><input type="text" data-gl-aliases maxlength="300" placeholder="如：Self-Attention、自注意力"/></label>` +
+        `<label class="rs-fc-field"><span>释义</span><textarea data-gl-def rows="3" maxlength="4000" placeholder="简明清晰的释义，正文悬停该术语时将直接浮现…"></textarea></label>` +
+        `<div class="rs-fc-form-ops">` +
+          `<button type="button" class="rs-comp-btn" data-gl-cancel>取消</button>` +
+          `<button type="button" class="rs-primary-btn" data-gl-save>保存术语</button>` +
+        `</div>`;
+      const termInp = form.querySelector('[data-gl-term]');
+      const catInp = form.querySelector('[data-gl-cat]');
+      const aliasInp = form.querySelector('[data-gl-aliases]');
+      const defInp = form.querySelector('[data-gl-def]');
+      termInp.value = d.term || '';
+      catInp.value = d.category || '';
+      aliasInp.value = Array.isArray(d.aliases) ? d.aliases.join('、') : (d.aliases || '');
+      defInp.value = d.definition || '';
+
+      form.querySelector('[data-gl-cancel]').onclick = () => {
+        glossaryState.creating = false;
+        glossaryState.editingTerm = null;
+        glossaryState.draft = null;
+        renderGlossaryPane(container, ctx);
+      };
+      form.querySelector('[data-gl-save]').onclick = async () => {
+        const term = termInp.value.trim();
+        if (!term) { window.MI?.toast?.('请输入术语名称', 'warn'); termInp.focus(); return; }
+        const res = await window.myIDE.reader.glossaryUpsert({
+          workspaceRoot: ctx.root,
+          bookId: ctx.book,
+          matchTerm: glossaryState.editingTerm || undefined,
+          entry: {
+            term,
+            aliases: aliasInp.value.trim(),
+            category: catInp.value.trim(),
+            definition: defInp.value.trim(),
+            anchorUri: d.anchorUri || buildBookAnchorUri(ctx.book, { ch: ctx.index || 0, block: ctx.anchor?.block || 0, page: (ctx.index || 0) + 1 }),
+          },
+        });
+        if (!res?.ok) {
+          window.MI?.toast?.(res?.error || '保存术语失败', 'err');
+          return;
+        }
+        glossaryState.terms = Array.isArray(res.terms) ? res.terms : [];
+        glossaryState.creating = false;
+        glossaryState.editingTerm = null;
+        glossaryState.draft = null;
+        emitGlossaryChanged(ctx.book, glossaryState.terms);
+        renderGlossaryPane(container, ctx);
+      };
+      container.append(form);
+    }
+
+    const listEl = document.createElement('div');
+    listEl.className = 'rs-gl-list';
+    container.append(listEl);
+
+    const drawTerms = () => {
+      listEl.replaceChildren();
+      const q = String(glossaryState.query || '').trim().toLowerCase();
+      const filtered = (glossaryState.terms || []).filter((t) => {
+        if (!q) return true;
+        return `${t.term} ${(t.aliases || []).join(' ')} ${t.category || ''} ${t.definition || ''}`.toLowerCase().includes(q);
+      });
+      if (!filtered.length) {
+        const empty = document.createElement('div');
+        empty.className = 'rs-glossary-empty';
+        empty.innerHTML =
+          '<h4>暂无术语条目</h4>' +
+          '<p>添加核心概念、人物或专有名词后，阅读正文将自动标出轻柔虚线下划线，悬停即现释义。</p>';
+        listEl.append(empty);
+        return;
+      }
+      for (const t of filtered) {
+        const card = document.createElement('div');
+        card.className = 'rs-gl-item';
+        card.dataset.glTermItem = t.term;
+        const head = document.createElement('div');
+        head.className = 'rs-gl-item-head';
+        const name = document.createElement('strong');
+        name.textContent = t.term;
+        head.append(name);
+        if (t.category) {
+          const cat = document.createElement('span');
+          cat.className = 'rs-gl-cat-pill';
+          cat.textContent = t.category;
+          head.append(cat);
+        }
+        card.append(head);
+        if (t.aliases?.length) {
+          const al = document.createElement('div');
+          al.className = 'rs-gl-aliases';
+          al.textContent = '别名：' + t.aliases.join(' · ');
+          card.append(al);
+        }
+        if (t.definition) {
+          const def = document.createElement('div');
+          def.className = 'rs-gl-def';
+          def.textContent = t.definition;
+          card.append(def);
+        }
+        const foot = document.createElement('div');
+        foot.className = 'rs-fc-item-foot';
+        if (t.anchorUri) {
+          const jBtn = document.createElement('button');
+          jBtn.type = 'button';
+          jBtn.className = 'rs-mini-link';
+          jBtn.textContent = '回跳来源';
+          jBtn.onclick = () => { void window.Reader?.navigateBookAnchor?.(t.anchorUri); };
+          foot.append(jBtn);
+        }
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'rs-mini-link';
+        editBtn.textContent = '编辑';
+        editBtn.onclick = () => {
+          glossaryState.editingTerm = t.term;
+          glossaryState.creating = false;
+          glossaryState.draft = {
+            term: t.term,
+            aliases: t.aliases || [],
+            category: t.category || '',
+            definition: t.definition || '',
+            anchorUri: t.anchorUri || '',
+          };
+          renderGlossaryPane(container, ctx);
+        };
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'rs-mini-link is-danger';
+        delBtn.textContent = '删除';
+        delBtn.onclick = async () => {
+          const res = await window.myIDE.reader.glossaryDelete({ workspaceRoot: ctx.root, bookId: ctx.book, term: t.term });
+          if (res?.ok) {
+            glossaryState.terms = Array.isArray(res.terms) ? res.terms : [];
+            emitGlossaryChanged(ctx.book, glossaryState.terms);
+            renderGlossaryPane(container, ctx);
+          } else {
+            window.MI?.toast?.(res?.error || '删除术语失败', 'err');
+          }
+        };
+        foot.append(editBtn, delBtn);
+        card.append(foot);
+        listEl.append(card);
+      }
+    };
+    searchInp.oninput = () => {
+      glossaryState.query = searchInp.value;
+      drawTerms();
+    };
+    drawTerms();
+  }
+
+  function openFlashcardCreator({ front = '', back = '', sourceQuote = '', anchorUri = '', tags = '', cardType = 'basic' } = {}) {
+    if (!ensureInit()) return false;
+    drawerTab = 'glossary';
+    studySubTab = 'flashcards';
+    drawerOpen = true;
+    flashcardState.reviewing = false;
+    flashcardState.editingId = null;
+    flashcardState.creating = true;
+    flashcardState.draft = { front, back, sourceQuote, anchorUri, tags, cardType };
+    syncUi();
+    void renderDrawerContent().then(() => {
+      const inp = drawerBodyEl?.querySelector('[data-fc-front]');
+      if (inp) inp.focus();
+    });
+    return true;
+  }
+
+  function openGlossaryCreator({ term = '', aliases = '', category = '概念', definition = '', anchorUri = '' } = {}) {
+    if (!ensureInit()) return false;
+    drawerTab = 'glossary';
+    studySubTab = 'glossary';
+    drawerOpen = true;
+    glossaryState.editingTerm = null;
+    glossaryState.creating = true;
+    glossaryState.draft = { term, aliases, category, definition, anchorUri };
+    syncUi();
+    void renderDrawerContent().then(() => {
+      const inp = drawerBodyEl?.querySelector('[data-gl-def]');
+      if (inp) inp.focus();
+    });
+    return true;
+  }
+
   function refreshOutline() {
     if (!initialized || viewMode !== 'book') return;
     void renderBookRailContent();
@@ -1790,7 +2538,7 @@ window.ReadingSpace = (() => {
 
   function showOutline(tabName = 'toc') {
     if (!ensureInit()) return;
-    bookTab = ['toc', 'notes', 'bookmarks'].includes(tabName) ? tabName : 'toc';
+    bookTab = ['toc', 'thumbs', 'notes', 'bookmarks'].includes(tabName) ? tabName : 'toc';
     setRailCollapsed(false);
   }
 
@@ -1907,7 +2655,7 @@ window.ReadingSpace = (() => {
     const isPdf = /\.pdf$/i.test(file);
     const isDocx = /\.docx$/i.test(file);
     const name = String(file).split(/[\\/]/).pop() || '书籍';
-    const title = name.replace(/\.(txt|epub|cbz|zip|pdf|md|markdown|docx)$/i, '');
+    const title = name.replace(/\.(txt|epub|cbz|cbr|zip|mobi|azw3|pdf|md|markdown|docx)$/i, '');
     const tab = {
       id: 'rs-book-' + (bookSeq++),
       path: file,
@@ -2650,5 +3398,13 @@ window.ReadingSpace = (() => {
     scheduleReaderContextSync,
     openPromptManagerModal,
     runPromptTemplateOnCurrentBook,
+    openFlashcardCreator,
+    openGlossaryCreator,
+    setStudySubTab: (sub) => {
+      if (sub === 'flashcards' || sub === 'glossary') {
+        studySubTab = sub;
+        if (drawerOpen && drawerTab === 'glossary') void renderDrawerContent();
+      }
+    },
   };
 })();

@@ -23,6 +23,11 @@ const readerCompanion=require('./src/main/reader/reader-companion');
 const readerSearchIndex=require('./src/main/reader/reader-search-index');
 const readerPrompts=require('./src/main/reader/reader-prompts');
 const readerTranslateCache=require('./src/main/reader/reader-translate-cache');
+const readerFlashcards=require('./src/main/reader/reader-flashcards');
+const readerGlossary=require('./src/main/reader/reader-glossary');
+const readerEdgeTts=require('./src/main/reader/reader-edge-tts');
+const readerPdfEnhance=require('./src/main/reader/reader-pdf-enhance');
+const readerExtraFormats=require('./src/main/reader/reader-extra-formats');
 const readerCrypto=require('crypto');
 function assertReaderSource(event){
   if(event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)throw Error('无效的阅读来源');
@@ -296,6 +301,218 @@ ipcMain.handle('reader:translate-paragraphs',async(event,payload={})=>{
     return {ok:false,error:error.message,errorCode:error.code||'TRANSLATE_ERROR'};
   }finally{
     if(reqKey)readerTranslateControllers.delete(reqKey);
+  }
+});
+let readerEdgeTtsService=null;
+function getReaderEdgeTtsService(){
+  if(!readerEdgeTtsService){
+    readerEdgeTtsService=readerEdgeTts.createEdgeTtsService({
+      cacheDir:path.join(app.getPath('userData'),'reader-edge-tts-cache'),
+    });
+  }
+  return readerEdgeTtsService;
+}
+async function resolveReaderCompanionDir(payload={},{ensure=false}={}){
+  if(payload&&typeof payload.workspaceRoot==='string'&&payload.workspaceRoot.trim()&&typeof payload.bookId==='string'&&payload.bookId.trim()){
+    const binding=await readerCompanion.getBinding(payload.workspaceRoot,payload.bookId,{ensure});
+    return {dir:binding.dir,bookId:payload.bookId.trim(),bookTitle:binding.book?.title||payload.bookTitle||''};
+  }
+  if(payload&&typeof payload.companionDir==='string'&&payload.companionDir.trim()&&path.isAbsolute(payload.companionDir.trim())){
+    return {dir:path.resolve(payload.companionDir.trim()),bookId:String(payload.bookId||''),bookTitle:String(payload.bookTitle||'')};
+  }
+  throw Error('请先将书籍纳入书库工作区后再使用闪卡与术语表');
+}
+ipcMain.handle('reader:flashcards-list',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir}=await resolveReaderCompanionDir(payload,{ensure:false});
+    const deck=await readerFlashcards.loadDeck(dir);
+    const now=payload.now??Date.now();
+    const stats=readerFlashcards.computeDeckStats(deck.cards,now,{untilEndOfDay:payload.untilEndOfDay===true});
+    return {ok:true,companionDir:dir,filePath:deck.filePath,deck,cards:deck.cards,stats};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:flashcards-add',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir,bookId,bookTitle}=await resolveReaderCompanionDir(payload,{ensure:true});
+    const cardInput=payload.card&&typeof payload.card==='object'?payload.card:payload;
+    const res=await readerFlashcards.addCard(dir,cardInput,{bookId,bookTitle,now:payload.now});
+    const stats=readerFlashcards.computeDeckStats(res.deck.cards,payload.now??Date.now());
+    return {ok:true,companionDir:dir,...res,stats};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:flashcards-update',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir}=await resolveReaderCompanionDir(payload,{ensure:true});
+    const res=await readerFlashcards.updateCard(dir,payload.cardId||payload.id,payload.patch||{},{resetProgress:payload.resetProgress===true,now:payload.now});
+    const stats=readerFlashcards.computeDeckStats(res.deck.cards,payload.now??Date.now());
+    return {ok:true,companionDir:dir,...res,stats};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:flashcards-delete',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir}=await resolveReaderCompanionDir(payload,{ensure:true});
+    const res=await readerFlashcards.deleteCard(dir,payload.cardId||payload.id);
+    const stats=readerFlashcards.computeDeckStats(res.deck.cards,payload.now??Date.now());
+    return {ok:true,companionDir:dir,...res,stats};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:flashcards-review',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir}=await resolveReaderCompanionDir(payload,{ensure:true});
+    const now=payload.now??Date.now();
+    const res=await readerFlashcards.reviewCard(dir,payload.cardId||payload.id,payload.rating,now);
+    const stats=readerFlashcards.computeDeckStats(res.deck.cards,now);
+    return {ok:true,companionDir:dir,...res,stats};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:flashcards-due',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir}=await resolveReaderCompanionDir(payload,{ensure:false});
+    const now=payload.now??Date.now();
+    const deck=await readerFlashcards.loadDeck(dir);
+    const cards=readerFlashcards.filterDueCards(deck.cards,now,{
+      untilEndOfDay:payload.untilEndOfDay===true,
+      includeNew:payload.includeNew!==false,
+      tag:payload.tag,
+      cardType:payload.cardType,
+      limit:payload.limit,
+    });
+    const previews=Object.fromEntries(cards.map(c=>[c.id,readerFlashcards.previewIntervals(c,now)]));
+    const stats=readerFlashcards.computeDeckStats(deck.cards,now,{untilEndOfDay:payload.untilEndOfDay===true});
+    return {ok:true,companionDir:dir,cards,previews,stats};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:flashcards-cross-due',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    let entries=Array.isArray(payload.entries)?payload.entries:null;
+    if(!entries&&typeof payload.workspaceRoot==='string'&&payload.workspaceRoot.trim()){
+      const loc=await readerWorkspace.location(payload.workspaceRoot,false);
+      const {data}=readerWorkspace.read(loc);
+      entries=[];
+      for(const b of (data.books||[])){
+        try{
+          const binding=await readerCompanion.getBinding(payload.workspaceRoot,b.id,{ensure:false});
+          entries.push({companionDir:binding.dir,bookId:b.id,bookTitle:b.title||path.basename(b.path)});
+        }catch{}
+      }
+    }
+    const res=await readerFlashcards.getCrossBookDueQueue(entries||[],payload.now??Date.now(),{
+      untilEndOfDay:payload.untilEndOfDay!==false,
+      includeNew:payload.includeNew!==false,
+      tag:payload.tag,
+      cardType:payload.cardType,
+      bookId:payload.bookId,
+      limit:payload.limit,
+    });
+    return {ok:true,...res};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:glossary-load',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir}=await resolveReaderCompanionDir(payload,{ensure:false});
+    const res=await readerGlossary.loadGlossary(dir);
+    return {ok:true,companionDir:dir,filePath:res.filePath,terms:res.terms,hasTable:res.hasTable,version:res.version};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:glossary-upsert',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir}=await resolveReaderCompanionDir(payload,{ensure:true});
+    const entry=payload.entry&&typeof payload.entry==='object'?payload.entry:payload;
+    const res=await readerGlossary.upsertTerm(dir,entry,{matchTerm:payload.matchTerm});
+    return {ok:true,companionDir:dir,term:res.term,action:res.action,terms:res.terms,version:res.version};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:glossary-delete',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const {dir}=await resolveReaderCompanionDir(payload,{ensure:true});
+    const res=await readerGlossary.deleteTerm(dir,payload.term||payload.termName);
+    return {ok:true,companionDir:dir,deleted:res.deleted,terms:res.terms,version:res.version};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:glossary-match',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    let terms=Array.isArray(payload.terms)?payload.terms:null;
+    if(!terms){
+      const {dir}=await resolveReaderCompanionDir(payload,{ensure:false});
+      const loaded=await readerGlossary.loadGlossary(dir);
+      terms=loaded.terms;
+    }
+    const matches=readerGlossary.findTermsInText(String(payload.text||''),terms,{
+      maxMatches:payload.maxMatches,
+      firstOccurrenceOnly:payload.firstOccurrenceOnly===true,
+    });
+    return {ok:true,matches,termCount:terms.length};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:edge-tts-voices',async(event,localePrefix='')=>{
+  try{
+    assertReaderSource(event);
+    return {ok:true,voices:readerEdgeTts.listVoices(localePrefix),defaultVoice:readerEdgeTts.DEFAULT_VOICE};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:edge-tts-synthesize',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const svc=getReaderEdgeTtsService();
+    const res=await svc.synthesizeSafe({
+      text:payload.text,
+      voice:payload.voice,
+      rate:payload.rate,
+      pitch:payload.pitch,
+      volume:payload.volume,
+      timeoutMs:payload.timeoutMs||12000,
+    });
+    if(!res.ok){
+      return {
+        ok:false,
+        code:res.code||'TTS_UNAVAILABLE',
+        error:res.error||'Edge-TTS 合成失败',
+        fallbackRecommended:res.fallbackRecommended!==false,
+      };
+    }
+    return {
+      ok:true,
+      audioBase64:res.audioBuffer.toString('base64'),
+      mimeType:res.mimeType||'audio/mpeg',
+      boundaries:Array.isArray(res.boundaries)?res.boundaries:[],
+      voice:res.voice,
+      rate:res.rate,
+      fromCache:!!res.fromCache,
+    };
+  }catch(error){
+    return {ok:false,code:error.code||'TTS_ERROR',error:error.message,fallbackRecommended:true};
+  }
+});
+ipcMain.handle('reader:pdf-ocr',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const input=payload.imageDataUrl||payload.imageBase64||payload.image||'';
+    const res=await readerPdfEnhance.recognizeImageBase64(input,{
+      lang:typeof payload.lang==='string'&&payload.lang.trim()?payload.lang.trim():'zh-Hans-CN',
+      timeoutMs:Number.isFinite(Number(payload.timeoutMs))?Number(payload.timeoutMs):15000,
+    });
+    return res;
+  }catch(error){
+    return {
+      ok:false,
+      engine:'winrt-ocr',
+      text:'',
+      lines:[],
+      errorCode:error.code||'OCR_ERROR',
+      error:error.message,
+      fallbackHint:readerPdfEnhance.DEFAULT_FALLBACK_HINT,
+    };
   }
 });
 for(const [op,method]of [

@@ -119,18 +119,254 @@ window.PdfReader = (() => {
     return out;
   }
 
-  /** 将 PDF.js TextContent 精准贴合渲染到透明 TextLayer */
+  /**
+   * 轻量双栏几何重排（与 src/main/reader/reader-pdf-enhance.js 同源算法）：
+   * 水平投影中缝检测 + 通栏标题/摘要/页脚保护 + 左栏→右栏防跨栏重排。
+   */
+  function detectColumnsAndSortItems(textItems, pageWidth) {
+    const rawList = Array.isArray(textItems) ? textItems : [];
+    const nodes = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const it = rawList[i];
+      if (!it || typeof it !== 'object') continue;
+      const str = typeof it.str === 'string' ? it.str : '';
+      if (!str) continue;
+      const tf = Array.isArray(it.transform) && it.transform.length >= 6 ? it.transform : null;
+      const x = tf ? Number(tf[4]) : Number(it.x);
+      const y = tf ? Number(tf[5]) : Number(it.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      let h = Number(it.height);
+      if (!Number.isFinite(h) || h <= 0) {
+        h = tf ? (Math.hypot(Number(tf[2]) || 0, Number(tf[3]) || 0) || Math.hypot(Number(tf[0]) || 0, Number(tf[1]) || 0) || 10) : 10;
+      }
+      let w = Number(it.width);
+      if (!Number.isFinite(w) || w <= 0) w = Math.max(1, str.length * h * 0.45);
+      nodes.push({ raw: it, str, hasText: str.trim().length > 0, idx: i, x, y, w, h, xEnd: x + w, xMid: x + w / 2, yTop: y + h });
+    }
+    const maxX = nodes.length ? Math.max(...nodes.map((n) => n.xEnd)) : 0;
+    const pw = Number.isFinite(Number(pageWidth)) && Number(pageWidth) > 0 ? Number(pageWidth) : Math.max(100, maxX + 20);
+    if (!nodes.length) return { layout: 'single', columnCount: 1, splitX: null, items: [], orderedText: '' };
+
+    const vis = nodes.filter((n) => n.hasText);
+    const hs = vis.map((n) => n.h).sort((a, b) => a - b);
+    const medH = hs.length ? hs[Math.floor(hs.length / 2)] : 10;
+    const lineTol = Math.max(3, medH * 0.55);
+
+    const groupLines = (list) => {
+      if (!list.length) return [];
+      const arr = list.slice().sort((a, b) => (Math.abs(b.y - a.y) > lineTol * 0.25 ? b.y - a.y : (a.x !== b.x ? a.x - b.x : a.idx - b.idx)));
+      const lines = [];
+      for (const n of arr) {
+        let hit = null;
+        for (let i = lines.length - 1; i >= Math.max(0, lines.length - 4); i--) {
+          const tol = Math.max(lineTol, Math.min(lines[i].avgH, n.h) * 0.55);
+          if (Math.abs(n.y - lines[i].y) <= tol) { hit = lines[i]; break; }
+        }
+        if (!hit) lines.push({ y: n.y, minY: n.y, maxY: n.yTop, avgH: n.h, nodes: [n] });
+        else {
+          const cnt = hit.nodes.length;
+          hit.y = (hit.y * cnt + n.y) / (cnt + 1);
+          hit.avgH = (hit.avgH * cnt + n.h) / (cnt + 1);
+          if (n.y < hit.minY) hit.minY = n.y;
+          if (n.yTop > hit.maxY) hit.maxY = n.yTop;
+          hit.nodes.push(n);
+        }
+      }
+      for (const l of lines) {
+        l.nodes.sort((a, b) => (a.x !== b.x ? a.x - b.x : a.idx - b.idx));
+        l.minX = l.nodes[0].x;
+        l.maxX = Math.max(...l.nodes.map((n) => n.xEnd));
+      }
+      lines.sort((a, b) => b.y - a.y);
+      return lines;
+    };
+
+    const mergeRuns = (line) => {
+      const vn = line.nodes.filter((n) => n.hasText);
+      if (!vn.length) return [];
+      const maxGap = Math.max(line.avgH * 1.6, Math.min(18, pw * 0.028));
+      const runs = [];
+      let cur = { minX: vn[0].x, maxX: vn[0].xEnd, nodes: [vn[0]] };
+      for (let i = 1; i < vn.length; i++) {
+        if (vn[i].x - cur.maxX <= maxGap) {
+          cur.maxX = Math.max(cur.maxX, vn[i].xEnd);
+          cur.nodes.push(vn[i]);
+        } else {
+          runs.push(cur);
+          cur = { minX: vn[i].x, maxX: vn[i].xEnd, nodes: [vn[i]] };
+        }
+      }
+      runs.push(cur);
+      return runs;
+    };
+
+    const numBins = Math.max(120, Math.min(480, Math.round(pw / 2)));
+    const binW = pw / numBins;
+    const profile = new Float64Array(numBins);
+    const allVisLines = groupLines(vis);
+    const cLeft = pw * 0.47, cRight = pw * 0.53, maxSingleSpan = pw * 0.52;
+    let bodySamples = 0;
+    const colCandidates = [];
+    for (const line of allVisLines) {
+      const runs = mergeRuns(line);
+      if (runs.some((r) => (r.maxX - r.minX >= maxSingleSpan) || (r.minX < cLeft && r.maxX > cRight))) continue;
+      for (const r of runs) {
+        for (const n of r.nodes) {
+          colCandidates.push(n);
+          const sB = Math.max(0, Math.floor(n.x / binW));
+          const eB = Math.min(numBins - 1, Math.floor(n.xEnd / binW));
+          for (let b = sB; b <= eB; b++) profile[b] += 1;
+          bodySamples++;
+        }
+      }
+    }
+
+    let bestGutter = null;
+    if (bodySamples >= 4) {
+      const sL = Math.floor(numBins * 0.34), sR = Math.ceil(numBins * 0.66);
+      let lPeak = 0, rPeak = 0;
+      for (let b = 0; b < sL; b++) if (profile[b] > lPeak) lPeak = profile[b];
+      for (let b = sR; b < numBins; b++) if (profile[b] > rPeak) rPeak = profile[b];
+      const minPeak = Math.min(lPeak, rPeak);
+      if (minPeak >= 2) {
+        const vThresh = Math.max(0, Math.floor(minPeak * 0.15));
+        const minGutterW = Math.max(6, pw * 0.012);
+        const valleys = [];
+        let inV = false, vS = 0, vSum = 0;
+        for (let b = sL; b <= sR; b++) {
+          if (profile[b] <= vThresh) {
+            if (!inV) { inV = true; vS = b; vSum = profile[b]; } else vSum += profile[b];
+          } else if (inV) { valleys.push({ s: vS, e: b - 1, sum: vSum }); inV = false; }
+        }
+        if (inV) valleys.push({ s: vS, e: sR, sum: vSum });
+        let bestScore = -Infinity;
+        for (const v of valleys) {
+          const lx = v.s * binW, rx = (v.e + 1) * binW, gw = rx - lx;
+          if (gw < minGutterW) continue;
+          const cx = (lx + rx) / 2;
+          const score = (gw / pw) * 10 - (v.sum / (v.e - v.s + 1)) * 2.5 - (Math.abs(cx - pw * 0.5) / pw) * 4;
+          if (score > bestScore) { bestScore = score; bestGutter = { left: lx, right: rx, width: gw, splitX: cx }; }
+        }
+      }
+    }
+
+    let isDouble = false;
+    let doubleTopY = -Infinity, doubleBottomY = Infinity;
+    if (bestGutter) {
+      const tol = Math.max(2, bestGutter.width * 0.15);
+      const lNodes = [], rNodes = [];
+      for (const n of colCandidates) {
+        if (n.xEnd <= bestGutter.right + tol && n.xMid < bestGutter.splitX) lNodes.push(n);
+        else if (n.x >= bestGutter.left - tol && n.xMid >= bestGutter.splitX) rNodes.push(n);
+      }
+      const lLines = groupLines(lNodes), rLines = groupLines(rNodes);
+      if (lLines.length >= 2 && rLines.length >= 2) {
+        let paired = 0;
+        const usedR = new Set();
+        const rowTol = Math.max(medH * 1.4, 12);
+        for (const ll of lLines) {
+          for (let j = 0; j < rLines.length; j++) {
+            if (!usedR.has(j) && Math.abs(ll.y - rLines[j].y) <= rowTol) { paired++; usedR.add(j); break; }
+          }
+        }
+        const lMinY = Math.min(...lLines.map((l) => l.minY)), lMaxY = Math.max(...lLines.map((l) => l.maxY));
+        const rMinY = Math.min(...rLines.map((l) => l.minY)), rMaxY = Math.max(...rLines.map((l) => l.maxY));
+        const ovY = Math.max(0, Math.min(lMaxY, rMaxY) - Math.max(lMinY, rMinY));
+        const minSpan = Math.max(1, Math.min(lMaxY - lMinY, rMaxY - rMinY));
+        const lMaxW = Math.max(...lLines.map((l) => l.maxX - l.minX));
+        const rMaxW = Math.max(...rLines.map((l) => l.maxX - l.minX));
+        if (paired >= 2 && (ovY / minSpan) >= 0.25 && lMaxW >= pw * 0.12 && rMaxW >= pw * 0.12) {
+          isDouble = true;
+          doubleTopY = Math.max(lMaxY, rMaxY);
+          doubleBottomY = Math.min(lMinY, rMinY);
+        }
+      }
+    }
+
+    const toText = (ordered) => {
+      const chunks = [];
+      let prev = null, cur = '';
+      for (const it of ordered) {
+        if (!it.str) continue;
+        if (!prev) cur = it.str;
+        else {
+          const sameCol = it.column === prev.column;
+          const sameLine = sameCol && Math.abs(it._y - prev._y) <= Math.max(3, Math.min(it._h, prev._h) * 0.6) && it._x >= prev._x - 2;
+          if (!sameCol) { if (cur.trim()) chunks.push(cur.trim()); chunks.push(''); cur = it.str; }
+          else if (!sameLine) { if (cur.trim()) chunks.push(cur.trim()); cur = it.str; }
+          else {
+            const gap = it._x - (prev._x + prev._w);
+            const sp = gap > Math.max(1.5, it._h * 0.18) && !/\s$/.test(cur) && !/^\s/.test(it.str);
+            cur += (sp ? ' ' : '') + it.str;
+          }
+        }
+        prev = it;
+      }
+      if (cur.trim()) chunks.push(cur.trim());
+      return chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    };
+
+    if (!isDouble) {
+      const sorted = [];
+      for (const l of groupLines(nodes)) for (const n of l.nodes) sorted.push({ ...n.raw, column: 0, _x: n.x, _y: n.y, _w: n.w, _h: n.h });
+      return { layout: 'single', columnCount: 1, splitX: null, items: sorted, orderedText: toText(sorted) };
+    }
+
+    const splitX = bestGutter.splitX;
+    const crossTol = Math.max(2, bestGutter.width * 0.15);
+    const fullTop = [], leftNodes = [], rightNodes = [], fullBottom = [];
+    for (const line of groupLines(nodes)) {
+      const vLine = line.nodes.filter((n) => n.hasText);
+      const hasCrossing = vLine.some((n) => n.x < bestGutter.left - crossTol && n.xEnd > bestGutter.right + crossTol);
+      let contAcross = false;
+      if (!hasCrossing && line.minX < splitX && line.maxX > splitX) {
+        let maxGap = 0;
+        for (let i = 0; i < vLine.length - 1; i++) {
+          if (vLine[i].xEnd <= bestGutter.right + crossTol && vLine[i + 1].x >= bestGutter.left - crossTol) {
+            maxGap = Math.max(maxGap, vLine[i + 1].x - vLine[i].xEnd);
+          }
+        }
+        if (maxGap < Math.max(bestGutter.width * 0.72, line.avgH * 1.1)) contAcross = true;
+      }
+      const isOuterFull = line.y > doubleTopY + lineTol || line.y < doubleBottomY - lineTol;
+      if (hasCrossing || contAcross || isOuterFull) {
+        const dest = line.y >= doubleBottomY ? fullTop : fullBottom;
+        for (const n of line.nodes) dest.push(n);
+      } else {
+        for (const n of line.nodes) {
+          if (n.xMid < splitX) leftNodes.push(n);
+          else rightNodes.push(n);
+        }
+      }
+    }
+
+    const emit = (list, col) => {
+      const out = [];
+      for (const l of groupLines(list)) for (const n of l.nodes) out.push({ ...n.raw, column: col, _x: n.x, _y: n.y, _w: n.w, _h: n.h });
+      return out;
+    };
+    const ordered = [...emit(fullTop, 0), ...emit(leftNodes, 1), ...emit(rightNodes, 2), ...emit(fullBottom, 0)];
+    return { layout: 'double', columnCount: 2, splitX, items: ordered, orderedText: toText(ordered) };
+  }
+
+  /** 将 PDF.js TextContent 精准贴合渲染到透明 TextLayer（自动执行双栏防跨栏重排） */
   function paintTextLayer(pdfjsLib, textContent, viewport, layerEl, searchQuery = '') {
     layerEl.replaceChildren();
     const q = String(searchQuery || '').trim().toLowerCase();
     const frag = document.createDocumentFragment();
     const utilTransform = pdfjsLib?.Util?.transform;
+    const baseWidth = viewport?.scale ? (viewport.width / viewport.scale) : (viewport?.width || 612);
+    const layoutRes = detectColumnsAndSortItems(textContent?.items || [], baseWidth);
+    layerEl.dataset.columnLayout = layoutRes.layout;
+    if (layoutRes.splitX != null) layerEl.dataset.columnSplitX = String(Math.round(layoutRes.splitX));
+    else delete layerEl.dataset.columnSplitX;
 
-    for (const item of textContent.items || []) {
+    for (const item of layoutRes.items) {
       const str = item?.str;
       if (!str) continue;
       const span = document.createElement('span');
       span.textContent = str;
+      span.dataset.column = String(item.column ?? 0);
       const tx = utilTransform
         ? utilTransform(viewport.transform, item.transform)
         : [item.transform[0] * viewport.scale, 0, 0, -item.transform[3] * viewport.scale, item.transform[4] * viewport.scale, viewport.height - item.transform[5] * viewport.scale];
@@ -170,6 +406,7 @@ window.PdfReader = (() => {
       }
       delete span.dataset.targetWidth;
     }
+    return layoutRes;
   }
 
   function mount({ path, buffer, embedded = false }) {
@@ -197,10 +434,11 @@ window.PdfReader = (() => {
     let searchCursor = -1;
     let currentScale = prefs.scale || 1.2;
     let basePageSize = { width: 612, height: 792 };
-    let pdfTts = { active: false, paused: false, segments: [], segIdx: 0, pageIdx: 0, seq: 0 };
+    let pdfTts = { active: false, paused: false, segments: [], segIdx: 0, pageIdx: 0, seq: 0, audio: null, audioUrl: null, fallbackUsed: false };
 
     const renderedPages = new Map(); // pageIndex -> { task, canvas, scale, crop }
     const pageTextCache = new Map(); // pageIndex -> string
+    const pageLayoutCache = new Map(); // pageIndex -> { layout, columnCount, splitX }
     const pageMeta = new Map(); // pageIndex -> { width, height, crop }
     const slotEls = [];
     let observer = null;
@@ -264,6 +502,8 @@ window.PdfReader = (() => {
     const toolGroup = document.createElement('div');
     toolGroup.className = 'pdf-bar-group';
     const boxBtn = mkBtn('框选', '框选页面中的公式、图表或表格（也可按住 Alt 拖拽）');
+    const ocrPageBtn = mkBtn('OCR 本页', '对当前 PDF 页面执行本机 WinRT 离线 OCR 识别文字');
+    ocrPageBtn.dataset.pdfOcrPage = '1';
     const searchBtn = mkBtn('搜索', '全文搜索 (Ctrl+F)');
     const ttsBtn = mkBtn('听书', '朗读当前 PDF 页并自动翻页');
     const parallelBtn = mkBtn('平行', '双书平行对照阅读（可并排 PDF 或 EPUB/TXT 并联动翻页）');
@@ -276,10 +516,10 @@ window.PdfReader = (() => {
     const viewSummary = document.createElement('summary');
     viewSummary.className = 'pdf-btn';
     viewSummary.textContent = '视图 ▾';
-    viewSummary.title = '排版、主题、框选、听书、平行对照与专注模式';
+    viewSummary.title = '排版、主题、框选、OCR、听书、平行对照与专注模式';
     const viewPop = document.createElement('div');
     viewPop.className = 'pdf-view-pop';
-    viewPop.append(fitPageBtn, spreadBtn, paginatedBtn, cropBtn, themeBtn, boxBtn, ttsBtn, parallelBtn, focusBtn, markBtn);
+    viewPop.append(fitPageBtn, spreadBtn, paginatedBtn, cropBtn, themeBtn, boxBtn, ocrPageBtn, ttsBtn, parallelBtn, focusBtn, markBtn);
     viewDetails.append(viewSummary, viewPop);
 
     const bilingualBtn = mkBtn('双语', '开启当前页双语对照侧栏（支持缓存复用与一键存入伴读）');
@@ -821,6 +1061,21 @@ window.PdfReader = (() => {
             window.MI?.toast?.(res?.error || '写入伴读笔记失败', 'err');
           }
         };
+        const fcAction = mkBtn('制卡', '将选中文本生成间隔复习闪卡（带页码锚点）');
+        fcAction.onclick = () => {
+          const sel = pendingSelection;
+          hideSelPop();
+          window.getSelection()?.removeAllRanges?.();
+          if (!sel?.text) return;
+          const ctx = window.Reader?.notesContext?.({ path });
+          const uri = ctx?.book ? `kira-book://${encodeURIComponent(ctx.book)}?ch=${sel.pageIndex}&block=0&page=${sel.pageIndex + 1}` : '';
+          window.ReadingSpace?.openFlashcardCreator?.({
+            front: `关于「${sel.text.slice(0, 48)}${sel.text.length > 48 ? '…' : ''}」的核心要点是什么？`,
+            back: sel.text,
+            sourceQuote: sel.text,
+            anchorUri: uri,
+          });
+        };
         const aiAction = mkBtn('✦ 问 AI', '携带选中文字问右侧 AI');
         aiAction.onclick = () => {
           const sel = pendingSelection;
@@ -836,9 +1091,16 @@ window.PdfReader = (() => {
             else navigator.clipboard?.writeText?.(txt).catch(() => {});
           }
         };
-        selPop.append(sep, trAction, noteAction, compAction, aiAction, copyAction);
+        selPop.append(sep, trAction, noteAction, compAction, fcAction, aiAction, copyAction);
       } else if (mode === 'area') {
-        const aiAction = mkBtn('✦ 截给 AI 讲解', '把框选的公式/图表高清截图发给右侧 DSH / 反重力 AI', 'pdf-btn active');
+        const ocrAction = mkBtn('OCR 识别文字', '使用本机 WinRT 离线 OCR 提取框选区域中的文字', 'pdf-btn active');
+        ocrAction.dataset.pdfAreaOcr = '1';
+        ocrAction.onclick = () => {
+          const sel = pendingSelection;
+          hideSelPop();
+          if (sel?.areaImage) void runOcrOnRegion(sel.pageIndex, sel.areaImage);
+        };
+        const aiAction = mkBtn('✦ 截给 AI 讲解', '把框选的公式/图表高清截图发给右侧 AI');
         aiAction.onclick = () => {
           const sel = pendingSelection;
           hideSelPop();
@@ -848,7 +1110,7 @@ window.PdfReader = (() => {
         saveAction.onclick = () => { void saveAreaSnipNote(); };
         const cancelAction = mkBtn('取消', '取消框选');
         cancelAction.onclick = () => hideSelPop();
-        selPop.append(aiAction, saveAction, cancelAction);
+        selPop.append(ocrAction, aiAction, saveAction, cancelAction);
       }
 
       selPop.hidden = false;
@@ -967,12 +1229,20 @@ window.PdfReader = (() => {
         applySlotGeometry(slot, pageIdx);
         if (ph) ph.hidden = true;
 
-        // Layer 2: 透明对齐文字层
+        // Layer 2: 透明对齐文字层（双栏自动防跨栏重排）
         const textContent = await page.getTextContent();
         if (disposed || renderedPages.get(pageIdx) !== record) return;
-        const plainText = (textContent.items || []).map((it) => it.str + (it.hasEOL ? '\n' : '')).join('');
-        pageTextCache.set(pageIdx, plainText);
-        paintTextLayer(pdfjsLib, textContent, viewport, textLayer, searchQuery);
+        const layoutRes = paintTextLayer(pdfjsLib, textContent, viewport, textLayer, searchQuery);
+        pageLayoutCache.set(pageIdx, { layout: layoutRes.layout, columnCount: layoutRes.columnCount, splitX: layoutRes.splitX });
+        const fallbackPlain = (textContent.items || []).map((it) => it.str + (it.hasEOL ? '\n' : '')).join('');
+        pageTextCache.set(pageIdx, layoutRes.orderedText || fallbackPlain);
+        const badgeEl = slot.querySelector('.pdf-page-badge');
+        if (badgeEl) {
+          badgeEl.textContent = layoutRes.layout === 'double'
+            ? `${pageIdx + 1} / ${totalPages} · 双栏防跨栏`
+            : `${pageIdx + 1} / ${totalPages}`;
+          badgeEl.classList.toggle('is-double-col', layoutRes.layout === 'double');
+        }
         renderPageHighlights(pageIdx);
         trimDistantPages(currentIndex);
       } catch (err) {
@@ -1364,12 +1634,24 @@ window.PdfReader = (() => {
             void askAiWithSelection({ pageIndex: n.source?.index || 0, text: n.quote || n.body || '' });
           }
         };
+        const cardBtn = mkBtn('制卡', '将此条批注转为间隔复习闪卡');
+        cardBtn.onclick = () => {
+          const ctxNow = window.Reader?.notesContext?.({ path });
+          const pgIdx = n.source?.index || 0;
+          const uri = ctxNow?.book ? `kira-book://${encodeURIComponent(ctxNow.book)}?ch=${pgIdx}&block=0&page=${pgIdx + 1}` : '';
+          window.ReadingSpace?.openFlashcardCreator?.({
+            front: n.title || ((n.quote || n.body || '').slice(0, 60) + ' 的核心含义是什么？'),
+            back: n.body || n.quote || '',
+            sourceQuote: n.quote || '',
+            anchorUri: uri,
+          });
+        };
         const delBtn = mkBtn('删除', '删除此条记录');
         delBtn.onclick = async () => {
           const next = bookNotes.filter((item) => item.id !== n.id);
           await persistPdfNotes(next);
         };
-        acts.append(jumpBtn, askBtn, delBtn);
+        acts.append(jumpBtn, askBtn, cardBtn, delBtn);
         card.append(acts);
         listEl.append(card);
       }
@@ -1478,7 +1760,181 @@ window.PdfReader = (() => {
       });
     }
 
-    // ---------- PDF TTS 朗读听书（逐段朗读并自动翻页，接入全局状态栏） ----------
+    // ---------- 离线 WinRT OCR 轻弹窗 ----------
+    let ocrModalEl = null;
+    function closeOcrModal() {
+      if (ocrModalEl) { ocrModalEl.remove(); ocrModalEl = null; }
+    }
+
+    async function runOcrOnRegion(pageIdx, areaImage) {
+      closeOcrModal();
+      const modal = document.createElement('div');
+      modal.className = 'pdf-ocr-modal';
+      modal.dataset.pdfOcrModal = '1';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-label', '离线 OCR 识别结果');
+      modal.innerHTML =
+        `<div class="pdf-ocr-head">` +
+          `<strong>离线 OCR 识别 · 第 ${pageIdx + 1} 页</strong>` +
+          `<span class="pdf-ocr-badge" data-ocr-badge>正在识别…</span>` +
+          `<button type="button" class="pdf-btn" data-ocr-close aria-label="关闭">×</button>` +
+        `</div>` +
+        `<div class="pdf-ocr-body">` +
+          `<div class="pdf-ocr-loading" data-ocr-loading>正在调用本机 Windows 离线 OCR 引擎识别文字…</div>` +
+          `<textarea class="pdf-ocr-text" data-ocr-text rows="6" hidden></textarea>` +
+          `<div class="pdf-ocr-fallback" data-ocr-fallback hidden></div>` +
+        `</div>` +
+        `<div class="pdf-ocr-foot" data-ocr-foot hidden></div>`;
+      modal.querySelector('[data-ocr-close]').onclick = closeOcrModal;
+      shell.append(modal);
+      ocrModalEl = modal;
+
+      if (!window.myIDE?.reader?.pdfOcr) {
+        modal.querySelector('[data-ocr-loading]').hidden = true;
+        modal.querySelector('[data-ocr-badge]').textContent = '不可用';
+        const fb = modal.querySelector('[data-ocr-fallback]');
+        fb.hidden = false;
+        fb.textContent = '当前环境未挂载离线 OCR 接口，建议直接将框选截图发送给 AI 视觉识别。';
+        const foot = modal.querySelector('[data-ocr-foot]');
+        foot.hidden = false;
+        const aiBtn = mkBtn('✦ 改用 AI 视觉识别', '将截图发给 AI 解析', 'pdf-btn active');
+        aiBtn.onclick = () => { closeOcrModal(); void askAiWithAreaSnip({ pageIndex: pageIdx, areaImage }); };
+        foot.append(aiBtn);
+        return { ok: false, error: 'OCR IPC 不可用' };
+      }
+
+      const res = await window.myIDE.reader.pdfOcr({ imageDataUrl: areaImage, lang: 'zh-Hans-CN' });
+      if (disposed || ocrModalEl !== modal) return res;
+      modal.querySelector('[data-ocr-loading]').hidden = true;
+      const badge = modal.querySelector('[data-ocr-badge]');
+      const ta = modal.querySelector('[data-ocr-text]');
+      const fb = modal.querySelector('[data-ocr-fallback]');
+      const foot = modal.querySelector('[data-ocr-foot]');
+      foot.hidden = false;
+
+      if (res?.ok) {
+        badge.textContent = res.detectedLang ? `WinRT · ${res.detectedLang}` : 'WinRT 离线完成';
+        badge.classList.add('is-ok');
+        ta.hidden = false;
+        ta.value = res.text || '';
+        const copyBtn = mkBtn('复制文字', '复制识别结果到剪贴板', 'pdf-btn');
+        copyBtn.dataset.ocrCopy = '1';
+        copyBtn.onclick = () => {
+          const val = ta.value.trim();
+          if (!val) return;
+          if (window.myIDE?.clip?.copy) window.myIDE.clip.copy(val);
+          else navigator.clipboard?.writeText?.(val).catch(() => {});
+          window.MI?.toast?.('已复制 OCR 识别文字');
+        };
+        const compBtn = mkBtn('记入伴读 index.md', '带页码锚点追加到伴读主笔记', 'pdf-btn active');
+        compBtn.dataset.ocrCompanion = '1';
+        compBtn.onclick = async () => {
+          const val = ta.value.trim();
+          if (!val) return;
+          const ctx = window.Reader?.notesContext?.({ path });
+          if (!ctx || !window.myIDE?.reader?.companionAppendExcerpt) {
+            window.MI?.toast?.('请将 PDF 放入书库工作区后再写入伴读笔记', 'err');
+            return;
+          }
+          const r = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
+            quote: val.slice(0, 4000),
+            note: '【离线 OCR 摘录】',
+            chapterTitle: `第 ${pageIdx + 1} 页`,
+            page: pageIdx + 1,
+          });
+          if (r?.ok) {
+            closeOcrModal();
+            window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+          } else {
+            window.MI?.toast?.(r?.error || '写入伴读失败', 'err');
+          }
+        };
+        const cardBtn = mkBtn('制卡', '用识别文字一键生成闪卡', 'pdf-btn');
+        cardBtn.onclick = () => {
+          const val = ta.value.trim();
+          if (!val) return;
+          const ctx = window.Reader?.notesContext?.({ path });
+          const uri = ctx?.book ? `kira-book://${encodeURIComponent(ctx.book)}?ch=${pageIdx}&block=0&page=${pageIdx + 1}` : '';
+          closeOcrModal();
+          window.ReadingSpace?.openFlashcardCreator?.({
+            front: `关于第 ${pageIdx + 1} 页 OCR 片段的核心要点是什么？`,
+            back: val,
+            sourceQuote: val,
+            anchorUri: uri,
+          });
+        };
+        const aiBtn = mkBtn('✦ 问 AI 解析', '把识别文字发给右侧 AI 精讲', 'pdf-btn');
+        aiBtn.dataset.ocrAskAi = '1';
+        aiBtn.onclick = () => {
+          const val = ta.value.trim();
+          closeOcrModal();
+          if (val) void askAiWithSelection({ pageIndex: pageIdx, text: val });
+          else void askAiWithAreaSnip({ pageIndex: pageIdx, areaImage });
+        };
+        foot.append(copyBtn, compBtn, cardBtn, aiBtn);
+      } else {
+        badge.textContent = '需回退 AI';
+        badge.classList.add('is-warn');
+        fb.hidden = false;
+        fb.textContent = `${res?.error || '离线 OCR 识别失败'}。${res?.fallbackHint || '建议直接截给 AI 视觉识别。'}`;
+        const aiBtn = mkBtn('✦ 改用 AI 视觉识别', '将框选截图发给 AI 解析', 'pdf-btn active');
+        aiBtn.onclick = () => { closeOcrModal(); void askAiWithAreaSnip({ pageIndex: pageIdx, areaImage }); };
+        foot.append(aiBtn);
+      }
+      return res;
+    }
+
+    async function renderPageThumbnail(pageIdx, canvasEl, targetWidth = 112) {
+      if (disposed || !pdfDoc || !canvasEl || pageIdx < 0 || pageIdx >= totalPages) return false;
+      try {
+        const page = await pdfDoc.getPage(pageIdx + 1);
+        if (disposed || !canvasEl.isConnected) return false;
+        const vp1 = page.getViewport({ scale: 1 });
+        const scale = Math.max(0.12, Math.min(0.6, targetWidth / Math.max(1, vp1.width)));
+        const vp = page.getViewport({ scale });
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        canvasEl.width = Math.max(1, Math.floor(vp.width * dpr));
+        canvasEl.height = Math.max(1, Math.floor(vp.height * dpr));
+        canvasEl.style.width = Math.round(vp.width) + 'px';
+        canvasEl.style.height = Math.round(vp.height) + 'px';
+        const ctx = canvasEl.getContext('2d', { alpha: false });
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    // ---------- PDF TTS 朗读听书（Edge-TTS 自然语音优先 + 系统语音兜底 + 当前句高亮跟随） ----------
+    function clearPdfTtsHighlight() {
+      shell.querySelectorAll('.pdf-tts-active').forEach((el) => el.classList.remove('pdf-tts-active'));
+    }
+    function highlightPdfTtsSegment(pageIdx, segText) {
+      clearPdfTtsHighlight();
+      const slot = slotEls[pageIdx];
+      const layer = slot?.querySelector('.pdf-text-layer');
+      if (!layer || !segText) return;
+      const needle = segText.replace(/\s+/g, '').slice(0, 18).toLowerCase();
+      if (!needle) return;
+      const spans = [...layer.children];
+      let firstHit = null;
+      for (const sp of spans) {
+        const st = (sp.textContent || '').replace(/\s+/g, '').toLowerCase();
+        if (st && (needle.includes(st) || st.includes(needle.slice(0, Math.min(8, needle.length))))) {
+          sp.classList.add('pdf-tts-active');
+          if (!firstHit) firstHit = sp;
+        }
+      }
+      if (firstHit) firstHit.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    }
+    function disposePdfTtsAudio() {
+      if (pdfTts.audio) {
+        try { pdfTts.audio.pause(); pdfTts.audio.onended = null; pdfTts.audio.onerror = null; pdfTts.audio.src = ''; } catch {}
+        pdfTts.audio = null;
+      }
+      if (pdfTts.audioUrl) { try { URL.revokeObjectURL(pdfTts.audioUrl); } catch {} pdfTts.audioUrl = null; }
+    }
     function syncPdfTtsStatusBar() {
       const barEl = document.getElementById('sb-tts');
       if (!barEl) return;
@@ -1498,6 +1954,8 @@ window.PdfReader = (() => {
       pdfTts.active = false;
       pdfTts.paused = false;
       pdfTts.segments = [];
+      disposePdfTtsAudio();
+      clearPdfTtsHighlight();
       try { window.speechSynthesis?.cancel?.(); } catch {}
       syncPdfTtsStatusBar();
       syncToolbar();
@@ -1513,44 +1971,95 @@ window.PdfReader = (() => {
       const segs = raw ? raw.split(/(?<=[。！？.!?;；])\s*/).map((s) => s.trim()).filter(Boolean) : [];
       if (!segs.length) {
         if (pageIdx + 1 < totalPages) void speakPdfPage(pageIdx + 1, seq);
-        else { window.MI?.toast?.('当前页无可朗读文字（可能为纯扫描图）', 'err'); stopPdfTts(); }
+        else { window.MI?.toast?.('当前页无可朗读文字（可能为纯扫描图，可点击「OCR 本页」）', 'err'); stopPdfTts(); }
         return;
       }
       pdfTts.segments = segs;
       pdfTts.segIdx = 0;
       syncPdfTtsStatusBar();
-      const playNext = () => {
-        if (disposed || !pdfTts.active || pdfTts.paused || pdfTts.seq !== seq) return;
-        if (pdfTts.segIdx >= pdfTts.segments.length) {
-          void speakPdfPage(pageIdx + 1, seq);
+      const playSystem = (text) => {
+        if (typeof window.speechSynthesis === 'undefined' || typeof window.SpeechSynthesisUtterance !== 'function') {
+          stopPdfTts();
           return;
         }
-        const utter = new window.SpeechSynthesisUtterance(pdfTts.segments[pdfTts.segIdx]);
+        const utter = new window.SpeechSynthesisUtterance(text);
         utter.rate = window.Reader?.getTtsRate?.() || 1;
         utter.onend = () => {
           if (disposed || !pdfTts.active || pdfTts.paused || pdfTts.seq !== seq) return;
           pdfTts.segIdx++;
-          playNext();
+          void playNext();
         };
         utter.onerror = () => { if (pdfTts.seq === seq) stopPdfTts(); };
         window.speechSynthesis.cancel();
         window.speechSynthesis.speak(utter);
       };
-      playNext();
+      const playNext = async () => {
+        if (disposed || !pdfTts.active || pdfTts.paused || pdfTts.seq !== seq) return;
+        if (pdfTts.segIdx >= pdfTts.segments.length) {
+          void speakPdfPage(pageIdx + 1, seq);
+          return;
+        }
+        const segText = pdfTts.segments[pdfTts.segIdx];
+        highlightPdfTtsSegment(pageIdx, segText);
+        disposePdfTtsAudio();
+        const useEdge = (window.Reader?.getTtsEngine?.() !== 'system') && !pdfTts.fallbackUsed && typeof window.myIDE?.reader?.edgeTtsSynthesize === 'function';
+        if (useEdge) {
+          try {
+            const res = await window.myIDE.reader.edgeTtsSynthesize({
+              text: segText,
+              voice: window.Reader?.getTtsVoice?.() || 'zh-CN-XiaoxiaoNeural',
+              rate: window.Reader?.getTtsRate?.() || 1,
+            });
+            if (disposed || !pdfTts.active || pdfTts.paused || pdfTts.seq !== seq) return;
+            if (res?.ok && res.audioBase64) {
+              const bin = atob(res.audioBase64);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const url = URL.createObjectURL(new Blob([bytes], { type: res.mimeType || 'audio/mpeg' }));
+              pdfTts.audioUrl = url;
+              const audio = new Audio(url);
+              pdfTts.audio = audio;
+              audio.onended = () => {
+                if (disposed || !pdfTts.active || pdfTts.paused || pdfTts.seq !== seq) return;
+                disposePdfTtsAudio();
+                pdfTts.segIdx++;
+                void playNext();
+              };
+              audio.onerror = () => {
+                if (pdfTts.seq !== seq) return;
+                disposePdfTtsAudio();
+                pdfTts.fallbackUsed = true;
+                playSystem(segText);
+              };
+              await audio.play();
+              return;
+            }
+            pdfTts.fallbackUsed = true;
+          } catch {
+            pdfTts.fallbackUsed = true;
+          }
+        }
+        playSystem(segText);
+      };
+      void playNext();
     }
 
     async function togglePdfTts() {
-      if (typeof window.speechSynthesis === 'undefined' || typeof window.SpeechSynthesisUtterance !== 'function') {
+      const hasAnyTts = typeof window.myIDE?.reader?.edgeTtsSynthesize === 'function'
+        || (typeof window.speechSynthesis !== 'undefined' && typeof window.SpeechSynthesisUtterance === 'function');
+      if (!hasAnyTts) {
         window.MI?.toast?.('当前环境不支持语音朗读', 'err');
         return;
       }
       if (pdfTts.active) {
         if (pdfTts.paused) {
           pdfTts.paused = false;
-          try { window.speechSynthesis.resume(); } catch {}
+          if (pdfTts.audio) { try { await pdfTts.audio.play(); } catch {} }
+          else { try { window.speechSynthesis.resume(); } catch {} }
         } else {
           pdfTts.paused = true;
-          try { window.speechSynthesis.pause(); } catch {}
+          if (pdfTts.audio) { try { pdfTts.audio.pause(); } catch {} }
+          else { try { window.speechSynthesis.pause(); } catch {} }
         }
         syncPdfTtsStatusBar();
         syncToolbar();
@@ -1559,6 +2068,7 @@ window.PdfReader = (() => {
       try { window.Reader?.stopTts?.(); } catch {}
       pdfTts.active = true;
       pdfTts.paused = false;
+      pdfTts.fallbackUsed = false;
       const seq = ++pdfTts.seq;
       syncToolbar();
       await speakPdfPage(currentIndex, seq);
@@ -1639,6 +2149,14 @@ window.PdfReader = (() => {
       boxMode = !boxMode;
       hideSelPop();
       syncToolbar();
+    };
+    ocrPageBtn.onclick = async () => {
+      viewDetails.open = false;
+      await renderPage(currentIndex);
+      const canvas = slotEls[currentIndex]?.querySelector('.pdf-page-canvas');
+      const img = cropCanvasRegion(canvas, { x: 0, y: 0, w: 1, h: 1 });
+      if (!img) { window.MI?.toast?.('请等待当前页渲染完成后再执行 OCR', 'err'); return; }
+      void runOcrOnRegion(currentIndex, img);
     };
     searchBtn.onclick = () => {
       searchBar.hidden = !searchBar.hidden;
@@ -1825,6 +2343,9 @@ window.PdfReader = (() => {
       setTheme: (th) => { prefs.theme = th; savePrefs(prefs); syncToolbar(); },
       toggleParallel: (p) => parallel?.toggle(p),
       toggleTts: () => togglePdfTts(),
+      renderPageThumbnail,
+      runOcrOnRegion,
+      getPageLayout: (idx = currentIndex) => pageLayoutCache.get(idx) || null,
     };
 
     let loadingTask = null;
@@ -1832,6 +2353,7 @@ window.PdfReader = (() => {
 
     shell.previewDispose = () => {
       disposed = true;
+      closeOcrModal();
       cancelPdfBilingual();
       promptUnsub?.();
       stopPdfTts();
@@ -1986,6 +2508,7 @@ window.PdfReader = (() => {
   return {
     mount,
     detectInkCrop,
+    detectColumnsAndSortItems,
     resolvePdfOutline,
     normalizeSelectionRects,
     HIGHLIGHT_COLORS,

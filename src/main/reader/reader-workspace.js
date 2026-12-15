@@ -8,8 +8,8 @@ const yauzl = require('yauzl');
 const { DOMParser } = require('@xmldom/xmldom');
 const FileWrite = require('../files/file-write');
 
-const CORE_EXT_RE = /\.(txt|epub|cbz|zip)$/i;
-const ALL_EXT_RE = /\.(txt|epub|cbz|zip|pdf|md|markdown|docx)$/i;
+const CORE_EXT_RE = /\.(txt|epub|cbz|cbr|zip|mobi|azw3)$/i;
+const ALL_EXT_RE = /\.(txt|epub|cbz|cbr|zip|mobi|azw3|pdf|md|markdown|docx)$/i;
 const COVER_IMG_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 const COVER_TONE_SET = new Set(['teal', 'indigo', 'sage', 'terra', 'plum', 'amber']);
 const CODE_LIKE_TXT_RE = /\.(?:vue|ts|tsx|js|jsx|mjs|cjs|py|java|go|rs|cpp|c|h|cs|php|rb|css|scss|less|html|htm|json|yaml|yml|toml|xml|sql|sh|bat|ps1|log|lock|map|d\.ts)\.txt$/i;
@@ -29,8 +29,9 @@ function supported(file, opts = null) {
 }
 
 function inferKind(file) {
-  if (/\.(cbz|zip)$/i.test(file)) return 'comic';
+  if (/\.(cbz|cbr|zip)$/i.test(file)) return 'comic';
   if (/\.epub$/i.test(file)) return 'epub';
+  if (/\.(mobi|azw3)$/i.test(file)) return 'mobi';
   if (/\.pdf$/i.test(file)) return 'pdf';
   if (/\.(md|markdown)$/i.test(file)) return 'markdown';
   if (/\.docx$/i.test(file)) return 'docx';
@@ -639,7 +640,7 @@ async function importFile(root, sourcePath) {
   const realSource = await p.realpath(sourcePath);
   const st = await p.stat(realSource);
   if (!st.isFile()) throw Error('请选择书籍文件');
-  if (!ALL_EXT_RE.test(realSource)) throw Error('仅支持导入 TXT、EPUB、CBZ、ZIP、PDF、MD、DOCX 格式');
+  if (!ALL_EXT_RE.test(realSource)) throw Error('仅支持导入 TXT、EPUB、MOBI、AZW3、CBZ、CBR、ZIP、PDF、MD、DOCX 格式');
   if (/\.zip$/i.test(realSource) && !(await hasComicImagesInZip(realSource))) {
     throw Error('该 ZIP 压缩包中不包含可阅读的漫画图片');
   }

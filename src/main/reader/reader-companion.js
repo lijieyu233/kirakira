@@ -21,7 +21,7 @@ const normPath = (target) => {
 
 function sanitizeBookFolderName(title, bookId = '') {
   let clean = String(title || '')
-    .replace(/\.(txt|epub|cbz|zip|pdf|md|markdown|docx)$/i, '')
+    .replace(/\.(txt|epub|cbz|cbr|zip|mobi|azw3|pdf|md|markdown|docx)$/i, '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^[.\s]+|[.\s]+$/g, '')

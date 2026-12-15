@@ -106,8 +106,8 @@ window.Bookshelf = (() => {
 
   function hashTone(book) {
     if (book.customCoverTone && COVER_TONES.includes(book.customCoverTone)) return book.customCoverTone;
-    if (book.format === 'EPUB') return 'plum';
-    if (book.format === 'CBZ' || book.format === 'ZIP') return 'amber';
+    if (book.format === 'EPUB' || book.format === 'MOBI' || book.format === 'AZW3') return 'plum';
+    if (book.format === 'CBZ' || book.format === 'CBR' || book.format === 'ZIP') return 'amber';
     if (book.format === 'PDF') return 'terra';
     if (book.format === 'MD') return 'indigo';
     if (book.format === 'DOCX') return 'teal';
@@ -1157,7 +1157,7 @@ window.Bookshelf = (() => {
     if (filter === 'comic') return book.kind === 'comic';
     if (filter === 'pdf') return book.kind === 'pdf';
     if (filter === 'doc') return book.kind === 'markdown' || book.kind === 'docx';
-    return book.kind === 'text' || book.kind === 'epub';
+    return book.kind === 'text' || book.kind === 'epub' || book.kind === 'mobi' || book.kind === 'azw3';
   }
 
   function matchesSmartView(book) {
@@ -1773,7 +1773,7 @@ window.Bookshelf = (() => {
           : activeBooks.length
             ? '试试清除搜索词或调整格式、视角与目录筛选。'
             : info.root
-              ? '支持将 TXT、EPUB、CBZ、ZIP、PDF、MD 放入书库，或直接拖入窗口导入。'
+              ? '支持将 TXT、EPUB、MOBI、AZW3、CBZ、CBR、ZIP、PDF、MD、DOCX 放入书库，或直接拖入窗口导入。'
               : '独立书库与代码项目完全隔离，可在顶栏自由添加和切换多个书库目录。')
       );
       const btns = document.createElement('div');
@@ -1970,7 +1970,7 @@ window.Bookshelf = (() => {
       host.classList.remove('is-drop');
       const files = [...(e.dataTransfer?.files || [])]
         .map(f => window.myIDE?.getPathForFile?.(f) || f.path || '')
-        .filter(p => /\.(txt|epub|cbz|zip|pdf|md|markdown)$/i.test(p));
+        .filter(p => /\.(txt|epub|mobi|azw3|cbz|cbr|zip|pdf|md|markdown|docx)$/i.test(p));
       if (!files.length) return;
       e.preventDefault();
       void importBooks(files).catch(err => feedback(err.message, true));

@@ -99,7 +99,7 @@
     "check:workbench": "electron scripts/check-ai-workbench.js --disable-gpu --no-sandbox",
     "check:file-responsiveness": "electron scripts/check-file-responsiveness.js --disable-gpu --no-sandbox",
     "check:json-outline": "electron scripts/check-json-outline.js --disable-gpu --no-sandbox",
-    "test:reader": "node tests/reader.test.js && node tests/bookshelf.test.js && node tests/reader-workspace.test.js && node tests/reader-notes.test.js && node tests/reader-companion.test.js && node tests/reading-space.test.js && node tests/reader-p2-engines.test.js",
+    "test:reader": "node tests/reader.test.js && node tests/bookshelf.test.js && node tests/reader-workspace.test.js && node tests/reader-notes.test.js && node tests/reader-companion.test.js && node tests/reading-space.test.js && node tests/reader-p2-engines.test.js && node tests/reader-p3-engines.test.js && node tests/reader-p3-formats.test.js",
     "check:reader": "electron scripts/check-reader.js --disable-gpu --no-sandbox",
     "check:bookshelf": "electron scripts/check-bookshelf.js --disable-gpu --no-sandbox",
     "test:md-image-move": "node tests/md-image-move.test.js",
