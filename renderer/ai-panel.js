@@ -5196,6 +5196,8 @@ const AiPanel = (() => {
       acts.className = 'ai-msg-acts';
       acts.appendChild(cp);
       if (['reader', 'bookshelf'].includes(currentPage().id) && window.Reader?.notesContext?.()) {
+        const targetHint = pendingReaderOutputTarget && pendingReaderOutputTarget.outputTarget ? pendingReaderOutputTarget : null;
+        pendingReaderOutputTarget = null;
         if (window.ReaderNotes?.write) {
           const saveNote = document.createElement('button');
           saveNote.className = 'ai-act-btn ai-save-reader-note';
@@ -5221,18 +5223,20 @@ const AiPanel = (() => {
           acts.appendChild(saveNote);
         }
         if (window.myIDE?.reader?.companionAppendExcerpt) {
+          const isPrimaryAppend = targetHint?.outputTarget === 'append_index';
           const appendBtn = document.createElement('button');
-          appendBtn.className = 'ai-act-btn ai-append-companion';
-          appendBtn.title = '追加到当前笔记';
-          appendBtn.setAttribute('aria-label', '追加到当前笔记');
-          appendBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10v10H3z"/><path d="M5.5 6.2h5M5.5 8.8h3.5M10.5 8.5v4M8.5 10.5h4"/></svg>';
+          appendBtn.className = 'ai-act-btn ai-append-companion' + (isPrimaryAppend ? ' is-primary-target' : '');
+          appendBtn.title = isPrimaryAppend ? '一键追加到伴读主笔记 index.md' : '追加到当前笔记';
+          appendBtn.setAttribute('aria-label', appendBtn.title);
+          appendBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10v10H3z"/><path d="M5.5 6.2h5M5.5 8.8h3.5M10.5 8.5v4M8.5 10.5h4"/></svg>'
+            + (isPrimaryAppend ? '<span class="ai-act-lbl">沉淀到 index.md</span>' : '');
           appendBtn.onclick = async () => {
             try {
-              const raw = String(text ?? pre.innerText ?? pre.textContent ?? '').trim();
+              const raw = String(pre.innerText || pre.textContent || text || '').trim();
               if (!raw) return;
               const ctx = window.Reader?.notesContext?.();
               if (!ctx) throw Error('请先打开书库内的书籍');
-              const res = await window.ReadingSpace?.appendToActiveCompanionNote?.(raw, ctx);
+              const res = !isPrimaryAppend ? await window.ReadingSpace?.appendToActiveCompanionNote?.(raw, ctx) : null;
               if (res?.ok) {
                 appendBtn.classList.add('saved');
                 appendBtn.title = '已追加到伴读笔记';
@@ -5257,27 +5261,33 @@ const AiPanel = (() => {
           acts.appendChild(appendBtn);
         }
         if (window.myIDE?.reader?.companionCreateFile) {
+          const isPrimaryFile = targetHint?.outputTarget === 'new_md' || targetHint?.outputTarget === 'new_drawio';
+          const forceDrawio = targetHint?.outputTarget === 'new_drawio';
           const saveFileBtn = document.createElement('button');
-          saveFileBtn.className = 'ai-act-btn ai-save-companion-file';
-          saveFileBtn.title = '另存为伴读文件（.md / .drawio）';
-          saveFileBtn.setAttribute('aria-label', '另存为伴读文件');
-          saveFileBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3M8 7.5v4M6 9.5h4"/></svg>';
+          saveFileBtn.className = 'ai-act-btn ai-save-companion-file' + (isPrimaryFile ? ' is-primary-target' : '');
+          saveFileBtn.title = forceDrawio ? '一键保存为伴读 .drawio 图表' : (isPrimaryFile ? '一键沉淀为伴读专题 .md' : '另存为伴读文件（.md / .drawio）');
+          saveFileBtn.setAttribute('aria-label', saveFileBtn.title);
+          saveFileBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3M8 7.5v4M6 9.5h4"/></svg>'
+            + (isPrimaryFile ? `<span class="ai-act-lbl">${forceDrawio ? '直存 .drawio' : '直存专题 .md'}</span>` : '');
           saveFileBtn.onclick = async () => {
             try {
-              const raw = String(text ?? pre.innerText ?? pre.textContent ?? '').trim();
+              const raw = String(pre.innerText || pre.textContent || text || '').trim();
               if (!raw) return;
               const ctx = window.Reader?.notesContext?.();
               if (!ctx) throw Error('请先打开书库内的书籍');
               const xmlMatch = raw.match(/<mxfile[\s\S]*?<\/mxfile>/i);
-              const isDrawio = !!xmlMatch;
+              const isDrawio = forceDrawio || !!xmlMatch;
               const stamp = new Date().toISOString().slice(0, 10);
-              const defaultName = isDrawio ? `关系图-${stamp}.drawio` : `AI精讲-${stamp}.md`;
+              const chSlug = String(ctx.chapterTitle || '').replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+              const defaultName = isDrawio
+                ? `${chSlug ? chSlug + '-' : '概念图-'}${stamp}.drawio`
+                : `${chSlug ? chSlug + '-' : '专题笔记-'}${stamp}.md`;
               const picked = window.Modal?.prompt
                 ? await window.Modal.prompt('另存为伴读文件', '输入文件名（支持 .md 或 .drawio）', defaultName)
                 : defaultName;
               const fileName = String(picked || '').trim();
               if (!fileName) return;
-              const content = isDrawio && /\.drawio$/i.test(fileName) ? xmlMatch[0] : raw;
+              const content = xmlMatch && /\.drawio$/i.test(fileName) ? xmlMatch[0] : raw;
               const tpl = /\.drawio$/i.test(fileName) ? 'drawio' : 'md';
               const r = await window.myIDE.reader.companionCreateFile(ctx.root, ctx.book, fileName, tpl, content);
               if (!r?.ok) throw Error(r?.error || '创建失败');
@@ -11753,6 +11763,7 @@ const AiPanel = (() => {
     tabs: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 4.6h3.6l1.2 1.5h6.4v6.3H2.4z"/></svg>',
     git: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.6" cy="4.1" r="1.5"/><circle cx="4.6" cy="11.9" r="1.5"/><circle cx="11.4" cy="6.6" r="1.5"/><path d="M4.6 5.6v4.8M6.1 5.1h3.4c1 0 1.9.7 1.9 1.7"/></svg>',
     clip: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.7 5.6h4.6a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H5.7a1 1 0 0 1-1-1V6.6a1 1 0 0 1 1-1z"/><path d="M6.5 5.6V4.4a1.5 1.5 0 0 1 3 0v1.2"/></svg>',
+    reader: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 3.4h4.2a1.6 1.6 0 0 1 1.2.6v9.1a1.5 1.5 0 0 0-1.2-.5H2.6z"/><path d="M13.4 3.4H9.2a1.6 1.6 0 0 0-1.2.6v9.1a1.5 1.5 0 0 1 1.2-.5h4.2z"/></svg>',
     file: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.4 2.3h4.1l3 3v8.4H4.4z"/><path d="M8.5 2.3v3h3"/></svg>',
     dir: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 4.6h3.6l1.2 1.5h6.4v6.3H2.4z"/></svg>',
   };
@@ -11760,6 +11771,7 @@ const AiPanel = (() => {
   const PIN_IC = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.4"/><circle cx="8" cy="8" r="2.5" class="fill"/></svg>';
   // chip 上只写「短到能认出来」的名字（完整路径在悬停提示与上下文明细里）
   function chipLabel(f) {
+    if (f.special === 'reader') return f.displayLabel || f.name || '当前阅读位置';
     if (f.auto) return f.path.replace(/^.*[\\/]/, '');
     if (f.special === 'sel') return '当前选区';
     if (f.special === 'tabs') return '打开的标签页';
@@ -11769,6 +11781,7 @@ const AiPanel = (() => {
     return f.path.replace(/^.*[\\/]/, '');
   }
   function chipIcon(f) {
+    if (f.special === 'reader') return CTX_ICON.reader;
     if (f.auto) return CTX_ICON.follow;
     if (f.special) return CTX_ICON[f.special] || CTX_ICON.file;
     return f.isDir ? CTX_ICON.dir : CTX_ICON.file;
@@ -11785,9 +11798,16 @@ const AiPanel = (() => {
     for (const f of list) {
       const chip = document.createElement('span');
       chip.className = 'ai-ctx-chip' + (f.isDir ? ' dir' : '') + (f.pin ? ' pinned' : '')
-        + (f.auto ? ' follow' : '') + (f.special ? ' special' : '');
-      chip.title = (f.auto ? '正在看：' : '') + f.path
-        + (f.auto ? '（点击移除不再跟随；切到别的文件会重新跟随）' : '');
+        + (f.auto ? ' follow' : '') + (f.special ? ' special' : '') + (f.special === 'reader' ? ' is-reader-ctx' : '');
+      if (f.special === 'reader') {
+        chip.dataset.readerAnchor = f.anchorUri || '';
+        chip.dataset.readerChapter = f.chapterTitle || '';
+        chip.dataset.readerPage = f.pageLabel || '';
+        chip.title = (f.tooltip || f.displayLabel || f.name || f.path);
+      } else {
+        chip.title = (f.auto ? '正在看：' : '') + f.path
+          + (f.auto ? '（点击移除不再跟随；切到别的文件会重新跟随）' : '');
+      }
       chip.insertAdjacentHTML('beforeend', chipIcon(f));
       const nm = document.createElement('span');
       nm.className = 'ai-ctx-nm';
@@ -13366,27 +13386,91 @@ const AiPanel = (() => {
     return true;
   }
 
+  let lastReaderSyncSig = '';
+  let pendingReaderOutputTarget = null;
+
+  // 判断阅读 AI 面板当前是否处于可见状态（伴读抽屉 AI 标签页或独立 AI 侧栏），关闭时零冗余同步开销
+  function isReaderSyncNeeded() {
+    const panel = document.getElementById('ai-panel');
+    if (!panel || panel.classList.contains('hidden')) return false;
+    if (panel.classList.contains('is-rs-docked')) {
+      return Boolean(window.ReadingSpace?.isActive?.() && window.ReadingSpace?.isDrawerOpen?.());
+    }
+    return !document.body.classList.contains('rsb-collapsed');
+  }
+
+  function buildReaderCtxEntry({ bookTitle = '', bookPath = '', chapterTitle = '', pageLabel = '', excerpt = '', anchorUri = '' } = {}) {
+    const cleanTitle = String(bookTitle || '').trim();
+    const cleanChapter = String(chapterTitle || '').trim();
+    const cleanPage = String(pageLabel || '').trim();
+    const cleanExcerpt = String(excerpt || '').trim().slice(0, 6000);
+    const parts = [];
+    if (cleanTitle) parts.push('书籍：《' + cleanTitle + '》');
+    if (cleanChapter) parts.push('章节：' + cleanChapter);
+    if (cleanPage) parts.push('位置：' + cleanPage);
+    if (anchorUri) parts.push('原文锚点：' + anchorUri);
+    if (cleanExcerpt) parts.push('\n当前可见摘要：\n' + cleanExcerpt);
+    if (!parts.length) return null;
+    const shortTitle = cleanTitle.length > 14 ? cleanTitle.slice(0, 14) + '…' : cleanTitle;
+    const shortLoc = cleanChapter
+      ? (cleanChapter.length > 16 ? cleanChapter.slice(0, 16) + '…' : cleanChapter)
+      : cleanPage;
+    const displayLabel = [shortTitle ? '《' + shortTitle + '》' : '当前书籍', shortLoc, (cleanChapter && cleanPage) ? cleanPage : ''].filter(Boolean).join(' · ');
+    const tooltip = [
+      cleanTitle ? '书籍：《' + cleanTitle + '》' : '',
+      cleanChapter ? '章节：' + cleanChapter : '',
+      cleanPage ? '页/进度：' + cleanPage : '',
+      anchorUri ? '锚点：' + anchorUri : '',
+      cleanExcerpt ? '摘要：' + cleanExcerpt.slice(0, 140) : '',
+    ].filter(Boolean).join('\n');
+    return {
+      path: (bookPath ? bookPath + '#reader-context' : displayLabel),
+      name: displayLabel,
+      displayLabel,
+      chapterTitle: cleanChapter,
+      pageLabel: cleanPage,
+      anchorUri: anchorUri || '',
+      tooltip,
+      content: parts.join('\n').slice(0, MAX_CTX),
+      isDir: false,
+      special: 'reader',
+    };
+  }
+
+  // 翻页/切章/切换多书标签页时轻同步当前位置芯片（静默更新，不抢焦点不弹窗；关闭 AI 面板时零开销）
+  function syncReaderContext(payload = {}) {
+    if (!payload.force && !isReaderSyncNeeded()) return false;
+    const entry = buildReaderCtxEntry(payload);
+    if (!entry) return false;
+    const sig = [entry.path, entry.displayLabel, entry.anchorUri, entry.content.slice(0, 180)].join('|');
+    if (!payload.force && sig === lastReaderSyncSig && ctxFiles.some((f) => f.special === 'reader')) return false;
+    lastReaderSyncSig = sig;
+    ctxFiles = ctxFiles.filter((f) => f.special !== 'reader');
+    ctxFiles.push(entry);
+    renderChips();
+    return true;
+  }
+
   // 阅读器伴读联动：展开右侧 AI 面板，在不破坏阅读页独立会话隔离的前提下附带当前书名/章节/正文片段与可选图摘截图
-  function askWithReaderContext({ prompt, bookTitle = '', chapterTitle = '', excerpt = '', imageDataUrl = '', bookPath = '', autoSend = true } = {}) {
+  function askWithReaderContext({ prompt, bookTitle = '', chapterTitle = '', pageLabel = '', anchorUri = '', excerpt = '', imageDataUrl = '', bookPath = '', autoSend = true, outputTarget = '', templateName = '' } = {}) {
     const v = String(prompt || '').trim();
     if (!v) return false;
-    if (window.App && App.showAi) App.showAi();
+    if (window.ReadingSpace?.isActive?.() && window.ReadingSpace?.openCompanionDrawer) {
+      window.ReadingSpace.openCompanionDrawer('ai');
+    } else if (window.App && App.showAi) {
+      App.showAi();
+    }
     if (currentSpaceMode() === 'bookshelf' && !isDsh() && getConfig().engine !== 'antigravity'
       && ((conversationRoot !== null && pathKey(workspaceRoot()) !== pathKey(editorRoot()))
         || (loadedSessionKey !== null && loadedSessionKey !== sessKey()))) {
       onEditorProjectChange({ followEditor: true });
     }
-    ctxFiles = ctxFiles.filter((f) => f.special !== 'reader');
-    const parts = [];
-    if (bookTitle) parts.push('书籍：《' + bookTitle + '》');
-    if (chapterTitle) parts.push('章节：' + chapterTitle);
-    if (excerpt) parts.push('\n正文片段：\n' + String(excerpt).slice(0, 6000));
-    if (parts.length) {
-      try {
-        const label = (bookTitle ? '《' + bookTitle + '》' : '当前书籍') + (chapterTitle ? ' · ' + chapterTitle : '');
-        addCtx({ path: bookPath ? bookPath + '#reader-context' : label, name: label, content: parts.join('\n').slice(0, MAX_CTX), isDir: false, special: 'reader' });
-      } catch {}
+    if (outputTarget && outputTarget !== 'chat') {
+      pendingReaderOutputTarget = { outputTarget, templateName, chapterTitle, bookTitle };
+    } else {
+      pendingReaderOutputTarget = null;
     }
+    syncReaderContext({ bookTitle, bookPath, chapterTitle, pageLabel, anchorUri, excerpt, force: true });
     if (imageDataUrl && /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(imageDataUrl)) {
       if (pendingImages.length < 4) {
         pendingImages.push(imageDataUrl);
@@ -13476,6 +13560,6 @@ const AiPanel = (() => {
   };
   const __testParked = () => ({ backgroundRuns: backgroundRuns.size, currentRun: currentRun ? currentRun.status : null });
 
-  return {aiAfterResult,aiState,aiInspect,aiControl,dshView,syncSessionSidebar,onProjectsChange:refreshHistInPlace, init, syncVisible, getConfig, setConfig, ENGINE_META, getVisibleEngines, setVisibleEngines, renderEngineSwitcher, PROVIDERS, providerOf, normalizeModelList, standardModelList, ask, askWithStudyContext, askWithReaderContext, followActive, unfollowActive, pathsMoved, loadPerms, savePerms, sessionPerm, fromEditor, loadProjectRules, showCtxBreakdown, runNeedsConfirm, writeNeedsConfirm, dangerousCmd, pathAllowed, permWrite, permRun, syncPermBtn, beforeProjectChange, onEditorProjectChange, onProjectChange, onPageChange, parseAtFileRef, sliceFileLinesWithNumbers, getStandardMode: () => standardMode, setStandardMode: (m) => applyStandardMode(m), __testBeginRun, __testRun, __testFinish, __testInjectDshRun, __testParked };
+  return {aiAfterResult,aiState,aiInspect,aiControl,dshView,syncSessionSidebar,onProjectsChange:refreshHistInPlace, init, syncVisible, getConfig, setConfig, ENGINE_META, getVisibleEngines, setVisibleEngines, renderEngineSwitcher, PROVIDERS, providerOf, normalizeModelList, standardModelList, ask, askWithStudyContext, askWithReaderContext, syncReaderContext, isReaderSyncNeeded, followActive, unfollowActive, pathsMoved, loadPerms, savePerms, sessionPerm, fromEditor, loadProjectRules, showCtxBreakdown, runNeedsConfirm, writeNeedsConfirm, dangerousCmd, pathAllowed, permWrite, permRun, syncPermBtn, beforeProjectChange, onEditorProjectChange, onProjectChange, onPageChange, parseAtFileRef, sliceFileLinesWithNumbers, getStandardMode: () => standardMode, setStandardMode: (m) => applyStandardMode(m), __testBeginRun, __testRun, __testFinish, __testInjectDshRun, __testParked };
 })();
 window.AiPanel = AiPanel;

@@ -10,6 +10,53 @@
     const a=call.args||{};
     await Reader.ensureWorkspace();
     if(call.name==='reader_state')return W.observe('reader',Reader.state());
+    if(call.name==='reader_search_book'){
+      const query=String(a.query||'').trim();
+      if(!query)W.fail('INVALID_TOOL_ARGS','缺少检索关键词');
+      const state=Reader.state();
+      const tab=currentReaderTab();
+      const ctx=Reader.notesContext?.();
+      const filePath=tab?.path||state?.path||'';
+      if(!filePath)W.fail('READER_NO_BOOK','请先打开一本书再执行全书检索');
+      const bookId=ctx?.book||tab?.bookId||state?.book||'';
+      let chapters=null;
+      if(state.kind==='pdf'&&tab?.domEl?.__pdfApi?.getPageText){
+        const total=Math.min(Number(state.count||tab?.pdfPageCount||0)||0,300);
+        const list=[];
+        for(let i=0;i<total;i++){
+          let text='';
+          try{text=await tab.domEl.__pdfApi.getPageText(i)||'';}catch{}
+          if(text.trim())list.push({index:i,title:`第 ${i+1} 页`,pageStart:i+1,pageEnd:i+1,text});
+        }
+        chapters=list;
+      }else if(state.kind==='docx'&&tab?.domEl){
+        const blocks=[...tab.domEl.querySelectorAll('.rs-docx-article p, .rs-docx-article h1, .rs-docx-article h2, .rs-docx-article h3, .rs-docx-article li, .docx p, .docx h1, .docx h2, .docx h3, .docx li')]
+          .map(el=>(el.textContent||'').trim()).filter(Boolean);
+        chapters=[{index:0,title:state.title||'正文',pageStart:1,pageEnd:1,blocks}];
+      }
+      const res=await myIDE.reader.searchBook({
+        bookId:bookId||undefined,
+        filePath,
+        workspaceRoot:ctx?.root||'',
+        sessionId:tab?.readerSession||'',
+        query,
+        limit:a.limit||8,
+        chapterIndex:Number.isSafeInteger(a.chapterIndex)?a.chapterIndex:undefined,
+        snippetChars:a.snippetChars||160,
+        chapters,
+      });
+      if(!res?.ok)W.fail('READER_SEARCH_ERROR',res?.error||'全书检索失败');
+      return W.observe('reader',{
+        bookId:res.bookId,
+        title:state.title||tab?.title||'',
+        query:res.query,
+        fromCache:!!res.fromCache,
+        cacheSource:res.cacheSource||'',
+        docCount:res.docCount||0,
+        totalHits:res.totalHits||0,
+        hits:res.hits||[],
+      });
+    }
     if(call.name==='reader_notes'){Reader.state();return W.observe('reader',await ReaderNotes.read(a.offset||0,a.limit||10,a.kind||'all',a.query||''));}
     if(call.name==='reader_note_write'){Reader.state();return ReaderNotes.write(a);}
     if(call.name==='reader_companion_list'){

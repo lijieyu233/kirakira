@@ -282,30 +282,63 @@ window.PdfReader = (() => {
     viewPop.append(fitPageBtn, spreadBtn, paginatedBtn, cropBtn, themeBtn, boxBtn, ttsBtn, parallelBtn, focusBtn, markBtn);
     viewDetails.append(viewSummary, viewPop);
 
+    const bilingualBtn = mkBtn('双语', '开启当前页双语对照侧栏（支持缓存复用与一键存入伴读）');
+    bilingualBtn.dataset.pdfBilingual = '1';
+    bilingualBtn.setAttribute('aria-pressed', 'false');
+
     const aiDetails = document.createElement('details');
     aiDetails.className = 'pdf-ai-menu';
     const aiSummary = document.createElement('summary');
     aiSummary.className = 'pdf-btn';
     aiSummary.textContent = '✦ AI 伴读 ▾';
-    aiSummary.title = '携带当前页正文喂给右侧 DSH / 反重力 AI';
+    aiSummary.title = 'AI 伴读模板：自定义精讲 / 总结 / 概念图 / 翻译 / 自测';
     const aiPop = document.createElement('div');
     aiPop.className = 'pdf-ai-pop';
-    for (const [mode, lbl] of [
-      ['explain', '精讲当前页核心内容'],
-      ['summary', '总结当前页要点'],
-      ['diagram', '提取概念关系图 (.drawio)'],
-      ['translate', '翻译当前页正文'],
-      ['feynman', '出 3 道费曼自测题'],
-    ]) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = lbl;
-      b.onclick = () => {
-        aiDetails.open = false;
-        void askAiOnCurrentPage(mode);
-      };
-      aiPop.append(b);
-    }
+    let promptUnsub = null;
+    const refreshPdfAiPop = () => {
+      if (window.ReaderPromptsUI?.populateAiPopover) {
+        void window.ReaderPromptsUI.populateAiPopover(aiPop, {
+          onRunTemplate: async (tpl) => {
+            const text = await getPageText(currentIndex);
+            const bookTitle = path.split(/[\\/]/).pop().replace(/\.pdf$/i, '');
+            const chapterTitle = `第 ${currentIndex + 1} / ${totalPages || '?'} 页`;
+            void window.ReaderPromptsUI.runPromptTemplateOnCurrentBook(tpl, {
+              override: {
+                bookTitle,
+                bookPath: path,
+                chapterTitle,
+                pageLabel: totalPages ? `P.${currentIndex + 1}/${totalPages}` : `P.${currentIndex + 1}`,
+                pageIndex: currentIndex,
+                page: currentIndex + 1,
+                excerpt: text.slice(0, 6000),
+              },
+              excerpt: text.slice(0, 6000),
+            });
+          },
+        });
+      } else {
+        aiPop.replaceChildren();
+        for (const [mode, lbl] of [
+          ['explain', '精讲当前页核心内容'],
+          ['summary', '总结当前页要点'],
+          ['diagram', '提取概念关系图 (.drawio)'],
+          ['translate', '翻译当前页正文'],
+          ['feynman', '出 3 道费曼自测题'],
+        ]) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = lbl;
+          b.onclick = () => {
+            aiDetails.open = false;
+            void askAiOnCurrentPage(mode);
+          };
+          aiPop.append(b);
+        }
+      }
+    };
+    refreshPdfAiPop();
+    if (window.ReaderPromptsUI?.subscribe) promptUnsub = window.ReaderPromptsUI.subscribe(() => refreshPdfAiPop());
+    aiDetails.addEventListener('toggle', () => { if (aiDetails.open) refreshPdfAiPop(); });
     aiDetails.append(aiSummary, aiPop);
     if (embedded) {
       boxBtn.hidden = true;
@@ -314,11 +347,12 @@ window.PdfReader = (() => {
       focusBtn.hidden = true;
       markBtn.hidden = true;
       noteBtn.hidden = true;
+      bilingualBtn.hidden = true;
       aiDetails.hidden = true;
       spreadBtn.hidden = true;
       fitPageBtn.hidden = true;
     }
-    toolGroup.append(searchBtn, noteBtn, viewDetails, aiDetails);
+    toolGroup.append(searchBtn, noteBtn, bilingualBtn, viewDetails, aiDetails);
 
     bar.append(navGroup, sep1, zoomGroup, spacer, toolGroup);
 
@@ -439,7 +473,158 @@ window.PdfReader = (() => {
     hotBottom.addEventListener('pointerenter', () => shell.classList.add('is-chrome-peek-bottom'));
     scrubberBar.addEventListener('pointerleave', () => shell.classList.remove('is-chrome-peek-bottom'));
 
-    body.append(scrollEl, noteDrawer, selPop);
+    const bilingualDrawer = document.createElement('aside');
+    bilingualDrawer.className = 'pdf-bilingual-drawer';
+    bilingualDrawer.hidden = true;
+    bilingualDrawer.innerHTML = `
+      <div class="pdf-note-head">
+        <strong>双语对照</strong>
+        <div style="display:flex;gap:4px;align-items:center">
+          <select class="pdf-bi-lang" data-pdf-bi-lang aria-label="目标语言">
+            <option value="zh-CN">中</option>
+            <option value="en-US">英</option>
+            <option value="ja-JP">日</option>
+          </select>
+          <button type="button" class="pdf-btn" data-pdf-bi-save disabled title="将本页译文存入伴读 index.md">存入伴读</button>
+          <button type="button" class="pdf-btn" data-pdf-bi-close>关闭</button>
+        </div>
+      </div>
+      <div class="pdf-bi-status" data-pdf-bi-status>开启后自动翻译当前页</div>
+      <div class="pdf-bi-list" data-pdf-bi-list></div>
+    `;
+    let pdfBiSeq = 0;
+    let pdfBiReqId = '';
+    let pdfBiLang = 'zh-CN';
+    let pdfBiLastText = '';
+    const pdfBiLangSel = bilingualDrawer.querySelector('[data-pdf-bi-lang]');
+    const pdfBiStatus = bilingualDrawer.querySelector('[data-pdf-bi-status]');
+    const pdfBiList = bilingualDrawer.querySelector('[data-pdf-bi-list]');
+    const pdfBiSaveBtn = bilingualDrawer.querySelector('[data-pdf-bi-save]');
+    const cancelPdfBilingual = () => {
+      pdfBiSeq++;
+      if (pdfBiReqId && window.myIDE?.reader?.translateCancel) {
+        window.myIDE.reader.translateCancel(pdfBiReqId).catch(() => {});
+        pdfBiReqId = '';
+      }
+    };
+    const renderPdfBilingualPage = async () => {
+      if (disposed || bilingualDrawer.hidden) return;
+      cancelPdfBilingual();
+      const seq = pdfBiSeq;
+      pdfBiLastText = '';
+      pdfBiSaveBtn.disabled = true;
+      pdfBiList.replaceChildren();
+      pdfBiStatus.textContent = `正在提取第 ${currentIndex + 1} 页正文…`;
+      const pageText = String(await getPageText(currentIndex) || '').trim();
+      if (disposed || seq !== pdfBiSeq || bilingualDrawer.hidden) return;
+      if (!pageText) {
+        pdfBiStatus.textContent = `第 ${currentIndex + 1} 页未检测到可翻译文本（可能为扫描图页）`;
+        return;
+      }
+      const paras = pageText.split(/\n{2,}/).map((s) => s.replace(/\s+/g, ' ').trim()).filter((s) => s.length >= 2).slice(0, 40);
+      if (!paras.length) {
+        pdfBiStatus.textContent = '本页无可翻译段落';
+        return;
+      }
+      if (!window.myIDE?.reader?.translateParagraphs) {
+        pdfBiStatus.textContent = '双语翻译接口不可用';
+        return;
+      }
+      pdfBiStatus.textContent = `正在翻译第 ${currentIndex + 1} 页（${paras.length} 段）…`;
+      const reqId = `pdf-bi-${Date.now()}-${seq}`;
+      pdfBiReqId = reqId;
+      const rCtx = window.Reader?.notesContext?.({ path });
+      const trCfg = window.Translate?.getConfig?.() || null;
+      let aiCfg = null;
+      try {
+        const rawAi = window.AiPanel?.getConfig?.();
+        if (rawAi && (rawAi.baseUrl || rawAi.apiUrl) && rawAi.model) aiCfg = { ...rawAi, baseUrl: rawAi.baseUrl || rawAi.apiUrl };
+      } catch {}
+      try {
+        const res = await window.myIDE.reader.translateParagraphs({
+          bookId: rCtx?.book || '',
+          filePath: path,
+          workspaceRoot: rCtx?.root || '',
+          targetLang: pdfBiLang,
+          paragraphs: paras,
+          requestId: reqId,
+          config: trCfg && trCfg.baseUrl && trCfg.model ? trCfg : null,
+          fallbackConfig: aiCfg,
+          concurrency: 3,
+        });
+        if (disposed || seq !== pdfBiSeq || bilingualDrawer.hidden) return;
+        if (!res?.ok) {
+          pdfBiStatus.textContent = res?.error || '翻译失败';
+          return;
+        }
+        const translatedLines = [];
+        for (const item of (res.results || [])) {
+          if (!item || item.skipped) continue;
+          const card = document.createElement('div');
+          card.className = 'pdf-bi-card';
+          const srcEl = document.createElement('div');
+          srcEl.className = 'pdf-bi-src';
+          srcEl.textContent = item.source || '';
+          const dstEl = document.createElement('div');
+          dstEl.className = 'pdf-bi-dst';
+          dstEl.textContent = item.translated || item.error || '';
+          card.append(srcEl, dstEl);
+          pdfBiList.append(card);
+          if (item.translated) translatedLines.push(item.translated);
+        }
+        pdfBiLastText = translatedLines.join('\n\n');
+        pdfBiSaveBtn.disabled = !pdfBiLastText;
+        const cachedOnly = res.stats?.cached > 0 && !res.stats?.translated;
+        pdfBiStatus.textContent = `第 ${currentIndex + 1} 页 · 共 ${translatedLines.length} 段${cachedOnly ? '（缓存命中）' : ''}`;
+      } catch (err) {
+        if (seq === pdfBiSeq) pdfBiStatus.textContent = '翻译失败：' + (err?.message || err);
+      } finally {
+        if (pdfBiReqId === reqId) pdfBiReqId = '';
+      }
+    };
+    bilingualBtn.onclick = () => {
+      bilingualDrawer.hidden = !bilingualDrawer.hidden;
+      bilingualBtn.classList.toggle('active', !bilingualDrawer.hidden);
+      bilingualBtn.setAttribute('aria-pressed', String(!bilingualDrawer.hidden));
+      if (!bilingualDrawer.hidden) {
+        noteDrawer.hidden = true;
+        noteBtn.classList.remove('active');
+        void renderPdfBilingualPage();
+      } else {
+        cancelPdfBilingual();
+      }
+    };
+    bilingualDrawer.querySelector('[data-pdf-bi-close]').onclick = () => {
+      bilingualDrawer.hidden = true;
+      bilingualBtn.classList.remove('active');
+      bilingualBtn.setAttribute('aria-pressed', 'false');
+      cancelPdfBilingual();
+    };
+    pdfBiLangSel.onchange = () => {
+      pdfBiLang = pdfBiLangSel.value;
+      void renderPdfBilingualPage();
+    };
+    pdfBiSaveBtn.onclick = async () => {
+      if (!pdfBiLastText) return;
+      const ctx = window.Reader?.notesContext?.({ path });
+      if (!ctx || !window.myIDE?.reader?.companionAppendExcerpt) {
+        window.MI?.toast?.('请先将 PDF 放入书库工作区后再存入伴读笔记', 'err');
+        return;
+      }
+      const r = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
+        note: `【第 ${currentIndex + 1} 页译文】\n\n` + pdfBiLastText,
+        chapterTitle: `第 ${currentIndex + 1} 页`,
+        page: currentIndex + 1,
+      });
+      if (r?.ok) {
+        window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+        window.MI?.toast?.('已将本页译文存入伴读 index.md');
+      } else {
+        window.MI?.toast?.(r?.error || '写入伴读失败', 'err');
+      }
+    };
+
+    body.append(scrollEl, noteDrawer, bilingualDrawer, selPop);
     shell.append(hotTop, bar, searchBar, body, scrubberTip, scrubberBar, hotBottom);
 
     const parallel = (!embedded && window.ReaderPlus?.createParallelController) ? window.ReaderPlus.createParallelController({
@@ -580,6 +765,7 @@ window.PdfReader = (() => {
           const bRect = selPop.getBoundingClientRect();
           hideSelPop();
           if (sel?.text && window.ReaderPlus?.showInlineTranslate) {
+            const rCtx = window.Reader?.notesContext?.({ path });
             window.ReaderPlus.showInlineTranslate({
               anchorEl: body,
               clientX: bRect.left + bRect.width / 2,
@@ -587,11 +773,25 @@ window.PdfReader = (() => {
               text: sel.text,
               bookTitle: path.split(/[\\/]/).pop().replace(/\.pdf$/i, ''),
               chapterTitle: `第 ${sel.pageIndex + 1} 页`,
+              bookId: rCtx?.book || '',
+              filePath: path,
+              workspaceRoot: rCtx?.root || '',
               onSaveNote: async (translated) => {
                 pendingSelection = sel;
                 await saveHighlightNote({ color: 'blue', style: 'underline', body: '【译文】\n' + translated, openDrawer: false });
                 window.MI?.toast?.('已将译文存入本书笔记');
               },
+              onSaveCompanion: rCtx && window.myIDE?.reader?.companionAppendExcerpt ? async (translated) => {
+                const res = await window.myIDE.reader.companionAppendExcerpt(rCtx.root, rCtx.book, {
+                  quote: sel.text.slice(0, 2000),
+                  note: '【译文】\n' + translated,
+                  chapterTitle: `第 ${sel.pageIndex + 1} 页`,
+                  page: sel.pageIndex + 1,
+                });
+                if (!res?.ok) throw Error(res?.error || '写入伴读笔记失败');
+                window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+                window.MI?.toast?.('已将译文带页码锚点存入伴读 index.md');
+              } : null,
               onAskAi: () => { void askAiWithSelection(sel); },
             });
           }
@@ -958,7 +1158,18 @@ window.PdfReader = (() => {
         void renderPage(target);
         if (target + 1 < totalPages) void renderPage(target + 1);
       }
-      if (!embedded) window.Reader?.syncPdfProgress?.(path, currentIndex, totalPages || null);
+      if (!embedded) {
+        window.Reader?.syncPdfProgress?.(path, currentIndex, totalPages || null);
+        window.ReadingSpace?.notifyLocationChanged?.({
+          bookPath: path,
+          bookTitle: path.split(/[\\/]/).pop().replace(/\.pdf$/i, ''),
+          chapterTitle: `第 ${currentIndex + 1} 页`,
+          pageLabel: totalPages ? `P.${currentIndex + 1}/${totalPages}` : `P.${currentIndex + 1}`,
+          pageIndex: currentIndex,
+          page: currentIndex + 1,
+        });
+      }
+      if (!bilingualDrawer.hidden) void renderPdfBilingualPage();
       parallel?.notifyPrimaryProgress?.({ index: currentIndex, total: totalPages });
       if (flashNoteId && slot) {
         setTimeout(() => {
@@ -1499,7 +1710,18 @@ window.PdfReader = (() => {
         if (vis !== currentIndex) {
           currentIndex = vis;
           syncToolbar();
-          if (!embedded) window.Reader?.syncPdfProgress?.(path, currentIndex, totalPages || null);
+          if (!embedded) {
+            window.Reader?.syncPdfProgress?.(path, currentIndex, totalPages || null);
+            window.ReadingSpace?.notifyLocationChanged?.({
+              bookPath: path,
+              bookTitle: path.split(/[\\/]/).pop().replace(/\.pdf$/i, ''),
+              chapterTitle: `第 ${currentIndex + 1} 页`,
+              pageLabel: totalPages ? `P.${currentIndex + 1}/${totalPages}` : `P.${currentIndex + 1}`,
+              pageIndex: currentIndex,
+              page: currentIndex + 1,
+            });
+          }
+          if (!bilingualDrawer.hidden) void renderPdfBilingualPage();
           parallel?.notifyPrimaryProgress?.({ index: currentIndex, total: totalPages });
         }
       }, 120);
@@ -1610,6 +1832,8 @@ window.PdfReader = (() => {
 
     shell.previewDispose = () => {
       disposed = true;
+      cancelPdfBilingual();
+      promptUnsub?.();
       stopPdfTts();
       clearInterval(readingTimer);
       parallel?.dispose?.();

@@ -361,7 +361,7 @@ window.ReaderPlus = (() => {
     if (activeTrPop) { try { activeTrPop.remove(); } catch {} activeTrPop = null; }
   }
 
-  function showInlineTranslate({ anchorEl, clientX, clientY, text, bookTitle = '', chapterTitle = '', onSaveNote, onAskAi }) {
+  function showInlineTranslate({ anchorEl, clientX, clientY, text, bookTitle = '', chapterTitle = '', bookId = '', filePath = '', workspaceRoot = '', onSaveNote, onSaveCompanion, onAskAi }) {
     closeInlineTranslate();
     const raw = String(text || '').trim();
     if (!raw || !anchorEl) return null;
@@ -375,6 +375,8 @@ window.ReaderPlus = (() => {
     let targetLang = /[\u4e00-\u9fff]/.test(raw) ? '英文' : '中文';
     let lastResult = '';
     let reqSeq = 0;
+    let activeReqId = '';
+    const langCodeOf = (lbl) => ({ '中文': 'zh-CN', '英文': 'en-US', '日文': 'ja-JP' }[lbl] || 'zh-CN');
 
     pop.innerHTML = `
       <div class="rp-tr-head">
@@ -394,6 +396,7 @@ window.ReaderPlus = (() => {
       <div class="rp-tr-foot">
         <button type="button" class="rp-tr-btn" data-tr-copy disabled>复制</button>
         <button type="button" class="rp-tr-btn" data-tr-save disabled>存入笔记</button>
+        <button type="button" class="rp-tr-btn" data-tr-companion disabled>存入伴读</button>
         <button type="button" class="rp-tr-btn accent" data-tr-ai>✦ 右侧 AI 深问</button>
       </div>
     `;
@@ -403,8 +406,11 @@ window.ReaderPlus = (() => {
     const bodyEl = pop.querySelector('.rp-tr-body');
     const copyBtn = pop.querySelector('[data-tr-copy]');
     const saveBtn = pop.querySelector('[data-tr-save]');
+    const compBtn = pop.querySelector('[data-tr-companion]');
     const aiBtn = pop.querySelector('[data-tr-ai]');
     if (!onSaveNote) saveBtn.hidden = true;
+    const canSaveCompanion = Boolean(onSaveCompanion || (window.Reader?.notesContext?.() && window.myIDE?.reader?.companionAppendExcerpt));
+    if (!canSaveCompanion) compBtn.hidden = true;
 
     const syncTabs = () => {
       pop.querySelectorAll('[data-tr-mode]').forEach((b) => {
@@ -412,22 +418,85 @@ window.ReaderPlus = (() => {
       });
     };
 
+    const pickFallbackAiCfg = () => {
+      try {
+        const aiCfg = window.AiPanel?.getConfig?.();
+        if (aiCfg && (aiCfg.baseUrl || aiCfg.apiUrl) && aiCfg.model) {
+          return { ...aiCfg, baseUrl: aiCfg.baseUrl || aiCfg.apiUrl };
+        }
+      } catch {}
+      return null;
+    };
+
+    const showUnconfiguredHint = () => {
+      bodyEl.textContent = '尚未配置翻译或 AI 模型接口，可前往配置，或点右下角「✦ 右侧 AI 深问」进行解读。';
+      const cfgBtn = document.createElement('button');
+      cfgBtn.type = 'button';
+      cfgBtn.className = 'rp-tr-btn';
+      cfgBtn.style.marginTop = '8px';
+      cfgBtn.textContent = '打开翻译设置';
+      cfgBtn.onclick = () => { closeInlineTranslate(); window.Settings?.open?.('translate'); };
+      bodyEl.append(document.createElement('br'), cfgBtn);
+    };
+
     const runQuery = async () => {
       syncTabs();
       const seq = ++reqSeq;
+      if (activeReqId && window.myIDE?.reader?.translateCancel) {
+        window.myIDE.reader.translateCancel(activeReqId).catch(() => {});
+      }
       lastResult = '';
       copyBtn.disabled = true;
       saveBtn.disabled = true;
-      const cfg = window.Translate?.getConfig?.() || {};
-      if (!cfg.baseUrl || !cfg.model || !window.myIDE?.llm?.chat) {
-        bodyEl.textContent = '尚未配置「设置 → 翻译」模型，可前往配置，或直接点右下角「✦ 右侧 AI 深问」由当前 AI 立即翻译。';
-        const cfgBtn = document.createElement('button');
-        cfgBtn.type = 'button';
-        cfgBtn.className = 'rp-tr-btn';
-        cfgBtn.style.marginTop = '8px';
-        cfgBtn.textContent = '打开翻译设置';
-        cfgBtn.onclick = () => { closeInlineTranslate(); window.Settings?.open?.('translate'); };
-        bodyEl.append(document.createElement('br'), cfgBtn);
+      compBtn.disabled = true;
+      const trCfg = window.Translate?.getConfig?.() || {};
+      const aiCfg = pickFallbackAiCfg();
+      const hasTrCfg = Boolean(trCfg.baseUrl && trCfg.model);
+
+      // 即译模式优先接入 P2 统一双语缓存翻译通道（支持本地缓存复用 + 翻译服务优先 + AI 通道优雅兜底）
+      if (mode === 'translate' && window.myIDE?.reader?.translateParagraphs) {
+        bodyEl.textContent = `正在译为${targetLang}…`;
+        const reqId = 'inline-' + Date.now() + '-' + seq;
+        activeReqId = reqId;
+        try {
+          const rCtx = window.Reader?.notesContext?.();
+          const res = await window.myIDE.reader.translateParagraphs({
+            bookId: bookId || rCtx?.book || '',
+            filePath: filePath || '',
+            workspaceRoot: workspaceRoot || rCtx?.root || '',
+            targetLang: langCodeOf(targetLang),
+            paragraphs: [raw.slice(0, 1600)],
+            requestId: reqId,
+            config: hasTrCfg ? trCfg : null,
+            fallbackConfig: aiCfg,
+            concurrency: 1,
+          });
+          if (seq !== reqSeq || !pop.isConnected) return;
+          if (!res?.ok) {
+            if (res?.errorCode === 'TRANSLATE_NOT_CONFIGURED') { showUnconfiguredHint(); return; }
+            bodyEl.textContent = '查询失败：' + (res?.error || '未知错误');
+            return;
+          }
+          const item = res.results?.[0];
+          if (!item || item.status === 'error' || !item.translated) {
+            bodyEl.textContent = '查询失败：' + (item?.error || '空响应');
+            return;
+          }
+          lastResult = String(item.translated).trim();
+          bodyEl.textContent = lastResult;
+          copyBtn.disabled = false;
+          saveBtn.disabled = false;
+          compBtn.disabled = false;
+          return;
+        } catch (e) {
+          if (seq === reqSeq && pop.isConnected) bodyEl.textContent = '查询失败：' + (e?.message || e);
+          return;
+        }
+      }
+
+      const activeCfg = hasTrCfg ? trCfg : (aiCfg && aiCfg.protocol !== 'anthropic' ? aiCfg : null);
+      if (!activeCfg || !window.myIDE?.llm?.chat) {
+        showUnconfiguredHint();
         return;
       }
       bodyEl.textContent = mode === 'dict' ? '正在查词释义…' : `正在译为${targetLang}…`;
@@ -435,7 +504,7 @@ window.ReaderPlus = (() => {
         ? `你是词典与百科助手。针对用户选中的词句，简洁输出：1) 音标/读音（如有） 2) 核心词性与释义（${targetLang}） 3) 一句简短例句或语境说明。控制在 160 字以内，不要寒暄。`
         : `你是阅读翻译引擎。将用户选中内容流畅准确地翻译为${targetLang}，只输出译文本身，不要任何解释或前缀。`;
       try {
-        const res = await window.myIDE.llm.chat(cfg, [
+        const res = await window.myIDE.llm.chat(activeCfg, [
           { role: 'system', content: sysPrompt },
           { role: 'user', content: raw.slice(0, 1600) },
         ]);
@@ -448,6 +517,7 @@ window.ReaderPlus = (() => {
         bodyEl.textContent = lastResult;
         copyBtn.disabled = false;
         saveBtn.disabled = false;
+        compBtn.disabled = false;
       } catch (e) {
         if (seq === reqSeq && pop.isConnected) bodyEl.textContent = '查询失败：' + (e?.message || e);
       }
@@ -467,6 +537,31 @@ window.ReaderPlus = (() => {
       if (!lastResult || !onSaveNote) return;
       await onSaveNote(lastResult);
       closeInlineTranslate();
+    };
+    compBtn.onclick = async () => {
+      if (!lastResult) return;
+      try {
+        if (typeof onSaveCompanion === 'function') {
+          await onSaveCompanion(lastResult, raw);
+        } else {
+          const ctx = window.Reader?.notesContext?.();
+          if (!ctx || !window.myIDE?.reader?.companionAppendExcerpt) throw Error('请先将书籍放入书库工作区');
+          const r = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
+            quote: raw.slice(0, 2000),
+            note: '【译文】\n' + lastResult,
+            chapterTitle: chapterTitle || ctx.chapterTitle || '',
+            ch: ctx.isPdf ? undefined : ctx.index,
+            block: ctx.anchor?.block || 0,
+            page: ctx.isPdf ? (ctx.index + 1) : undefined,
+          });
+          if (!r?.ok) throw Error(r?.error || '写入伴读失败');
+          window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+          window.MI?.toast?.('已将译文存入伴读 index.md');
+        }
+        closeInlineTranslate();
+      } catch (e) {
+        window.MI?.toast?.('存入伴读失败：' + (e?.message || e), 'err');
+      }
     };
     aiBtn.onclick = () => {
       closeInlineTranslate();
@@ -494,6 +589,9 @@ window.ReaderPlus = (() => {
     }, 0);
     activeTrPop = pop;
     activeTrCleanup = () => {
+      if (activeReqId && window.myIDE?.reader?.translateCancel) {
+        window.myIDE.reader.translateCancel(activeReqId).catch(() => {});
+      }
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onKey, true);
     };

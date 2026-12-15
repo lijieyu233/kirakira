@@ -387,8 +387,8 @@ const TOOLKIT_CATALOG = Object.freeze({
   reader: {
     domain: 'reader',
     label: '阅读器与书架',
-    description: '查询本地小说与漫画书架、阅读章节正文与目录、管理摘录笔记、翻页控制与伴读目录文件读写。',
-    readOnlyTools: ['reader_library', 'reader_state', 'reader_read', 'reader_notes', 'reader_companion_list', 'reader_companion_read'],
+    description: '查询本地小说与漫画书架、阅读章节正文与目录、跨章全书检索、管理摘录笔记、翻页控制与伴读目录文件读写。',
+    readOnlyTools: ['reader_library', 'reader_state', 'reader_read', 'reader_search_book', 'reader_notes', 'reader_companion_list', 'reader_companion_read'],
     tools: [
       fnTool('reader_library', '分页查询书架、最近阅读记录与书籍标识。', {
         query: { type: 'string' },
@@ -401,6 +401,12 @@ const TOOLKIT_CATALOG = Object.freeze({
         offset: { type: 'integer', minimum: 0 },
         limit: { type: 'integer', minimum: 1, maximum: 12000 },
       }),
+      fnTool('reader_search_book', '跨章节全文检索当前书籍，返回带章节标题、页码、上下文摘要与可点击回跳 kira-book:// 锚点的命中片段。', {
+        query: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        chapterIndex: { type: 'integer', minimum: 0 },
+        snippetChars: { type: 'integer', minimum: 40, maximum: 500 },
+      }, ['query']),
       fnTool('reader_notes', '读取当前书籍的摘录、阅读笔记与章节总结。', {
         kind: { type: 'string', enum: ['all', 'excerpt', 'note', 'summary'] },
         query: { type: 'string' },

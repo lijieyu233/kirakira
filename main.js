@@ -20,6 +20,284 @@ const readerService=require('./src/main/reader/reader-service').createService();
 const readerWorkspace=require('./src/main/reader/reader-workspace');
 const readerNotes=require('./src/main/reader/reader-notes');
 const readerCompanion=require('./src/main/reader/reader-companion');
+const readerSearchIndex=require('./src/main/reader/reader-search-index');
+const readerPrompts=require('./src/main/reader/reader-prompts');
+const readerTranslateCache=require('./src/main/reader/reader-translate-cache');
+const readerCrypto=require('crypto');
+function assertReaderSource(event){
+  if(event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)throw Error('无效的阅读来源');
+}
+function getReaderGlobalDir(){
+  if(process.env.MYIDE_READER_DATA_DIR&&path.isAbsolute(process.env.MYIDE_READER_DATA_DIR))return process.env.MYIDE_READER_DATA_DIR;
+  return UI_CHECK?app.getPath('userData'):path.join(os.homedir(),'.myide');
+}
+function getReaderPromptsFile(){return path.join(getReaderGlobalDir(),'reader-prompts.json');}
+function getReaderCacheDir(workspaceRoot,sub){
+  if(typeof workspaceRoot==='string'&&workspaceRoot.trim()&&path.isAbsolute(workspaceRoot)){
+    return path.join(path.resolve(workspaceRoot),'.myide','reader',sub);
+  }
+  return path.join(app.getPath('userData'),'reader-'+sub);
+}
+function resolveSafeBookId(bookId,filePath){
+  if(typeof bookId==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(bookId.trim()))return bookId.trim();
+  const seed=String(filePath||'default').toLowerCase();
+  return 'bk-'+readerCrypto.createHash('sha256').update(seed,'utf8').digest('hex').slice(0,20);
+}
+function extractMirrorTranslateConfig(){
+  const mirror=typeof readMirror==='function'?readMirror():null;
+  if(!mirror||typeof mirror!=='object')return {translateCfg:null,aiCfg:null};
+  let translateCfg=null,aiCfg=null;
+  try{
+    const rawTr=typeof mirror['myide-translate-cfg']==='string'?JSON.parse(mirror['myide-translate-cfg']):mirror['myide-translate-cfg'];
+    if(rawTr&&typeof rawTr==='object'){
+      const profiles=Array.isArray(rawTr.profiles)?rawTr.profiles:[];
+      const active=profiles.find(p=>p&&p.id===rawTr.activeId)||profiles[0]||rawTr;
+      if(active&&(active.baseUrl||active.apiUrl)&&active.model){
+        translateCfg={baseUrl:String(active.baseUrl||active.apiUrl||'').trim(),apiKey:String(active.apiKey||'').trim(),model:String(active.model||'').trim()};
+      }
+    }
+  }catch{}
+  try{
+    const rawAi=typeof mirror['myide-ai-cfg']==='string'?JSON.parse(mirror['myide-ai-cfg']):mirror['myide-ai-cfg'];
+    if(rawAi&&typeof rawAi==='object'){
+      const base=String(rawAi.baseUrl||rawAi.apiUrl||'').trim();
+      const model=String(rawAi.model||'').trim();
+      if(base&&model)aiCfg={...rawAi,baseUrl:base,model};
+    }
+  }catch{}
+  return {translateCfg,aiCfg};
+}
+function normalizeLlmEndpointConfig(cfg){
+  if(!cfg||typeof cfg!=='object')return null;
+  const baseUrl=String(cfg.baseUrl||cfg.apiUrl||'').trim().replace(/\/+$/,'');
+  const model=String(cfg.model||'').trim();
+  if(!baseUrl||!model)return null;
+  return {...cfg,baseUrl,model,apiKey:String(cfg.apiKey||'').trim()};
+}
+function buildOpenAiTranslator(cfg){
+  const targetMap={'zh-CN':'简体中文','zh':'简体中文','en-US':'英文','en':'英文','ja-JP':'日文','ja':'日文'};
+  return async(text,ctx={})=>{
+    const langName=targetMap[ctx.targetLang]||ctx.targetLang||'简体中文';
+    const headers={'Content-Type':'application/json'};
+    if(cfg.apiKey)headers['Authorization']='Bearer '+cfg.apiKey;
+    const ctrl=new AbortController();
+    const timer=setTimeout(()=>ctrl.abort(),35000);
+    const onParentAbort=()=>ctrl.abort();
+    if(ctx.signal){
+      if(ctx.signal.aborted){clearTimeout(timer);throw Object.assign(new Error('翻译已取消'),{name:'AbortError',code:'ABORT_ERR'});}
+      ctx.signal.addEventListener('abort',onParentAbort,{once:true});
+    }
+    try{
+      const url=/\/chat\/completions$/i.test(cfg.baseUrl)?cfg.baseUrl:(cfg.baseUrl+'/chat/completions');
+      const res=await net.fetch(url,{
+        signal:ctrl.signal,
+        method:'POST',
+        headers,
+        body:JSON.stringify({
+          model:cfg.model,
+          messages:[
+            {role:'system',content:`你是精准自然的图书翻译助手。请将用户提供的段落翻译为${langName}，只输出译文正文，不要添加前缀、解释或多余引号。`},
+            {role:'user',content:text},
+          ],
+          temperature:0.2,
+          stream:false,
+        }),
+      });
+      if(!res.ok){
+        const errText=await res.text().catch(()=>'');
+        throw new Error('HTTP '+res.status+(errText?'：'+errText.slice(0,200):''));
+      }
+      const data=await res.json();
+      const content=data?.choices?.[0]?.message?.content;
+      if(typeof content!=='string')throw new Error('翻译响应缺少有效文本');
+      return content.trim();
+    }catch(err){
+      if(ctx.signal?.aborted)throw Object.assign(new Error('翻译已取消'),{name:'AbortError',code:'ABORT_ERR'});
+      throw err;
+    }finally{
+      clearTimeout(timer);
+      if(ctx.signal)ctx.signal.removeEventListener('abort',onParentAbort);
+    }
+  };
+}
+function buildAiFallbackTranslator(cfg){
+  return readerTranslateCache.createLlmTranslator(
+    async(llmCfg,messages,opts={})=>{
+      const res=await AI.chatStream(llmCfg,messages,null,[],{requestId:'reader-tr-'+readerCrypto.randomUUID().slice(0,8)},{timeoutMs:35000,maxRetries:1,signal:opts.signal});
+      return {text:String((res&&(res.content??res.text))||'').trim()};
+    },
+    {config:cfg}
+  );
+}
+async function extractBookChaptersForIndex(filePath,existingOwner,existingSessionId){
+  let tempOwner=null,tempSession=null;
+  const owner=existingSessionId?existingOwner:('search-idx-'+readerCrypto.randomUUID());
+  let sessionId=existingSessionId;
+  let chapterHeaders=[];
+  try{
+    if(!sessionId){
+      tempOwner=owner;
+      const opened=await readerService.open(owner,filePath);
+      sessionId=opened.session;
+      tempSession=opened.session;
+      chapterHeaders=Array.isArray(opened.chapters)?opened.chapters:[];
+    }else{
+      // 复用已有会话时先按顺序探测直到越界或改由单独打开获取目录
+      tempOwner='search-idx-'+readerCrypto.randomUUID();
+      const opened=await readerService.open(tempOwner,filePath);
+      sessionId=opened.session;
+      tempSession=opened.session;
+      chapterHeaders=Array.isArray(opened.chapters)?opened.chapters:[];
+    }
+    const useOwner=tempOwner||owner;
+    const total=Math.min(chapterHeaders.length,400);
+    const chapters=[];
+    for(let i=0;i<total;i++){
+      const p=await readerService.page(useOwner,sessionId,i);
+      const texts=[];
+      for(const b of (p?.blocks||[])){
+        if(b&&b.type==='text'&&typeof b.text==='string'&&b.text.trim())texts.push(b.text.trim());
+      }
+      const chInfo=chapterHeaders[i]||{};
+      const title=typeof chInfo==='string'?chInfo:(chInfo.title||`第 ${i+1} 章`);
+      chapters.push({index:i,title,text:texts.join('\n\n')});
+    }
+    return chapters;
+  }finally{
+    if(tempOwner&&tempSession)readerService.close(tempOwner,tempSession);
+  }
+}
+const readerTranslateControllers=new Map();
+ipcMain.handle('reader:search-book',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const query=typeof payload.query==='string'?payload.query.trim():'';
+    if(!query)return {ok:true,bookId:resolveSafeBookId(payload.bookId,payload.filePath),query:'',fromCache:true,cacheSource:'empty',docCount:0,totalHits:0,hits:[]};
+    const filePath=typeof payload.filePath==='string'?payload.filePath.trim():'';
+    const bookId=resolveSafeBookId(payload.bookId,filePath);
+    const cacheDir=getReaderCacheDir(payload.workspaceRoot,'search-index');
+    let fileMtime=0,fileSize=0;
+    if(filePath&&path.isAbsolute(filePath)){
+      try{const st=fs.statSync(filePath);fileMtime=Math.floor(st.mtimeMs);fileSize=st.size;}catch{}
+    }
+    const forceRebuild=payload.forceRebuild===true;
+    let index=!forceRebuild?readerSearchIndex.loadIndexFromCache(cacheDir,bookId,{fileMtime,fileSize}):null;
+    let fromCache=Boolean(index);
+    let cacheSource=index?'cache':'build';
+    if(!index){
+      let chapters=Array.isArray(payload.chapters)?payload.chapters:null;
+      if(!chapters){
+        if(!filePath||!path.isAbsolute(filePath))throw Error('缺少有效书籍路径或章节内容');
+        chapters=await extractBookChaptersForIndex(filePath,event.sender.id,payload.sessionId);
+      }
+      index=readerSearchIndex.buildBookIndex({bookId,chapters,fileMtime,fileSize});
+      readerSearchIndex.saveIndexToCache(index,cacheDir);
+    }
+    const hits=readerSearchIndex.searchBook(index,query,{
+      limit:payload.limit,
+      chapterIndex:payload.chapterIndex,
+      snippetChars:payload.snippetChars,
+    });
+    return {ok:true,bookId,query,fromCache,cacheSource,docCount:index.docCount,totalHits:hits.length,hits};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:prompts-list',async(event,opts={})=>{
+  try{
+    assertReaderSource(event);
+    const templates=readerPrompts.list(getReaderPromptsFile(),opts||{});
+    return {ok:true,templates,templateVars:readerPrompts.TEMPLATE_VARS,outputTargets:readerPrompts.OUTPUT_TARGETS};
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:prompts-add',async(event,input={})=>{
+  try{assertReaderSource(event);return {ok:true,...readerPrompts.add(getReaderPromptsFile(),input)};}
+  catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:prompts-update',async(event,id,patch={})=>{
+  try{assertReaderSource(event);return {ok:true,...readerPrompts.update(getReaderPromptsFile(),id,patch)};}
+  catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:prompts-delete',async(event,id)=>{
+  try{assertReaderSource(event);return {ok:true,...readerPrompts.delete(getReaderPromptsFile(),id)};}
+  catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:prompts-reorder',async(event,orderedIds)=>{
+  try{assertReaderSource(event);return {ok:true,templates:readerPrompts.reorder(getReaderPromptsFile(),orderedIds)};}
+  catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:prompts-reset',async(event,opts={})=>{
+  try{assertReaderSource(event);return {ok:true,templates:readerPrompts.resetDefaults(getReaderPromptsFile(),opts||{})};}
+  catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:translate-cancel',async(event,requestId)=>{
+  try{
+    assertReaderSource(event);
+    const key=event.sender.id+':'+String(requestId||'');
+    const ctrl=readerTranslateControllers.get(key);
+    ctrl?.abort();
+    return {ok:true,cancelled:Boolean(ctrl)};
+  }catch(error){return {ok:false,error:error.message};}
+});
+ipcMain.handle('reader:translate-cache-clear',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const bookId=resolveSafeBookId(payload.bookId,payload.filePath);
+    const cacheDir=getReaderCacheDir(payload.workspaceRoot,'translate-cache');
+    readerTranslateCache.invalidateBookCache(cacheDir,bookId);
+    return {ok:true,bookId};
+  }catch(error){return {ok:false,error:error.message};}
+});
+ipcMain.handle('reader:translate-cache-stats',async(event,payload={})=>{
+  try{
+    assertReaderSource(event);
+    const bookId=resolveSafeBookId(payload.bookId,payload.filePath);
+    const cacheDir=getReaderCacheDir(payload.workspaceRoot,'translate-cache');
+    return {ok:true,...readerTranslateCache.getCacheStats(cacheDir,bookId)};
+  }catch(error){return {ok:false,error:error.message};}
+});
+ipcMain.handle('reader:translate-paragraphs',async(event,payload={})=>{
+  let reqKey=null;
+  try{
+    assertReaderSource(event);
+    const paragraphs=Array.isArray(payload.paragraphs)?payload.paragraphs:[];
+    const bookId=resolveSafeBookId(payload.bookId,payload.filePath);
+    const targetLang=typeof payload.targetLang==='string'&&payload.targetLang.trim()?payload.targetLang.trim():readerTranslateCache.DEFAULT_TARGET_LANG;
+    const cacheDir=getReaderCacheDir(payload.workspaceRoot,'translate-cache');
+    const mirrorCfgs=extractMirrorTranslateConfig();
+    const primaryCfg=normalizeLlmEndpointConfig(payload.config)||mirrorCfgs.translateCfg;
+    const fallbackCfg=normalizeLlmEndpointConfig(payload.fallbackConfig)||mirrorCfgs.aiCfg;
+    const translatorFn=primaryCfg?buildOpenAiTranslator(primaryCfg):null;
+    const fallbackTranslatorFn=fallbackCfg?buildAiFallbackTranslator(fallbackCfg):null;
+    const controller=new AbortController();
+    if(payload.requestId){
+      reqKey=event.sender.id+':'+String(payload.requestId);
+      const prev=readerTranslateControllers.get(reqKey);
+      if(prev)prev.abort();
+      readerTranslateControllers.set(reqKey,controller);
+    }
+    try{
+      const res=await readerTranslateCache.translateParagraphs(paragraphs,{
+        bookId,
+        targetLang,
+        sourceLang:payload.sourceLang||'',
+        cacheDir,
+        concurrency:payload.concurrency||3,
+        signal:controller.signal,
+        translatorFn,
+        fallbackTranslatorFn,
+      });
+      return {ok:true,...res,provider:primaryCfg?'translate':(fallbackCfg?'ai':'cache')};
+    }catch(err){
+      if(/必须提供 translatorFn/.test(String(err?.message||''))){
+        return {ok:false,errorCode:'TRANSLATE_NOT_CONFIGURED',error:'未配置翻译或 AI 模型接口，请先在「翻译设置」或「AI 设置」中配置后再开启双语翻译'};
+      }
+      throw err;
+    }
+  }catch(error){
+    return {ok:false,error:error.message,errorCode:error.code||'TRANSLATE_ERROR'};
+  }finally{
+    if(reqKey)readerTranslateControllers.delete(reqKey);
+  }
+});
 for(const [op,method]of [
   ['workspace',readerWorkspace.scan],
   ['workspaceSave',readerWorkspace.save],

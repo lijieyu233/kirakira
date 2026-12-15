@@ -2,14 +2,27 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('myIDE', {
-  reader: Object.fromEntries([
-    'open','page','resource','close','workspace','workspaceSave',
-    'notesRead','notesSave','notesAll','cover','setCover','importFile',
-    'companionGetBinding','companionSetBinding','companionSetDefaultRoot',
-    'companionPickFolder','companionOpenInExplorer','companionListFiles',
-    'companionReadFile','companionWriteFile','companionCreateFile',
-    'companionDeleteFile','companionAppendExcerpt',
-  ].map(op=>[op,(...args)=>ipcRenderer.invoke('reader:'+op,...args)])),
+  reader: {
+    ...Object.fromEntries([
+      'open','page','resource','close','workspace','workspaceSave',
+      'notesRead','notesSave','notesAll','cover','setCover','importFile',
+      'companionGetBinding','companionSetBinding','companionSetDefaultRoot',
+      'companionPickFolder','companionOpenInExplorer','companionListFiles',
+      'companionReadFile','companionWriteFile','companionCreateFile',
+      'companionDeleteFile','companionAppendExcerpt',
+    ].map(op=>[op,(...args)=>ipcRenderer.invoke('reader:'+op,...args)])),
+    searchBook: (payload) => ipcRenderer.invoke('reader:search-book', payload),
+    promptsList: (opts) => ipcRenderer.invoke('reader:prompts-list', opts),
+    promptsAdd: (input) => ipcRenderer.invoke('reader:prompts-add', input),
+    promptsUpdate: (id, patch) => ipcRenderer.invoke('reader:prompts-update', id, patch),
+    promptsDelete: (id) => ipcRenderer.invoke('reader:prompts-delete', id),
+    promptsReorder: (orderedIds) => ipcRenderer.invoke('reader:prompts-reorder', orderedIds),
+    promptsReset: (opts) => ipcRenderer.invoke('reader:prompts-reset', opts),
+    translateParagraphs: (payload) => ipcRenderer.invoke('reader:translate-paragraphs', payload),
+    translateCancel: (requestId) => ipcRenderer.invoke('reader:translate-cancel', requestId),
+    translateCacheClear: (payload) => ipcRenderer.invoke('reader:translate-cache-clear', payload),
+    translateCacheStats: (payload) => ipcRenderer.invoke('reader:translate-cache-stats', payload),
+  },
   study: {
     pickVideo: () => ipcRenderer.invoke('study:pick-video'),
     pickSubtitle: () => ipcRenderer.invoke('study:pick-subtitle'),

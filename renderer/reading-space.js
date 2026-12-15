@@ -1305,20 +1305,17 @@ window.ReadingSpace = (() => {
       wrap.className = 'rs-drawer-ai-wrap';
       const quickBar = document.createElement('div');
       quickBar.className = 'rs-drawer-ai-quick';
-      for (const [mode, label] of [['summary', '章节精讲'], ['diagram', '提取关系图'], ['translate', '难句翻译'], ['feynman', '费曼自测']]) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'rs-chip-btn';
-        b.textContent = label;
-        b.onclick = () => { window.Reader?.askAiWithContext?.(mode); };
-        quickBar.append(b);
-      }
       const aiSlot = document.createElement('div');
       aiSlot.className = 'rs-drawer-ai-slot';
       wrap.append(quickBar, aiSlot);
       drawerBodyEl.append(wrap);
+      void renderAiQuickBar(quickBar, {
+        onRunTemplate: (tpl) => runPromptTemplateOnCurrentBook(tpl),
+      });
       if (!adoptAiPanel(aiSlot)) {
         aiSlot.innerHTML = '<div class="rs-drawer-empty">点击上方快捷指令即可向 AI 伴读提问</div>';
+      } else {
+        scheduleReaderContextSync(null, { immediate: true });
       }
       return;
     }
@@ -1887,6 +1884,7 @@ window.ReadingSpace = (() => {
       compState.bookKey = '';
       void renderDrawerContent();
     }
+    scheduleReaderContextSync();
     window.Shortcuts?.invalidateContext?.();
     return { ok: true, tab };
   }
@@ -1985,6 +1983,648 @@ window.ReadingSpace = (() => {
     window.Bookshelf?.hide?.();
   }
 
+  // =========================================================================
+  // P2：翻页自动轻同步上下文（300ms 防抖 + AI 面板关闭时零冗余开销）
+  // =========================================================================
+  let ctxSyncTimer = null;
+  let pendingSyncOverride = null;
+
+  function buildBookAnchorUri(bookId, { ch = 0, block = 0, page = 1 } = {}) {
+    if (!bookId) return '';
+    const safeCh = Number.isSafeInteger(ch) && ch >= 0 ? ch : 0;
+    const safeBlock = Number.isSafeInteger(block) && block >= 0 ? block : 0;
+    const safePage = Number.isSafeInteger(page) && page >= 1 ? page : 1;
+    return `kira-book://${encodeURIComponent(bookId)}?ch=${safeCh}&block=${safeBlock}&page=${safePage}`;
+  }
+
+  async function collectCurrentReaderContext(override = null) {
+    const tab = currentBook || window.Viewer?.activeTab || null;
+    if (!tab && !override?.bookPath) return null;
+    const ctx = window.Reader?.notesContext?.(tab) || null;
+    const state = window.Reader?.state?.() || {};
+    const bookPath = override?.bookPath || tab?.path || state.path || '';
+    const bookTitle = override?.bookTitle || tab?.title || state.title || (bookPath ? bookPath.split(/[\\/]/).pop() : '');
+    const bookId = ctx?.book || tab?.bookId || state.book || '';
+    let chapterTitle = override?.chapterTitle || '';
+    let pageLabel = override?.pageLabel || '';
+    let excerpt = override?.excerpt || '';
+    let ch = Number.isSafeInteger(override?.chapterIndex) ? override.chapterIndex : (Number.isSafeInteger(ctx?.index) ? ctx.index : (Number.isSafeInteger(tab?.readerIndex) ? tab.readerIndex : 0));
+    let block = Number.isSafeInteger(override?.block) ? override.block : (ctx?.anchor?.block || 0);
+    let page = Number.isSafeInteger(override?.page) ? override.page : (ch + 1);
+
+    if (tab?.isPdf) {
+      const idx = Number.isSafeInteger(override?.pageIndex) ? override.pageIndex : (Number.isSafeInteger(tab.pdfPageIndex) ? tab.pdfPageIndex : (ctx?.index || 0));
+      const total = tab.pdfPageCount || state.count || 0;
+      ch = idx;
+      page = idx + 1;
+      pageLabel = pageLabel || (total ? `P.${idx + 1}/${total}` : `P.${idx + 1}`);
+      if (!chapterTitle) chapterTitle = `第 ${idx + 1} 页`;
+      if (!excerpt && tab.domEl?.__pdfApi?.getPageText) {
+        try { excerpt = String(await tab.domEl.__pdfApi.getPageText(idx) || '').trim().slice(0, 2200); } catch {}
+      }
+    } else if (tab?.isDocx) {
+      pageLabel = pageLabel || 'DOCX';
+      if (!chapterTitle) chapterTitle = tab.docxCurrentHeading || '正文';
+      if (!excerpt && tab.domEl) {
+        const bodyEl = tab.domEl.querySelector('.rs-docx-article, .docx');
+        if (bodyEl) excerpt = String(bodyEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 2200);
+      }
+    } else {
+      const chapters = tab?.readerInfo?.chapters || [];
+      const total = chapters.length || state.count || 0;
+      const curCh = chapters[ch];
+      if (!chapterTitle) chapterTitle = (typeof curCh === 'string' ? curCh : curCh?.title) || ctx?.chapterTitle || (total ? `第 ${ch + 1} 章` : '');
+      if (!pageLabel && total > 0) pageLabel = `${ch + 1}/${total} 章`;
+      if (!excerpt) {
+        try {
+          const article = bookStageSlot?.querySelector?.('.reader-article') || document.querySelector('.reader-view .reader-article');
+          if (article) {
+            const scrollEl = article.closest('.reader-scroll');
+            if (scrollEl) {
+              const sRect = scrollEl.getBoundingClientRect();
+              const visible = [];
+              let chars = 0;
+              for (const child of article.children) {
+                if (child.classList?.contains('rp-bilingual-tr')) continue;
+                const r = child.getBoundingClientRect();
+                if (r.bottom < sRect.top - 40) continue;
+                if (r.top > sRect.bottom + 240 && chars > 400) break;
+                const t = String(child.textContent || '').trim();
+                if (t) {
+                  visible.push(t);
+                  chars += t.length;
+                  if (chars >= 2000) break;
+                }
+              }
+              excerpt = visible.join('\n').slice(0, 2200);
+            }
+            if (!excerpt) excerpt = String(article.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 2200);
+          }
+        } catch {}
+      }
+    }
+
+    const anchorUri = override?.anchorUri || buildBookAnchorUri(bookId, { ch, block, page });
+    return { bookTitle, bookPath, bookId, chapterTitle, pageLabel, excerpt, anchorUri, chapterIndex: ch, block, page };
+  }
+
+  function scheduleReaderContextSync(override = null, { immediate = false } = {}) {
+    if (!window.AiPanel?.syncReaderContext) return;
+    if (!immediate && !window.AiPanel?.isReaderSyncNeeded?.()) {
+      if (ctxSyncTimer) { clearTimeout(ctxSyncTimer); ctxSyncTimer = null; }
+      pendingSyncOverride = null;
+      return;
+    }
+    if (override) pendingSyncOverride = override;
+    if (ctxSyncTimer) { clearTimeout(ctxSyncTimer); ctxSyncTimer = null; }
+    const run = async () => {
+      ctxSyncTimer = null;
+      const payloadOverride = pendingSyncOverride;
+      pendingSyncOverride = null;
+      if (!immediate && !window.AiPanel?.isReaderSyncNeeded?.()) return;
+      const data = await collectCurrentReaderContext(payloadOverride);
+      if (data) window.AiPanel.syncReaderContext({ ...data, force: immediate });
+    };
+    if (immediate) void run();
+    else ctxSyncTimer = setTimeout(run, 300);
+  }
+
+  function notifyLocationChanged(override = null) {
+    scheduleReaderContextSync(override, { immediate: false });
+  }
+
+  // =========================================================================
+  // P2：可自定义 AI 伴读提示词模板（动态渲染 + 管理弹窗 + 目标直出引导）
+  // =========================================================================
+  const PROMPT_TARGET_META = {
+    chat: { label: '对话回答', badge: '', short: '对话' },
+    append_index: { label: '追加到伴读 index.md', badge: '→ index', short: '追加 index' },
+    new_md: { label: '新建专题 .md 到伴读目录', badge: '→ .md', short: '新建 .md' },
+    new_drawio: { label: '新建概念图 .drawio 到伴读目录', badge: '→ .drawio', short: '新建 .drawio' },
+  };
+  const PROMPT_FALLBACK_TEMPLATES = [
+    { id: 'deep_explain', name: '精讲拆解', icon: 'sparkles', prompt: '请结合《{{book_title}}》当前章节「{{chapter_title}}」的上下文与选中片段「{{selection}}」，由浅入深拆解核心概念、论证逻辑与隐含前提，并举一个贴近实际的例子帮助理解；引用原文位置时请附带锚点 {{anchor_uri}}。', outputTarget: 'chat', builtin: true, enabled: true },
+    { id: 'chapter_summary', name: '章节核心总结', icon: 'list', prompt: '请提炼《{{book_title}}》「{{chapter_title}}」的核心观点、知识脉络与关键结论，整理为结构化 Markdown 小节追加到主笔记 {{index_path}}，重要论点旁附上可回跳的原文锚点 {{anchor_uri}}。', outputTarget: 'append_index', builtin: true, enabled: true },
+    { id: 'concept_diagram', name: '概念关系图（直出 .drawio 到伴读目录）', icon: 'diagram', prompt: '请梳理《{{book_title}}》「{{chapter_title}}」中的核心概念、层级结构与因果/依赖关系，生成清晰可读的标准 draw.io XML 图表并直接写入伴读目录 {{diagram_path}}（保持布局整洁、节点简洁、连线无交叉）。', outputTarget: 'new_drawio', builtin: true, enabled: true },
+    { id: 'topic_note', name: '专题笔记沉淀（直出 .md 到伴读目录）', icon: 'note', prompt: '请围绕《{{book_title}}》「{{chapter_title}}」及当前重点片段，沉淀一篇独立的专题 Markdown 笔记并保存到伴读目录 {{note_path}}，包含核心结论、要点展开、延伸思考与原文回跳链接 {{anchor_uri}}。', outputTarget: 'new_md', builtin: true, enabled: true },
+    { id: 'bilingual_translate', name: '双语精译与长难句解析', icon: 'translate', prompt: '请对《{{book_title}}》「{{chapter_title}}」的选中文本进行准确自然的逐句双语对照翻译，并对关键术语、长难句语法结构及语境细节做简明解析。', outputTarget: 'chat', builtin: true, enabled: true },
+    { id: 'feynman_quiz', name: '费曼自测出题', icon: 'quiz', prompt: '请基于《{{book_title}}》「{{chapter_title}}」的内容，用费曼学习法出 3 道由浅入深的自测思考题考考我（先只出题不给答案，等我回答后再逐题点评，并附上对应原文锚点 {{anchor_uri}}）。', outputTarget: 'chat', builtin: true, enabled: true },
+  ];
+  const PROMPT_FALLBACK_VARS = [
+    { key: 'book_title', token: '{{book_title}}', label: '书名' },
+    { key: 'chapter_title', token: '{{chapter_title}}', label: '章节标题' },
+    { key: 'anchor_uri', token: '{{anchor_uri}}', label: '原文锚点' },
+    { key: 'selection', token: '{{selection}}', label: '选中原文' },
+    { key: 'context', token: '{{context}}', label: '当前上下文' },
+    { key: 'companion_dir', token: '{{companion_dir}}', label: '伴读目录' },
+    { key: 'index_path', token: '{{index_path}}', label: '主笔记路径' },
+    { key: 'diagram_path', token: '{{diagram_path}}', label: '图表路径' },
+    { key: 'note_path', token: '{{note_path}}', label: '专题路径' },
+  ];
+
+  let promptStoreState = { loaded: false, templates: PROMPT_FALLBACK_TEMPLATES.slice(), templateVars: PROMPT_FALLBACK_VARS.slice() };
+  const promptSubscribers = new Set();
+
+  function promptIconSvg(iconName) {
+    const icons = {
+      sparkles: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.4 4.1L13.5 7.5l-4.1 1.4L8 13l-1.4-4.1L2.5 7.5l4.1-1.4z"/></svg>',
+      list: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.2h10M3 8h10M3 11.8h6.5"/></svg>',
+      diagram: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.5" width="4.4" height="3.2" rx=".6"/><rect x="9.4" y="2.5" width="4.4" height="3.2" rx=".6"/><rect x="5.8" y="10.3" width="4.4" height="3.2" rx=".6"/><path d="M4.4 5.7v2.3h7.2V5.7M8 8v2.3"/></svg>',
+      note: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3M5.5 8.5h5M5.5 11h3.5"/></svg>',
+      translate: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.2h6.5M5.7 2.8v1.4M3.5 4.2c.6 2.3 1.9 4.2 3.8 5.4M7.7 4.2c-.6 2.1-2 4-4.2 5.4M8.5 13l2.2-5.6L13 13M9.3 11.1h2.9"/></svg>',
+      quiz: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M6.3 6.3a1.8 1.8 0 0 1 3.4.7c0 1.1-1.7 1.3-1.7 2.4"/><circle cx="8" cy="11.6" r=".6" fill="currentColor" stroke="none"/></svg>',
+      bookmark: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1z"/></svg>',
+    };
+    return icons[iconName] || icons.sparkles;
+  }
+
+  function emitPromptTemplatesChanged() {
+    for (const fn of promptSubscribers) {
+      try { fn(promptStoreState.templates); } catch {}
+    }
+    window.dispatchEvent(new CustomEvent('reader-prompts-changed', { detail: { templates: promptStoreState.templates } }));
+  }
+
+  async function loadPromptTemplates({ force = false } = {}) {
+    if (promptStoreState.loaded && !force) return promptStoreState.templates.slice();
+    if (window.myIDE?.reader?.promptsList) {
+      try {
+        const res = await window.myIDE.reader.promptsList({ includeDisabled: true });
+        if (res?.ok && Array.isArray(res.templates)) {
+          promptStoreState.templates = res.templates;
+          if (Array.isArray(res.templateVars) && res.templateVars.length) promptStoreState.templateVars = res.templateVars;
+          promptStoreState.loaded = true;
+          return promptStoreState.templates.slice();
+        }
+      } catch {}
+    }
+    promptStoreState.loaded = true;
+    return promptStoreState.templates.slice();
+  }
+
+  function renderPromptTemplateText(template, vars = {}) {
+    const raw = typeof template === 'string' ? template : String(template?.prompt || '');
+    const rendered = raw.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key) => {
+      if (Object.prototype.hasOwnProperty.call(vars, key)) {
+        const val = vars[key];
+        return val == null ? '' : String(val);
+      }
+      return match;
+    });
+    const target = template?.outputTarget || 'chat';
+    if (target === 'append_index') {
+      return rendered + '\n\n【输出约定】请以可直接追加到伴读主笔记 index.md 的结构化 Markdown 小节格式输出（保留要点层级与原文锚点链接），回复后我可一键追加写入。';
+    }
+    if (target === 'new_md') {
+      return rendered + '\n\n【输出约定】请输出一篇完整的独立 Markdown 专题笔记（含标题、核心结论、要点展开与原文回跳锚点），回复后我可一键直存为伴读 .md 文件。';
+    }
+    if (target === 'new_drawio') {
+      return rendered + '\n\n【输出约定】请输出完整、可直接保存的 draw.io 标准 XML（包含 `<mxfile>...</mxfile>` 完整结构，节点精炼且排版不重叠），回复后我可一键直存为伴读 .drawio 图表。';
+    }
+    return rendered;
+  }
+
+  function shortTemplateChipLabel(name) {
+    const clean = String(name || '').replace(/（[^）]*）|\([^)]*\)/g, '').trim();
+    return clean.length > 10 ? clean.slice(0, 10) + '…' : (clean || '模板');
+  }
+
+  async function buildTemplateContextVars({ bookTitle = '', chapterTitle = '', selection = '', context = '', anchorUri = '' } = {}) {
+    const compDir = compState.binding?.dirName || (bookTitle ? `阅读笔记/${bookTitle}` : '阅读笔记');
+    const cleanCh = String(chapterTitle || '当前章节').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 24);
+    return {
+      book_title: bookTitle || '当前书籍',
+      chapter_title: chapterTitle || '当前章节',
+      anchor_uri: anchorUri || '',
+      selection: selection || '(当前章节重点内容)',
+      context: String(context || '').slice(0, 1800),
+      companion_dir: compDir,
+      index_path: `${compDir}/index.md`,
+      diagram_path: `${compDir}/${cleanCh}-概念图.drawio`,
+      note_path: `${compDir}/${cleanCh}-专题笔记.md`,
+    };
+  }
+
+  async function runPromptTemplateOnCurrentBook(template, extra = {}) {
+    if (!template) return false;
+    const base = await collectCurrentReaderContext(extra.override || null);
+    if (!base) {
+      window.MI?.toast?.('请先打开一本书籍再使用 AI 伴读', 'warn');
+      return false;
+    }
+    const selection = extra.selection || window.getSelection?.()?.toString?.().trim() || '';
+    const excerpt = extra.excerpt || selection || base.excerpt || '';
+    const vars = await buildTemplateContextVars({
+      bookTitle: base.bookTitle,
+      chapterTitle: base.chapterTitle,
+      selection: selection || excerpt.slice(0, 300),
+      context: excerpt,
+      anchorUri: base.anchorUri,
+    });
+    const prompt = renderPromptTemplateText(template, vars);
+    return Boolean(window.AiPanel?.askWithReaderContext?.({
+      prompt,
+      bookTitle: base.bookTitle,
+      chapterTitle: base.chapterTitle,
+      pageLabel: base.pageLabel,
+      anchorUri: base.anchorUri,
+      excerpt: excerpt.slice(0, 6000),
+      bookPath: base.bookPath,
+      outputTarget: template.outputTarget || 'chat',
+      templateName: template.name || '',
+      autoSend: extra.autoSend !== false,
+    }));
+  }
+
+  async function populateAiPopover(popoverEl, { onRunTemplate, onManage } = {}) {
+    if (!popoverEl) return;
+    const templates = await loadPromptTemplates();
+    const enabled = templates.filter((t) => t.enabled !== false);
+    popoverEl.replaceChildren();
+    for (const tpl of enabled) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rs-ai-tpl-item';
+      btn.dataset.readerAiTpl = tpl.id;
+      const meta = PROMPT_TARGET_META[tpl.outputTarget] || PROMPT_TARGET_META.chat;
+      btn.innerHTML = `<span class="rs-ai-tpl-ic">${promptIconSvg(tpl.icon)}</span><span class="rs-ai-tpl-name"></span>`
+        + (meta.badge ? `<span class="rs-ai-tpl-badge" data-target="${tpl.outputTarget}">${meta.badge}</span>` : '');
+      btn.querySelector('.rs-ai-tpl-name').textContent = tpl.name;
+      btn.onclick = () => {
+        const details = popoverEl.closest('details');
+        if (details) details.open = false;
+        if (typeof onRunTemplate === 'function') onRunTemplate(tpl);
+        else void runPromptTemplateOnCurrentBook(tpl);
+      };
+      popoverEl.append(btn);
+    }
+    const sep = document.createElement('div');
+    sep.className = 'rs-ai-tpl-sep';
+    const mgr = document.createElement('button');
+    mgr.type = 'button';
+    mgr.className = 'rs-ai-tpl-manage';
+    mgr.dataset.readerAiManage = '1';
+    mgr.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/></svg><span>管理伴读模板…</span>';
+    mgr.onclick = () => {
+      const details = popoverEl.closest('details');
+      if (details) details.open = false;
+      if (typeof onManage === 'function') onManage();
+      else void openPromptManagerModal();
+    };
+    popoverEl.append(sep, mgr);
+  }
+
+  async function renderAiQuickBar(quickBarEl, { onRunTemplate } = {}) {
+    if (!quickBarEl) return;
+    const render = (list) => {
+      if (!quickBarEl.isConnected) return;
+      quickBarEl.replaceChildren();
+      const enabled = (list || []).filter((t) => t.enabled !== false);
+      for (const tpl of enabled) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'rs-chip-btn';
+        b.dataset.rsQuickTpl = tpl.id;
+        b.title = tpl.name + (PROMPT_TARGET_META[tpl.outputTarget]?.badge ? ` (${PROMPT_TARGET_META[tpl.outputTarget].label})` : '');
+        b.textContent = shortTemplateChipLabel(tpl.name);
+        b.onclick = () => {
+          if (typeof onRunTemplate === 'function') onRunTemplate(tpl);
+          else void runPromptTemplateOnCurrentBook(tpl);
+        };
+        quickBarEl.append(b);
+      }
+      const manageBtn = document.createElement('button');
+      manageBtn.type = 'button';
+      manageBtn.className = 'rs-chip-btn is-manage';
+      manageBtn.dataset.rsManagePrompts = '1';
+      manageBtn.title = '管理伴读提示词模板';
+      manageBtn.setAttribute('aria-label', '管理伴读提示词模板');
+      manageBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6"/></svg><span>管理</span>';
+      manageBtn.onclick = () => void openPromptManagerModal();
+      quickBarEl.append(manageBtn);
+    };
+    const templates = await loadPromptTemplates();
+    render(templates);
+    if (!quickBarEl.__promptSubBound) {
+      quickBarEl.__promptSubBound = true;
+      const listener = (nextList) => {
+        if (!quickBarEl.isConnected) { promptSubscribers.delete(listener); return; }
+        render(nextList);
+      };
+      promptSubscribers.add(listener);
+    }
+  }
+
+  let promptModalEl = null;
+  async function openPromptManagerModal() {
+    if (promptModalEl && promptModalEl.isConnected) {
+      promptModalEl.remove();
+      promptModalEl = null;
+    }
+    await loadPromptTemplates({ force: true });
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'rs-prompt-modal-backdrop';
+    backdrop.dataset.rsPromptModal = '1';
+    const dialog = document.createElement('div');
+    dialog.className = 'rs-prompt-modal';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', '管理伴读提示词模板');
+    dialog.innerHTML = `
+      <div class="rs-pm-head">
+        <div class="rs-pm-title-wrap">
+          <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.4 4.1L13.5 7.5l-4.1 1.4L8 13l-1.4-4.1L2.5 7.5l4.1-1.4z"/></svg>
+          <h3>管理 AI 伴读提示词模板</h3>
+        </div>
+        <button type="button" class="rs-pm-close" data-pm-close aria-label="关闭">&times;</button>
+      </div>
+      <div class="rs-pm-body">
+        <div class="rs-pm-left">
+          <div class="rs-pm-list-head">
+            <span class="rs-pm-sub">模板列表（可启停、排序）</span>
+            <button type="button" class="rs-pm-btn is-primary" data-pm-new>+ 新建模板</button>
+          </div>
+          <div class="rs-pm-list" data-pm-list></div>
+        </div>
+        <div class="rs-pm-right">
+          <div class="rs-pm-form-title" data-pm-form-title>编辑模板</div>
+          <label class="rs-pm-field">
+            <span>模板名称</span>
+            <input type="text" data-pm-name maxlength="120" placeholder="例如：批判性追问 / 术语速查"/>
+          </label>
+          <div class="rs-pm-row">
+            <label class="rs-pm-field">
+              <span>输出目标</span>
+              <select data-pm-target>
+                <option value="chat">仅对话回答（chat）</option>
+                <option value="append_index">追加到主笔记 index.md（append_index）</option>
+                <option value="new_md">新建专题 .md 到伴读目录（new_md）</option>
+                <option value="new_drawio">新建概念图 .drawio 到伴读目录（new_drawio）</option>
+              </select>
+            </label>
+            <label class="rs-pm-check">
+              <input type="checkbox" data-pm-enabled checked/>
+              <span>在菜单中启用</span>
+            </label>
+          </div>
+          <label class="rs-pm-field rs-pm-field-grow">
+            <span>提示词内容</span>
+            <textarea data-pm-prompt rows="7" maxlength="12000" placeholder="输入提示词，可使用下方变量占位符…"></textarea>
+          </label>
+          <div class="rs-pm-vars">
+            <span class="rs-pm-vars-lbl">插入变量：</span>
+            <div class="rs-pm-vars-chips" data-pm-vars></div>
+          </div>
+          <div class="rs-pm-form-actions">
+            <span class="rs-pm-status" data-pm-status></span>
+            <button type="button" class="rs-pm-btn" data-pm-cancel-new style="display:none">取消新建</button>
+            <button type="button" class="rs-pm-btn is-primary" data-pm-save>保存模板</button>
+          </div>
+        </div>
+      </div>
+      <div class="rs-pm-foot">
+        <button type="button" class="rs-pm-btn" data-pm-reset>恢复默认内置模板</button>
+        <button type="button" class="rs-pm-btn" data-pm-done>完成</button>
+      </div>
+    `;
+    backdrop.append(dialog);
+    document.body.append(backdrop);
+    promptModalEl = backdrop;
+
+    const listEl = dialog.querySelector('[data-pm-list]');
+    const formTitleEl = dialog.querySelector('[data-pm-form-title]');
+    const nameInput = dialog.querySelector('[data-pm-name]');
+    const targetSelect = dialog.querySelector('[data-pm-target]');
+    const enabledCheck = dialog.querySelector('[data-pm-enabled]');
+    const promptInput = dialog.querySelector('[data-pm-prompt]');
+    const varsEl = dialog.querySelector('[data-pm-vars]');
+    const statusEl = dialog.querySelector('[data-pm-status]');
+    const saveBtn = dialog.querySelector('[data-pm-save]');
+    const newBtn = dialog.querySelector('[data-pm-new]');
+    const cancelNewBtn = dialog.querySelector('[data-pm-cancel-new]');
+    const resetBtn = dialog.querySelector('[data-pm-reset]');
+
+    let editingId = promptStoreState.templates[0]?.id || null;
+    let isCreating = false;
+
+    const setStatus = (msg, isErr = false) => {
+      statusEl.textContent = msg || '';
+      statusEl.classList.toggle('is-err', isErr);
+    };
+
+    for (const v of promptStoreState.templateVars) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'rs-pm-var-chip';
+      chip.textContent = v.label;
+      chip.title = `${v.token}${v.description ? ' — ' + v.description : ''}`;
+      chip.onclick = () => {
+        const start = promptInput.selectionStart ?? promptInput.value.length;
+        const end = promptInput.selectionEnd ?? start;
+        const val = promptInput.value;
+        promptInput.value = val.slice(0, start) + v.token + val.slice(end);
+        promptInput.focus();
+        promptInput.selectionStart = promptInput.selectionEnd = start + v.token.length;
+      };
+      varsEl.append(chip);
+    }
+
+    const syncForm = () => {
+      if (isCreating) {
+        formTitleEl.textContent = '新建自定义模板';
+        nameInput.value = '';
+        targetSelect.value = 'chat';
+        enabledCheck.checked = true;
+        promptInput.value = '请结合《{{book_title}}》「{{chapter_title}}」的上下文与选中片段「{{selection}}」进行分析，并附带原文锚点 {{anchor_uri}}。';
+        cancelNewBtn.style.display = '';
+        saveBtn.textContent = '创建并保存';
+        return;
+      }
+      cancelNewBtn.style.display = 'none';
+      saveBtn.textContent = '保存修改';
+      const tpl = promptStoreState.templates.find((t) => t.id === editingId) || promptStoreState.templates[0];
+      if (!tpl) return;
+      editingId = tpl.id;
+      formTitleEl.textContent = tpl.builtin ? `编辑内置模板：${tpl.name}` : `编辑自定义模板：${tpl.name}`;
+      nameInput.value = tpl.name;
+      targetSelect.value = tpl.outputTarget || 'chat';
+      enabledCheck.checked = tpl.enabled !== false;
+      promptInput.value = tpl.prompt || '';
+    };
+
+    const renderList = () => {
+      listEl.replaceChildren();
+      const templates = promptStoreState.templates;
+      templates.forEach((tpl, idx) => {
+        const row = document.createElement('div');
+        row.className = 'rs-pm-item' + (!isCreating && editingId === tpl.id ? ' active' : '') + (tpl.enabled === false ? ' is-disabled' : '');
+        row.dataset.pmId = tpl.id;
+        const meta = PROMPT_TARGET_META[tpl.outputTarget] || PROMPT_TARGET_META.chat;
+        row.innerHTML = `
+          <label class="rs-pm-toggle" title="启用/停用">
+            <input type="checkbox" ${tpl.enabled !== false ? 'checked' : ''} data-pm-item-toggle/>
+          </label>
+          <div class="rs-pm-item-main">
+            <div class="rs-pm-item-name"></div>
+            <div class="rs-pm-item-meta">
+              <span class="rs-pm-tag" data-target="${tpl.outputTarget}">${meta.short}</span>
+              ${tpl.builtin ? '<span class="rs-pm-tag is-builtin">内置</span>' : '<span class="rs-pm-tag is-custom">自定义</span>'}
+            </div>
+          </div>
+          <div class="rs-pm-item-ops">
+            <button type="button" class="rs-pm-op" data-pm-up title="上移" ${idx === 0 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="rs-pm-op" data-pm-down title="下移" ${idx === templates.length - 1 ? 'disabled' : ''}>↓</button>
+            ${!tpl.builtin ? '<button type="button" class="rs-pm-op is-del" data-pm-del title="删除">×</button>' : ''}
+          </div>
+        `;
+        row.querySelector('.rs-pm-item-name').textContent = tpl.name;
+        row.onclick = (e) => {
+          if (e.target.closest('button, input, label')) return;
+          isCreating = false;
+          editingId = tpl.id;
+          setStatus('');
+          renderList();
+          syncForm();
+        };
+        row.querySelector('[data-pm-item-toggle]').onchange = async (e) => {
+          const res = await window.myIDE.reader.promptsUpdate(tpl.id, { enabled: e.target.checked });
+          if (res?.ok && Array.isArray(res.templates)) {
+            promptStoreState.templates = res.templates;
+            emitPromptTemplatesChanged();
+            renderList();
+            if (editingId === tpl.id && !isCreating) enabledCheck.checked = e.target.checked;
+          } else {
+            setStatus(res?.error || '更新失败', true);
+          }
+        };
+        row.querySelector('[data-pm-up]')?.addEventListener('click', async () => {
+          if (idx <= 0) return;
+          const ids = templates.map((t) => t.id);
+          [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+          const res = await window.myIDE.reader.promptsReorder(ids);
+          if (res?.ok && Array.isArray(res.templates)) {
+            promptStoreState.templates = res.templates;
+            emitPromptTemplatesChanged();
+            renderList();
+          }
+        });
+        row.querySelector('[data-pm-down]')?.addEventListener('click', async () => {
+          if (idx >= templates.length - 1) return;
+          const ids = templates.map((t) => t.id);
+          [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
+          const res = await window.myIDE.reader.promptsReorder(ids);
+          if (res?.ok && Array.isArray(res.templates)) {
+            promptStoreState.templates = res.templates;
+            emitPromptTemplatesChanged();
+            renderList();
+          }
+        });
+        row.querySelector('[data-pm-del]')?.addEventListener('click', async () => {
+          const res = await window.myIDE.reader.promptsDelete(tpl.id);
+          if (res?.ok && Array.isArray(res.templates)) {
+            promptStoreState.templates = res.templates;
+            if (editingId === tpl.id) editingId = res.templates[0]?.id || null;
+            emitPromptTemplatesChanged();
+            renderList();
+            syncForm();
+            setStatus('已删除自定义模板');
+          } else {
+            setStatus(res?.error || '删除失败', true);
+          }
+        });
+        listEl.append(row);
+      });
+    };
+
+    newBtn.onclick = () => {
+      isCreating = true;
+      setStatus('');
+      renderList();
+      syncForm();
+      nameInput.focus();
+    };
+    cancelNewBtn.onclick = () => {
+      isCreating = false;
+      setStatus('');
+      renderList();
+      syncForm();
+    };
+    saveBtn.onclick = async () => {
+      const name = nameInput.value.trim();
+      const prompt = promptInput.value.trim();
+      const outputTarget = targetSelect.value;
+      const enabled = enabledCheck.checked;
+      if (!name) { setStatus('请输入模板名称', true); nameInput.focus(); return; }
+      if (!prompt) { setStatus('请输入提示词内容', true); promptInput.focus(); return; }
+      saveBtn.disabled = true;
+      try {
+        if (isCreating) {
+          const res = await window.myIDE.reader.promptsAdd({ name, prompt, outputTarget, enabled, icon: outputTarget === 'new_drawio' ? 'diagram' : (outputTarget === 'new_md' ? 'note' : 'sparkles') });
+          if (!res?.ok) throw Error(res?.error || '创建失败');
+          promptStoreState.templates = res.templates;
+          isCreating = false;
+          editingId = res.template?.id || promptStoreState.templates[promptStoreState.templates.length - 1]?.id;
+          emitPromptTemplatesChanged();
+          renderList();
+          syncForm();
+          setStatus('已新增并保存');
+        } else if (editingId) {
+          const res = await window.myIDE.reader.promptsUpdate(editingId, { name, prompt, outputTarget, enabled });
+          if (!res?.ok) throw Error(res?.error || '保存失败');
+          promptStoreState.templates = res.templates;
+          emitPromptTemplatesChanged();
+          renderList();
+          syncForm();
+          setStatus('已保存修改');
+        }
+      } catch (err) {
+        setStatus(err?.message || String(err), true);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+    resetBtn.onclick = async () => {
+      const res = await window.myIDE.reader.promptsReset({ keepCustom: true });
+      if (res?.ok && Array.isArray(res.templates)) {
+        promptStoreState.templates = res.templates;
+        isCreating = false;
+        editingId = res.templates[0]?.id || null;
+        emitPromptTemplatesChanged();
+        renderList();
+        syncForm();
+        setStatus('已恢复内置模板默认配置');
+      } else {
+        setStatus(res?.error || '恢复默认失败', true);
+      }
+    };
+
+    const close = () => {
+      backdrop.remove();
+      if (promptModalEl === backdrop) promptModalEl = null;
+      document.removeEventListener('keydown', onEsc);
+    };
+    const onEsc = (e) => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onEsc);
+    dialog.querySelector('[data-pm-close]').onclick = close;
+    dialog.querySelector('[data-pm-done]').onclick = close;
+    backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
+
+    renderList();
+    syncForm();
+    return { close };
+  }
+
+  window.ReaderPromptsUI = {
+    loadPromptTemplates,
+    populateAiPopover,
+    renderAiQuickBar,
+    openPromptManagerModal,
+    runPromptTemplateOnCurrentBook,
+    renderPromptTemplateText,
+    subscribe: (fn) => { promptSubscribers.add(fn); return () => promptSubscribers.delete(fn); },
+  };
+
   return {
     isActive,
     activeTab,
@@ -2006,5 +2646,9 @@ window.ReadingSpace = (() => {
     isDrawerOpen: () => drawerOpen,
     refreshOutline,
     refreshLibraries,
+    notifyLocationChanged,
+    scheduleReaderContextSync,
+    openPromptManagerModal,
+    runPromptTemplateOnCurrentBook,
   };
 })();
