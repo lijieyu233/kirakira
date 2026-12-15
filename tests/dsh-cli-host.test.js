@@ -171,10 +171,15 @@ async function test(name, fn) {
 
       try {
         assert.equal((await host.status()).cliRunning, false);
+        assert.equal((await host.status()).authUrl, null);
         const started = await host.start();
         assert.equal(started.cliRunning, true);
         assert.equal(started.pid, fakePid);
         assert.equal(started.profile, 'web');
+        assert(started.authUrl.startsWith('http://127.0.0.1:') && started.authUrl.includes('token='));
+        const stRunning = await host.status();
+        assert.equal(stRunning.cliRunning, true);
+        assert.equal(stRunning.authUrl, started.authUrl);
         assert.equal(spawnCount, 1);
         assert(spawnedArgs.includes('--profile'));
         assert(spawnedArgs.includes('web'));
@@ -189,6 +194,8 @@ async function test(name, fn) {
 
         const stopped = await host.stop();
         assert.equal(stopped.cliRunning, false);
+        assert.equal(stopped.authUrl, null);
+        assert.equal((await host.status()).authUrl, null);
         assert.equal(killed, true);
         assert.equal(fs.existsSync(path.join(stateDirectory, 'host.json')), false);
         assert.equal(fs.existsSync(discoveryFile), false);

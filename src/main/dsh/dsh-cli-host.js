@@ -136,7 +136,7 @@ function createCliHost({
       const health = await healthRes.json().catch(() => null);
       if (health?.capabilities?.observe !== true) return null;
       if (expectedRevision && health.revision !== expectedRevision) return null;
-      return { ok: true, pid: info.pid, url: url.origin, revision: health.revision, profile: info.profile };
+      return { ok: true, pid: info.pid, url: url.origin, authUrl: url.href, revision: health.revision, profile: info.profile };
     } catch {
       return null;
     }
@@ -146,13 +146,13 @@ function createCliHost({
     const file = discoveryPath();
     const state = await readState().catch(() => null);
     if (!state || !processAlive(state.pid)) {
-      return { cliRunning: false, pid: null, url: null, profile: 'web', discoveryFile: file };
+      return { cliRunning: false, pid: null, url: null, authUrl: null, profile: 'web', discoveryFile: file };
     }
     const probe = await probeDiscovery(state.discoveryFile || file, state.pid, state.revision);
     if (!probe) {
-      return { cliRunning: false, pid: null, url: null, profile: 'web', discoveryFile: state.discoveryFile || file };
+      return { cliRunning: false, pid: null, url: null, authUrl: null, profile: 'web', discoveryFile: state.discoveryFile || file };
     }
-    return { cliRunning: true, pid: state.pid, url: probe.url, profile: 'web', discoveryFile: state.discoveryFile || file };
+    return { cliRunning: true, pid: state.pid, url: probe.url, authUrl: probe.authUrl, profile: 'web', discoveryFile: state.discoveryFile || file };
   }
 
   async function change(task) {
@@ -240,7 +240,7 @@ function createCliHost({
               revision: patch.revision,
               startedAt: Date.now(),
             });
-            return { cliRunning: true, pid: child.pid, url: probe.url, profile: 'web', discoveryFile: discovery };
+            return { cliRunning: true, pid: child.pid, url: probe.url, authUrl: probe.authUrl, profile: 'web', discoveryFile: discovery };
           }
           await delay(Math.min(200, Math.max(1, deadline - Date.now())));
         }
@@ -265,7 +265,7 @@ function createCliHost({
       if (info && (!pid || info.pid === pid || !processAlive(info.pid))) {
         await fs.unlink(discovery).catch(err => { if (err.code !== 'ENOENT') throw err; });
       }
-      return { cliRunning: false, pid: null, url: null, profile: 'web', discoveryFile: discoveryPath() };
+      return { cliRunning: false, pid: null, url: null, authUrl: null, profile: 'web', discoveryFile: discoveryPath() };
     });
   }
 

@@ -3775,12 +3775,18 @@ ipcMain.handle('ai:dsh-status',async(event,launcher,engine)=>{
 ipcMain.handle('ai:dsh-lifecycle', async (event, action) => {
   try {
     aiSender(event);
-    if (!['cli-status', 'start-cli', 'stop-cli'].includes(action)) throw Error('不支持的 DSH 进程操作');
+    if (!['cli-status', 'start-cli', 'stop-cli', 'open-ui'].includes(action)) throw Error('不支持的 DSH 进程操作');
     if (!cliDshLifecycle()) return { ok: true, supported: false };
     switch (action) {
       case 'cli-status': break;
       case 'start-cli': await dshCliHost.start(); break;
       case 'stop-cli': await DSH_CLI.stopManagedBackend(() => dshCliHost.stop()); break;
+      case 'open-ui': {
+        const cur = await dshCliHost.status();
+        if (!cur.cliRunning || !cur.authUrl) throw Error('请先点击「启动 CLI」再打开配置页');
+        await shell.openExternal(cur.authUrl);
+        return { ok: true, supported: true, cliRunning: true };
+      }
     }
     const st = await dshCliHost.status();
     return { ok: true, supported: true, cliRunning: st.cliRunning };

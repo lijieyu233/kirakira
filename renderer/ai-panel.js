@@ -3590,7 +3590,7 @@ const AiPanel = (() => {
       { id: 'cli', engine: 'dsh-cli', state: 'cliRunning', start: '启动 CLI', stop: '关闭 CLI' },
       { id: 'cli', engine: 'antigravity', state: 'cliRunning', start: '启动 CLI', stop: '关闭 CLI' },
     ];
-    let visible = false, activeEngine = '', snapshot, statusPending;
+    let visible = false, activeEngine = '', snapshot, statusPending, dshConfigPending = false;
     let revision = 0, commands = Promise.resolve();
 
     function applyAntigravityCliStatus(result, refresh = false) {
@@ -3626,6 +3626,14 @@ const AiPanel = (() => {
         button.setAttribute('aria-label', label);
         button.title = missingDesktop ? '未安装 Codex 桌面端' : label;
         text.textContent = label;
+      }
+      const showDshConfig = activeEngine === 'dsh-cli';
+      dshConfigBtn.classList.toggle('hidden', !showDshConfig);
+      if (showDshConfig) {
+        const running = snapshot?.cliRunning === true;
+        dshConfigBtn.disabled = dshConfigPending || !running;
+        dshConfigBtn.setAttribute('aria-busy', String(dshConfigPending));
+        dshConfigBtn.title = running ? '在浏览器中打开 DSH CLI 配置与插件页' : '请先点击「启动 CLI」';
       }
     }
 
@@ -3693,6 +3701,27 @@ const AiPanel = (() => {
       target.text = text;
       group.append(button);
     }
+    const dshConfigBtn = document.createElement('button');
+    dshConfigBtn.id = 'ai-dsh-config';
+    dshConfigBtn.type = 'button';
+    dshConfigBtn.className = 'vt-btn hidden';
+    dshConfigBtn.textContent = '打开配置页';
+    dshConfigBtn.onclick = async () => {
+      if (dshConfigBtn.disabled || !visible || activeEngine !== 'dsh-cli') return;
+      dshConfigPending = true;
+      render();
+      try {
+        const result = await api.dshLifecycle('open-ui');
+        if (!result?.ok || !result.supported) throw Error(result?.error || '打开配置页失败');
+        if (activeEngine === 'dsh-cli') snapshot = result;
+      } catch (error) {
+        MI.toast(error.message || String(error), 'err');
+      } finally {
+        dshConfigPending = false;
+        render();
+      }
+    };
+    group.append(dshConfigBtn);
     status.append(group);
     syncAiLifecycle = (refresh = false) => {
       const engine = getConfig().engine;

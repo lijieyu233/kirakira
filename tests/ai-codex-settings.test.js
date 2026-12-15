@@ -44,6 +44,9 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   }
   await api.ai.dshStatus('dsh.cmd','dsh-cli');assert.deepEqual(invoked.at(-1),['ai:dsh-status','dsh.cmd','dsh-cli']);
   await api.ai.dshLifecycle('cli-status');assert.deepEqual(invoked.at(-1),['ai:dsh-lifecycle','cli-status']);
+  await api.ai.dshLifecycle('open-ui');assert.deepEqual(invoked.at(-1),['ai:dsh-lifecycle','open-ui']);
+  const aiPanelSrc=fs.readFileSync(path.join(__dirname,'../renderer/ai-panel.js'),'utf8');
+  assert(aiPanelSrc.includes('ai-dsh-config')&&aiPanelSrc.includes('打开配置页')&&aiPanelSrc.includes("'open-ui'"));
   let received;const unsubscribe=api.ai.onCodexEvent(value=>{received=value;});const value={type:'native'};ipc.emit('ai:codex-event',{},value);assert.equal(received,value);unsubscribe();assert.equal(ipc.listenerCount('ai:codex-event'),0);
   console.log('Codex预加载桥：独立IPC与可注销事件监听通过');
   const liveFile=path.resolve(__dirname,'../scripts/check-ai-codex-live.js'),{spawnSync}=require('child_process');
