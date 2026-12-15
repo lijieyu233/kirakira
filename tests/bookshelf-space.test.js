@@ -115,10 +115,11 @@ function createBookshelfSpaceFixture() {
     },
   };
   w.Session = { saveNow() { return { ok: true }; }, async restore() {} };
+  const aiEditorProjectChanges = [];
   w.AiPanel = {
     init() {},
     beforeProjectChange() {},
-    onEditorProjectChange() {},
+    onEditorProjectChange(opts) { aiEditorProjectChanges.push(opts || null); },
     onPageChange() {},
     syncVisible() {},
     syncSessionSidebar() {},
@@ -174,11 +175,11 @@ function createBookshelfSpaceFixture() {
   w.App.gitRefreshDelay = 0;
   w.App.init();
 
-  return { w, d, setRecentCalls, treeRoots, gitRefreshes, close: () => dom.window.close() };
+  return { w, d, setRecentCalls, treeRoots, gitRefreshes, aiEditorProjectChanges, close: () => dom.window.close() };
 }
 
 test('独立书架空间：与学习空间同源切换、多书库独立隔离、克制反馈与返回开发恢复现场', async () => {
-  const { w, d, setRecentCalls, treeRoots, gitRefreshes, close } = createBookshelfSpaceFixture();
+  const { w, d, setRecentCalls, treeRoots, gitRefreshes, aiEditorProjectChanges, close } = createBookshelfSpaceFixture();
   try {
     await tick(15);
     await w.App.openProject('D:/dev-proj');
@@ -196,7 +197,7 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     assert.equal(w.App.getSpaceMode(), 'bookshelf');
     assert.equal(d.body.dataset.appSpace, 'bookshelf');
     assert.equal(d.getElementById('space-mode-badge').hidden, false);
-    assert.equal(d.getElementById('space-mode-badge').textContent, '书架空间');
+    assert.equal(d.getElementById('space-mode-badge').textContent, '阅读空间');
     assert.equal(d.getElementById('btn-leave-study').hidden, false);
     assert.equal(d.getElementById('btn-open').getAttribute('aria-label'), '打开书库目录');
     assert.equal(w.Bookshelf.visible, true);
@@ -254,14 +255,17 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     assert.equal(w.App.root, 'D:/dev-proj');
     assert.equal(w.Bookshelf.visible, false);
 
-    // 5. 开发 → 学习空间 → 书架空间 → 返回开发：仍能恢复原开发项目
+    // 5. 开发 → 学习空间 → 书架空间 → 返回开发：仍能恢复原开发项目，且学习空间切换触发 AI 会话跟随
+    aiEditorProjectChanges.length = 0;
     d.getElementById('tool-study').click();
     await tick(30);
     assert.equal(w.App.getSpaceMode(), 'study');
+    assert(aiEditorProjectChanges.some(c => c?.followEditor === true), '进入学习空间应通知 AiPanel 切换至学习项目会话');
+    aiEditorProjectChanges.length = 0;
     d.getElementById('tool-bookshelf').click();
     await tick(30);
     assert.equal(w.App.getSpaceMode(), 'bookshelf');
-    assert.equal(d.getElementById('space-mode-badge').textContent, '书架空间');
+    assert.equal(d.getElementById('space-mode-badge').textContent, '阅读空间');
     d.getElementById('tool-git').click();
     await tick(35);
     assert.equal(w.App.getSpaceMode(), 'dev');

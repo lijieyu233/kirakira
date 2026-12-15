@@ -2103,6 +2103,7 @@ const App = (() => {
         renderProjectBar();
         renderToolStrip();
         renderEmptyRecent();
+        window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
         return true;
       }
       if (!await saveBeforeLeaving()) return false;
@@ -2150,6 +2151,7 @@ const App = (() => {
     renderProjectBar();
     renderToolStrip();
     renderEmptyRecent();
+    window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
     requestAnimationFrame(() => window.StudyPanel?.syncDockBounds?.());
   }
 
@@ -2223,6 +2225,7 @@ const App = (() => {
         renderProjectBar();
         renderToolStrip();
         renderEmptyRecent();
+        window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
         requestAnimationFrame(() => window.StudyPanel?.syncDockBounds?.());
       }
       return true;
@@ -2272,6 +2275,7 @@ const App = (() => {
       }
       renderProjectBar();
       renderEmptyRecent();
+      window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
       return true;
     });
   }

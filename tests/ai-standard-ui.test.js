@@ -1122,6 +1122,50 @@ async function test(name, fn) {
     }
   });
 
+  await test('7. 切到学习目录/工程时切换到目标项目会话而不把旧项目运行中会话写入新项目', async () => {
+    const f = createPanelFixture();
+    const studyRoot = 'D:/document/学习';
+    try {
+      await f.w.AiPanel.setConfig({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
+      const doc = f.w.document;
+      const input = doc.getElementById('ai-input');
+
+      // 1) 在原项目发一条运行中的任务
+      input.value = '原项目运行中任务';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 1);
+      const oldSid = f.state.runs[0].sessionId;
+      const oldTid = f.state.runs[0].turnId;
+      f.state.onEvent({ type: 'run_start', sessionId: oldSid, runId: 'run_old', turnId: oldTid });
+      f.state.onEvent({ type: 'text_delta', sessionId: oldSid, delta: '原项目输出中' });
+      await tick();
+
+      // 2) 切到「学习」目录并通知 onEditorProjectChange({ followEditor: true })（模拟从开发切入学习空间）
+      f.w.App.root = studyRoot;
+      f.w.AiPanel.onPageChange();
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+
+      // 原任务应保持在后台不中断，且学习目录不能被污染成原项目会话
+      assert.equal(f.state.aborts.length, 0, '切入学习空间不得中止原项目运行中任务');
+      assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, '学习');
+      assert.equal(doc.querySelectorAll('#ai-msgs .ai-msg').length, 0, '切到学习目录后应展示学习项目自身空/历史会话，而非继续显示原项目对话');
+      const leakedStudy = JSON.parse(f.w.localStorage.getItem('myide-ai-sessions:' + studyRoot) || '[]');
+      assert.equal(leakedStudy.some(s => s.id === oldSid), false, '原项目会话绝不能被跨项目保存到学习目录下');
+
+      // 3) 即使此前切开发工程时 pinned 了 conversationRoot，显式进入学习空间仍应 followEditor 切走
+      f.w.AiPanel.beforeProjectChange('D:/other-dev');
+      f.w.App.root = 'D:/other-dev';
+      f.w.AiPanel.onEditorProjectChange();
+      f.w.App.root = studyRoot;
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+      assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, '学习');
+    } finally {
+      f.close();
+    }
+  });
+
   console.log(`ai-standard-ui: ${passed} 通过 / 0 失败`);
 })().catch(err => {
   console.error(err.stack || err);

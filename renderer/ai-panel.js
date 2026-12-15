@@ -864,7 +864,7 @@ const AiPanel = (() => {
     const key = page.id + ':' + page.projectContext + ':' + workspaceRoot();
     if (key === pageKey) return;
     pageKey = key; pageEpoch++;
-    if(isCodex()&&loadedSessionKey!==sessKey()){onProjectChange();return;}
+    if((isCodex()||(conversationRoot===null&&loadedSessionKey!==null))&&loadedSessionKey!==sessKey()){onProjectChange();return;}
     // 2026-11-01 用户反馈：「切换侧边栏模块会开启新对话，旧会话在后台，这是不允许的，
     // 只有切换项目才这样。」
     //
@@ -7558,10 +7558,10 @@ const AiPanel = (() => {
       if (last && (!ids || ids.has(last.id))) localStorage.removeItem(LS_AGY_LAST);
     } catch {}
   }
-  function rememberSession(){
+  function rememberSession(targetKey = sessKey()){
     if(dshSessionAccess?.foreign)return;
-    if(curSessionId)try{localStorage.setItem(sessKey()+':active',curSessionId);}catch{}
-    if(!backgroundView&&getConfig().engine==='antigravity'&&curSessionId)rememberLastAntigravitySession();
+    if(curSessionId && targetKey)try{localStorage.setItem(targetKey+':active',curSessionId);}catch{}
+    if(!backgroundView&&getConfig().engine==='antigravity'&&curSessionId&&targetKey===sessKey())rememberLastAntigravitySession();
   }
   function sessTitle(list) {
     const first = (list || []).find((m) => m.role === 'user');
@@ -7607,7 +7607,8 @@ const AiPanel = (() => {
     const has = msgs.some((m) => m.role === 'user' || m.role === 'assistant');
     if (!has) return;
     if (!curSessionId) curSessionId = 's' + Date.now().toString(36);
-    const all = loadSessions(), previous = all.find(x => x.id === curSessionId);
+    const targetKey = backgroundView?.scope || loadedSessionKey || sessKey();
+    const all = loadSessions(targetKey), previous = all.find(x => x.id === curSessionId);
     const prevMsgs = Array.isArray(previous?.msgs) ? previous.msgs : null;
     const sameMsg = (a, b) => a?.role === b?.role && JSON.stringify(a?.content ?? null) === JSON.stringify(b?.content ?? null);
     const sameMsgs = !!prevMsgs && prevMsgs.length === msgs.length
@@ -7620,9 +7621,9 @@ const AiPanel = (() => {
       title: ((previous?.renamed || nativeEngine()) && previous?.title) || sessTitle(msgs),
       msgs: msgs.slice(), usage: { ...usageSum } };
     const nextAll = preserveTs ? all.map(x => x.id === curSessionId ? nextEntry : x) : [nextEntry, ...all.filter(x => x.id !== curSessionId)];
-    saveSessions(nextAll);
+    saveSessions(nextAll, targetKey);
     if (isStandardEngine() && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
-      const root = workspaceRoot();
+      const root = targetKey.startsWith(LS_SESS + ':') ? targetKey.slice(LS_SESS.length + 1) : workspaceRoot();
       const rk = pathKey(root);
       const summary = {
         id: nextEntry.id,
@@ -7639,8 +7640,8 @@ const AiPanel = (() => {
       Promise.resolve(window.myIDE.ai.standard.sessions.save(root, nextEntry)).catch(() => {});
     }
     if (!backgroundView) { renderCurrentSessionTitle(); refreshHistInPlace(); }
-    rememberSession();
-    if(backgroundView||nativeEngine()||isStandardEngine())localStorage.removeItem(sessKey()+':draft');
+    rememberSession(targetKey);
+    if(backgroundView||nativeEngine()||isStandardEngine())localStorage.removeItem(targetKey+':draft');
   }
   function appendTimelineParts(msgIndex, partStart, follow = true) {
     const m = msgs[msgIndex];
@@ -10751,9 +10752,10 @@ const AiPanel = (() => {
       conversationRoot = root;
     }
   }
-  function onEditorProjectChange() {
+  function onEditorProjectChange(options = null) {
+    const followEditor = options?.followEditor === true;
     const currentConv = normalizeConversationRoot(conversationRoot);
-    if (conversationRoot !== null && (!currentConv || pathKey(currentConv) === pathKey(editorRoot()))) {
+    if (followEditor || (conversationRoot !== null && (!currentConv || pathKey(currentConv) === pathKey(editorRoot())))) {
       conversationRoot = null;
       conversationPage = null;
     }
@@ -12838,6 +12840,10 @@ const AiPanel = (() => {
     const v = String(prompt || '').trim();
     if (!v) return false;
     if (window.App && App.showAi) App.showAi();
+    if ((conversationRoot !== null && pathKey(workspaceRoot()) !== pathKey(editorRoot()))
+      || (loadedSessionKey !== null && loadedSessionKey !== sessKey())) {
+      onEditorProjectChange({ followEditor: true });
+    }
     if (attachment && typeof attachment.path === 'string' && typeof attachment.content === 'string') {
       try {
         addCtx({ path: attachment.path, content: attachment.content.slice(0, MAX_CTX), isDir: false, special: 'study' });
