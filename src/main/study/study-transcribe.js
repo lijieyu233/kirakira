@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const https = require('https');
 const { randomUUID } = require('crypto');
 const { videoUrl, sign } = require('../browser/browser-subtitles');
 
@@ -107,20 +109,93 @@ function pickBestAudioTrack(dashAudio) {
   const list = Array.isArray(dashAudio) ? dashAudio.filter((a) => a && (a.baseUrl || a.base_url || (Array.isArray(a.backupUrl) && a.backupUrl[0]) || (Array.isArray(a.backup_url) && a.backup_url[0]))) : [];
   if (!list.length) return null;
   const sorted = [...list].sort((a, b) => (Number(a.bandwidth) || 0) - (Number(b.bandwidth) || 0));
-  // 优先选择 192kbps 以下最高码率，兼顾识别清晰度与上传体积
-  const reasonable = sorted.filter((a) => (Number(a.bandwidth) || 0) <= 192000);
-  const chosen = reasonable.length ? reasonable.at(-1) : sorted[0];
+  // 语音转写优先选择 >= 48kbps 的最低码率（如 B 站 64kbps 语音流），减小上传体积并加快云端识别
+  const speechClear = sorted.filter((a) => (Number(a.bandwidth) || 0) >= 48000);
+  const chosen = speechClear.length ? speechClear[0] : sorted[sorted.length - 1];
   const url = chosen.baseUrl || chosen.base_url || chosen.backupUrl?.[0] || chosen.backup_url?.[0] || '';
   return url ? { url, bandwidth: Number(chosen.bandwidth) || 0, mimeType: chosen.mimeType || chosen.mime_type || 'audio/mp4' } : null;
+}
+
+function directHttpRequest(urlStr, { method = 'GET', headers = {}, body = null, signal, onUploadProgress, onWaiting } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || fail('ABORTED', '请求已取消'));
+      return;
+    }
+    const parsed = new URL(urlStr);
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const reqHeaders = { ...headers };
+    const bodyBuf = body ? (Buffer.isBuffer(body) ? body : Buffer.from(body)) : null;
+    if (bodyBuf && !reqHeaders['Content-Length'] && !reqHeaders['content-length']) {
+      reqHeaders['Content-Length'] = String(bodyBuf.length);
+    }
+
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      reject(err);
+    };
+
+    const req = mod.request(parsed, { method, headers: reqHeaders }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('error', finishErr);
+      res.on('end', () => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        const rawText = Buffer.concat(chunks).toString('utf8');
+        const status = res.statusCode || 0;
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          text: async () => rawText,
+          json: async () => JSON.parse(rawText),
+        });
+      });
+    });
+
+    const onAbort = () => {
+      const reason = signal?.reason || fail('ABORTED', '请求已取消');
+      req.destroy(reason);
+      finishErr(reason);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    req.on('error', finishErr);
+
+    if (!bodyBuf || !bodyBuf.length) {
+      req.end(() => { try { onWaiting?.(); } catch {} });
+      return;
+    }
+
+    const CHUNK_SIZE = 256 * 1024;
+    let offset = 0;
+    const writeNext = () => {
+      if (settled || signal?.aborted) return;
+      while (offset < bodyBuf.length) {
+        const end = Math.min(offset + CHUNK_SIZE, bodyBuf.length);
+        const canContinue = req.write(bodyBuf.subarray(offset, end));
+        offset = end;
+        try { onUploadProgress?.(offset, bodyBuf.length); } catch {}
+        if (!canContinue && offset < bodyBuf.length) {
+          req.once('drain', writeNext);
+          return;
+        }
+      }
+      req.end(() => { try { onWaiting?.(); } catch {} });
+    };
+    writeNext();
+  });
 }
 
 function createService({ netFetch, fsPromises = fs.promises, maxBytes = DEFAULT_MAX_BYTES, now = Date.now } = {}) {
   const tasks = new Map();
 
-  const getNetFetch = () => {
-    if (typeof netFetch === 'function') return netFetch;
-    const { net } = require('electron');
-    return net.fetch.bind(net);
+  const requestFn = (url, init) => {
+    if (typeof netFetch === 'function') return netFetch(url, init);
+    return directHttpRequest(url, init);
   };
 
   async function testConnection(rawConfig) {
@@ -130,14 +205,13 @@ function createService({ netFetch, fsPromises = fs.promises, maxBytes = DEFAULT_
     } catch (err) {
       return { ok: false, errorCode: err.code || 'ASR_CONFIG_INVALID', error: err.message };
     }
-    const fetchFn = getNetFetch();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(fail('ASR_TIMEOUT', '连接测试超时')), 10000);
     try {
       const healthUrl = new URL('/health', cfg.origin).href;
       let healthData = null;
       try {
-        const hRes = await fetchFn(healthUrl, {
+        const hRes = await requestFn(healthUrl, {
           method: 'GET',
           headers: cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {},
           signal: controller.signal,
@@ -159,7 +233,7 @@ function createService({ netFetch, fsPromises = fs.promises, maxBytes = DEFAULT_
       const boundary = '----MyIdeProbe' + randomUUID().replace(/-/g, '');
       const probeBody = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n${cfg.model}\r\n--${boundary}--\r\n`, 'utf8');
       void probe;
-      const eRes = await fetchFn(cfg.endpoint, {
+      const eRes = await requestFn(cfg.endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': `multipart/form-data; boundary=${boundary}`,
@@ -337,7 +411,8 @@ function createService({ netFetch, fsPromises = fs.promises, maxBytes = DEFAULT_
   async function transcribeAudio({ buffer, filename, mimeType, config, signal, onProgress }) {
     const cfg = validateConfig(config);
     const emit = (p) => { try { onProgress?.(p); } catch {} };
-    emit({ stage: 'transcribing', progress: 60, message: '正在上传音频并执行语音转写…' });
+    const audioMb = Math.max(0.1, Math.round((buffer.length / 1024 / 1024) * 10) / 10);
+    emit({ stage: 'transcribing', progress: 60, message: `正在上传音频（${audioMb} MB）…` });
 
     const { contentType, body } = buildMultipartBody({
       fields: {
@@ -352,14 +427,17 @@ function createService({ netFetch, fsPromises = fs.promises, maxBytes = DEFAULT_
       buffer,
     });
 
-    const fetchFn = getNetFetch();
     const timeoutCtrl = new AbortController();
     const onParentAbort = () => timeoutCtrl.abort(signal.reason);
     signal?.addEventListener('abort', onParentAbort, { once: true });
     const timer = setTimeout(() => timeoutCtrl.abort(fail('ASR_TIMEOUT', '语音转写请求超时')), TRANSCRIBE_TIMEOUT_MS);
 
+    let lastUploadEmitAt = 0;
+    let lastUploadPct = 60;
+    let waitTimer = null;
+
     try {
-      const res = await fetchFn(cfg.endpoint, {
+      const res = await requestFn(cfg.endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': contentType,
@@ -367,6 +445,33 @@ function createService({ netFetch, fsPromises = fs.promises, maxBytes = DEFAULT_
         },
         body,
         signal: timeoutCtrl.signal,
+        onUploadProgress: (sent, total) => {
+          const tNow = Date.now();
+          const ratio = total > 0 ? Math.min(1, sent / total) : 0;
+          const pct = 60 + Math.round(ratio * 18);
+          if (pct > lastUploadPct && (tNow - lastUploadEmitAt >= 200 || sent >= total)) {
+            lastUploadPct = pct;
+            lastUploadEmitAt = tNow;
+            const sentMb = Math.round((sent / 1024 / 1024) * 10) / 10;
+            const totalMb = Math.max(0.1, Math.round((total / 1024 / 1024) * 10) / 10);
+            emit({
+              stage: 'transcribing',
+              progress: pct,
+              message: `正在上传音频（${sentMb} / ${totalMb} MB，${Math.round(ratio * 100)}%）…`,
+            });
+          }
+        },
+        onWaiting: () => {
+          const waitStart = Date.now();
+          emit({ stage: 'transcribing', progress: 80, message: `音频已上传（${audioMb} MB），云端正在语音转写中…` });
+          if (!waitTimer) {
+            waitTimer = setInterval(() => {
+              const sec = Math.max(1, Math.round((Date.now() - waitStart) / 1000));
+              const pct = Math.min(96, 80 + Math.floor(sec / 8));
+              emit({ stage: 'transcribing', progress: pct, message: `云端正在语音转写中（已耗时 ${sec}s）…` });
+            }, 3000);
+          }
+        },
       });
 
       if (res.status === 401 || res.status === 403) {
@@ -393,6 +498,7 @@ function createService({ netFetch, fsPromises = fs.promises, maxBytes = DEFAULT_
         text: data?.text || cues.map((c) => c.text).join('\n'),
       };
     } finally {
+      if (waitTimer) clearInterval(waitTimer);
       clearTimeout(timer);
       signal?.removeEventListener('abort', onParentAbort);
     }

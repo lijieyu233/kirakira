@@ -35,15 +35,16 @@ async function test(name, fn) {
     assert.equal(cfg.vadFilter, true);
   });
 
-  await test('pickBestAudioTrack 选择合理码率音频流', async () => {
+  await test('pickBestAudioTrack 选择合理低码率清晰音频流', async () => {
     assert.equal(pickBestAudioTrack([]), null);
     const track = pickBestAudioTrack([
+      { bandwidth: 32000, baseUrl: 'https://cdn.example/32k.m4s' },
       { bandwidth: 64000, baseUrl: 'https://cdn.example/64k.m4s' },
       { bandwidth: 128000, baseUrl: 'https://cdn.example/128k.m4s' },
       { bandwidth: 320000, baseUrl: 'https://cdn.example/320k.m4s' },
     ]);
-    assert.equal(track.url, 'https://cdn.example/128k.m4s');
-    assert.equal(track.bandwidth, 128000);
+    assert.equal(track.url, 'https://cdn.example/64k.m4s');
+    assert.equal(track.bandwidth, 64000);
 
     const fallback = pickBestAudioTrack([
       { bandwidth: 256000, backupUrl: ['https://cdn.example/256k.m4s'] },
@@ -296,6 +297,51 @@ async function test(name, fn) {
       assert.equal(res.errorCode, 'TRANSCRIBE_CANCELLED');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await test('默认直连通道 (directHttpRequest) 分块上传并推送上传与转写进度', async () => {
+    const http = require('http');
+    const server = http.createServer((req, res) => {
+      if (req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        assert.ok(buf.length > 512 * 1024);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          language: 'zh',
+          segments: [{ start: 0, end: 1.5, text: '直连上传测试成功' }],
+        }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'myide-asr-direct-'));
+    const file = path.join(tmpDir, 'big.wav');
+    fs.writeFileSync(file, Buffer.alloc(700 * 1024, 65));
+    try {
+      const svc = createService();
+      const events = [];
+      const res = await svc.transcribe({
+        mode: 'local',
+        filePath: file,
+        config: { endpoint: `http://127.0.0.1:${port}/v1/audio/transcriptions` },
+        onProgress: (p) => events.push(p),
+      });
+      assert.equal(res.ok, true);
+      assert.deepEqual(res.cues, [{ from: 0, to: 1.5, text: '直连上传测试成功' }]);
+      assert.ok(events.some((e) => e.stage === 'transcribing' && e.progress >= 60 && e.progress <= 78));
+      assert.ok(events.some((e) => e.stage === 'transcribing' && e.progress === 80));
+      assert.ok(events.some((e) => e.stage === 'done' && e.progress === 100));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 
