@@ -587,13 +587,18 @@ function createStandardAgentRuntime(deps = {}) {
     });
   }
 
+  function serializePendingList(list) {
+    return (Array.isArray(list) ? list : []).map(q => ({ id: q.id, text: q.text, createdAt: q.createdAt }));
+  }
+
   function emitQueueUpdate(run) {
     emit({
       type: 'queue_update',
       sessionId: run.sessionId,
       runId: run.runId,
       turnId: run.turnId,
-      queue: run.queue.map(q => ({ id: q.id, text: q.text, createdAt: q.createdAt })),
+      queue: serializePendingList(run.queue),
+      steers: serializePendingList(run.steers),
     });
   }
 
@@ -2263,6 +2268,7 @@ function createStandardAgentRuntime(deps = {}) {
               attachments: Array.isArray(s.attachments) ? s.attachments : [],
             });
           }
+          emitQueueUpdate(run);
         }
 
         // 3. 历史清洗 + 轻度工具输出裁剪 + 上下文阈值自动压缩（避免刚压缩过且消息未增长时反复触发）
@@ -2279,7 +2285,7 @@ function createStandardAgentRuntime(deps = {}) {
           threshold: 0.65,
           lastPromptTokens: run.lastUsage?.promptTokens || run.lastUsage?.prompt_tokens || 0,
         });
-        if (softCheck.needed) {
+        if (softCheck.needed && typeof pruneOversizedToolResults === 'function') {
           run.messages = pruneOversizedToolResults(run.messages, { maxToolChars: 6000, keepTailTools: 4 });
         }
         if (canAutoCompact) {
@@ -2746,7 +2752,14 @@ function createStandardAgentRuntime(deps = {}) {
       turnId: run.turnId,
       steer: { id: steer.id, text: steer.text, createdAt: steer.createdAt },
     });
-    return { ok: true, sessionId, steer: { id: steer.id, text: steer.text, createdAt: steer.createdAt } };
+    emitQueueUpdate(run);
+    return {
+      ok: true,
+      sessionId,
+      steer: { id: steer.id, text: steer.text, createdAt: steer.createdAt },
+      queue: serializePendingList(run.queue),
+      steers: serializePendingList(run.steers),
+    };
   }
 
   function enqueueMessage(sessionId, input) {
@@ -2771,7 +2784,8 @@ function createStandardAgentRuntime(deps = {}) {
       ok: true,
       sessionId,
       item: { id: item.id, text: item.text, createdAt: item.createdAt },
-      queue: run.queue.map(q => ({ id: q.id, text: q.text, createdAt: q.createdAt })),
+      queue: serializePendingList(run.queue),
+      steers: serializePendingList(run.steers),
     };
   }
 
@@ -2786,7 +2800,81 @@ function createStandardAgentRuntime(deps = {}) {
       ok: true,
       sessionId,
       removed,
-      queue: run.queue.map(q => ({ id: q.id, text: q.text, createdAt: q.createdAt })),
+      queue: serializePendingList(run.queue),
+      steers: serializePendingList(run.steers),
+    };
+  }
+
+  function promoteQueuedToSteer(sessionId, itemId) {
+    const run = runs.get(sessionId);
+    if (!run || !isActiveStatus(run.status)) {
+      return { ok: false, sessionId, error: '当前会话未在运行中，无法插入指令' };
+    }
+    const idx = run.queue.findIndex(q => q.id === itemId);
+    if (idx < 0) {
+      return { ok: false, sessionId, error: '未找到待发消息，可能已开始执行或已撤回' };
+    }
+    const [item] = run.queue.splice(idx, 1);
+    const steer = {
+      id: 'st_' + randomUUID().replace(/-/g, '').slice(0, 10),
+      text: item.text,
+      attachments: item.attachments,
+      createdAt: item.createdAt || Date.now(),
+    };
+    run.steers.push(steer);
+    emit({
+      type: 'steer_queued',
+      sessionId: run.sessionId,
+      runId: run.runId,
+      turnId: run.turnId,
+      steer: { id: steer.id, text: steer.text, createdAt: steer.createdAt },
+    });
+    emitQueueUpdate(run);
+    return {
+      ok: true,
+      sessionId,
+      promoted: true,
+      steer: { id: steer.id, text: steer.text, createdAt: steer.createdAt },
+      queue: serializePendingList(run.queue),
+      steers: serializePendingList(run.steers),
+    };
+  }
+
+  function removeSteer(sessionId, steerId) {
+    const run = runs.get(sessionId);
+    if (!run) return { ok: false, sessionId, error: `未找到会话: ${sessionId}` };
+    const before = run.steers.length;
+    run.steers = run.steers.filter(s => s.id !== steerId);
+    const removed = run.steers.length !== before;
+    if (removed) emitQueueUpdate(run);
+    return {
+      ok: true,
+      sessionId,
+      removed,
+      queue: serializePendingList(run.queue),
+      steers: serializePendingList(run.steers),
+    };
+  }
+
+  function editPendingInput(sessionId, itemId, text) {
+    const run = runs.get(sessionId);
+    if (!run) return { ok: false, sessionId, error: `未找到会话: ${sessionId}` };
+    const trimmed = String(text ?? '').trim();
+    if (!trimmed) {
+      return { ok: false, sessionId, error: '待发消息不能为空' };
+    }
+    const target = run.steers.find(s => s.id === itemId) || run.queue.find(q => q.id === itemId);
+    if (!target) {
+      return { ok: false, sessionId, error: '未找到待发消息，可能已开始执行或已撤回' };
+    }
+    target.text = trimmed;
+    emitQueueUpdate(run);
+    return {
+      ok: true,
+      sessionId,
+      updated: true,
+      queue: serializePendingList(run.queue),
+      steers: serializePendingList(run.steers),
     };
   }
 
@@ -2909,7 +2997,8 @@ function createStandardAgentRuntime(deps = {}) {
     if (!run) return null;
     return {
       ...serializeRunSummary(run),
-      queue: run.queue.map(q => ({ id: q.id, text: q.text, createdAt: q.createdAt })),
+      queue: serializePendingList(run.queue),
+      steers: serializePendingList(run.steers),
       pendingQuestion: run.pendingQuestion ? {
         questionId: run.pendingQuestion.questionId,
         callId: run.pendingQuestion.callId,
@@ -2961,6 +3050,9 @@ function createStandardAgentRuntime(deps = {}) {
     steerRun,
     enqueueMessage,
     removeQueuedMessage,
+    promoteQueuedToSteer,
+    removeSteer,
+    editPendingInput,
     answerQuestion,
     resolveApproval,
     compactSession,

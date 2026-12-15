@@ -5882,27 +5882,86 @@ const AiPanel = (() => {
       }
       const box = document.getElementById('ai-input-queue');
       if (box) {
+        const steers = Array.isArray(currentRun.standardSteers) ? currentRun.standardSteers : [];
         const items = Array.isArray(currentRun.standardQueue) ? currentRun.standardQueue : [];
-        box.classList.toggle('hidden', !items.length);
+        const allItems = [
+          ...steers.map(item => ({ ...item, mode: 'steer' })),
+          ...items.map(item => ({ ...item, mode: 'queue' })),
+        ];
+        box.classList.toggle('hidden', !allItems.length);
         box.replaceChildren();
-        if (items.length) {
+        if (allItems.length) {
           const head = document.createElement('div');
           head.className = 'ai-queue-head';
           const label = document.createElement('span');
-          label.textContent = '待发 ' + items.length + ' 条';
+          label.textContent = '待发 ' + allItems.length + ' 条';
           head.appendChild(label);
           box.appendChild(head);
-          for (const item of items) {
+          const syncLists = (res) => {
+            if (Array.isArray(res?.queue)) currentRun.standardQueue = res.queue;
+            if (Array.isArray(res?.steers)) currentRun.standardSteers = res.steers;
+          };
+          for (const item of allItems) {
             const row = document.createElement('div');
             row.className = 'ai-queue-item';
             row.dataset.queueId = item.id;
             const mode = document.createElement('span');
-            mode.className = 'ai-queue-mode is-queued';
-            mode.textContent = '下一轮';
+            mode.className = 'ai-queue-mode ' + (item.mode === 'steer' ? 'is-steer' : 'is-queued');
+            mode.textContent = item.mode === 'steer' ? '下一步' : '下一轮';
             const text = document.createElement('span');
             text.className = 'ai-queue-text';
             text.textContent = item.text || '（图片或附件）';
             text.title = text.textContent;
+            const sid = currentRun.identity.sessionId;
+            const btns = [];
+            if (typeof window.myIDE?.ai?.standard?.editQueue === 'function') {
+              const editBtn = document.createElement('button');
+              editBtn.type = 'button';
+              editBtn.className = 'ai-queue-action';
+              editBtn.dataset.queueAction = 'edit';
+              editBtn.textContent = '编辑';
+              editBtn.onclick = async () => {
+                const nextText = await editQueueText(item.text || '');
+                if (nextText == null) return;
+                if (!nextText.trim()) {
+                  MI.toast('待发消息不能为空', 'err');
+                  return;
+                }
+                editBtn.disabled = true;
+                try {
+                  const res = await window.myIDE.ai.standard.editQueue(sid, item.id, nextText);
+                  if (!res?.ok) throw Error(res?.error || '编辑待发消息失败');
+                  syncLists(res);
+                  renderNativeInputUI();
+                } catch (err) {
+                  editBtn.disabled = false;
+                  MI.toast('编辑待发消息失败：' + (err?.message || err), 'err');
+                }
+              };
+              btns.push(editBtn);
+            }
+            if (item.mode === 'queue' && typeof window.myIDE?.ai?.standard?.steerQueued === 'function') {
+              const steerBtn = document.createElement('button');
+              steerBtn.type = 'button';
+              steerBtn.className = 'ai-queue-action';
+              steerBtn.dataset.queueAction = 'steer';
+              steerBtn.textContent = '插入';
+              steerBtn.title = '提前到当前任务下一步安全边界补充要求';
+              steerBtn.onclick = async () => {
+                steerBtn.disabled = true;
+                try {
+                  const res = await window.myIDE.ai.standard.steerQueued(sid, item.id);
+                  if (!res?.ok) throw Error(res?.error || '插入指令失败');
+                  syncLists(res);
+                  setRunState(currentRun, '已转为下一步插入指令');
+                  renderNativeInputUI();
+                } catch (err) {
+                  steerBtn.disabled = false;
+                  MI.toast('插入指令失败：' + (err?.message || err), 'err');
+                }
+              };
+              btns.push(steerBtn);
+            }
             const del = document.createElement('button');
             del.type = 'button';
             del.className = 'ai-queue-action ai-queue-danger';
@@ -5911,16 +5970,22 @@ const AiPanel = (() => {
             del.onclick = async () => {
               del.disabled = true;
               try {
-                const res = await window.myIDE.ai.standard.dequeue(currentRun.identity.sessionId, item.id);
-                if (res?.ok && Array.isArray(res.queue)) {
-                  currentRun.standardQueue = res.queue;
-                  renderNativeInputUI();
+                const res = item.mode === 'steer'
+                  ? await window.myIDE.ai.standard.removeSteer?.(sid, item.id)
+                  : await window.myIDE.ai.standard.dequeue(sid, item.id);
+                if (!res?.ok) throw Error(res?.error || '撤回待发消息失败');
+                if (item.mode === 'steer' && !Array.isArray(res?.steers)) {
+                  currentRun.standardSteers = (currentRun.standardSteers || []).filter(s => s.id !== item.id);
                 }
+                syncLists(res);
+                renderNativeInputUI();
               } catch (err) {
+                del.disabled = false;
                 MI.toast('撤回排队消息失败：' + (err?.message || err), 'err');
               }
             };
-            row.append(mode, text, del);
+            btns.push(del);
+            row.append(mode, text, ...btns);
             box.appendChild(row);
           }
         }
@@ -6167,7 +6232,15 @@ const AiPanel = (() => {
         const res = await fn(currentRun.identity.sessionId, payload);
         if (!res?.ok) throw Error(res?.error || (mode === 'steer' ? '插入指令失败' : '排队消息失败'));
         clearAcceptedDraft(draft);
-        if (mode === 'queue' && Array.isArray(res.queue)) currentRun.standardQueue = res.queue;
+        if (Array.isArray(res.queue)) currentRun.standardQueue = res.queue;
+        if (Array.isArray(res.steers)) {
+          currentRun.standardSteers = res.steers;
+        } else if (mode === 'steer' && res.steer?.id) {
+          const prev = Array.isArray(currentRun.standardSteers) ? currentRun.standardSteers : [];
+          if (!prev.some(s => s.id === res.steer.id)) {
+            currentRun.standardSteers = [...prev, res.steer];
+          }
+        }
         if (mode === 'steer') setRunState(currentRun, '已插入补充指令，将在下一步注入');
       } catch (err) {
         if (draft.key === inputViewKey()) MI.toast((err?.message || err) + '，草稿已保留', 'err');
@@ -6870,10 +6943,25 @@ const AiPanel = (() => {
     }
     if (ev.type === 'queue_update') {
       run.standardQueue = Array.isArray(ev.queue) ? ev.queue : [];
+      if (Array.isArray(ev.steers)) run.standardSteers = ev.steers;
+      renderNativeInputUI();
+      return;
+    }
+    if (ev.type === 'steer_queued') {
+      if (ev.steer?.id) {
+        const prev = Array.isArray(run.standardSteers) ? run.standardSteers : [];
+        if (!prev.some(s => s.id === ev.steer.id)) {
+          run.standardSteers = [...prev, ev.steer];
+        }
+      }
       renderNativeInputUI();
       return;
     }
     if (ev.type === 'steer_applied') {
+      if (ev.steerId && Array.isArray(run.standardSteers)) {
+        run.standardSteers = run.standardSteers.filter(s => s.id !== ev.steerId);
+      }
+      renderNativeInputUI();
       finishStandardThought(run);
       sealDshSegment(run);
       sealActivityGroup();
@@ -6980,6 +7068,7 @@ const AiPanel = (() => {
     run.standardRuntime = true;
     run.standardTurnId = 'turn_' + (window.crypto?.randomUUID?.()?.replace(/-/g, '').slice(0, 12) || Date.now().toString(36));
     run.standardQueue = [];
+    run.standardSteers = [];
     run.standardTools = new Map();
     run.standardApprovals = new Map();
     curStream = addMsg('assistant', '');

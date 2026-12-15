@@ -131,17 +131,72 @@ function createPanelFixture(extraFiles = {}) {
           return { ok: true, sessionId, aborted: true };
         },
         steer: async (sessionId, input) => {
-          state.steers.push({ sessionId, input });
-          return { ok: true, sessionId };
+          const item = { id: 'st_' + (state.steers.length + 1), text: input.text, createdAt: Date.now() };
+          state.steers.push({ sessionId, input, item });
+          return {
+            ok: true,
+            sessionId,
+            steer: item,
+            queue: state.queues.map(x => x.item),
+            steers: state.steers.map(x => x.item),
+          };
         },
         queue: async (sessionId, input) => {
           const item = { id: 'q_' + (state.queues.length + 1), text: input.text, createdAt: Date.now() };
           state.queues.push({ sessionId, input, item });
-          return { ok: true, sessionId, item, queue: state.queues.map(x => x.item) };
+          return {
+            ok: true,
+            sessionId,
+            item,
+            queue: state.queues.map(x => x.item),
+            steers: state.steers.map(x => x.item),
+          };
         },
         dequeue: async (sessionId, itemId) => {
           state.dequeues.push({ sessionId, itemId });
-          return { ok: true, sessionId, removed: true, queue: [] };
+          state.queues = state.queues.filter(x => x.item.id !== itemId);
+          return {
+            ok: true,
+            sessionId,
+            removed: true,
+            queue: state.queues.map(x => x.item),
+            steers: state.steers.map(x => x.item),
+          };
+        },
+        steerQueued: async (sessionId, itemId) => {
+          const idx = state.queues.findIndex(x => x.item.id === itemId);
+          const [found] = idx >= 0 ? state.queues.splice(idx, 1) : [];
+          const item = { id: 'st_' + (state.steers.length + 1), text: found?.item?.text || '', createdAt: Date.now() };
+          if (found) state.steers.push({ sessionId, input: found.input, item });
+          return {
+            ok: true,
+            sessionId,
+            promoted: !!found,
+            steer: item,
+            queue: state.queues.map(x => x.item),
+            steers: state.steers.map(x => x.item),
+          };
+        },
+        removeSteer: async (sessionId, steerId) => {
+          state.steers = state.steers.filter(x => x.item.id !== steerId);
+          return {
+            ok: true,
+            sessionId,
+            removed: true,
+            queue: state.queues.map(x => x.item),
+            steers: state.steers.map(x => x.item),
+          };
+        },
+        editQueue: async (sessionId, itemId, text) => {
+          const hit = state.steers.find(x => x.item.id === itemId) || state.queues.find(x => x.item.id === itemId);
+          if (hit) hit.item.text = String(text || '').trim();
+          return {
+            ok: true,
+            sessionId,
+            updated: !!hit,
+            queue: state.queues.map(x => x.item),
+            steers: state.steers.map(x => x.item),
+          };
         },
         answer: async (sessionId, questionId, answer) => {
           state.answers.push({ sessionId, questionId, answer });
@@ -1007,6 +1062,61 @@ async function test(name, fn) {
       assert.equal(doc.querySelectorAll('.ai-selected-model-chip').length, 0);
       assert.equal(doc.getElementById('ai-cfg-model').value, '');
       assert.equal(doc.getElementById('ai-cfg-dirty').hidden, false);
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('6. 普通助手运行中：待发队列展示编辑/插入/撤回，已插入指令展示「下一步」并支持撤回与注入消失', async () => {
+    const f = createPanelFixture();
+    try {
+      await f.w.AiPanel.setConfig({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
+      const doc = f.w.document;
+      const input = doc.getElementById('ai-input');
+      input.value = '开始长任务';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 1);
+      const sid = f.state.runs[0].sessionId;
+      const tid = f.state.runs[0].turnId;
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_q', turnId: tid });
+      await tick();
+
+      // 1) 提交一条「排队」消息 -> 列表中显示 [下一轮] 及 编辑/插入/撤回 三个按钮
+      input.value = '排队的第一件事';
+      input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      doc.getElementById('ai-queue-submit').click();
+      await until(() => doc.querySelectorAll('#ai-input-queue .ai-queue-item').length === 1);
+      let row = doc.querySelector('#ai-input-queue .ai-queue-item');
+      assert.equal(row.querySelector('.ai-queue-mode').textContent, '下一轮');
+      assert(row.querySelector('[data-queue-action="edit"]'), '排队项应有编辑按钮');
+      assert(row.querySelector('[data-queue-action="steer"]'), '排队项应有插入按钮');
+      assert(row.querySelector('[data-queue-action="remove"]'), '排队项应有撤回按钮');
+
+      // 2) 点击队列项的「插入」按钮 -> 转为 [下一步] (is-steer)，不再重复显示「插入」按钮
+      row.querySelector('[data-queue-action="steer"]').click();
+      await until(() => row.querySelector('.ai-queue-mode')?.textContent === '下一步' || doc.querySelector('#ai-input-queue .ai-queue-mode.is-steer'));
+      const steerRow = doc.querySelector('#ai-input-queue .ai-queue-item');
+      assert.equal(steerRow.querySelector('.ai-queue-mode').textContent, '下一步');
+      assert.equal(steerRow.querySelector('[data-queue-action="steer"]'), null);
+      assert(steerRow.querySelector('[data-queue-action="edit"]'));
+      assert(steerRow.querySelector('[data-queue-action="remove"]'));
+
+      // 3) 底部 Ctrl+Enter / 「插入」按钮直接插入第二条，随后撤回第一条，注入后第二条消失
+      input.value = '直接插入的要求';
+      input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      doc.getElementById('ai-steer-submit').click();
+      await until(() => doc.querySelectorAll('#ai-input-queue .ai-queue-item').length === 2);
+
+      const rows = [...doc.querySelectorAll('#ai-input-queue .ai-queue-item')];
+      rows[0].querySelector('[data-queue-action="remove"]').click();
+      await until(() => doc.querySelectorAll('#ai-input-queue .ai-queue-item').length === 1);
+      const remainId = doc.querySelector('#ai-input-queue .ai-queue-item').dataset.queueId;
+      assert.match(doc.querySelector('#ai-input-queue .ai-queue-text').textContent, /直接插入的要求/);
+
+      f.state.onEvent({ type: 'steer_applied', sessionId: sid, steerId: remainId, text: '直接插入的要求', attachments: [] });
+      await until(() => doc.getElementById('ai-input-queue').classList.contains('hidden'));
+      f.state.onEvent({ type: 'run_end', sessionId: sid, turnId: tid, status: 'done', text: '全部完成' });
+      await tick();
     } finally {
       f.close();
     }

@@ -481,6 +481,83 @@ function waitForEvent(events, predicate, timeoutMs = 4000) {
       await runtime.disposeAll();
     });
 
+    await test('promoteQueuedToSteer / editPendingInput / removeSteer 完整链路及 queue_update 携带 steers', async () => {
+      const { ws, ckptDir, memDir } = makeSubDirs('case5b');
+      const events = [];
+      const userTurnsSeen = [];
+      let call = 0;
+
+      const mockAiService = {
+        getModelContextWindow,
+        async chatStream(cfg, messages) {
+          call++;
+          const lastUsers = messages.filter(m => m.role === 'user').map(m => m.content);
+          userTurnsSeen.push(lastUsers);
+          if (call === 1) {
+            await sleep(40);
+            return {
+              ok: true,
+              status: 'completed',
+              content: '',
+              toolCalls: [{ id: 'tc_wait', name: 'list_files', args: { path: '.' } }],
+            };
+          }
+          return { ok: true, status: 'completed', content: '执行完毕', toolCalls: [] };
+        },
+      };
+
+      const runtime = createStandardAgentRuntime({
+        aiService: mockAiService,
+        checkpointStore: createCheckpointStore({ baseDir: ckptDir }),
+        memoryStore: createMemoryStore({ baseDir: memDir }),
+        emitEvent: ev => events.push(ev),
+      });
+
+      runtime.startRun({
+        sessionId: 'sess-promote',
+        projectRoot: ws,
+        cfg: { model: 'gpt-4o' },
+        prompt: '先列出目录',
+      });
+
+      await sleep(10);
+      const q1 = runtime.enqueueMessage('sess-promote', '原始排队需求');
+      const q2 = runtime.enqueueMessage('sess-promote', '稍后撤回的临时插话');
+      assert.equal(q1.ok, true);
+      assert.equal(q2.ok, true);
+
+      const editRes = runtime.editPendingInput('sess-promote', q1.item.id, '修改后的插入需求');
+      assert.equal(editRes.ok, true);
+      assert.equal(editRes.queue[0].text, '修改后的插入需求');
+
+      const promRes = runtime.promoteQueuedToSteer('sess-promote', q1.item.id);
+      assert.equal(promRes.ok, true);
+      assert.equal(promRes.promoted, true);
+      assert.equal(promRes.steers.length, 1);
+      assert.equal(promRes.steers[0].text, '修改后的插入需求');
+      assert.equal(promRes.queue.length, 1);
+
+      const steer2 = runtime.steerRun('sess-promote', '临时多余插入');
+      assert.equal(steer2.ok, true);
+      const remSteer = runtime.removeSteer('sess-promote', steer2.steer.id);
+      assert.equal(remSteer.ok, true);
+      assert.equal(remSteer.removed, true);
+      assert.equal(remSteer.steers.length, 1);
+
+      const remQ2 = runtime.removeQueuedMessage('sess-promote', q2.item.id);
+      assert.equal(remQ2.ok, true);
+      assert.equal(remQ2.queue.length, 0);
+
+      const finalState = await runtime.waitForRun('sess-promote');
+      assert.equal(finalState.status, 'done');
+      assert.equal(call, 2);
+      assert.ok(userTurnsSeen[1].includes('修改后的插入需求'));
+      assert.ok(!userTurnsSeen[1].includes('临时多余插入'));
+      assert.ok(events.some(e => e.type === 'queue_update' && Array.isArray(e.steers) && e.steers.length === 1));
+
+      await runtime.disposeAll();
+    });
+
     // ── 6. maxRounds 触顶暂停 + continueRun 无缝续跑 ──────────────────────
     await test('maxRounds 触顶发射 max_rounds_reached，continueRun 无缝续跑完成', async () => {
       const { ws, ckptDir, memDir } = makeSubDirs('case6');
