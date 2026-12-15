@@ -9,12 +9,12 @@ const { DOMParser } = require('@xmldom/xmldom');
 const FileWrite = require('../files/file-write');
 
 const CORE_EXT_RE = /\.(txt|epub|cbz|zip)$/i;
-const ALL_EXT_RE = /\.(txt|epub|cbz|zip|pdf|md|markdown)$/i;
+const ALL_EXT_RE = /\.(txt|epub|cbz|zip|pdf|md|markdown|docx)$/i;
 const COVER_IMG_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 const COVER_TONE_SET = new Set(['teal', 'indigo', 'sage', 'terra', 'plum', 'amber']);
 const CODE_LIKE_TXT_RE = /\.(?:vue|ts|tsx|js|jsx|mjs|cjs|py|java|go|rs|cpp|c|h|cs|php|rb|css|scss|less|html|htm|json|yaml|yml|toml|xml|sql|sh|bat|ps1|log|lock|map|d\.ts)\.txt$/i;
 const TEMP_TXT_NAME_RE = /^(?:temp|tmp|test|debug|log|stdout|stderr|requirements|package-lock|yarn\.lock|license|copying|readme|changelog|todo|scratch|untitled|新建文本文档)\.txt$/i;
-const DEFAULT_SKIP = new Set(['node_modules', '.git', '.myide', '.ui-check-trash', 'dist', 'build', '.obsidian', '__pycache__', '.venv', 'venv']);
+const DEFAULT_SKIP = new Set(['node_modules', '.git', '.myide', '.ui-check-trash', 'dist', 'build', '.obsidian', '__pycache__', '.venv', 'venv', '阅读笔记']);
 const MAX_COVER_BYTES = 6 * 1024 * 1024;
 const COVER_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'];
 
@@ -24,6 +24,7 @@ function supported(file, opts = null) {
   if (CORE_EXT_RE.test(file)) return true;
   if (opts.includePdf && /\.pdf$/i.test(file)) return true;
   if (opts.includeMd && /\.(md|markdown)$/i.test(file)) return true;
+  if (opts.includeDocx && /\.docx$/i.test(file)) return true;
   return false;
 }
 
@@ -32,6 +33,7 @@ function inferKind(file) {
   if (/\.epub$/i.test(file)) return 'epub';
   if (/\.pdf$/i.test(file)) return 'pdf';
   if (/\.(md|markdown)$/i.test(file)) return 'markdown';
+  if (/\.docx$/i.test(file)) return 'docx';
   return 'text';
 }
 
@@ -104,7 +106,7 @@ function readBookNoteCount(readerDir, bookId) {
   const notesFile = path.join(readerDir, 'books', bookId, 'notes.json');
   try {
     const st = fs.statSync(notesFile);
-    if (!st.isFile() || st.size > 4 * 1024 * 1024) return 0;
+    if (!st.isFile() || st.size > 32 * 1024 * 1024) return 0;
     const parsed = JSON.parse(fs.readFileSync(notesFile, 'utf8'));
     return Array.isArray(parsed?.notes) ? parsed.notes.length : 0;
   } catch {
@@ -233,7 +235,7 @@ function normalized(books, root, requestedRoot = root) {
 
 function normalizeScanOpts(rawOpts) {
   if (!rawOpts || typeof rawOpts !== 'object') {
-    return { includePdf: false, includeMd: false, filterNoiseTxt: false, minTxtBytes: 0, ignoreDirs: new Set() };
+    return { includePdf: false, includeMd: false, includeDocx: false, filterNoiseTxt: false, minTxtBytes: 0, ignoreDirs: new Set() };
   }
   const ignoreDirs = new Set(
     (Array.isArray(rawOpts.ignoreDirs) ? rawOpts.ignoreDirs : String(rawOpts.ignoreDirs || '').split(/[,，;\n]+/))
@@ -243,16 +245,46 @@ function normalizeScanOpts(rawOpts) {
   return {
     includePdf: rawOpts.includePdf === true,
     includeMd: rawOpts.includeMd === true,
+    includeDocx: rawOpts.includeDocx === true,
     filterNoiseTxt: rawOpts.filterNoiseTxt === true,
     minTxtBytes: Number.isFinite(Number(rawOpts.minTxtBytes)) && Number(rawOpts.minTxtBytes) > 0 ? Number(rawOpts.minTxtBytes) : 0,
     ignoreDirs,
   };
 }
 
+function loadCompanionExcludedDirs(loc) {
+  const norm = (v) => {
+    const resolved = path.resolve(String(v || ''));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const excluded = new Set([norm(path.join(loc.root, '阅读笔记'))]);
+  try {
+    const cfgFile = path.join(loc.dir, 'companions.json');
+    const snap = FileWrite.readSnapshot(cfgFile, fs, 4 * 1024 * 1024);
+    if (!snap.absent && !snap.tooLarge) {
+      const parsed = JSON.parse(snap.bytes.toString('utf8'));
+      if (typeof parsed?.defaultRoot === 'string' && path.isAbsolute(parsed.defaultRoot)) {
+        excluded.add(norm(parsed.defaultRoot));
+      }
+      if (parsed?.bindings && typeof parsed.bindings === 'object') {
+        for (const dir of Object.values(parsed.bindings)) {
+          if (typeof dir === 'string' && path.isAbsolute(dir)) excluded.add(norm(dir));
+        }
+      }
+    }
+  } catch {}
+  return excluded;
+}
+
 async function scan(root, legacy = [], scanOpts = null) {
   const loc = await location(root);
   const { data, version } = read(loc);
   const effectiveOpts = scanOpts ? normalizeScanOpts(scanOpts) : null;
+  const companionExcluded = loadCompanionExcludedDirs(loc);
+  const normDir = (v) => {
+    const resolved = path.resolve(String(v || ''));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
   const old = new Map(data.books.map(b => [process.platform === 'win32' ? b.path.toLowerCase() : b.path, b]));
   const found = new Map();
   const sizes = new Map();
@@ -271,7 +303,7 @@ async function scan(root, legacy = [], scanOpts = null) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         const lowerDir = entry.name.toLowerCase();
-        if (!DEFAULT_SKIP.has(entry.name) && !entry.name.startsWith('.') && !(effectiveOpts?.ignoreDirs.has(lowerDir))) {
+        if (!DEFAULT_SKIP.has(entry.name) && !entry.name.startsWith('.') && !(effectiveOpts?.ignoreDirs.has(lowerDir)) && !companionExcluded.has(normDir(file))) {
           stack.push(file);
         }
       } else if (entry.isFile() && supported(file, effectiveOpts)) {
@@ -607,7 +639,7 @@ async function importFile(root, sourcePath) {
   const realSource = await p.realpath(sourcePath);
   const st = await p.stat(realSource);
   if (!st.isFile()) throw Error('请选择书籍文件');
-  if (!ALL_EXT_RE.test(realSource)) throw Error('仅支持导入 TXT、EPUB、CBZ、ZIP、PDF、MD 格式');
+  if (!ALL_EXT_RE.test(realSource)) throw Error('仅支持导入 TXT、EPUB、CBZ、ZIP、PDF、MD、DOCX 格式');
   if (/\.zip$/i.test(realSource) && !(await hasComicImagesInZip(realSource))) {
     throw Error('该 ZIP 压缩包中不包含可阅读的漫画图片');
   }

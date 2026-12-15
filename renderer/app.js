@@ -877,7 +877,7 @@ const App = (() => {
           projectContext: false,
           spaceMode: 'bookshelf',
           bookshelfActive: true,
-          reader: { title: rsTab.readerInfo?.title || rsTab.title || rsTab.name, kind: rsTab.isPdf ? 'pdf' : (rsTab.readerInfo?.kind || null) },
+          reader: { title: rsTab.readerInfo?.title || rsTab.title || rsTab.name, kind: rsTab.isPdf ? 'pdf' : rsTab.isDocx ? 'docx' : (rsTab.readerInfo?.kind || null) },
         };
       }
       return {

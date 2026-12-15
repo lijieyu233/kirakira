@@ -1,9 +1,9 @@
 const fs=require('fs'),path=require('path');
 const workspace=require('./reader-workspace'),FileWrite=require('../files/file-write');
-const MAX_BYTES=4*1024*1024;
+const MAX_BYTES=32*1024*1024,MAX_NOTES=5000;
 function text(value,max){if(typeof value!=='string'||value.length>max)throw Error('笔记文本无效或超出长度限制');return value;}
 function validate(notes){
- if(!Array.isArray(notes)||notes.length>200)throw Error('每本书最多200条笔记');
+ if(!Array.isArray(notes)||notes.length>MAX_NOTES)throw Error(`每本书最多${MAX_NOTES}条笔记`);
  const ids=new Set();
  return notes.map(note=>{
   if(!note||typeof note.id!=='string'||!/^[a-zA-Z0-9-]{1,80}$/.test(note.id)||ids.has(note.id))throw Error('笔记标识无效或重复');
@@ -29,7 +29,7 @@ async function locate(root,book,create=false){
 }
 async function read(root,book){
  const loc=await locate(root,book),snapshot=FileWrite.readSnapshot(loc.file,fs,MAX_BYTES);
- if(snapshot.tooLarge)throw Error('笔记文件超过4MB，未覆盖原文件');
+ if(snapshot.tooLarge)throw Error('笔记文件超过32MB，未覆盖原文件');
  if(snapshot.absent)return {notes:[],version:snapshot.version};
  let data;try{data=JSON.parse(snapshot.bytes.toString('utf8'));}catch{throw Error('笔记文件无法解析，原文件已保留');}
  if(data.schema!==1||data.book!==book)throw Error('笔记格式或书籍标识不兼容，原文件已保留');
@@ -37,7 +37,7 @@ async function read(root,book){
 }
 async function save(root,book,notes,expectedVersion){
  const clean=validate(notes),loc=await locate(root,book,true),bytes=Buffer.from(JSON.stringify({schema:1,book,notes:clean},null,2)+'\n');
- if(bytes.length>MAX_BYTES)throw Error('笔记文件超过4MB');
+ if(bytes.length>MAX_BYTES)throw Error('笔记文件超过32MB');
  const result=FileWrite.atomicWrite(loc.file,bytes,{expectedVersion,requireVersion:true});
  return {version:result.version};
 }
@@ -63,4 +63,4 @@ async function listAll(root){
  items.sort((a,b)=>(b.updated||0)-(a.updated||0)||(b.created||0)-(a.created||0));
  return {items};
 }
-module.exports={read,save,validate,listAll};
+module.exports={read,save,validate,listAll,MAX_BYTES,MAX_NOTES};

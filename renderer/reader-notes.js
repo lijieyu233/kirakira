@@ -12,7 +12,8 @@ window.ReaderNotes=(()=>{
  }
  function status(c){if(active?.c!==c||!active.panel.isConnected)return;const out=active.panel.querySelector('.reader-notes-status');out.textContent=c.error?'尚未保存':c.draft?.pendingNote&&!c.draft.body.trim()?'输入笔记后自动保存':c.draft?.dirty?'正在保存…':c.saving?'正在保存…':c.notes.length?'已保存到工作区':'输入内容后自动保存';out.classList.toggle('error',!!c.error);active.panel.querySelector('[data-note-retry]').hidden=!c.error;active.panel.querySelector('[data-note-reload]').hidden=!c.error;}
  function queue(c){const notes=clone(c.notes);c.saves=(c.saves||0)+1;c.saving=true;status(c);c.pending=(c.pending||Promise.resolve()).then(async()=>{if(c.error)throw Error(c.error);const result=await myIDE.reader.notesSave(c.ctx.root,c.ctx.book,notes,c.version);if(!result.ok)throw Error(result.error||'笔记未保存');c.version=result.version;}).catch(e=>{if(c.error!==e.message)MI.toast('阅读笔记保存失败：'+e.message+'；输入已保留，可复制后重试','err');c.error=e.message;}).finally(()=>{c.saves--;c.saving=c.saves>0;status(c);});}
- function commit(c){clearTimeout(c.timer);const d=c.draft;if(!d?.dirty)return;const index=c.notes.findIndex(n=>n.id===d.id);if(index<0&&(d.pendingNote?!d.body.trim():!d.title.trim()&&!d.body.trim()&&!d.quote.trim())){d.dirty=false;status(c);return;}if(index<0&&c.notes.length>=200)throw Error('每本书最多200条笔记');const note=clone({...d,updated:Date.now()});delete note.dirty;delete note.pendingNote;d.pendingNote=false;if(index<0)c.notes.unshift(note);else c.notes[index]=note;d.updated=note.updated;d.dirty=false;c.revision++;queue(c);drawList(c);}
+ const MAX_NOTES=5000;
+ function commit(c){clearTimeout(c.timer);const d=c.draft;if(!d?.dirty)return;const index=c.notes.findIndex(n=>n.id===d.id);if(index<0&&(d.pendingNote?!d.body.trim():!d.title.trim()&&!d.body.trim()&&!d.quote.trim())){d.dirty=false;status(c);return;}if(index<0&&c.notes.length>=MAX_NOTES)throw Error(`每本书最多${MAX_NOTES}条笔记`);const note=clone({...d,updated:Date.now()});delete note.dirty;delete note.pendingNote;d.pendingNote=false;if(index<0)c.notes.unshift(note);else c.notes[index]=note;d.updated=note.updated;d.dirty=false;c.revision++;queue(c);drawList(c);}
  async function drain(c){let pending;do{pending=c.pending;await pending;}while(pending!==c.pending);if(c.error)throw Error(c.error);}
  async function flushAll(){await Promise.allSettled([...actions]);for(const c of cache.values())commit(c);for(const c of cache.values())await drain(c);}
  async function retry(){const c=await get();commit(c);await c.pending;c.error=null;queue(c);await drain(c);}
@@ -23,7 +24,7 @@ window.ReaderNotes=(()=>{
   if(args.operation==='save'&&!args.note&&![args.title,args.body,args.quote].some(v=>typeof v==='string'&&v.trim()))throw Error('新建笔记需要标题、内容或摘录');
   const index=c.notes.findIndex(n=>n.id===args.note);
   if(args.operation==='remove'){if(index<0)throw Error('笔记不存在或不属于当前书籍');c.notes.splice(index,1);if(c.draft?.id===args.note)c.draft=null;}
-  else{if(args.note&&index<0)throw Error('笔记不存在或不属于当前书籍');if(index<0&&c.notes.length>=200)throw Error('每本书最多200条笔记');const old=index<0?null:c.notes[index],note={id:old?.id||crypto.randomUUID(),kind:args.kind||old?.kind||'note',title:args.title??old?.title??ctx.chapterTitle,body:args.body??old?.body??'',quote:args.quote??old?.quote??'',source:old?.source||source(ctx),created:old?.created||Date.now(),updated:Date.now()};if(!note.title.trim()&&!note.body.trim()&&!note.quote.trim())throw Error('请先输入笔记内容');if(note.kind==='excerpt'&&!note.quote.trim())throw Error('摘录需要原文');if(index<0)c.notes.unshift(note);else c.notes[index]=note;if(c.draft?.id===note.id)c.draft={...clone(note),dirty:false};args={...args,note:note.id};}
+  else{if(args.note&&index<0)throw Error('笔记不存在或不属于当前书籍');if(index<0&&c.notes.length>=MAX_NOTES)throw Error(`每本书最多${MAX_NOTES}条笔记`);const old=index<0?null:c.notes[index],note={id:old?.id||crypto.randomUUID(),kind:args.kind||old?.kind||'note',title:args.title??old?.title??ctx.chapterTitle,body:args.body??old?.body??'',quote:args.quote??old?.quote??'',source:old?.source||source(ctx),created:old?.created||Date.now(),updated:Date.now()};if(!note.title.trim()&&!note.body.trim()&&!note.quote.trim())throw Error('请先输入笔记内容');if(note.kind==='excerpt'&&!note.quote.trim())throw Error('摘录需要原文');if(index<0)c.notes.unshift(note);else c.notes[index]=note;if(c.draft?.id===note.id)c.draft={...clone(note),dirty:false};args={...args,note:note.id};}
   c.revision++;queue(c);draw(c);await drain(c);return {ok:true,book:ctx.book,note:args.note,total:c.notes.length};
  }
  const source=c=>({index:c.index,chapterTitle:c.chapterTitle,version:c.version,anchor:c.anchor});
@@ -37,7 +38,7 @@ window.ReaderNotes=(()=>{
  function begin(c,quote='',at,ctx=context(),range,pendingNote=false,markOpts={}){
   commit(c);if(identity(ctx)!==identity(c.ctx))throw Error('阅读书籍已切换');
   if(quote){const existing=c.notes.find(n=>isExcerpt(n)&&n.quote===quote&&n.source.version===ctx.version&&n.source.index===ctx.index&&JSON.stringify(n.source.range||null)===JSON.stringify(range||null));if(existing){if(markOpts.color)existing.color=markOpts.color;if(markOpts.style)existing.style=markOpts.style;edit(c,existing);return existing;}}
-  if(c.notes.length>=200)throw Error('每本书最多200条记录，请先删除不需要的记录');
+  if(c.notes.length>=MAX_NOTES)throw Error(`每本书最多${MAX_NOTES}条记录，请先删除不需要的记录`);
   c.draft={id:crypto.randomUUID(),kind:quote?'excerpt':'note',...(markOpts.color?{color:markOpts.color}:{}),...(markOpts.style?{style:markOpts.style}:{}),title:'',body:markOpts.body||'',quote,source:{...source(ctx),anchor:at||ctx.anchor,...(range?{range}: {})},created:Date.now(),updated:Date.now(),dirty:!!quote,pendingNote};c.mode=quote?'excerpts':'notes';c.screen='edit';c.query='';c.revision++;if(quote&&!pendingNote)commit(c);draw(c);return c.draft;
  }
  function drawList(c){
@@ -57,11 +58,27 @@ window.ReaderNotes=(()=>{
   const ctx=Reader.notesContext(view.tab);if(!ctx)throw Error('记录保存在工作区，请先将书籍放入工作区');const c=await get(ctx);if(view.disposed||!view.body.isConnected||!current(c))return;
   if(active&&active!==view)detach(active);view.c=c;active=view;commit(c);c.open=true;if(!resume){c.mode=mode;c.screen='list';c.draft=null;c.query='';}c.mode||='notes';view.panel.hidden=false;view.bubble.hidden=true;draw(c);
  }
+ async function syncExcerptToCompanion(ctx,selection,noteBody=''){
+  if(!ctx?.root||!ctx?.book||!window.myIDE?.reader?.companionAppendExcerpt)return null;
+  const res=await window.myIDE.reader.companionAppendExcerpt(ctx.root,ctx.book,{
+   quote:selection?.text||'',
+   note:noteBody||'',
+   chapterTitle:ctx.chapterTitle||'',
+   ch:ctx.index,
+   block:selection?.anchor?.block??ctx.anchor?.block??0,
+  });
+  if(res?.ok)window.ReadingSpace?.refreshCompanion?.('index.md');
+  return res;
+ }
  async function capture(view,comment=false,saved,markOpts={}){
   const ctx=saved?.ctx||Reader.notesContext(view.tab);if(!ctx)throw Error('记录保存在工作区，请先将书籍放入工作区');const selection=saved?.selection||Reader.selectedText(view.tab),c=await get(ctx);
   // 异步载入后只保存到当时的书籍，不能把旧选文附到后来打开的章节。
   const visible=!view.disposed&&view.body.isConnected&&current(c);if(visible){if(active&&active!==view)detach(active);view.c=c;active=view;view.bubble.hidden=true;}
-  const note=begin(c,selection.text,selection.anchor,ctx,selection.range,comment,markOpts);if(comment)c.mode='notes';await drain(c);if(!visible)return;
+  const note=begin(c,selection.text,selection.anchor,ctx,selection.range,comment,markOpts);if(comment)c.mode='notes';await drain(c);
+  if(!comment&&window.Reader?.getAutoSyncCompanion?.()){
+   syncExcerptToCompanion(ctx,selection,markOpts.body||'').catch(()=>{});
+  }
+  if(!visible)return;
   if(comment){c.open=true;view.panel.hidden=false;draw(c);view.panel.querySelector('[data-note-body]').focus();}
   else{c.screen='list';c.draft=null;if(!view.panel.hidden)draw(c);painted(view);}
   window.getSelection()?.removeAllRanges();return note;
@@ -165,7 +182,7 @@ window.ReaderNotes=(()=>{
     dot.onclick=()=>{const pending=Promise.resolve().then(()=>capture(view,false,null,{color:col,style:activeMarkStyle})).catch(e=>MI.toast(e.message,'err')).finally(()=>actions.delete(pending));actions.add(pending);};
     dotGroup.append(dot);
   }
-  const saveExcerpt=action('保存摘录',()=>capture(view));saveExcerpt.dataset.selectionExcerpt='';const comment=action('添加笔记',()=>capture(view,true));comment.dataset.selectionNote='';const inlineTr=action('即译',()=>{const selObj=view.selection||Reader.selectedText(tab);const bRect=bubble.getBoundingClientRect();bubble.hidden=true;window.ReaderPlus?.showInlineTranslate?.({anchorEl:body,clientX:bRect.left+bRect.width/2,clientY:bRect.bottom,text:selObj.text,bookTitle:tab.readerInfo?.title||tab.name,chapterTitle:tab.readerInfo?.chapters?.[tab.readerIndex||0]?.title||'',onSaveNote:async(translated)=>{await capture(view,false,{ctx:Reader.notesContext(tab),selection:selObj},{color:'blue',style:'underline',body:'【译文】\n'+translated});window.MI?.toast?.('已将译文存入本书笔记');},onAskAi:(raw)=>Reader.askAiWithContext?.('translate',raw)});});inlineTr.dataset.selectionTranslate='';const askAi=action('✦ 问 AI 解析',()=>{const text=view.selection?.text||Reader.selectedText(tab).text;bubble.hidden=true;Reader.askAiWithContext?.('explain',text);});askAi.dataset.selectionAi='';const copySelection=action('复制',async()=>{const selection=Reader.selectedText(tab);await myIDE.clip.copy(selection.text);bubble.hidden=true;});copySelection.dataset.selectionCopy='';bubble.append(styleGroup,dotGroup,saveExcerpt,comment,inlineTr,askAi,copySelection);bubble.addEventListener('pointerdown',e=>e.preventDefault(),{signal});
+  const saveExcerpt=action('保存摘录',()=>capture(view));saveExcerpt.dataset.selectionExcerpt='';const comment=action('添加笔记',()=>capture(view,true));comment.dataset.selectionNote='';const toCompanion=action('记入伴读',async()=>{const ctx=Reader.notesContext(tab);if(!ctx)throw Error('请先将书籍放入书库工作区');const sel=view.selection||Reader.selectedText(tab);bubble.hidden=true;const res=await syncExcerptToCompanion(ctx,sel,'');if(!res?.ok)throw Error(res?.error||'写入伴读笔记失败');window.ReadingSpace?.openCompanionDrawer?.('companion','index.md');window.getSelection()?.removeAllRanges();MI.toast?.('已带原文锚点记入 index.md');});toCompanion.dataset.selectionCompanion='';toCompanion.title='带原文回跳锚点追加到本书伴读 index.md';const inlineTr=action('即译',()=>{const selObj=view.selection||Reader.selectedText(tab);const bRect=bubble.getBoundingClientRect();bubble.hidden=true;window.ReaderPlus?.showInlineTranslate?.({anchorEl:body,clientX:bRect.left+bRect.width/2,clientY:bRect.bottom,text:selObj.text,bookTitle:tab.readerInfo?.title||tab.name,chapterTitle:tab.readerInfo?.chapters?.[tab.readerIndex||0]?.title||'',onSaveNote:async(translated)=>{await capture(view,false,{ctx:Reader.notesContext(tab),selection:selObj},{color:'blue',style:'underline',body:'【译文】\n'+translated});window.MI?.toast?.('已将译文存入本书笔记');},onAskAi:(raw)=>Reader.askAiWithContext?.('translate',raw)});});inlineTr.dataset.selectionTranslate='';const askAi=action('✦ 问 AI 解析',()=>{const text=view.selection?.text||Reader.selectedText(tab).text;bubble.hidden=true;Reader.askAiWithContext?.('explain',text);});askAi.dataset.selectionAi='';const copySelection=action('复制',async()=>{const selection=Reader.selectedText(tab);await myIDE.clip.copy(selection.text);bubble.hidden=true;});copySelection.dataset.selectionCopy='';bubble.append(styleGroup,dotGroup,saveExcerpt,comment,toCompanion,inlineTr,askAi,copySelection);bubble.addEventListener('pointerdown',e=>e.preventDefault(),{signal});
   const updateSelection=()=>{if(view.disposed||view.menu||!Reader.notesContext(tab))return;if(document.activeElement?.closest('input,textarea,select,[contenteditable=true]')){bubble.hidden=true;return;}let selection;try{selection=Reader.selectedText(tab);}catch{bubble.hidden=true;return;}if(!window.getSelection()?.rangeCount){bubble.hidden=true;return;}const range=window.getSelection().getRangeAt(0),scrollEl=body.querySelector('.reader-scroll');if(!range.getBoundingClientRect||!scrollEl){bubble.hidden=true;return;}const rect=range.getBoundingClientRect(),area=body.getBoundingClientRect(),scroll=scrollEl.getBoundingClientRect();if(rect.bottom<scroll.top||rect.top>scroll.bottom){bubble.hidden=true;return;}view.selection=selection;bubble.hidden=false;const width=bubble.offsetWidth;const max=Math.max(4,area.width-width-4);bubble.style.left=Math.max(4,Math.min(max,rect.left-area.left+(rect.width-width)/2))+'px';bubble.style.top=Math.max(4,Math.min(area.height-bubble.offsetHeight-4,rect.top-area.top-bubble.offsetHeight-8))+'px';};
   body.querySelector('.reader-scroll')?.addEventListener('scroll',()=>{bubble.hidden=true;view.closeMenu?.();},{signal,passive:true});document.addEventListener('focusin',e=>{if(!body.querySelector('.reader-article')?.contains(e.target)&&!bubble.contains(e.target))bubble.hidden=true;},{signal});
   body.addEventListener('pointerup',()=>requestAnimationFrame(updateSelection),{signal});body.addEventListener('keyup',()=>requestAnimationFrame(updateSelection),{signal});document.addEventListener('selectionchange',()=>requestAnimationFrame(updateSelection),{signal});

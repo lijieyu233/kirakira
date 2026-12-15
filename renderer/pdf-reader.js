@@ -598,6 +598,29 @@ window.PdfReader = (() => {
         };
         const noteAction = mkBtn('记笔记', '高亮并打开笔记编辑');
         noteAction.onclick = () => { void saveHighlightNote({ color: 'yellow', style: activeMarkStyle, openDrawer: true }); };
+        const compAction = mkBtn('记入伴读', '带页码回跳锚点追加到本书伴读 index.md');
+        compAction.onclick = async () => {
+          const sel = pendingSelection;
+          hideSelPop();
+          window.getSelection()?.removeAllRanges?.();
+          if (!sel?.text) return;
+          const ctx = window.Reader?.notesContext?.({ path });
+          if (!ctx || !window.myIDE?.reader?.companionAppendExcerpt) {
+            window.MI?.toast?.('请将 PDF 放入书库工作区后再写入伴读笔记', 'err');
+            return;
+          }
+          const res = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
+            quote: sel.text.slice(0, 4000),
+            chapterTitle: `第 ${sel.pageIndex + 1} 页`,
+            page: sel.pageIndex + 1,
+          });
+          if (res?.ok) {
+            window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+            window.MI?.toast?.('已带页码锚点记入 index.md');
+          } else {
+            window.MI?.toast?.(res?.error || '写入伴读笔记失败', 'err');
+          }
+        };
         const aiAction = mkBtn('✦ 问 AI', '携带选中文字问右侧 AI');
         aiAction.onclick = () => {
           const sel = pendingSelection;
@@ -613,7 +636,7 @@ window.PdfReader = (() => {
             else navigator.clipboard?.writeText?.(txt).catch(() => {});
           }
         };
-        selPop.append(sep, trAction, noteAction, aiAction, copyAction);
+        selPop.append(sep, trAction, noteAction, compAction, aiAction, copyAction);
       } else if (mode === 'area') {
         const aiAction = mkBtn('✦ 截给 AI 讲解', '把框选的公式/图表高清截图发给右侧 DSH / 反重力 AI', 'pdf-btn active');
         aiAction.onclick = () => {
@@ -1020,6 +1043,14 @@ window.PdfReader = (() => {
         updated: Date.now(),
       };
       const ok = await persistPdfNotes([note, ...bookNotes]);
+      if (ok && window.Reader?.getAutoSyncCompanion?.() && window.myIDE?.reader?.companionAppendExcerpt) {
+        window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
+          quote: sel.text.slice(0, 4000),
+          note: String(body || '').trim(),
+          chapterTitle: `第 ${sel.pageIndex + 1} 页`,
+          page: sel.pageIndex + 1,
+        }).then((r) => { if (r?.ok) window.ReadingSpace?.refreshCompanion?.('index.md'); }).catch(() => {});
+      }
       if (ok && openDrawer) {
         noteDrawer.hidden = false;
         renderNotesDrawer(note.id);

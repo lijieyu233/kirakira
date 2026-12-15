@@ -91,7 +91,7 @@ window.ReaderPlus = (() => {
       let node;
       while ((node = walker.nextNode())) {
         if (!node.nodeValue) continue;
-        if (node.parentElement?.closest('code, pre')) continue;
+        if (node.parentElement?.closest('code, pre, .reader-mermaid-box, .reader-math-block, .reader-math-inline')) continue;
         textNodes.push(node);
       }
       for (const tn of textNodes) {

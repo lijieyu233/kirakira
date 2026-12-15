@@ -19,9 +19,46 @@ ipcMain.handle('html-preview:close',(event,id)=>{if(event.sender===mainWindow?.w
 const readerService=require('./src/main/reader/reader-service').createService();
 const readerWorkspace=require('./src/main/reader/reader-workspace');
 const readerNotes=require('./src/main/reader/reader-notes');
-for(const [op,method]of [['workspace',readerWorkspace.scan],['workspaceSave',readerWorkspace.save],['notesRead',readerNotes.read],['notesSave',readerNotes.save],['notesAll',readerNotes.listAll],['cover',readerWorkspace.extractCover],['setCover',readerWorkspace.setCover],['importFile',readerWorkspace.importFile]])ipcMain.handle('reader:'+op,async(event,...args)=>{
+const readerCompanion=require('./src/main/reader/reader-companion');
+for(const [op,method]of [
+  ['workspace',readerWorkspace.scan],
+  ['workspaceSave',readerWorkspace.save],
+  ['notesRead',readerNotes.read],
+  ['notesSave',readerNotes.save],
+  ['notesAll',readerNotes.listAll],
+  ['cover',readerWorkspace.extractCover],
+  ['setCover',readerWorkspace.setCover],
+  ['importFile',readerWorkspace.importFile],
+  ['companionGetBinding',readerCompanion.getBinding],
+  ['companionSetBinding',readerCompanion.setBinding],
+  ['companionSetDefaultRoot',readerCompanion.setDefaultRoot],
+  ['companionListFiles',readerCompanion.listFiles],
+  ['companionReadFile',readerCompanion.readFile],
+  ['companionWriteFile',readerCompanion.writeFile],
+  ['companionCreateFile',readerCompanion.createFile],
+  ['companionDeleteFile',readerCompanion.deleteFile],
+  ['companionAppendExcerpt',readerCompanion.appendExcerpt],
+])ipcMain.handle('reader:'+op,async(event,...args)=>{
  try{if(event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)throw Error('无效的阅读来源');return {ok:true,...await method(...args)};}
  catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:companionPickFolder',async(event,opts={})=>{
+ try{
+  if(event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)throw Error('无效的阅读来源');
+  const title=typeof opts?.title==='string'&&opts.title.trim()?opts.title.trim().slice(0,80):'选择伴读笔记目录';
+  const defaultPath=typeof opts?.defaultPath==='string'&&path.isAbsolute(opts.defaultPath)?opts.defaultPath:undefined;
+  const res=await dialog.showOpenDialog(mainWindow,{title,defaultPath,properties:['openDirectory','createDirectory']});
+  return {ok:true,dir:res.canceled?null:(res.filePaths[0]||null),canceled:!!res.canceled};
+ }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('reader:companionOpenInExplorer',async(event,root,bookId)=>{
+ try{
+  if(event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)throw Error('无效的阅读来源');
+  const binding=await readerCompanion.getBinding(root,bookId,{ensure:true});
+  const errMsg=await shell.openPath(binding.dir);
+  if(errMsg)throw Error(errMsg);
+  return {ok:true,dir:binding.dir};
+ }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 const readerOwners=new Set();
 for(const op of ['open','page','resource','close'])ipcMain.handle('reader:'+op,async(event,...args)=>{

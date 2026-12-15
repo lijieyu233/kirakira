@@ -387,8 +387,8 @@ const TOOLKIT_CATALOG = Object.freeze({
   reader: {
     domain: 'reader',
     label: '阅读器与书架',
-    description: '查询本地小说与漫画书架、阅读章节正文与目录、管理摘录笔记与翻页控制。',
-    readOnlyTools: ['reader_library', 'reader_state', 'reader_read', 'reader_notes'],
+    description: '查询本地小说与漫画书架、阅读章节正文与目录、管理摘录笔记、翻页控制与伴读目录文件读写。',
+    readOnlyTools: ['reader_library', 'reader_state', 'reader_read', 'reader_notes', 'reader_companion_list', 'reader_companion_read'],
     tools: [
       fnTool('reader_library', '分页查询书架、最近阅读记录与书籍标识。', {
         query: { type: 'string' },
@@ -421,6 +421,18 @@ const TOOLKIT_CATALOG = Object.freeze({
         index: { type: 'integer', minimum: 0 },
         snapshot: { type: 'string' },
       }, ['operation', 'snapshot']),
+      fnTool('reader_companion_list', '列出当前书籍伴读目录中的笔记与图表文件（如 index.md、*.md、*.drawio）。', {}),
+      fnTool('reader_companion_read', '读取当前书籍伴读目录内指定相对路径文件的内容。', {
+        path: { type: 'string' },
+        offset: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 24000 },
+      }),
+      fnTool('reader_companion_write', '在当前书籍伴读目录内创建、写入或追加 .md / .drawio 等伴读文件。', {
+        path: { type: 'string' },
+        content: { type: 'string' },
+        mode: { type: 'string', enum: ['write', 'append', 'create'] },
+        snapshot: { type: 'string' },
+      }, ['path', 'content', 'snapshot']),
     ],
   },
 

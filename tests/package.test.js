@@ -43,7 +43,7 @@ async function test(name, fn) {
       'src/main/clipboard/cos-upload.js', 'src/main/clipboard/image-fetch.js');
     production.push('src/main/ai/ai-project-tools.js','src/main/ai/ai-owner-router.js','src/main/browser/browser-tab-views.js','src/main/browser/browser-color-scheme.js','src/main/browser/browser-context-menu.js');
     production.push('src/main/browser/tool-shortcuts.js');
-    production.push('src/main/reader/reader-notes.js','src/main/reader/reader-workspace.js','src/main/reader/reader-service.js','src/main/reader/reader-worker.js','src/main/files/file-read.js','src/main/browser/browser-interactions.js','src/main/browser/browser-frames.js','src/main/browser/browser-upload.js','src/main/browser/browser-capture.js');
+    production.push('src/main/reader/reader-notes.js','src/main/reader/reader-workspace.js','src/main/reader/reader-service.js','src/main/reader/reader-worker.js','src/main/reader/reader-companion.js','src/main/files/file-read.js','src/main/browser/browser-interactions.js','src/main/browser/browser-frames.js','src/main/browser/browser-upload.js','src/main/browser/browser-capture.js');
     production.push('src/main/codex/codex-shared-host.js','src/main/codex/codex-desktop-bridge.cs');
     production.push('src/main/browser/browser-proxy.js', 'src/main/browser/bili-purify.js', 'src/main/study/study-transcribe.js', 'src/main/codex/codex-questions.js', 'src/main/codex/codex-accounts.js', 'src/main/ai/ai-history-files.js');
     production.push('src/main/antigravity/antigravity-ipc.js', 'src/main/antigravity/ai-antigravity.js',
@@ -53,7 +53,7 @@ async function test(name, fn) {
       'src/main/antigravity/antigravity-shared-host.js',
       'src/main/antigravity/antigravity-cli-watcher.js',
       'src/main/antigravity/antigravity-desktop-reader.js', 'src/main/antigravity/antigravity-desktop-bridge.js');
-    production.push('src/main/app/window-toggle.js', 'src/main/browser/browser-favicon.js', 'src/main/files/clipboard-win.js', 'src/main/git/git-ignore.js', 'src/main/study/study-cache.js', 'src/main/study/study-popout.js');
+    production.push('src/main/app/window-toggle.js', 'src/main/browser/browser-favicon.js', 'src/main/files/clipboard-win.js', 'src/main/git/git-ignore.js', 'src/main/study/study-cache.js', 'src/main/study/study-popout.js', 'src/main/study/study-transcribe.js');
     production.push(
       'src/main/dsh/dsh-cli-host.js',
       'src/main/ai/ai-edit-diagnostics.js',

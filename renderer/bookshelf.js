@@ -110,6 +110,7 @@ window.Bookshelf = (() => {
     if (book.format === 'CBZ' || book.format === 'ZIP') return 'amber';
     if (book.format === 'PDF') return 'terra';
     if (book.format === 'MD') return 'indigo';
+    if (book.format === 'DOCX') return 'teal';
     let h = 0;
     const s = String(book.title || book.id || '');
     for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
@@ -147,6 +148,11 @@ window.Bookshelf = (() => {
       if (book.completed) return '已读完';
       if (book.total) return '第 ' + (book.index + 1) + ' / ' + book.total + ' 页';
       return book.updated ? '第 ' + (book.index + 1) + ' 页' : '尚未阅读';
+    }
+    if (book.kind === 'docx') {
+      if (book.completed) return '已读完';
+      if (book.total) return '第 ' + (book.index + 1) + ' / ' + book.total + ' 节';
+      return book.updated ? '已开始阅读' : '尚未阅读';
     }
     if (book.completed) return '已读完';
     const unit = book.kind === 'comic' ? '页' : '章';
@@ -734,7 +740,8 @@ window.Bookshelf = (() => {
     filtSec.append(
       makeCheck('自动过滤代码/临时 TXT（如 *.vue.txt、temp.txt）', opts.filterNoiseTxt, v => Reader.setScanOptions({ filterNoiseTxt: v })),
       makeCheck('包含 PDF 文档', opts.includePdf, v => Reader.setScanOptions({ includePdf: v })),
-      makeCheck('包含 Markdown 长文档（沉浸阅读）', opts.includeMd, v => Reader.setScanOptions({ includeMd: v }))
+      makeCheck('包含 Markdown 长文档（富排版直读）', opts.includeMd, v => Reader.setScanOptions({ includeMd: v })),
+      makeCheck('包含 Word 文档 (.docx)', opts.includeDocx !== false, v => Reader.setScanOptions({ includeDocx: v }))
     );
 
     const minRow = document.createElement('label');
@@ -1149,7 +1156,7 @@ window.Bookshelf = (() => {
     if (filter === 'all') return true;
     if (filter === 'comic') return book.kind === 'comic';
     if (filter === 'pdf') return book.kind === 'pdf';
-    if (filter === 'doc') return book.kind === 'markdown';
+    if (filter === 'doc') return book.kind === 'markdown' || book.kind === 'docx';
     return book.kind === 'text' || book.kind === 'epub';
   }
 

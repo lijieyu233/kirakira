@@ -5195,29 +5195,99 @@ const AiPanel = (() => {
       const acts = document.createElement('div');
       acts.className = 'ai-msg-acts';
       acts.appendChild(cp);
-      if (['reader', 'bookshelf'].includes(currentPage().id) && window.ReaderNotes?.write && window.Reader?.notesContext?.()) {
-        const saveNote = document.createElement('button');
-        saveNote.className = 'ai-act-btn ai-save-reader-note';
-        saveNote.title = '存入本书笔记';
-        saveNote.setAttribute('aria-label', '存入本书笔记');
-        saveNote.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1z"/></svg>';
-        saveNote.onclick = async () => {
-          try {
-            const body = (pre.innerText || pre.textContent || String(text ?? '')).trim();
-            if (!body) return;
-            const ctx = window.Reader?.notesContext?.();
-            if (!ctx) throw Error('请先打开工作区内的书籍');
-            await window.ReaderNotes.write({
-              operation: 'save',
-              kind: 'summary',
-              title: 'AI 伴读 · ' + (ctx.chapterTitle || '笔记'),
-              body: body.slice(0, 10000),
-            });
-            saveNote.classList.add('saved');
-            saveNote.title = '已存入本书笔记';
-          } catch (e) { MI.toast('存入笔记失败：' + (e?.message || e), 'err'); }
-        };
-        acts.appendChild(saveNote);
+      if (['reader', 'bookshelf'].includes(currentPage().id) && window.Reader?.notesContext?.()) {
+        if (window.ReaderNotes?.write) {
+          const saveNote = document.createElement('button');
+          saveNote.className = 'ai-act-btn ai-save-reader-note';
+          saveNote.title = '存入本书笔记';
+          saveNote.setAttribute('aria-label', '存入本书笔记');
+          saveNote.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1z"/></svg>';
+          saveNote.onclick = async () => {
+            try {
+              const body = (pre.innerText || pre.textContent || String(text ?? '')).trim();
+              if (!body) return;
+              const ctx = window.Reader?.notesContext?.();
+              if (!ctx) throw Error('请先打开工作区内的书籍');
+              await window.ReaderNotes.write({
+                operation: 'save',
+                kind: 'summary',
+                title: 'AI 伴读 · ' + (ctx.chapterTitle || '笔记'),
+                body: body.slice(0, 10000),
+              });
+              saveNote.classList.add('saved');
+              saveNote.title = '已存入本书笔记';
+            } catch (e) { MI.toast('存入笔记失败：' + (e?.message || e), 'err'); }
+          };
+          acts.appendChild(saveNote);
+        }
+        if (window.myIDE?.reader?.companionAppendExcerpt) {
+          const appendBtn = document.createElement('button');
+          appendBtn.className = 'ai-act-btn ai-append-companion';
+          appendBtn.title = '追加到当前笔记';
+          appendBtn.setAttribute('aria-label', '追加到当前笔记');
+          appendBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10v10H3z"/><path d="M5.5 6.2h5M5.5 8.8h3.5M10.5 8.5v4M8.5 10.5h4"/></svg>';
+          appendBtn.onclick = async () => {
+            try {
+              const raw = String(text ?? pre.innerText ?? pre.textContent ?? '').trim();
+              if (!raw) return;
+              const ctx = window.Reader?.notesContext?.();
+              if (!ctx) throw Error('请先打开书库内的书籍');
+              const res = await window.ReadingSpace?.appendToActiveCompanionNote?.(raw, ctx);
+              if (res?.ok) {
+                appendBtn.classList.add('saved');
+                appendBtn.title = '已追加到伴读笔记';
+                MI.toast('已追加到伴读笔记');
+              } else {
+                const payload = {
+                  note: raw,
+                  chapterTitle: ctx.chapterTitle || '',
+                  ch: ctx.isPdf ? undefined : ctx.index,
+                  block: ctx.anchor?.block || 0,
+                  page: ctx.isPdf ? (ctx.index + 1) : undefined,
+                };
+                const r = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, payload);
+                if (!r?.ok) throw Error(r?.error || '写入失败');
+                appendBtn.classList.add('saved');
+                appendBtn.title = '已追加到 index.md';
+                window.ReadingSpace?.refreshCompanion?.('index.md');
+                MI.toast('已追加到伴读笔记 index.md');
+              }
+            } catch (e) { MI.toast('追加笔记失败：' + (e?.message || e), 'err'); }
+          };
+          acts.appendChild(appendBtn);
+        }
+        if (window.myIDE?.reader?.companionCreateFile) {
+          const saveFileBtn = document.createElement('button');
+          saveFileBtn.className = 'ai-act-btn ai-save-companion-file';
+          saveFileBtn.title = '另存为伴读文件（.md / .drawio）';
+          saveFileBtn.setAttribute('aria-label', '另存为伴读文件');
+          saveFileBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3M8 7.5v4M6 9.5h4"/></svg>';
+          saveFileBtn.onclick = async () => {
+            try {
+              const raw = String(text ?? pre.innerText ?? pre.textContent ?? '').trim();
+              if (!raw) return;
+              const ctx = window.Reader?.notesContext?.();
+              if (!ctx) throw Error('请先打开书库内的书籍');
+              const xmlMatch = raw.match(/<mxfile[\s\S]*?<\/mxfile>/i);
+              const isDrawio = !!xmlMatch;
+              const stamp = new Date().toISOString().slice(0, 10);
+              const defaultName = isDrawio ? `关系图-${stamp}.drawio` : `AI精讲-${stamp}.md`;
+              const picked = window.Modal?.prompt
+                ? await window.Modal.prompt('另存为伴读文件', '输入文件名（支持 .md 或 .drawio）', defaultName)
+                : defaultName;
+              const fileName = String(picked || '').trim();
+              if (!fileName) return;
+              const content = isDrawio && /\.drawio$/i.test(fileName) ? xmlMatch[0] : raw;
+              const tpl = /\.drawio$/i.test(fileName) ? 'drawio' : 'md';
+              const r = await window.myIDE.reader.companionCreateFile(ctx.root, ctx.book, fileName, tpl, content);
+              if (!r?.ok) throw Error(r?.error || '创建失败');
+              saveFileBtn.classList.add('saved');
+              window.ReadingSpace?.openCompanionFile?.(r.relPath);
+              MI.toast('已另存为伴读文件：' + r.relPath);
+            } catch (e) { MI.toast('另存伴读文件失败：' + (e?.message || e), 'err'); }
+          };
+          acts.appendChild(saveFileBtn);
+        }
       }
       row.appendChild(acts);
       decorateCodeBlocks(row);
