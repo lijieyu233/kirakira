@@ -79,7 +79,7 @@ const CORE_TOOLS = Object.freeze([
   fnTool('generate_image', '调用当前服务商的生图接口（如 WorkBuddy 网关 /v1/images/generations）生成图片并保存到项目目录。注意：真实消耗生图积分，仅在 agent 模式且用户要求生图时调用。', {
     prompt: { type: 'string', description: '英文或中文文生图提示词' },
     output_path: { type: 'string', description: '保存的项目内相对路径（可选，默认 generated-images/img-*.png）' },
-    model: { type: 'string', description: '指定生图模型 ID（可选，如 hunyuan-image-v3.0、hy-image-3.5，不填由网关自动选择）' },
+    model: { type: 'string', description: '指定生图模型 ID（强烈建议留空由网关自动选择当前账号区默认模型；国内区通常为 hunyuan-image-alpha，国际区为 hy-image-3.5）' },
     size: { type: 'string', description: '图片尺寸，格式 宽x高，默认 1024x1024' },
     n: { type: 'integer', minimum: 1, maximum: 4, description: '生成张数，默认 1' },
   }, ['prompt']),
