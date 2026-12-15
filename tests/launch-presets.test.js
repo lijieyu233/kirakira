@@ -206,6 +206,73 @@ function touch(filePath) {
       assert.equal(qlAgain.entries.length, 3);
     });
 
+    await test('AGY 限额跑批预设发现：环境变量覆盖与同级目录自动发现、服务进程与快速启动卡片（幂等）', () => {
+      const box = path.join(root, 'agy-runner-preset');
+      const agyRoot = path.join(box, 'agy-runner');
+      touch(path.join(agyRoot, 'src', 'server.mjs'));
+
+      const envHit = presets.detectAgyRunner({
+        platform: 'win32',
+        env: { KIRAKIRA_AGY_RUNNER_DIR: agyRoot },
+        agyRunnerRepoDirs: [],
+      });
+      assert.ok(envHit);
+      assert.equal(envHit.root, path.normalize(agyRoot));
+      assert.equal(envHit.port, 18799);
+      assert.equal(envHit.command, 'node src/server.mjs');
+      assert.equal(envHit.openUrl, 'http://127.0.0.1:18799');
+      assert.deepEqual(envHit.readiness, {
+        mode: 'http',
+        url: 'http://127.0.0.1:18799/healthz',
+        expectReadyState: true,
+        timeoutSeconds: 15,
+      });
+
+      const entries = presets.buildLaunchPresets({
+        platform: 'win32',
+        env: { KIRAKIRA_AGY_RUNNER_DIR: agyRoot },
+        localAppData: path.join(box, 'empty-local'),
+        homedir: box,
+        repoDirs: [],
+      });
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].id, presets.AGY_RUNNER_LAUNCH_ID);
+      assert.equal(entries[0].name, 'AGY 限额跑批');
+      assert.equal(entries[0].category, '自研工具');
+      assert.equal(entries[0].cwd, path.normalize(agyRoot));
+      assert.equal(entries[0].command, 'node src/server.mjs');
+      assert.equal(entries[0].port, 18799);
+      assert.equal(entries[0].openUrl, 'http://127.0.0.1:18799');
+      assert.deepEqual(entries[0].readiness, envHit.readiness);
+
+      const base = quickLaunchService.defaults();
+      const ql = presets.buildQuickLaunchConfig(base, {
+        platform: 'win32',
+        env: {},
+        localAppData: path.join(box, 'empty-local'),
+        homedir: box,
+        repoDirs: [],
+        agyRunnerRepoDirs: [agyRoot],
+      });
+      const devGroup = ql.groups.find((g) => g.id === presets.LIVE2D_STUDIO_GROUP_ID);
+      assert.ok(devGroup && devGroup.name === '自研工具');
+      assert.deepEqual(
+        ql.entries.map((e) => [e.id, e.name, e.type, e.target, e.groupId]),
+        [['qdev_agy_runner', 'AGY 限额跑批', 'web', 'http://127.0.0.1:18799', 'group-dev-tools']]
+      );
+
+      // 幂等：再次合入不重复添加
+      const qlAgain = presets.buildQuickLaunchConfig(ql, {
+        platform: 'win32',
+        env: {},
+        localAppData: path.join(box, 'empty-local'),
+        homedir: box,
+        repoDirs: [],
+        agyRunnerRepoDirs: [agyRoot],
+      });
+      assert.equal(qlAgain.entries.length, 1);
+    });
+
     console.log(`启动预设：${passed} 通过 / 0 失败`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

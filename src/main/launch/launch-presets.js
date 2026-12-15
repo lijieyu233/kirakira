@@ -22,6 +22,11 @@ const DITTO_CONSOLE_QUICK_ID = 'qdev_ditto_console';
 const DITTO_DEFAULT_PORT = 8020;
 const DITTO_DEFAULT_WSL_DISTRO = 'Ditto-TRT';
 
+const AGY_RUNNER_LAUNCH_ID = 'agy-runner01';
+const AGY_RUNNER_QUICK_ID = 'qdev_agy_runner';
+const AGY_RUNNER_NAME = 'AGY 限额跑批';
+const AGY_RUNNER_DEFAULT_PORT = 18799;
+
 function isFile(filePath, fsImpl = fs) {
   try {
     return !!filePath && fsImpl.statSync(filePath).isFile();
@@ -118,6 +123,47 @@ function detectDitto1080p(options = {}) {
         url: origin + '/healthz',
         expectReadyState: true,
         timeoutSeconds: 120,
+      },
+    };
+  }
+  return null;
+}
+
+function detectAgyRunner(options = {}) {
+  const fsImpl = options.fs || fs;
+  const env = options.env || process.env;
+  const explicitDir = String(options.agyRunnerDirOverride || env.KIRAKIRA_AGY_RUNNER_DIR || '').trim();
+  const port = Number(options.agyRunnerPort || env.KIRAKIRA_AGY_RUNNER_PORT || env.AGY_RUNNER_PORT || AGY_RUNNER_DEFAULT_PORT) || AGY_RUNNER_DEFAULT_PORT;
+
+  const candidates = [];
+  if (explicitDir) {
+    candidates.push(explicitDir);
+  } else if (Array.isArray(options.agyRunnerRepoDirs)) {
+    candidates.push(...options.agyRunnerRepoDirs);
+  } else if (Array.isArray(options.repoDirs)) {
+    // 测试传入 repoDirs 隔离环境时，不落回本机真实同级目录
+    candidates.push(...options.repoDirs);
+  } else {
+    candidates.push(path.resolve(__dirname, '..', '..', '..', '..', '..', 'tools', 'agy-runner'));
+  }
+
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const root = path.normalize(dir);
+    const serverScript = path.join(root, 'src', 'server.mjs');
+    if (!isFile(serverScript, fsImpl)) continue;
+    const origin = 'http://127.0.0.1:' + port;
+    return {
+      root,
+      serverScript,
+      port,
+      command: 'node src/server.mjs',
+      openUrl: origin,
+      readiness: {
+        mode: 'http',
+        url: origin + '/healthz',
+        expectReadyState: true,
+        timeoutSeconds: 15,
       },
     };
   }
@@ -255,6 +301,23 @@ function buildLaunchPresets(options = {}) {
       readiness: { ...ditto.readiness },
     });
   }
+  const agyRunner = detectAgyRunner(options);
+  if (agyRunner) {
+    entries.push({
+      id: AGY_RUNNER_LAUNCH_ID,
+      name: AGY_RUNNER_NAME,
+      category: LIVE2D_STUDIO_CATEGORY,
+      cwd: agyRunner.root,
+      command: agyRunner.command,
+      port: agyRunner.port,
+      apiOrigin: '',
+      openUrl: agyRunner.openUrl,
+      kind: '',
+      python: 'python',
+      script: '',
+      readiness: { ...agyRunner.readiness },
+    });
+  }
   return entries;
 }
 
@@ -267,8 +330,9 @@ function buildQuickLaunchConfig(baseConfig, options = {}) {
   if (isHeadlessIsolatedCheck(options)) return base;
   const target = detectLive2DStudio(options);
   const ditto = detectDitto1080p(options);
+  const agyRunner = detectAgyRunner(options);
   const hasLive2D = !!(target && target.exePath);
-  if (!hasLive2D && !ditto) return base;
+  if (!hasLive2D && !ditto && !agyRunner) return base;
 
   let group = base.groups.find((g) => g.name === LIVE2D_STUDIO_CATEGORY || g.id === LIVE2D_STUDIO_GROUP_ID);
   if (!group) {
@@ -302,6 +366,18 @@ function buildQuickLaunchConfig(baseConfig, options = {}) {
       if (!exists) base.entries.push(card);
     }
   }
+  if (agyRunner) {
+    const card = {
+      id: AGY_RUNNER_QUICK_ID,
+      name: AGY_RUNNER_NAME,
+      type: 'web',
+      target: agyRunner.openUrl,
+      groupId: group.id,
+    };
+    const exists = base.entries.some((e) => e.id === card.id
+      || (e.type === 'web' && String(e.target || '').replace(/\/+$/, '').toLowerCase() === card.target.toLowerCase()));
+    if (!exists) base.entries.push(card);
+  }
   return base;
 }
 
@@ -316,9 +392,14 @@ module.exports = {
   DITTO_CLIENT_QUICK_ID,
   DITTO_ADMIN_QUICK_ID,
   DITTO_CONSOLE_QUICK_ID,
+  AGY_RUNNER_LAUNCH_ID,
+  AGY_RUNNER_QUICK_ID,
+  AGY_RUNNER_NAME,
+  AGY_RUNNER_DEFAULT_PORT,
   winPathToWslPath,
   detectLive2DStudio,
   detectDitto1080p,
+  detectAgyRunner,
   buildLaunchPresets,
   buildQuickLaunchConfig,
 };
