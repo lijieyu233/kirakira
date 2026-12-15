@@ -516,8 +516,14 @@ function createStandardAgentRuntime(deps = {}) {
   }
 
   function formatContextWindow(run) {
+    const modelId = String(run.cfg?.model || '').trim();
+    const effectiveWin = Number(run.cfg?.modelSettings?.[modelId]?.contextWindow || 0)
+      || Number(run.cfg?.customContextWindow || 0)
+      || Number(run.cfg?.modelCatalog?.[modelId]?.contextWindow || 0)
+      || Number(run.cfg?.contextWindow || 0)
+      || undefined;
     if (typeof aiService.getModelContextWindow === 'function') {
-      return aiService.getModelContextWindow(run.cfg?.model, run.cfg?.customContextWindow || run.cfg?.contextWindow);
+      return aiService.getModelContextWindow(run.cfg?.model, effectiveWin);
     }
     return 64000;
   }
@@ -1980,7 +1986,11 @@ function createStandardAgentRuntime(deps = {}) {
           const check = shouldCompact({
             messages: run.messages,
             model: run.cfg?.model,
-            customWindow: run.cfg?.customContextWindow || run.cfg?.contextWindow,
+            customWindow: Number(run.cfg?.modelSettings?.[run.cfg?.model]?.contextWindow || 0)
+              || Number(run.cfg?.customContextWindow || 0)
+              || Number(run.cfg?.modelCatalog?.[run.cfg?.model]?.contextWindow || 0)
+              || Number(run.cfg?.contextWindow || 0)
+              || undefined,
             threshold: run.cfg?.compactThreshold ?? 0.78,
             lastPromptTokens: run.lastUsage?.promptTokens || run.lastUsage?.prompt_tokens || 0,
           });

@@ -836,6 +836,112 @@ async function test(name, fn) {
       assert(fbRes.afterTokens < fbRes.beforeTokens);
     });
 
+    // ── 12. 逐模型思考强度（含 off/xhigh/max）与 /v1/models 能力/上下文窗口解析 ──
+    await test('fetchModels 解析网关 capabilities/effective，并支持逐模型思考强度与窗口覆盖', async () => {
+      AI.init({
+        fetch: async () => ({
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'application/json']]),
+          async text() {
+            return JSON.stringify({
+              object: 'list',
+              data: [
+                {
+                  id: 'deepseek-v4.1-flash',
+                  capabilities: {
+                    reasoning: true,
+                    canDisableThinking: true,
+                    supportedEfforts: ['low', 'high', 'max'],
+                    defaultEffort: 'high',
+                    contextLengths: [300000, 600000, 1000000],
+                    maxInputTokens: 1000000,
+                  },
+                  effective: {
+                    reasoningEffort: 'high',
+                    disableThinking: false,
+                    contextLength: 1000000,
+                  },
+                },
+                {
+                  id: 'deepseek-v4-pro',
+                  capabilities: {
+                    reasoning: true,
+                    canDisableThinking: true,
+                    supportedEfforts: ['high', 'xhigh'],
+                    contextLengths: [300000, 600000, 1000000],
+                    maxInputTokens: 300000,
+                  },
+                },
+              ],
+            });
+          },
+        }),
+      });
+      const fetched = await AI.fetchModels({ baseUrl: 'http://127.0.0.1:8787/v1', apiKey: 'sk-wb', protocol: 'openai' });
+      assert.equal(fetched.ok, true);
+      assert.equal(fetched.models.length, 2);
+      assert.equal(fetched.models[0].contextWindow, 1000000);
+      assert.deepEqual(fetched.models[0].contextLengths, [300000, 600000, 1000000]);
+      assert.deepEqual(fetched.models[0].supportedEfforts, ['low', 'high', 'max']);
+      assert.equal(fetched.models[0].canDisableThinking, true);
+      assert.equal(fetched.models[0].effectiveEffort, 'high');
+      assert.equal(fetched.models[1].contextWindow, 300000);
+      assert.deepEqual(fetched.models[1].supportedEfforts, ['high', 'xhigh']);
+
+      assert.equal(AI.resolveModelContextWindow({
+        model: 'deepseek-v4.1-flash',
+        modelSettings: { 'deepseek-v4.1-flash': { contextWindow: 600000 } },
+        modelCatalog: { 'deepseek-v4.1-flash': { contextWindow: 1000000 } },
+      }), 600000);
+      assert.equal(AI.resolveModelContextWindow({
+        model: 'deepseek-v4.1-flash',
+        modelCatalog: { 'deepseek-v4.1-flash': { contextWindow: 1000000 } },
+      }), 1000000);
+
+      // 发送逐模型 reasoning_effort='xhigh' 与 reasoningEffort='off' (thinking.disabled)
+      const sent = [];
+      AI.init({
+        fetch: async (_url, opts) => {
+          sent.push(JSON.parse(opts.body));
+          return mockStreamResponse(openaiFrame({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n');
+        },
+      });
+      await AI.chatStream(
+        {
+          baseUrl: 'http://127.0.0.1:8787/v1',
+          apiKey: 'sk-wb',
+          model: 'deepseek-v4-pro',
+          protocol: 'openai',
+          modelSettings: { 'deepseek-v4-pro': { reasoningEffort: 'xhigh' } },
+        },
+        [{ role: 'user', content: 'hi' }],
+        () => {},
+        [],
+        { requestId: 'wb-xhigh' },
+        { retryBaseMs: 5 }
+      );
+      assert.equal(sent[0].reasoning_effort, 'xhigh');
+      assert.equal(sent[0].thinking, undefined);
+
+      await AI.chatStream(
+        {
+          baseUrl: 'http://127.0.0.1:8787/v1',
+          apiKey: 'sk-wb',
+          model: 'deepseek-v4.1-flash',
+          protocol: 'openai',
+          modelSettings: { 'deepseek-v4.1-flash': { reasoningEffort: 'off' } },
+        },
+        [{ role: 'user', content: 'hi' }],
+        () => {},
+        [],
+        { requestId: 'wb-off' },
+        { retryBaseMs: 5 }
+      );
+      assert.deepEqual(sent[1].thinking, { type: 'disabled' });
+      assert.equal(sent[1].reasoning_effort, undefined);
+    });
+
     console.log(`结果: ${passed} 通过, 0 失败`);
   } finally {
     if (path.dirname(fs.realpathSync(tempRoot)) !== fs.realpathSync(os.tmpdir()) || !path.basename(tempRoot).startsWith('myide-standard-core-')) {

@@ -423,18 +423,49 @@ const AiPanel = (() => {
     if (/deepseek|qwen|glm-4|kimi|moonshot/.test(m)) return 128000;
     return 64000;
   }
+  function standardModelSetting(cfg = getConfig(), model = cfg?.model) {
+    const m = String(model || '').trim();
+    return (m && cfg?.modelSettings && typeof cfg.modelSettings === 'object' && cfg.modelSettings[m]) || {};
+  }
+  function standardCatalogEntry(cfg = getConfig(), model = cfg?.model) {
+    const m = String(model || '').trim();
+    return (m && cfg?.modelCatalog && typeof cfg.modelCatalog === 'object' && cfg.modelCatalog[m]) || null;
+  }
+  function standardEffectiveContextWindow(cfg = getConfig(), model = cfg?.model) {
+    const st = standardModelSetting(cfg, model);
+    const cat = standardCatalogEntry(cfg, model);
+    const perWin = Number(st.contextWindow || 0);
+    if (Number.isFinite(perWin) && perWin >= 4096) return Math.floor(perWin);
+    const customWin = Number(cfg?.customContextWindow || 0);
+    if (Number.isFinite(customWin) && customWin >= 4096) return Math.floor(customWin);
+    const catWin = Number(cat?.contextWindow || 0);
+    if (Number.isFinite(catWin) && catWin >= 4096) return Math.floor(catWin);
+    return standardContextWindowGuess(model);
+  }
+  function standardEffectiveEffort(cfg = getConfig(), model = cfg?.model) {
+    const st = standardModelSetting(cfg, model);
+    const raw = String((st.reasoningEffort !== undefined && st.reasoningEffort !== '' ? st.reasoningEffort : cfg?.reasoningEffort) || '').trim().toLowerCase();
+    return ['off', 'none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(raw) ? (raw === 'none' ? 'off' : raw) : '';
+  }
   function standardMetaKey(cfg) {
-    return JSON.stringify([cfg?.model || '', cfg?.protocol || 'auto', cfg?.baseUrl || '', cfg?.customContextWindow || '']);
+    const m = String(cfg?.model || '').trim();
+    const st = standardModelSetting(cfg, m);
+    const cat = standardCatalogEntry(cfg, m);
+    return JSON.stringify([m, cfg?.protocol || 'auto', cfg?.baseUrl || '', st.contextWindow || '', cfg?.customContextWindow || '', cat?.contextWindow || '']);
   }
   function standardModelMetaSync(cfg = getConfig()) {
     const key = standardMetaKey(cfg);
     if (standardMetaCache.key === key && standardMetaCache.contextWindow > 0) return standardMetaCache;
+    const cat = standardCatalogEntry(cfg, cfg?.model);
     return {
       key,
       model: cfg?.model || '',
       protocol: cfg?.protocol || 'auto',
-      contextWindow: standardContextWindowGuess(cfg?.model, cfg?.customContextWindow),
-      supportsReasoning: standardReasoningGuess(cfg?.model),
+      contextWindow: standardEffectiveContextWindow(cfg, cfg?.model),
+      supportsReasoning: Boolean(cat?.supportsReasoning || (cat?.supportedEfforts?.length > 0) || standardReasoningGuess(cfg?.model)),
+      supportedEfforts: Array.isArray(cat?.supportedEfforts) ? cat.supportedEfforts : [],
+      canDisableThinking: cat?.canDisableThinking === true,
+      contextLengths: Array.isArray(cat?.contextLengths) ? cat.contextLengths : [],
     };
   }
   let standardMetaTicket = 0;
@@ -444,19 +475,26 @@ const AiPanel = (() => {
     if (standardMetaCache.key === key && standardMetaCache.contextWindow > 0) return;
     const ticket = ++standardMetaTicket;
     try {
+      const effWin = standardEffectiveContextWindow(cfg, cfg.model);
       const res = await window.myIDE.ai.standard.modelMeta({
         model: cfg.model || '',
         protocol: cfg.protocol || 'auto',
         baseUrl: cfg.baseUrl || '',
         customContextWindow: cfg.customContextWindow || undefined,
-      }, cfg.customContextWindow || undefined);
+        modelSettings: cfg.modelSettings,
+        modelCatalog: cfg.modelCatalog,
+      }, effWin);
       if (ticket !== standardMetaTicket || standardMetaKey(getConfig()) !== key || !res?.ok) return;
+      const cat = standardCatalogEntry(cfg, cfg.model);
       standardMetaCache = {
         key,
         model: res.model || cfg.model || '',
         protocol: res.protocol || cfg.protocol || 'auto',
-        contextWindow: Number(res.contextWindow) || standardContextWindowGuess(cfg.model, cfg.customContextWindow),
-        supportsReasoning: Boolean(res.supportsReasoning),
+        contextWindow: Number(res.contextWindow) || effWin,
+        supportsReasoning: Boolean(res.supportsReasoning || cat?.supportsReasoning || (cat?.supportedEfforts?.length > 0)),
+        supportedEfforts: Array.isArray(res.supportedEfforts) ? res.supportedEfforts : (Array.isArray(cat?.supportedEfforts) ? cat.supportedEfforts : []),
+        canDisableThinking: Boolean(res.canDisableThinking || cat?.canDisableThinking),
+        contextLengths: Array.isArray(res.contextLengths) ? res.contextLengths : (Array.isArray(cat?.contextLengths) ? cat.contextLengths : []),
       };
       if (!backgroundView && isStandardEngine()) {
         syncStandardReasoningUI(getConfig());
@@ -464,26 +502,55 @@ const AiPanel = (() => {
       }
     } catch {}
   }
+  const STD_EFFORT_OPTS_LABEL = {
+    '': '思考: 默认',
+    off: '思考: 关',
+    low: '思考: low',
+    medium: '思考: medium',
+    high: '思考: high',
+    xhigh: '思考: xhigh',
+    max: '思考: max',
+  };
+  function standardEffortChoices(cfg = getConfig()) {
+    const cat = standardCatalogEntry(cfg, cfg?.model);
+    if (cat && Array.isArray(cat.supportedEfforts) && cat.supportedEfforts.length) {
+      const list = [''];
+      if (cat.canDisableThinking !== false) list.push('off');
+      for (const e of cat.supportedEfforts) if (!list.includes(e)) list.push(e);
+      return list;
+    }
+    return ['', 'off', 'low', 'medium', 'high', 'max'];
+  }
+  function standardContextChoices(cfg = getConfig()) {
+    const cat = standardCatalogEntry(cfg, cfg?.model);
+    if (cat && Array.isArray(cat.contextLengths) && cat.contextLengths.length) return cat.contextLengths;
+    return [64000, 128000, 200000, 300000, 600000, 1000000];
+  }
+  function fmtWinShort(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return '';
+    if (v >= 1000000) {
+      const m = v / 1000000;
+      return (Number.isInteger(m) ? String(m) : m.toFixed(1).replace(/\.0$/, '')) + 'M';
+    }
+    return v >= 1000 ? Math.round(v / 1000) + 'K' : String(v);
+  }
   function syncStandardReasoningUI(cfg = getConfig()) {
     if (!isStandardEngine(cfg.engine)) return;
     const wrap = document.getElementById('ai-dsh-options');
     const sel = document.getElementById('ai-dsh-reasoning');
     const lbl = document.querySelector('label[for="ai-dsh-reasoning"]');
     if (!wrap || !sel) return;
-    const meta = standardModelMetaSync(cfg);
-    const show = Boolean(meta.supportsReasoning);
+    const show = Boolean(String(cfg.model || '').trim());
     wrap.classList.toggle('hidden', !show);
     sel.classList.toggle('hidden', !show);
     lbl?.classList.toggle('hidden', !show);
     if (!show) return;
-    const opts = [
-      { value: '', name: '默认' },
-      { value: 'low', name: '低' },
-      { value: 'medium', name: '中' },
-      { value: 'high', name: '高' },
-    ];
-    sel.innerHTML = opts.map(o => '<option value="' + esc(o.value) + '">' + esc(o.name) + '</option>').join('');
-    sel.value = ['low', 'medium', 'high'].includes(cfg.reasoningEffort) ? cfg.reasoningEffort : '';
+    const choices = standardEffortChoices(cfg);
+    sel.innerHTML = choices.map(v => '<option value="' + esc(v) + '">' + esc(STD_EFFORT_OPTS_LABEL[v] || ('思考: ' + v)) + '</option>').join('');
+    const cur = standardEffectiveEffort(cfg, cfg.model);
+    sel.value = choices.includes(cur) ? cur : '';
+    sel.title = '当前模型思考强度（' + (cfg.model || '') + '）';
     sel.disabled = !!busy;
   }
   const nativeLabel = engine => ({codex:'Codex','codex-cli':'Codex CLI',dsh:'DSH',antigravity:'Antigravity','antigravity-desktop':'Antigravity 桌面端'})[engine ?? getConfig().engine] || '原生代理';
@@ -850,7 +917,7 @@ const AiPanel = (() => {
   function contextPercentInfo() {
     const hasDsh = Number.isFinite(usageSum.dshUsed) && Number.isFinite(usageSum.dshSize) && usageSum.dshSize > 0;
     const hasStd = !hasDsh && isStandardEngine() && Number.isFinite(usageSum.stdUsed) && Number.isFinite(usageSum.stdSize) && usageSum.stdSize > 0;
-    const stdWindow = isStandardEngine() ? (usageSum.stdSize || standardModelMetaSync().contextWindow || Math.round(CTX_LIMIT_CHARS / 3.2)) : Math.round(CTX_LIMIT_CHARS / 3.2);
+    const stdWindow = isStandardEngine() ? (standardModelMetaSync().contextWindow || usageSum.stdSize || Math.round(CTX_LIMIT_CHARS / 3.2)) : Math.round(CTX_LIMIT_CHARS / 3.2);
     const used = hasDsh ? usageSum.dshUsed : (hasStd ? usageSum.stdUsed : estTokens());
     const size = hasDsh ? usageSum.dshSize : stdWindow;
     const rawPct = size > 0 ? (used / size) * 100 : 0;
@@ -960,6 +1027,16 @@ const AiPanel = (() => {
     html += hasCum
       ? '<div class="ai-context-usage"><span class="sr-only">' + esc(cumSrPrefix) + '</span>' + esc(cumVisible) + '</div>'
       : '<div class="ai-context-usage sr-only">' + esc(fullUsage) + '</div>';
+    if (isStandardEngine() && getConfig().model) {
+      const cfg = getConfig();
+      const curWin = Number(standardModelSetting(cfg, cfg.model).contextWindow || 0) || 0;
+      const winList = standardContextChoices(cfg);
+      const winBtns = [
+        '<button type="button" class="ai-ctx-win-pill' + (!curWin ? ' active' : '') + '" data-ctx-win="0" aria-pressed="' + (!curWin) + '">自动</button>',
+        ...winList.map(n => '<button type="button" class="ai-ctx-win-pill' + (curWin === n ? ' active' : '') + '" data-ctx-win="' + n + '" aria-pressed="' + (curWin === n) + '">' + esc(fmtWinShort(n)) + '</button>'),
+      ].join('');
+      html += '<div class="ai-ctx-pop-win"><span class="ai-ctx-win-label">窗口</span><div class="ai-ctx-win-pills">' + winBtns + '</div></div>';
+    }
     html += '<div class="ai-ctx-pop-list">';
     rows.forEach((r, idx) => {
       html += '<div class="ai-bd-row" data-bd-idx="' + idx + '">' +
@@ -1001,6 +1078,24 @@ const AiPanel = (() => {
       ctxFiles = ctxFiles.filter((f) => f.auto || f.pin);
       renderChips(); renderFollow(); renderUsage();
     };
+    pop.querySelectorAll('button.ai-ctx-win-pill').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const cfg = getConfig();
+        const m = String(cfg.model || '').trim();
+        if (!m) return;
+        const val = Number(btn.dataset.ctxWin || 0);
+        const nextMap = { ...(cfg.modelSettings && typeof cfg.modelSettings === 'object' ? cfg.modelSettings : {}) };
+        const prev = { ...(nextMap[m] || {}) };
+        if (val >= 4096) prev.contextWindow = Math.floor(val);
+        else delete prev.contextWindow;
+        if (Object.keys(prev).length) nextMap[m] = prev;
+        else delete nextMap[m];
+        usageSum.stdSize = null;
+        await setConfig({ modelSettings: nextMap });
+        renderUsage();
+      };
+    });
   }
   function openCtxPop(pinned = false) {
     clearCtxPopTimer();
@@ -3316,7 +3411,17 @@ const AiPanel = (() => {
   async function changeNativeEffort(effort) {
     const cfg = getConfig();
     if (isStandardEngine(cfg.engine)) {
-      await setConfig({ reasoningEffort: effort || '' });
+      const m = String(cfg.model || '').trim();
+      const clean = effort || '';
+      const nextMap = { ...(cfg.modelSettings && typeof cfg.modelSettings === 'object' ? cfg.modelSettings : {}) };
+      if (m) {
+        const prev = { ...(nextMap[m] || {}) };
+        if (clean) prev.reasoningEffort = clean;
+        else delete prev.reasoningEffort;
+        if (Object.keys(prev).length) nextMap[m] = prev;
+        else delete nextMap[m];
+      }
+      await setConfig({ reasoningEffort: clean, modelSettings: nextMap });
       return;
     }
     if (cfg.engine === 'antigravity') return changeAntigravityOption('reasoning_effort',effort);
@@ -5947,8 +6052,10 @@ const AiPanel = (() => {
       ...cfg,
       protocol: cfg.protocol || 'auto',
       maxRounds: Number(cfg.maxRounds) || 30,
-      reasoningEffort: cfg.reasoningEffort || '',
-      customContextWindow: Number(cfg.customContextWindow) || undefined,
+      reasoningEffort: standardEffectiveEffort(cfg, cfg.model),
+      customContextWindow: standardEffectiveContextWindow(cfg, cfg.model),
+      modelSettings: cfg.modelSettings,
+      modelCatalog: cfg.modelCatalog,
       filePolicy: mapPolicy(w),
       cmdPolicy: mapPolicy(r),
       yolo: !!(sessionPerm.write && sessionPerm.run) || (w === 'full' && r === 'full'),
@@ -11727,8 +11834,16 @@ const AiPanel = (() => {
         const dsh=nativeEngine();
         if(getConfig().engine==='antigravity'){await changeAntigravityOption('model',m);return;}
         // 旧强度属于失效模型/全局缓存；恢复时由 Native 为用户所选目标模型验证实际允许值。
-        await setConfig(dsh?{[nativeModelKey()]:m,...(dshModelUnavailable()?{[nativeReasoningKey()]:undefined}:{})}:{model:m});
-        if(dsh)await refreshDshOptions(true);
+        if (dsh) {
+          await setConfig({[nativeModelKey()]:m,...(dshModelUnavailable()?{[nativeReasoningKey()]:undefined}:{})});
+          await refreshDshOptions(true);
+        } else {
+          const curCfg = getConfig();
+          const nextEffort = curCfg.modelSettings?.[m]?.reasoningEffort || '';
+          usageSum.stdSize = null;
+          await setConfig({ model: m, reasoningEffort: nextEffort });
+          renderUsage();
+        }
       }
       catch (error) { refreshModelSel(); MI.toast(error.message, 'err'); }
     };

@@ -1645,6 +1645,20 @@ const Settings = (() => {
     let selectedModels = initEnabledModels.length
       ? (initModelVal && !initEnabledModels.includes(initModelVal) ? [initModelVal, ...initEnabledModels] : [...initEnabledModels])
       : normalizeModels([initModelVal, ...(curProv && curProv.id !== 'custom' ? (curProv.models || []) : [])]);
+    const cloneMap = (obj) => {
+      const out = {};
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        for (const [k, v] of Object.entries(obj)) {
+          if (k && v && typeof v === 'object' && !Array.isArray(v)) out[k] = { ...v };
+        }
+      }
+      return out;
+    };
+    let modelSettings = cloneMap(cfg.modelSettings);
+    let modelCatalog = cloneMap(cfg.modelCatalog);
+    if (initModelVal && cfg.reasoningEffort && !modelSettings[initModelVal]?.reasoningEffort) {
+      modelSettings[initModelVal] = { ...(modelSettings[initModelVal] || {}), reasoningEffort: String(cfg.reasoningEffort).trim().toLowerCase() };
+    }
     const initEngine = ['dsh', 'codex', 'codex-cli', 'antigravity', 'antigravity-desktop'].includes(cfg.engine) ? cfg.engine : 'standard';
     const initMeta = AI_ENGINES.find(e => e.id === initEngine) || AI_ENGINES[0];
 
@@ -1823,6 +1837,7 @@ const Settings = (() => {
                 </div>
                 <div id="ai-cfg-selected-models-chips" class="ai-selected-model-chips"></div>
               </div>
+              <div id="ai-cfg-model-params" class="ai-model-params hidden" role="region" aria-label="当前模型参数"></div>
               <div id="ai-cfg-model-picker" class="ai-model-picker hidden" role="region" aria-label="可用模型列表">
                 <div class="ai-model-picker-head">
                   <input id="ai-cfg-model-filter" type="text" class="ai-model-picker-filter" placeholder="筛选模型名称…" spellcheck="false" autocomplete="off">
@@ -2008,6 +2023,7 @@ const Settings = (() => {
       document.getElementById('ai-cfg-key')?.value.trim() || '',
       document.getElementById('ai-cfg-model')?.value.trim() || '',
       selectedModels,
+      modelSettings,
       document.getElementById('ai-cfg-standard-maxrounds')?.value || '',
       document.getElementById('ai-cfg-standard-ctxwindow')?.value || '',
       document.getElementById('ai-cfg-sys')?.value || '',
@@ -2271,8 +2287,114 @@ const Settings = (() => {
     }
 
     const stdApi = window.myIDE?.ai?.standard;
-    const fmtWinK = (n) => (Number(n) >= 1000 ? Math.round(Number(n) / 1000) + 'K' : String(n || ''));
-    let fetchedModels = [];
+    const fmtWinK = (n) => {
+      const v = Number(n);
+      if (!Number.isFinite(v) || v <= 0) return '';
+      if (v >= 1000000) {
+        const m = v / 1000000;
+        return (Number.isInteger(m) ? String(m) : m.toFixed(1).replace(/\.0$/, '')) + 'M';
+      }
+      return v >= 1000 ? Math.round(v / 1000) + 'K' : String(v);
+    };
+    const EFFORT_LABELS = { '': '默认', off: '关', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' };
+    const DEFAULT_EFFORT_CHOICES = ['', 'off', 'low', 'medium', 'high', 'max'];
+    const DEFAULT_CTX_CHOICES = [64000, 128000, 200000, 300000, 600000, 1000000];
+    const modelParamsEl = document.getElementById('ai-cfg-model-params');
+    let fetchedModels = Object.keys(modelCatalog).map(id => ({ id, ...modelCatalog[id] }));
+
+    const getCatalogEntry = (id) => {
+      const m = String(id || '').trim();
+      if (!m) return null;
+      return fetchedModels.find(x => x.id === m) || modelCatalog[m] || null;
+    };
+    const getModelSetting = (id) => {
+      const m = String(id || '').trim();
+      return (m && modelSettings[m]) || {};
+    };
+    const patchModelSetting = (id, patch) => {
+      const m = String(id || '').trim();
+      if (!m) return;
+      const next = { ...(modelSettings[m] || {}), ...patch };
+      if (!next.reasoningEffort) delete next.reasoningEffort;
+      if (!next.contextWindow || !(Number(next.contextWindow) >= 4096)) delete next.contextWindow;
+      else next.contextWindow = Math.floor(Number(next.contextWindow));
+      if (Object.keys(next).length) modelSettings[m] = next;
+      else delete modelSettings[m];
+    };
+    const getEffortChoicesFor = (id) => {
+      const cat = getCatalogEntry(id);
+      if (cat && Array.isArray(cat.supportedEfforts) && cat.supportedEfforts.length) {
+        const list = [''];
+        if (cat.canDisableThinking !== false) list.push('off');
+        for (const e of cat.supportedEfforts) if (!list.includes(e)) list.push(e);
+        return list;
+      }
+      return DEFAULT_EFFORT_CHOICES;
+    };
+    const getContextChoicesFor = (id) => {
+      const cat = getCatalogEntry(id);
+      if (cat && Array.isArray(cat.contextLengths) && cat.contextLengths.length) return cat.contextLengths;
+      return DEFAULT_CTX_CHOICES;
+    };
+
+    const renderModelParams = () => {
+      if (!modelParamsEl) return;
+      const curModel = modelInput.value.trim();
+      if (!curModel) {
+        modelParamsEl.classList.add('hidden');
+        modelParamsEl.innerHTML = '';
+        return;
+      }
+      modelParamsEl.classList.remove('hidden');
+      const cat = getCatalogEntry(curModel);
+      const st = getModelSetting(curModel);
+      const curEff = st.reasoningEffort || '';
+      const curWin = Number(st.contextWindow || 0) || 0;
+      const efforts = getEffortChoicesFor(curModel);
+      const ctxList = getContextChoicesFor(curModel);
+      const gwHints = [];
+      if (cat?.effectiveDisableThinking) gwHints.push('网关默认 关');
+      else if (cat?.effectiveEffort) gwHints.push('网关默认 ' + cat.effectiveEffort);
+      if (cat?.effectiveContextLength) gwHints.push('窗口 ' + fmtWinK(cat.effectiveContextLength));
+      const effPills = efforts.map(v => {
+        const active = curEff === v;
+        return `<button type="button" class="ai-mp-pill${active ? ' active' : ''}" data-mp-effort="${esc(v)}" aria-pressed="${active}">${esc(EFFORT_LABELS[v] || v)}</button>`;
+      }).join('');
+      const ctxPills = [
+        `<button type="button" class="ai-mp-pill${!curWin ? ' active' : ''}" data-mp-ctx="0" aria-pressed="${!curWin}">自动</button>`,
+        ...ctxList.map(n => {
+          const active = curWin === n;
+          return `<button type="button" class="ai-mp-pill${active ? ' active' : ''}" data-mp-ctx="${n}" aria-pressed="${active}">${esc(fmtWinK(n))}</button>`;
+        }),
+      ].join('');
+      modelParamsEl.innerHTML =
+        `<div class="ai-mp-head">` +
+          `<span class="ai-mp-title">当前模型参数</span>` +
+          `<span class="ai-mp-model">${esc(curModel)}</span>` +
+          (gwHints.length ? `<span class="ai-mp-hint">${esc(gwHints.join(' · '))}</span>` : '') +
+        `</div>` +
+        `<div class="ai-mp-row"><span class="ai-mp-label">思考强度</span><div class="ai-mp-pills" role="group" aria-label="思考强度">${effPills}</div></div>` +
+        `<div class="ai-mp-row"><span class="ai-mp-label">上下文长度</span><div class="ai-mp-pills" role="group" aria-label="上下文长度">${ctxPills}</div></div>`;
+    };
+
+    modelParamsEl?.addEventListener('click', (e) => {
+      const btn = e.target.closest?.('button.ai-mp-pill');
+      if (!btn) return;
+      const curModel = modelInput.value.trim();
+      if (!curModel) return;
+      if (btn.hasAttribute('data-mp-effort')) {
+        patchModelSetting(curModel, { reasoningEffort: btn.dataset.mpEffort || '' });
+      } else if (btn.hasAttribute('data-mp-ctx')) {
+        const v = Number(btn.dataset.mpCtx || 0);
+        patchModelSetting(curModel, { contextWindow: v >= 4096 ? v : 0 });
+      }
+      renderModelParams();
+      if (fetchedModels.length && pickerEl && !pickerEl.classList.contains('hidden')) {
+        renderModelPicker(fetchedModels, { open: true });
+      }
+      syncDirty();
+      void refreshModelMetaHint();
+    });
 
     const syncDatalist = () => {
       if (!dl) return;
@@ -2376,8 +2498,12 @@ const Settings = (() => {
           } else if (checked) {
             metaParts.push(`<button type="button" class="ai-model-picker-default-btn" data-picker-action="set-default" data-model-id="${esc(m.id)}" title="设为当前默认模型">设为默认</button>`);
           }
-          if (m.contextWindow) metaParts.push(`<span class="ai-model-picker-badge">${esc(fmtWinK(m.contextWindow))}</span>`);
-          if (m.supportsReasoning) metaParts.push('<span class="ai-model-picker-badge is-reason">推理</span>');
+          const st = getModelSetting(m.id);
+          const effWin = Number(st.contextWindow || 0) || m.contextWindow;
+          const effEffort = st.reasoningEffort || (m.effectiveDisableThinking ? 'off' : (m.effectiveEffort || ''));
+          if (effWin) metaParts.push(`<span class="ai-model-picker-badge">${esc(fmtWinK(effWin))}</span>`);
+          if (effEffort) metaParts.push(`<span class="ai-model-picker-badge is-reason">${esc(EFFORT_LABELS[effEffort] || effEffort)}</span>`);
+          else if (m.supportsReasoning) metaParts.push('<span class="ai-model-picker-badge is-reason">推理</span>');
           return `<div class="ai-model-picker-item${checked ? ' is-selected' : ''}${isDefault ? ' is-active is-default' : ''}${suggested ? ' is-suggested' : ''}" role="option" tabindex="0" aria-selected="${checked}" data-model-id="${esc(m.id)}">` +
             `<span class="ai-model-picker-chk" aria-hidden="true">${checked ? CHECK_SVG : ''}</span>` +
             `<span class="ai-model-picker-id" title="${esc(m.id)}">${esc(m.id)}</span>` +
@@ -2397,6 +2523,7 @@ const Settings = (() => {
       } else {
         renderSelectedModels();
       }
+      renderModelParams();
       syncDirty();
       syncHeroBadge();
       if (refreshMeta) void refreshModelMetaHint();
@@ -2549,18 +2676,23 @@ const Settings = (() => {
       const snapUrl = urlInput.value.trim();
       const snapProto = protocolSel?.value || 'auto';
       try {
-        const customWin = Number(ctxWindowInput?.value || '') || undefined;
+        const st = getModelSetting(snapModel);
+        const cat = getCatalogEntry(snapModel);
+        const customWin = Number(st.contextWindow || 0) || Number(ctxWindowInput?.value || '') || Number(cat?.contextWindow || 0) || undefined;
         const meta = await stdApi.modelMeta({
           model: snapModel,
           protocol: snapProto,
           baseUrl: snapUrl,
           customContextWindow: customWin,
+          modelSettings,
+          modelCatalog,
         }, customWin);
         if (!aiAlive() || seq !== metaReqSeq || !modelMetaEl.isConnected || !meta?.ok) return;
         if (modelInput.value.trim() !== snapModel || urlInput.value.trim() !== snapUrl || (protocolSel?.value || 'auto') !== snapProto) return;
         const parts = [];
         if (meta.contextWindow) parts.push('窗口 ' + fmtWinK(meta.contextWindow));
-        if (meta.supportsReasoning) parts.push('支持推理');
+        if (st.reasoningEffort) parts.push('思考 ' + (EFFORT_LABELS[st.reasoningEffort] || st.reasoningEffort));
+        else if (meta.supportsReasoning) parts.push('支持推理');
         if (meta.protocol) parts.push(meta.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI');
         modelMetaEl.textContent = parts.join(' · ');
       } catch {}
@@ -2624,6 +2756,7 @@ const Settings = (() => {
     };
     provSel.value = curProv ? curProv.id : 'custom';
     fillProv(curProv, true, null);
+    renderModelParams();
     savedSnapshot = readAiFormSnapshot();
     syncHeroBadge();
     syncDirty();
@@ -2644,6 +2777,7 @@ const Settings = (() => {
         } else {
           renderSelectedModels();
         }
+        renderModelParams();
       }
       syncHeroBadge();
       syncDirty();
@@ -2695,20 +2829,35 @@ const Settings = (() => {
 
     const applyFetchedModels = (res, rawInputBase, { fromTest = false } = {}) => {
       const rawList = Array.isArray(res?.models) ? res.models : [];
-      const normalized = rawList.map(item => (
-        typeof item === 'string'
-          ? { id: item, label: item }
-          : {
-            id: String(item?.id || item?.model || item?.name || '').trim(),
-            label: String(item?.label || item?.display_name || item?.name || item?.id || '').trim(),
-            contextWindow: item?.contextWindow,
-            supportsReasoning: Boolean(item?.supportsReasoning),
-          }
-      )).filter(item => item.id);
+      const normalized = rawList.map(item => {
+        if (typeof item === 'string') return { id: item, label: item };
+        const id = String(item?.id || item?.model || item?.name || '').trim();
+        const entry = {
+          id,
+          label: String(item?.label || item?.display_name || item?.name || id).trim(),
+          contextWindow: item?.contextWindow,
+          supportsReasoning: Boolean(item?.supportsReasoning),
+        };
+        if (Array.isArray(item?.contextLengths) && item.contextLengths.length) entry.contextLengths = item.contextLengths;
+        if (Array.isArray(item?.supportedEfforts) && item.supportedEfforts.length) entry.supportedEfforts = item.supportedEfforts;
+        if (item?.canDisableThinking) entry.canDisableThinking = true;
+        if (item?.defaultEffort) entry.defaultEffort = item.defaultEffort;
+        if (item?.effectiveEffort) entry.effectiveEffort = item.effectiveEffort;
+        if (item?.effectiveDisableThinking) entry.effectiveDisableThinking = true;
+        if (item?.effectiveContextLength) entry.effectiveContextLength = item.effectiveContextLength;
+        return entry;
+      }).filter(item => item.id);
       fetchedModels = normalized;
+      const nextCatalog = {};
+      for (const m of normalized) {
+        const { id, ...meta } = m;
+        nextCatalog[id] = meta;
+      }
+      if (normalized.length) modelCatalog = nextCatalog;
       syncDatalist();
       if (pickerFilterEl) pickerFilterEl.value = '';
       renderModelPicker(normalized, { open: normalized.length > 0 });
+      renderModelParams();
       const actionMsg = normalized.length
         ? `拉取到 ${normalized.length} 个模型`
         : '连通网关（未返回模型列表，请手动填写模型名称）';
@@ -3133,6 +3282,7 @@ const Settings = (() => {
         const finalModels = normalizeModels(selectedModels);
         if (typedModel && !finalModels.includes(typedModel)) finalModels.push(typedModel);
         const finalDefaultModel = typedModel || finalModels[0] || '';
+        const defaultEffort = modelSettings[finalDefaultModel]?.reasoningEffort || '';
         await AiPanel.setConfig({
           engine: engineSel.value,
           antigravityPath: document.getElementById('ai-cfg-antigravity').value.trim(),
@@ -3147,6 +3297,9 @@ const Settings = (() => {
           apiKey: document.getElementById('ai-cfg-key').value.trim(),
           model: finalDefaultModel,
           enabledModels: finalModels,
+          modelSettings: cloneMap(modelSettings),
+          modelCatalog: cloneMap(modelCatalog),
+          reasoningEffort: defaultEffort,
           maxRounds,
           customContextWindow,
           systemPrompt: document.getElementById('ai-cfg-sys').value,

@@ -4044,12 +4044,19 @@ standardIpc('ai:standard:modelMeta', (cfgOrModel, customWindow) => {
   const model = String(cfg.model || '').trim();
   const protocol = AI.resolveProtocol(cfg);
   const custom = isObj ? (cfg.customWindow ?? cfg.customContextWindow ?? cfg.contextWindow ?? customWindow) : customWindow;
+  const cat = (isObj && model && cfg.modelCatalog && typeof cfg.modelCatalog === 'object') ? cfg.modelCatalog[model] : null;
+  const contextWindow = typeof AI.resolveModelContextWindow === 'function'
+    ? AI.resolveModelContextWindow(cfg, custom)
+    : AI.getModelContextWindow(model, custom);
   return {
     ok: true,
     model,
     protocol,
-    contextWindow: AI.getModelContextWindow(model, custom),
-    supportsReasoning: AI.supportsReasoning(model, protocol),
+    contextWindow,
+    supportsReasoning: Boolean(cat?.supportsReasoning || (cat?.supportedEfforts?.length > 0) || AI.supportsReasoning(model, protocol)),
+    ...(Array.isArray(cat?.supportedEfforts) && cat.supportedEfforts.length ? { supportedEfforts: cat.supportedEfforts } : {}),
+    ...(cat?.canDisableThinking ? { canDisableThinking: true } : {}),
+    ...(Array.isArray(cat?.contextLengths) && cat.contextLengths.length ? { contextLengths: cat.contextLengths } : {}),
   };
 });
 

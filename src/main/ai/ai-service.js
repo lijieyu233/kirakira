@@ -9,8 +9,8 @@ let fetcher = null;
 function init(net) { fetcher = (u, opts) => net.fetch(u, opts); }
 
 const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
-const THINKING_BUDGETS = Object.freeze({ low: 2048, medium: 8192, high: 16384 });
-const VALID_REASONING_EFFORTS = new Set(['low', 'medium', 'high']);
+const THINKING_BUDGETS = Object.freeze({ low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 32768 });
+const VALID_REASONING_EFFORTS = new Set(['off', 'none', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 // 常见模型上下文窗口匹配表（有序：越具体越靠前）
 const MODEL_CONTEXT_RULES = [
@@ -146,8 +146,24 @@ function extractModelItems(payload) {
 }
 
 function normalizeEffort(cfg) {
-  const raw = String((cfg && cfg.reasoningEffort) || '').trim().toLowerCase();
-  return VALID_REASONING_EFFORTS.has(raw) ? raw : '';
+  const model = String((cfg && cfg.model) || '').trim();
+  const perModel = model && cfg?.modelSettings && typeof cfg.modelSettings === 'object'
+    ? cfg.modelSettings[model]?.reasoningEffort
+    : undefined;
+  const raw = String((perModel !== undefined && perModel !== '' ? perModel : cfg?.reasoningEffort) || '').trim().toLowerCase();
+  if (!VALID_REASONING_EFFORTS.has(raw)) return '';
+  return raw === 'none' ? 'off' : raw;
+}
+
+function resolveModelContextWindow(cfg, explicitCustom) {
+  const model = String((cfg && cfg.model) || '').trim();
+  const perModel = Number(model && cfg?.modelSettings?.[model]?.contextWindow || 0);
+  if (Number.isFinite(perModel) && perModel >= 4096) return Math.floor(perModel);
+  const direct = Number(explicitCustom || cfg?.customContextWindow || cfg?.customWindow || cfg?.contextWindow || 0);
+  if (Number.isFinite(direct) && direct >= 4096) return Math.floor(direct);
+  const cat = Number(model && cfg?.modelCatalog?.[model]?.contextWindow || 0);
+  if (Number.isFinite(cat) && cat >= 4096) return Math.floor(cat);
+  return getModelContextWindow(model);
 }
 
 function parseDataUrl(url) {
@@ -334,7 +350,7 @@ function buildAnthropicRequestBody(cfg, messages, tools, options = {}) {
   };
   if (system.length) body.system = system;
   if (anthropicTools.length) body.tools = anthropicTools;
-  if (effort) {
+  if (effort && effort !== 'off') {
     const budget = THINKING_BUDGETS[effort] || THINKING_BUDGETS.medium;
     body.thinking = { type: 'enabled', budget_tokens: budget };
     if (body.max_tokens <= budget) body.max_tokens = budget + 4096;
@@ -494,7 +510,7 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
     protocol: protocol === 'anthropic' ? 'anthropic-messages' : 'chat-completions',
     usage: true,
     nativeTools: hasTools,
-    reasoningEffort: protocol === 'openai' ? Boolean(effort && supportsReasoning(model, 'openai')) : Boolean(effort),
+    reasoningEffort: Boolean(effort),
     downgrades: [],
     attempts: 0,
     retries: 0,
@@ -584,7 +600,10 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
         body.tool_choice = 'auto';
       }
       if (capabilities.usage) body.stream_options = { include_usage: true };
-      if (capabilities.reasoningEffort && effort) body.reasoning_effort = effort;
+      if (capabilities.reasoningEffort && effort) {
+        if (effort === 'off') body.thinking = { type: 'disabled' };
+        else body.reasoning_effort = effort;
+      }
     }
     capabilities.attempts++;
     const fetched = Promise.resolve(fetcher(endpoint, {
@@ -1138,9 +1157,9 @@ function unsupportedFeature(e, protocol = 'openai') {
   const param = String(e?.param || '');
   let feature = ['stream_options', 'stream_options.include_usage'].includes(param) ? 'usage'
     : ['tools', 'tool_choice'].includes(param) ? 'nativeTools'
-    : param === 'reasoning_effort' ? 'reasoningEffort' : null;
-  // 部分中转站对 reasoning_effort 不填 param，仅在 message 中指明未知/不支持
-  if (!feature && /(?:unsupported|unknown|unrecognized|extra|invalid).{0,40}\breasoning_effort\b|\breasoning_effort\b.{0,40}(?:not supported|unsupported|unknown|unrecognized)/i.test(message)) {
+    : (param === 'reasoning_effort' || param === 'thinking') ? 'reasoningEffort' : null;
+  // 部分中转站对 reasoning_effort / thinking 不填 param，仅在 message 中指明未知/不支持
+  if (!feature && /(?:unsupported|unknown|unrecognized|extra|invalid).{0,40}\b(?:reasoning_effort|thinking)\b|\b(?:reasoning_effort|thinking)\b.{0,40}(?:not supported|unsupported|unknown|unrecognized)/i.test(message)) {
     return 'reasoningEffort';
   }
   if (!feature) return null;
@@ -1149,7 +1168,7 @@ function unsupportedFeature(e, protocol = 'openai') {
   const code = /^(unsupported_parameter|unknown_parameter|unsupported_tools|unsupported_function_calling|invalid_request_error)$/.test(e.code || '')
     && (feature === 'reasoningEffort' || e.code !== 'invalid_request_error');
   const target = feature === 'usage' ? '(?:stream_options|include_usage)'
-    : feature === 'reasoningEffort' ? 'reasoning_effort'
+    : feature === 'reasoningEffort' ? '(?:reasoning_effort|thinking)'
     : '(?:tools|tool_choice|function calling)';
   const named = new RegExp('(?:unsupported|unknown|unrecognized) (?:parameter|field)[:\\s"\']*' + target + '\\b', 'i').test(message)
     || new RegExp('\\b(?:does not support|not supported|unsupported)\\b.{0,80}\\b' + target + '\\b|\\b' + target + '\\b.{0,80}\\b(?:not supported|unsupported)\\b', 'i').test(message);
@@ -1304,13 +1323,37 @@ async function fetchModels(cfg, policy = {}) {
         const id = String((typeof item === 'string' ? item : (item?.id || item?.model || item?.name)) || '').trim();
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        const customCtx = Number(item?.context_window || item?.context_length || item?.input_token_limit || 0) || undefined;
-        models.push({
+        const caps = (typeof item === 'object' && item?.capabilities && typeof item.capabilities === 'object') ? item.capabilities : null;
+        const eff = (typeof item === 'object' && item?.effective && typeof item.effective === 'object') ? item.effective : null;
+        const contextLengths = Array.isArray(caps?.contextLengths)
+          ? [...new Set(caps.contextLengths.map(Number).filter(n => Number.isFinite(n) && n >= 4096).map(n => Math.floor(n)))].sort((a, b) => a - b)
+          : [];
+        const supportedEfforts = Array.isArray(caps?.supportedEfforts)
+          ? [...new Set(caps.supportedEfforts.map(s => String(s || '').trim().toLowerCase()).filter(s => VALID_REASONING_EFFORTS.has(s) && s !== 'off' && s !== 'none'))]
+          : [];
+        const canDisableThinking = caps?.canDisableThinking === true;
+        const effectiveContextLength = Number(eff?.contextLength || 0) || undefined;
+        const maxInputTokens = Number(caps?.maxInputTokens || 0) || undefined;
+        const customCtx = effectiveContextLength || maxInputTokens
+          || Number(item?.context_window || item?.context_length || item?.input_token_limit || 0)
+          || (contextLengths.length ? contextLengths[contextLengths.length - 1] : undefined)
+          || undefined;
+        const entry = {
           id,
           label: String((typeof item === 'object' && (item.display_name || item.label || item.name)) || id),
           contextWindow: getModelContextWindow(id, customCtx),
-          supportsReasoning: supportsReasoning(id, protocol),
-        });
+          supportsReasoning: Boolean(caps?.reasoning === true || supportedEfforts.length > 0 || supportsReasoning(id, protocol)),
+        };
+        if (contextLengths.length) entry.contextLengths = contextLengths;
+        if (supportedEfforts.length) entry.supportedEfforts = supportedEfforts;
+        if (canDisableThinking) entry.canDisableThinking = true;
+        if (caps?.defaultEffort) entry.defaultEffort = String(caps.defaultEffort).trim().toLowerCase();
+        if (eff) {
+          if (eff.reasoningEffort) entry.effectiveEffort = String(eff.reasoningEffort).trim().toLowerCase();
+          if (eff.disableThinking === true) entry.effectiveDisableThinking = true;
+          if (effectiveContextLength) entry.effectiveContextLength = effectiveContextLength;
+        }
+        models.push(entry);
       }
       const resolvedBaseUrl = deriveBaseUrlFromEndpoint(endpoint, protocol, 'models');
       return {
@@ -1392,6 +1435,7 @@ module.exports = {
   fetchModels,
   testConnection,
   getModelContextWindow,
+  resolveModelContextWindow,
   supportsReasoning,
   resolveProtocol,
   resolveEndpoint,
