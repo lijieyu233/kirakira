@@ -20,7 +20,9 @@ const DEFAULT_CONFIG = Object.freeze({
 
 const MAX_BACKFILL_PAGES = 2;
 const TARGET_MIN_FEED_ITEMS = 6;
-const BACKFILL_TIMEOUT_MS = 1500;
+const WBI_MIN_FEED_ITEMS = 4;
+const BACKFILL_TIMEOUT_MS = 700;
+const WBI_BACKFILL_TIMEOUT_MS = 650;
 const SYNC_DEDUP_WINDOW_MS = 1200;
 const BRIDGE_NAME = '__kkBiliPurifyBridge';
 
@@ -113,6 +115,35 @@ function isBiliHomePathname(pathname) {
 function isRcmdApiUrl(rawUrl) {
   const s = String(rawUrl || '');
   return /\/x\/web-interface\/(?:wbi\/)?index\/top\/(?:feed\/)?rcmd(?:\?|$)/i.test(s);
+}
+
+function isWbiRcmdUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''), 'https://www.bilibili.com');
+    return u.searchParams.has('w_rid');
+  } catch {
+    return /[?&]w_rid=/.test(String(rawUrl || ''));
+  }
+}
+
+function configFingerprint(cfg) {
+  if (!cfg || typeof cfg !== 'object') return '';
+  const kws = Array.isArray(cfg.blockedKeywords)
+    ? cfg.blockedKeywords.map(s => String(s ?? '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  const ups = Array.isArray(cfg.blockedAuthors)
+    ? cfg.blockedAuthors.map(s => String(s ?? '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  return JSON.stringify([
+    !!cfg.enabled,
+    Number(cfg.minDurationSec) || 0,
+    Number(cfg.minViews) || 0,
+    Number(cfg.minLikeRatioPct) || 0,
+    !!cfg.blockAdsAndLive,
+    !!cfg.disableHoverPreview,
+    kws,
+    ups,
+  ]);
 }
 
 function parseDurationSec(raw) {
@@ -253,27 +284,31 @@ async function backfillRcmdItems({
   fetchNextPage,
   targetCount = TARGET_MIN_FEED_ITEMS,
   maxPages = MAX_BACKFILL_PAGES,
-  timeoutMs = BACKFILL_TIMEOUT_MS,
+  timeoutMs,
+  isWbi = false,
 }) {
-  const safeMaxPages = Math.max(0, Math.min(MAX_BACKFILL_PAGES, Number(maxPages) || 0));
+  const safeMaxPages = Math.max(0, Math.min(isWbi ? 1 : MAX_BACKFILL_PAGES, Number(maxPages) || 0));
   const seen = new Set();
   const first = filterRcmdItems(initialItems, config, seen);
   const kept = first.kept.slice();
   const delta = { ...first.delta };
-  const target = Math.max(1, Math.min(12, Number(targetCount) || TARGET_MIN_FEED_ITEMS));
+  const rawTarget = Math.max(1, Math.min(12, Number(targetCount) || TARGET_MIN_FEED_ITEMS));
+  // WBI 签名接口无法安全改翻页参数，首批已有 >= 4 条有效视频直接 0ms 放行，避免无谓阻塞首屏
+  const target = isWbi ? Math.min(rawTarget, WBI_MIN_FEED_ITEMS) : rawTarget;
   let pagesFetched = 0;
   let timedOut = false;
   if (!config || !config.enabled || typeof fetchNextPage !== 'function' || safeMaxPages <= 0) {
     return { kept, delta, pagesFetched, timedOut };
   }
-  // 首批过滤后已满足免补页阈值（默认 >= 6 条）时 0 补页立刻放行，消除无谓网络等待
   if (kept.length >= target) {
     return { kept, delta, pagesFetched, timedOut };
   }
 
-  // 严禁串行多轮阻塞：单轮最多并发 1~2 个请求（<3 条时并发 2 个，总耗时仍为 1 次 RTT）并带超时兜底
-  const reqCount = kept.length < 3 ? Math.min(2, safeMaxPages) : 1;
-  const effectiveTimeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : 0;
+  // WBI 接口最多发 1 路（严禁并发 2 路打同一 URL 浪费带宽）；非 WBI 接口 < 3 条时并发 2 路（总耗时仍为 1 次 RTT）
+  const reqCount = isWbi ? Math.min(1, safeMaxPages) : (kept.length < 3 ? Math.min(2, safeMaxPages) : 1);
+  const defaultTimeout = isWbi ? WBI_BACKFILL_TIMEOUT_MS : BACKFILL_TIMEOUT_MS;
+  const resolvedTimeout = timeoutMs === undefined ? defaultTimeout : Number(timeoutMs);
+  const effectiveTimeout = Number.isFinite(resolvedTimeout) && resolvedTimeout > 0 ? resolvedTimeout : 0;
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const settledResults = new Array(reqCount).fill(null);
   let timer = null;
@@ -394,6 +429,8 @@ function buildInjectedScript(config, bridgeToken) {
   const helpersSource = [
     isBiliHomePathname.toString(),
     isRcmdApiUrl.toString(),
+    isWbiRcmdUrl.toString(),
+    configFingerprint.toString(),
     parseDurationSec.toString(),
     parseCountNumber.toString(),
     isAdOrNonVideoItem.toString(),
@@ -412,7 +449,9 @@ function buildInjectedScript(config, bridgeToken) {
 
     const MAX_BACKFILL_PAGES = ${MAX_BACKFILL_PAGES};
     const TARGET_MIN_FEED_ITEMS = ${TARGET_MIN_FEED_ITEMS};
+    const WBI_MIN_FEED_ITEMS = ${WBI_MIN_FEED_ITEMS};
     const BACKFILL_TIMEOUT_MS = ${BACKFILL_TIMEOUT_MS};
+    const WBI_BACKFILL_TIMEOUT_MS = ${WBI_BACKFILL_TIMEOUT_MS};
     const BRIDGE_NAME = ${JSON.stringify(BRIDGE_NAME)};
     const BRIDGE_TOKEN = ${JSON.stringify(String(bridgeToken || ''))};
     let CFG = ${JSON.stringify(safeConfig)};
@@ -485,13 +524,17 @@ function buildInjectedScript(config, bridgeToken) {
       const items = json && json.code === 0 && json.data && Array.isArray(json.data.item) ? json.data.item : null;
       if (!items || !items.length) return { modified: false, json };
       const t0 = nowMs();
-      const target = Math.min(TARGET_MIN_FEED_ITEMS, Math.max(1, items.length));
+      const wbi = isWbiRcmdUrl(reqUrl);
+      const target = wbi
+        ? Math.min(WBI_MIN_FEED_ITEMS, Math.max(1, items.length))
+        : Math.min(TARGET_MIN_FEED_ITEMS, Math.max(1, items.length));
       const { kept, delta, pagesFetched, timedOut } = await backfillRcmdItems({
         initialItems: items,
         config: CFG,
         targetCount: target,
-        maxPages: MAX_BACKFILL_PAGES,
-        timeoutMs: BACKFILL_TIMEOUT_MS,
+        maxPages: wbi ? 1 : MAX_BACKFILL_PAGES,
+        timeoutMs: wbi ? WBI_BACKFILL_TIMEOUT_MS : BACKFILL_TIMEOUT_MS,
+        isWbi: wbi,
         fetchNextPage: async (pageOffset, opts) => {
           if (!rawFetch) return null;
           const nextUrl = buildNextBackfillUrl(reqUrl, pageOffset);
@@ -499,6 +542,7 @@ function buildInjectedScript(config, bridgeToken) {
             method: 'GET',
             credentials: (initOpts && initOpts.credentials) || 'include',
             mode: (initOpts && initOpts.mode) || 'cors',
+            cache: 'no-store',
           };
           if (initOpts && initOpts.headers) nextOpts.headers = initOpts.headers;
           if (opts && opts.signal) nextOpts.signal = opts.signal;
@@ -581,6 +625,37 @@ function buildInjectedScript(config, bridgeToken) {
         this.__kkAborted = true;
         return origAbort.apply(this, arguments);
       };
+      function completeXhrFromFetch(xhr, resp, reqUrl, finalText, finalObj, forceJsonHeader) {
+        const rawHeaderLines = [];
+        const headerMap = {};
+        try {
+          if (resp && resp.headers && typeof resp.headers.forEach === 'function') {
+            resp.headers.forEach((v, k) => {
+              headerMap[String(k).toLowerCase()] = v;
+              rawHeaderLines.push(k + ': ' + v);
+            });
+          }
+        } catch {}
+        if (forceJsonHeader) {
+          headerMap['content-type'] = 'application/json; charset=utf-8';
+        }
+        const status = resp && typeof resp.status === 'number' ? resp.status : 200;
+        const statusText = (resp && typeof resp.statusText === 'string') ? resp.statusText : (status >= 200 && status < 300 ? 'OK' : '');
+        Object.defineProperty(xhr, 'readyState', { configurable: true, get: () => 4 });
+        Object.defineProperty(xhr, 'status', { configurable: true, get: () => status });
+        Object.defineProperty(xhr, 'statusText', { configurable: true, get: () => statusText });
+        Object.defineProperty(xhr, 'responseURL', { configurable: true, get: () => (resp && resp.url) || reqUrl });
+        Object.defineProperty(xhr, 'responseText', { configurable: true, get: () => finalText });
+        Object.defineProperty(xhr, 'response', {
+          configurable: true,
+          get: () => (xhr.responseType === 'json' ? finalObj : finalText),
+        });
+        xhr.getResponseHeader = (name) => headerMap[String(name || '').toLowerCase()] ?? null;
+        xhr.getAllResponseHeaders = () => rawHeaderLines.join('\\r\\n');
+        xhr.dispatchEvent(new Event('readystatechange'));
+        xhr.dispatchEvent(new ProgressEvent('load'));
+        xhr.dispatchEvent(new ProgressEvent('loadend'));
+      }
       XHRProto.send = function kkPurifyXhrSend(body) {
         const xhr = this;
         const reqUrl = xhr.__kkUrl || '';
@@ -593,41 +668,41 @@ function buildInjectedScript(config, bridgeToken) {
           };
           rawFetch(reqUrl, fetchOpts).then(async (resp) => {
             if (xhr.__kkAborted) return;
-            if (!resp || !resp.ok) {
+            if (!resp) {
               origSend.call(xhr, body);
               return;
             }
-            let json;
-            try { json = await resp.json(); } catch { origSend.call(xhr, body); return; }
+            // 一旦已拿到真实 HTTP 响应（含 4xx/5xx 或非 JSON），绝不再调用 origSend 重发第二次重复网络请求
+            let rawText = '';
+            let parsedJson = null;
+            let hasJson = false;
+            try {
+              if (typeof resp.text === 'function') {
+                rawText = await resp.text();
+                try {
+                  parsedJson = JSON.parse(rawText);
+                  hasJson = true;
+                } catch {}
+              } else if (typeof resp.json === 'function') {
+                parsedJson = await resp.json();
+                hasJson = true;
+                rawText = JSON.stringify(parsedJson);
+              }
+            } catch {
+              rawText = '';
+            }
             if (xhr.__kkAborted) return;
-            const processed = await processRcmdPayload(reqUrl, fetchOpts, json);
+            if (!resp.ok || !hasJson) {
+              completeXhrFromFetch(xhr, resp, reqUrl, rawText, hasJson ? parsedJson : null, false);
+              return;
+            }
+            const processed = await processRcmdPayload(reqUrl, fetchOpts, parsedJson);
             if (xhr.__kkAborted) return;
             const finalObj = processed.json;
-            const finalText = JSON.stringify(finalObj);
-            const rawHeaderLines = [];
-            const headerMap = {};
-            try {
-              resp.headers.forEach((v, k) => {
-                headerMap[k.toLowerCase()] = v;
-                rawHeaderLines.push(k + ': ' + v);
-              });
-            } catch {}
-            headerMap['content-type'] = 'application/json; charset=utf-8';
-            Object.defineProperty(xhr, 'readyState', { configurable: true, get: () => 4 });
-            Object.defineProperty(xhr, 'status', { configurable: true, get: () => resp.status });
-            Object.defineProperty(xhr, 'statusText', { configurable: true, get: () => resp.statusText || 'OK' });
-            Object.defineProperty(xhr, 'responseURL', { configurable: true, get: () => resp.url || reqUrl });
-            Object.defineProperty(xhr, 'responseText', { configurable: true, get: () => finalText });
-            Object.defineProperty(xhr, 'response', {
-              configurable: true,
-              get: () => (xhr.responseType === 'json' ? finalObj : finalText),
-            });
-            xhr.getResponseHeader = (name) => headerMap[String(name || '').toLowerCase()] ?? null;
-            xhr.getAllResponseHeaders = () => rawHeaderLines.join('\\r\\n');
-            xhr.dispatchEvent(new Event('readystatechange'));
-            xhr.dispatchEvent(new ProgressEvent('load'));
-            xhr.dispatchEvent(new ProgressEvent('loadend'));
+            const finalText = processed.modified ? JSON.stringify(finalObj) : rawText;
+            completeXhrFromFetch(xhr, resp, reqUrl, finalText, finalObj, true);
           }).catch(() => {
+            // 仅在 rawFetch 本身抛网络异常（未拿到任何响应）时才回退原生 XHR
             if (!xhr.__kkAborted) {
               try { origSend.call(xhr, body); } catch {}
             }
@@ -765,9 +840,10 @@ function buildInjectedScript(config, bridgeToken) {
       lastNoHoverState = noHover;
     }
 
-    // ---------- 4. DOM 层增量扫描 + 版本号指纹缓存 + 卡片「× 屏蔽 UP」按钮 ----------
+    // ---------- 4. DOM 层增量扫描 + 版本号指纹缓存 + 读写分离 + 卡片「× 屏蔽 UP」按钮 ----------
     const countedDomKeys = new Set();
     let cfgVersion = 1;
+    let currentConfigFp = configFingerprint(CFG);
 
     function resolveGridSlot(card) {
       if (!card || !card.parentElement) return card;
@@ -904,13 +980,137 @@ function buildInjectedScript(config, bridgeToken) {
       if (!CFG.blockedAuthors.some(a => String(a).trim().toLowerCase() === lower)) {
         CFG = { ...CFG, blockedAuthors: [...CFG.blockedAuthors, clean] };
       }
+      currentConfigFp = configFingerprint(CFG);
       cfgVersion++;
       sendBridge({ type: 'blockAuthor', author: clean });
       cancelPendingScan();
       scanDomCards(null, null);
     }
 
+    const pendingCards = new Set();
+    const pendingNonVideo = new Set();
+    const pendingSkeletonCards = new Set();
+    let pendingFullScan = false;
+    let scanRaf = null;
+    let scanRafFallback = null;
+    let skeletonRecheckTimer = null;
+    let mo = null;
+    let moObserving = false;
+    let moTarget = null;
+    let skeletonMo = null;
+    let skeletonMoObserving = false;
+
+    function clearSkeletonTracking() {
+      if (skeletonRecheckTimer) {
+        clearTimeout(skeletonRecheckTimer);
+        skeletonRecheckTimer = null;
+      }
+      if (skeletonMo && skeletonMoObserving) {
+        try { skeletonMo.disconnect(); } catch {}
+        skeletonMoObserving = false;
+      }
+      for (const card of pendingSkeletonCards) {
+        try {
+          card.__kkSkelRetries = 0;
+          if (card.__kkSkelEl) {
+            card.__kkSkelEl.__kkSkelObs = false;
+            card.__kkSkelEl = null;
+          }
+        } catch {}
+      }
+      pendingSkeletonCards.clear();
+    }
+
+    function releaseSkeletonCard(card) {
+      if (!pendingSkeletonCards.has(card)) return;
+      pendingSkeletonCards.delete(card);
+      try {
+        card.__kkSkelRetries = 0;
+        if (card.__kkSkelEl) {
+          card.__kkSkelEl.__kkSkelObs = false;
+          card.__kkSkelEl = null;
+        }
+      } catch {}
+      if (!pendingSkeletonCards.size) {
+        if (skeletonRecheckTimer) {
+          clearTimeout(skeletonRecheckTimer);
+          skeletonRecheckTimer = null;
+        }
+        if (skeletonMo && skeletonMoObserving) {
+          try { skeletonMo.disconnect(); } catch {}
+          skeletonMoObserving = false;
+        }
+      }
+    }
+
+    function scheduleSkeletonRecheck() {
+      if (!CFG.enabled || !pendingSkeletonCards.size || skeletonRecheckTimer) return;
+      skeletonRecheckTimer = setTimeout(() => {
+        skeletonRecheckTimer = null;
+        if (!CFG.enabled || !isHome() || !pendingSkeletonCards.size) {
+          if (!CFG.enabled) clearSkeletonTracking();
+          return;
+        }
+        let queued = false;
+        for (const card of Array.from(pendingSkeletonCards)) {
+          if (!card || !card.isConnected) {
+            releaseSkeletonCard(card);
+            continue;
+          }
+          const retries = (card.__kkSkelRetries || 0) + 1;
+          card.__kkSkelRetries = retries;
+          if (retries > 20) {
+            releaseSkeletonCard(card);
+            continue;
+          }
+          if (!card.querySelector('.bili-video-card__skeleton:not(.hide)')) {
+            pendingCards.add(card);
+            queued = true;
+          }
+        }
+        if (queued) {
+          scheduleScan(false);
+        } else if (pendingSkeletonCards.size) {
+          scheduleSkeletonRecheck();
+        }
+      }, 80);
+    }
+
+    function trackSkeletonCard(card, skelEl) {
+      if (!card || !card.isConnected) return;
+      pendingSkeletonCards.add(card);
+      if (skelEl && typeof MutationObserver === 'function') {
+        if (!skeletonMo) {
+          skeletonMo = new MutationObserver(() => {
+            if (!CFG.enabled || !isHome() || !pendingSkeletonCards.size) return;
+            let queued = false;
+            for (const c of Array.from(pendingSkeletonCards)) {
+              if (!c || !c.isConnected) {
+                releaseSkeletonCard(c);
+                continue;
+              }
+              if (!c.querySelector('.bili-video-card__skeleton:not(.hide)')) {
+                pendingCards.add(c);
+                queued = true;
+              }
+            }
+            if (queued) scheduleScan(false);
+          });
+        }
+        if (!skelEl.__kkSkelObs) {
+          try {
+            skeletonMo.observe(skelEl, { attributes: true, attributeFilter: ['class', 'style'] });
+            skelEl.__kkSkelObs = true;
+            card.__kkSkelEl = skelEl;
+            skeletonMoObserving = true;
+          } catch {}
+        }
+      }
+      scheduleSkeletonRecheck();
+    }
+
     // 传入 cardsList / nonVideoList 时仅局部增量扫描；传入 null 时做全页扫描（仅首次、配置变更、popstate）
+    // 采用「批量只读提取 + 统一写入」两阶段处理，避免循环内读写交替引发 Layout Thrashing
     function scanDomCards(cardsList, nonVideoList) {
       if (!CFG.enabled) return;
       if (!isHome()) return;
@@ -929,7 +1129,8 @@ function buildInjectedScript(config, bridgeToken) {
         blockedKeyword: 0,
       };
 
-      // 1) 非视频类卡片（直播卡、分区楼层推广卡）
+      // ---------- 阶段 1：纯读取（收集判定与待写操作，不写 DOM） ----------
+      const nvOps = [];
       const extraNonVideo = nonVideoList || (isFull ? document.querySelectorAll('.floor-single-card, .bili-live-card') : null);
       if (extraNonVideo) {
         const nvList = Array.isArray(extraNonVideo) ? extraNonVideo : Array.from(extraNonVideo);
@@ -939,29 +1140,27 @@ function buildInjectedScript(config, bridgeToken) {
           const slot = resolveGridSlot(node);
           if (slot.__kkPurifyNvVer === cfgVersion) continue;
           slot.__kkPurifyNvVer = cfgVersion;
+          const isHidden = slot.getAttribute('data-kk-bili-hidden') === '1';
           if (CFG.blockAdsAndLive) {
-            if (slot.getAttribute('data-kk-bili-hidden') !== '1') {
-              slot.setAttribute('data-kk-bili-hidden', '1');
-              const k = 'nv:' + (slot.textContent || '').trim().slice(0, 60);
-              if (!countedDomKeys.has(k)) {
-                countedDomKeys.add(k);
-                delta.total++;
-                delta.adsAndLive++;
-              }
+            if (!isHidden) {
+              nvOps.push({ slot, hide: true, keyText: (slot.textContent || '').trim().slice(0, 60) });
             }
-          } else if (slot.getAttribute('data-kk-bili-hidden') === '1') {
-            slot.removeAttribute('data-kk-bili-hidden');
+          } else if (isHidden) {
+            nvOps.push({ slot, hide: false, keyText: '' });
           }
         }
       }
 
-      // 2) 常规视频推荐卡片（版本号 + 轻量指纹命中直接 O(1) 跳过）
+      const cardOps = [];
       const cards = cardsList || (isFull ? document.querySelectorAll('.bili-video-card') : null);
       if (cards) {
         const cardArr = Array.isArray(cards) ? cards : Array.from(cards);
         for (let i = 0; i < cardArr.length; i++) {
           const card = cardArr[i];
-          if (!card || !card.isConnected) continue;
+          if (!card || !card.isConnected) {
+            releaseSkeletonCard(card);
+            continue;
+          }
           if (card.__kkPurifyVer === cfgVersion) {
             const quickFp = getCardQuickFingerprint(card);
             if (quickFp === card.__kkPurifyFp) {
@@ -969,33 +1168,60 @@ function buildInjectedScript(config, bridgeToken) {
               continue;
             }
           }
-          // 跳过骨架屏（尚未渲染出标题或链接），不打版本号以便渲染完成后自动扫描
-          if (card.querySelector('.bili-video-card__skeleton:not(.hide)')) continue;
+          // 骨架屏尚未渲染出标题时先挂轻量属性监听 + 80ms 短兜底，骨架一退立刻隐藏
+          const skelEl = card.querySelector('.bili-video-card__skeleton:not(.hide)');
+          if (skelEl) {
+            trackSkeletonCard(card, skelEl);
+            continue;
+          }
           const info = extractDomCardInfo(card);
           if (!info.title && !info.isAdOrNonVideo) continue;
+          releaseSkeletonCard(card);
           card.__kkPurifyVer = cfgVersion;
           card.__kkPurifyFp = info.fingerprint;
           PERF.processedCards++;
 
           const verdict = evaluateDomCard(info, CFG);
-          if (!verdict.keep) {
-            if (info.slot.getAttribute('data-kk-bili-hidden') !== '1') {
-              info.slot.setAttribute('data-kk-bili-hidden', '1');
-            }
-            const domKey = 'card:' + (info.key || ('idx:' + i));
-            if (!countedDomKeys.has(domKey)) {
-              countedDomKeys.add(domKey);
-              delta.total++;
-              if (verdict.reason && Object.prototype.hasOwnProperty.call(delta, verdict.reason)) {
-                delta[verdict.reason]++;
-              }
-            }
-          } else {
-            if (info.slot.getAttribute('data-kk-bili-hidden') === '1') {
-              info.slot.removeAttribute('data-kk-bili-hidden');
-            }
-            attachBlockUpButton(card, info.author);
+          const curHidden = info.slot.getAttribute('data-kk-bili-hidden') === '1';
+          cardOps.push({ card, info, verdict, curHidden, idx: i });
+        }
+      }
+
+      // ---------- 阶段 2：统一写入（集中修改 DOM 属性与挂载「屏蔽 UP」按钮） ----------
+      for (let i = 0; i < nvOps.length; i++) {
+        const op = nvOps[i];
+        if (op.hide) {
+          op.slot.setAttribute('data-kk-bili-hidden', '1');
+          const k = 'nv:' + op.keyText;
+          if (!countedDomKeys.has(k)) {
+            countedDomKeys.add(k);
+            delta.total++;
+            delta.adsAndLive++;
           }
+        } else {
+          op.slot.removeAttribute('data-kk-bili-hidden');
+        }
+      }
+
+      for (let i = 0; i < cardOps.length; i++) {
+        const op = cardOps[i];
+        if (!op.verdict.keep) {
+          if (!op.curHidden) {
+            op.info.slot.setAttribute('data-kk-bili-hidden', '1');
+          }
+          const domKey = 'card:' + (op.info.key || ('idx:' + op.idx));
+          if (!countedDomKeys.has(domKey)) {
+            countedDomKeys.add(domKey);
+            delta.total++;
+            if (op.verdict.reason && Object.prototype.hasOwnProperty.call(delta, op.verdict.reason)) {
+              delta[op.verdict.reason]++;
+            }
+          }
+        } else {
+          if (op.curHidden) {
+            op.info.slot.removeAttribute('data-kk-bili-hidden');
+          }
+          attachBlockUpButton(op.card, op.info.author);
         }
       }
 
@@ -1009,20 +1235,7 @@ function buildInjectedScript(config, bridgeToken) {
       if (delta.total > 0) reportDelta(delta);
     }
 
-    const pendingCards = new Set();
-    const pendingNonVideo = new Set();
-    let pendingFullScan = false;
-    let scanTimer = null;
-    let scanRaf = null;
-    let scanRafFallback = null;
-    let mo = null;
-    let moObserving = false;
-
     function cancelPendingScan() {
-      if (scanTimer) {
-        clearTimeout(scanTimer);
-        scanTimer = null;
-      }
       if (scanRaf && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(scanRaf);
         scanRaf = null;
@@ -1058,32 +1271,37 @@ function buildInjectedScript(config, bridgeToken) {
       scanDomCards(cardsBatch, nvBatch);
     }
 
+    // 取消 180ms 硬等待，改为当帧 rAF 合并批处理（~16ms 内隐藏，消除卡片闪现）
     function scheduleScan(full) {
       if (full) pendingFullScan = true;
       if (!CFG.enabled) return;
-      if (scanTimer || scanRaf || scanRafFallback) return;
-      scanTimer = setTimeout(() => {
-        scanTimer = null;
-        const run = () => {
-          if (scanRaf && typeof window.cancelAnimationFrame === 'function') {
-            window.cancelAnimationFrame(scanRaf);
-          }
-          scanRaf = null;
-          if (scanRafFallback) {
-            clearTimeout(scanRafFallback);
-            scanRafFallback = null;
-          }
-          flushPendingScan();
-        };
-        if (typeof window.requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
-          scanRaf = window.requestAnimationFrame(run);
-          // 防止隐藏窗口/后台标签页 rAF 挂起导致增量扫描延迟不执行
-          scanRafFallback = setTimeout(run, 60);
-        } else {
-          run();
+      if (scanRaf || scanRafFallback) return;
+      const run = () => {
+        if (scanRaf && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(scanRaf);
         }
-      }, 180);
+        scanRaf = null;
+        if (scanRafFallback) {
+          clearTimeout(scanRafFallback);
+          scanRafFallback = null;
+        }
+        flushPendingScan();
+      };
+      if (typeof window.requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
+        scanRaf = window.requestAnimationFrame(run);
+        // 防止隐藏窗口/后台标签页 rAF 挂起，最多 24ms 兜底立即执行
+        scanRafFallback = setTimeout(run, 24);
+      } else {
+        scanRafFallback = setTimeout(run, 16);
+      }
     }
+
+    // 热路径快速跳过纯媒体/样式/脚本等叶子节点，减少无效 matches / querySelectorAll
+    const SKIP_LEAF_TAGS = {
+      SVG: 1, PATH: 1, CIRCLE: 1, RECT: 1, LINE: 1, POLYGON: 1, G: 1, USE: 1, DEFS: 1,
+      IMG: 1, PICTURE: 1, SOURCE: 1, SCRIPT: 1, STYLE: 1, LINK: 1, META: 1,
+      BR: 1, HR: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1, IFRAME: 1, NOSCRIPT: 1, TEMPLATE: 1,
+    };
 
     function onMutations(mutations) {
       if (!CFG.enabled || !isHome()) return;
@@ -1091,13 +1309,44 @@ function buildInjectedScript(config, bridgeToken) {
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
         if (m.type !== 'childList') continue;
+        const target = m.target;
+        let targetCardResolved = false;
+        let cachedTargetCard = null;
+        const getTargetCard = () => {
+          if (!targetCardResolved) {
+            targetCardResolved = true;
+            if (target && target.nodeType === 1 && !(target.classList && target.classList.contains('kk-bili-block-up-btn'))) {
+              cachedTargetCard = target.closest ? target.closest('.bili-video-card') : null;
+            }
+          }
+          return cachedTargetCard;
+        };
+
         const added = m.addedNodes;
         let matchedAdded = false;
+        let onlySelfBtnMutation = false;
         if (added && added.length) {
+          let sawSelfBtn = false;
+          let sawOtherNode = false;
           for (let j = 0; j < added.length; j++) {
             const n = added[j];
-            if (!n || n.nodeType !== 1) continue;
-            if (n.classList && n.classList.contains('kk-bili-block-up-btn')) continue;
+            if (!n) continue;
+            if (n.nodeType === 1 && n.classList && n.classList.contains('kk-bili-block-up-btn')) {
+              sawSelfBtn = true;
+              continue;
+            }
+            sawOtherNode = true;
+            if (n.nodeType !== 1) continue;
+            const tag = n.tagName;
+            if (tag && SKIP_LEAF_TAGS[tag]) {
+              const tc = getTargetCard();
+              if (tc && tc.__kkPurifyVer !== cfgVersion) {
+                pendingCards.add(tc);
+                matchedAdded = true;
+                addedAny = true;
+              }
+              continue;
+            }
             if (n.matches && n.matches('.bili-video-card')) {
               pendingCards.add(n);
               matchedAdded = true;
@@ -1110,14 +1359,14 @@ function buildInjectedScript(config, bridgeToken) {
               addedAny = true;
               continue;
             }
-            const parentCard = n.closest && n.closest('.bili-video-card');
+            const parentCard = getTargetCard();
             if (parentCard) {
               pendingCards.add(parentCard);
               matchedAdded = true;
               addedAny = true;
               continue;
             }
-            if (n.querySelectorAll) {
+            if (n.childElementCount > 0 && n.querySelectorAll) {
               const subCards = n.querySelectorAll('.bili-video-card');
               for (let k = 0; k < subCards.length; k++) {
                 pendingCards.add(subCards[k]);
@@ -1132,11 +1381,22 @@ function buildInjectedScript(config, bridgeToken) {
               }
             }
           }
+          if (sawSelfBtn && !sawOtherNode) onlySelfBtnMutation = true;
+        } else if (m.removedNodes && m.removedNodes.length) {
+          let allSelfBtn = true;
+          for (let j = 0; j < m.removedNodes.length; j++) {
+            const rn = m.removedNodes[j];
+            if (!(rn && rn.nodeType === 1 && rn.classList && rn.classList.contains('kk-bili-block-up-btn'))) {
+              allSelfBtn = false;
+              break;
+            }
+          }
+          if (allSelfBtn) onlySelfBtnMutation = true;
         }
+        if (onlySelfBtnMutation) continue;
         // 换一换若就地复用卡片 DOM 修改文本子节点，通过 m.target.closest 兜底精准定位单卡
-        if (!matchedAdded && m.target && m.target.nodeType === 1) {
-          if (m.target.classList && m.target.classList.contains('kk-bili-block-up-btn')) continue;
-          const tc = m.target.closest && m.target.closest('.bili-video-card');
+        if (!matchedAdded) {
+          const tc = getTargetCard();
           if (tc) {
             pendingCards.add(tc);
             addedAny = true;
@@ -1148,19 +1408,26 @@ function buildInjectedScript(config, bridgeToken) {
 
     function ensureObserver() {
       if (!CFG.enabled) return;
-      if (moObserving) return;
       const target = document.body || document.documentElement;
       if (!target || typeof MutationObserver !== 'function') return;
+      if (moObserving && moTarget === target) return;
+      if (mo && moObserving) {
+        try { mo.disconnect(); } catch {}
+        moObserving = false;
+      }
       if (!mo) mo = new MutationObserver(onMutations);
       mo.observe(target, { childList: true, subtree: true });
       moObserving = true;
+      moTarget = target;
     }
 
     function stopObserver() {
       cancelPendingScan();
+      clearSkeletonTracking();
       if (mo && moObserving) {
         try { mo.disconnect(); } catch {}
         moObserving = false;
+        moTarget = null;
       }
     }
 
@@ -1178,8 +1445,13 @@ function buildInjectedScript(config, bridgeToken) {
 
     window.__kkBiliPurifyUpdateConfig = function kkUpdateConfig(nextCfg) {
       if (!nextCfg || typeof nextCfg !== 'object') return;
+      const merged = { ...CFG, ...nextCfg };
+      const nextFp = configFingerprint(merged);
+      // 配置等价时直接跳过无效 cfgVersion++ 与全页重扫（根治 dom-ready 二次下发 & 拉黑 UP 回推重扫）
+      if (nextFp === currentConfigFp) return;
       const wasEnabled = !!CFG.enabled;
-      CFG = { ...CFG, ...nextCfg };
+      CFG = merged;
+      currentConfigFp = nextFp;
       cfgVersion++;
       if (!CFG.enabled) {
         stopObserver();
@@ -1190,6 +1462,7 @@ function buildInjectedScript(config, bridgeToken) {
       ensureStyle();
       syncHtmlFlags(true);
       cancelPendingScan();
+      clearSkeletonTracking();
       scanDomCards(null, null);
       ensureObserver();
     };
@@ -1222,6 +1495,12 @@ function buildInjectedScript(config, bridgeToken) {
         scheduleScan(true);
       }
     });
+    // document_start 阶段即刻注入样式、html 标志与 Observer，不再干等 DOMContentLoaded（消灭首屏 300ms~1500ms 闪现）
+    if (CFG.enabled) {
+      ensureStyle();
+      syncHtmlFlags(false);
+      ensureObserver();
+    }
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', startObserver, { once: true });
     } else {
@@ -1231,9 +1510,34 @@ function buildInjectedScript(config, bridgeToken) {
 })();`;
 }
 
+async function writeConfigFileAsync(file, normalized) {
+  const dir = path.dirname(file);
+  const data = Buffer.from(JSON.stringify(normalized, null, 2), 'utf8');
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, `.bili-purify-${process.pid}-${Date.now()}-${randomBytes(4).toString('hex')}.tmp`);
+  try {
+    await fs.promises.writeFile(tmp, data, { mode: 0o600 });
+    try {
+      await fs.promises.rename(tmp, file);
+    } catch (renameErr) {
+      // Windows 偶发杀软短暂占用目标文件时回退 atomicWrite 保证落盘成功
+      if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EBUSY' || renameErr.code === 'EACCES')) {
+        try { await fs.promises.unlink(tmp); } catch {}
+        atomicWrite(file, data);
+      } else {
+        throw renameErr;
+      }
+    }
+  } catch (err) {
+    try { await fs.promises.unlink(tmp); } catch {}
+    throw err;
+  }
+}
+
 function createService({ configFile, onStateChanged = () => {} } = {}) {
   let config = normalizeConfig(DEFAULT_CONFIG);
   let configVersion = 1;
+  let configFp = configFingerprint(config);
   let warning = '';
   let writeQueue = Promise.resolve();
 
@@ -1270,6 +1574,7 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       const raw = fs.readFileSync(file, 'utf8');
       const parsed = JSON.parse(raw);
       config = normalizeConfig(parsed, DEFAULT_CONFIG);
+      configFp = configFingerprint(config);
       configVersion++;
       warning = '';
     } catch (error) {
@@ -1277,24 +1582,30 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
         warning = '读取 B 站推荐净化配置失败：' + error.message;
       }
       config = normalizeConfig(DEFAULT_CONFIG);
+      configFp = configFingerprint(config);
     }
     return snapshot();
   }
 
   function persistConfig(nextConfig) {
+    const normalized = normalizeConfig(nextConfig, config);
+    const nextFp = configFingerprint(normalized);
+    const changed = nextFp !== configFp;
+    config = normalized;
+    configFp = nextFp;
+    if (changed) configVersion++;
+    warning = '';
+    // 后台非阻塞派发所有视图热同步，防止加载中或卡顿的后台 B 站标签页把用户设置面板卡在「保存中…」
+    dispatchSyncAllViews();
+    emitState();
+    const snap = snapshot();
+    if (typeof configFile !== 'function') {
+      return Promise.resolve(snap);
+    }
+    const file = configFile();
     const task = writeQueue.then(async () => {
-      const normalized = normalizeConfig(nextConfig, config);
-      if (typeof configFile === 'function') {
-        const file = configFile();
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        atomicWrite(file, Buffer.from(JSON.stringify(normalized, null, 2), 'utf8'));
-      }
-      config = normalized;
-      configVersion++;
-      warning = '';
-      await syncAllViews();
-      emitState();
-      return snapshot();
+      await writeConfigFileAsync(file, normalized);
+      return snap;
     });
     writeQueue = task.catch(() => {});
     return task;
@@ -1375,21 +1686,40 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
           entry.scriptConfigVer = 0;
         }
         if (!isWcAlive(wc)) return;
-        if (!entry.runtimeReady) {
-          // Runtime.addBinding 回传事件依赖 Runtime.enable，但 Page.addScriptToEvaluateOnNewDocument 无需 Page.enable
-          await dbg.sendCommand('Runtime.enable', {});
-          await dbg.sendCommand('Runtime.addBinding', { name: BRIDGE_NAME });
-          entry.runtimeReady = true;
-        }
-        if (!entry.scriptId || entry.scriptConfigVer !== configVersion) {
-          if (entry.scriptId) {
-            try { await dbg.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier: entry.scriptId }); } catch {}
-            entry.scriptId = null;
+        const needRuntime = !entry.runtimeReady;
+        const needScript = !entry.scriptId || entry.scriptConfigVer !== configVersion;
+        if (needRuntime || needScript) {
+          const tasks = [];
+          if (needRuntime) {
+            // Runtime.addBinding 回传事件依赖 Runtime.enable，但 Page.addScriptToEvaluateOnNewDocument 无需 Page.enable
+            // 与脚本注册通过 Promise.all 并行下发，大幅降低首次导航错过 document_start 的概率
+            tasks.push(
+              dbg.sendCommand('Runtime.enable', {}),
+              dbg.sendCommand('Runtime.addBinding', { name: BRIDGE_NAME })
+            );
           }
-          const source = buildInjectedScript(config, entry.token);
-          const res = await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source });
-          entry.scriptId = res?.identifier || null;
-          entry.scriptConfigVer = configVersion;
+          let scriptTask = null;
+          if (needScript) {
+            const source = buildInjectedScript(config, entry.token);
+            const oldScriptId = entry.scriptId;
+            const targetVer = configVersion;
+            entry.scriptId = null;
+            scriptTask = (async () => {
+              if (oldScriptId) {
+                try { await dbg.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier: oldScriptId }); } catch {}
+              }
+              const res = await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source });
+              return { identifier: res?.identifier || null, ver: targetVer };
+            })();
+            tasks.push(scriptTask);
+          }
+          await Promise.all(tasks);
+          if (needRuntime) entry.runtimeReady = true;
+          if (scriptTask) {
+            const scriptRes = await scriptTask;
+            entry.scriptId = scriptRes.identifier;
+            entry.scriptConfigVer = scriptRes.ver;
+          }
         }
         entry.cdpActivated = true;
       } catch {}
@@ -1402,29 +1732,32 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
     if (!entry || entry.disposed || !isWcAlive(wc)) return;
     const url = typeof wc.getURL === 'function' ? wc.getURL() : '';
     if (!isBiliMainSiteUrl(url)) return;
+    const curVer = configVersion;
+    const curFp = configFp;
     const now = Date.now();
-    // 对同一 URL 的 did-navigate / dom-ready 做短时去重，避免单次加载重复 executeJavaScript
+    // 同一文档生命周期内同 URL + 同配置指纹直接去重（不受 1200ms 窗口超时失效影响），避免重复 executeJavaScript
     if (
       !force
       && entry.lastSyncedUrl === url
-      && entry.lastSyncedConfigVer === configVersion
-      && (now - entry.lastSyncedAt) < SYNC_DEDUP_WINDOW_MS
+      && entry.lastSyncedConfigFp === curFp
+      && (entry.lastSyncedAt > 0 || (now - entry.lastSyncedAt) < SYNC_DEDUP_WINDOW_MS)
     ) {
       return;
     }
-    if (!force && entry.syncInFlight && entry.syncInFlightUrl === url && entry.syncInFlightVer === configVersion) {
+    if (!force && entry.syncInFlight && entry.syncInFlightUrl === url && entry.syncInFlightFp === curFp) {
       return entry.syncInFlight;
     }
-    const curVer = configVersion;
+    const cfgSnapshot = config;
     const job = (async () => {
       try {
         entry.lastSyncedUrl = url;
         entry.lastSyncedConfigVer = curVer;
+        entry.lastSyncedConfigFp = curFp;
         entry.lastSyncedAt = Date.now();
         const updateCode = `(() => {
           try {
             if (typeof window.__kkBiliPurifyUpdateConfig === 'function') {
-              window.__kkBiliPurifyUpdateConfig(${JSON.stringify(config)});
+              window.__kkBiliPurifyUpdateConfig(${JSON.stringify(cfgSnapshot)});
               return true;
             }
             return false;
@@ -1433,29 +1766,31 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
         const updated = await wc.executeJavaScript(updateCode, false);
         if (!updated && isWcAlive(wc)) {
           // 兜底：若页面在 CDP 脚本注册前已打开，直接注入一份
-          await wc.executeJavaScript(buildInjectedScript(config, entry.token), false);
+          await wc.executeJavaScript(buildInjectedScript(cfgSnapshot, entry.token), false);
         }
       } catch {
-        // 失败时清空去重时间戳，允许后续事件重试
-        if (entry.lastSyncedUrl === url && entry.lastSyncedConfigVer === curVer) {
+        // 失败时清空去重标记，允许后续事件重试
+        if (entry.lastSyncedUrl === url && entry.lastSyncedConfigFp === curFp) {
           entry.lastSyncedAt = 0;
+          entry.lastSyncedConfigFp = '';
         }
       } finally {
         if (entry.syncInFlight === job) {
           entry.syncInFlight = null;
           entry.syncInFlightUrl = '';
           entry.syncInFlightVer = 0;
+          entry.syncInFlightFp = '';
         }
       }
     })();
     entry.syncInFlight = job;
     entry.syncInFlightUrl = url;
     entry.syncInFlightVer = curVer;
+    entry.syncInFlightFp = curFp;
     return job;
   }
 
-  async function syncAllViews() {
-    const jobs = [];
+  function dispatchSyncAllViews() {
     for (const [wc, entry] of boundViews.entries()) {
       if (!isWcAlive(wc)) {
         boundViews.delete(wc);
@@ -1464,13 +1799,10 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       const curUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
       // 严禁因为修改配置而唤醒从未访问过 B 站的非 B 站标签页 CDP
       if (!entry.cdpActivated && !isBiliMainSiteUrl(curUrl)) continue;
-      jobs.push(
-        ensureCdpRegistration(wc, entry)
-          .then(() => syncLoadedPage(wc, entry, { force: true }))
-          .catch(() => {})
-      );
+      // 并行非阻塞：立即推送当前页热更新 + 后台刷新下次导航的 CDP 注入脚本
+      void syncLoadedPage(wc, entry, { force: true }).catch(() => {});
+      void ensureCdpRegistration(wc, entry).catch(() => {});
     }
-    await Promise.all(jobs);
   }
 
   function bind(wc, { tabId = '' } = {}) {
@@ -1486,10 +1818,12 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       listenersAttached: false,
       lastSyncedUrl: '',
       lastSyncedConfigVer: 0,
+      lastSyncedConfigFp: '',
       lastSyncedAt: 0,
       syncInFlight: null,
       syncInFlightUrl: '',
       syncInFlightVer: 0,
+      syncInFlightFp: '',
       disposed: false,
       messageHandler: null,
       detachHandler: null,
@@ -1525,7 +1859,10 @@ function createService({ configFile, onStateChanged = () => {} } = {}) {
       const mainFrame = isMainFrame !== undefined ? isMainFrame : e?.isMainFrame;
       if (mainFrame === false) return;
       const inPlace = isInPlace !== undefined ? isInPlace : e?.isInPlace;
-      if (!inPlace) entry.lastSyncedAt = 0;
+      if (!inPlace) {
+        entry.lastSyncedAt = 0;
+        entry.lastSyncedConfigFp = '';
+      }
       const targetUrl = url || e?.url || (typeof wc.getURL === 'function' ? wc.getURL() : '');
       if (isBiliMainSiteUrl(targetUrl)) {
         void ensureCdpRegistration(wc, entry);
@@ -1602,12 +1939,16 @@ module.exports = {
   DEFAULT_CONFIG,
   MAX_BACKFILL_PAGES,
   TARGET_MIN_FEED_ITEMS,
+  WBI_MIN_FEED_ITEMS,
   BACKFILL_TIMEOUT_MS,
+  WBI_BACKFILL_TIMEOUT_MS,
   BRIDGE_NAME,
   normalizeConfig,
+  configFingerprint,
   isBiliMainSiteUrl,
   isBiliHomePathname,
   isRcmdApiUrl,
+  isWbiRcmdUrl,
   parseDurationSec,
   parseCountNumber,
   isAdOrNonVideoItem,
