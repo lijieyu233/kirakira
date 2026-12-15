@@ -67,6 +67,13 @@ function hasExplicitEndpointOrVersion(base) {
 function resolveEndpoint(cfg, protocol, kind = 'chat') {
   const base = normalizeBaseUrl(cfg);
   if (!base) return '';
+  if (kind === 'images') {
+    if (/\/images\/generations$/i.test(base)) return base;
+    if (/\/chat\/completions$/i.test(base)) return base.replace(/\/chat\/completions$/i, '/images/generations');
+    if (/\/messages$/i.test(base)) return base.replace(/\/messages$/i, '/images/generations');
+    if (/\/models$/i.test(base)) return base.replace(/\/models$/i, '/images/generations');
+    return base + '/images/generations';
+  }
   if (protocol === 'anthropic') {
     if (kind === 'models') {
       if (/\/v1\/messages$/i.test(base) || /\/messages$/i.test(base)) return base.replace(/\/messages$/i, '/models');
@@ -103,7 +110,9 @@ function buildEndpointCandidates(cfg, protocol, kind = 'chat') {
     if (fallback !== primary) list.push(fallback);
     return list;
   }
-  const fallback = kind === 'models' ? base + '/v1/models' : base + '/v1/chat/completions';
+  const fallback = kind === 'images' ? base + '/v1/images/generations'
+    : kind === 'models' ? base + '/v1/models'
+    : base + '/v1/chat/completions';
   if (fallback !== primary) list.push(fallback);
   return list;
 }
@@ -247,9 +256,10 @@ function convertMessagesToAnthropic(messages) {
           if (rb.type === 'redacted_thinking') {
             blocks.push({ type: 'redacted_thinking', data: rb.data || '' });
           } else {
-            const tb = { type: 'thinking', thinking: String(rb.thinking ?? '') };
-            if (rb.signature) tb.signature = String(rb.signature);
-            blocks.push(tb);
+            // Anthropic API 要求回传的 thinking 块必须带非空 signature，无签名块予以跳过以免触发 400
+            const sig = String(rb.signature || '').trim();
+            if (!sig) continue;
+            blocks.push({ type: 'thinking', thinking: String(rb.thinking ?? ''), signature: sig });
           }
         }
       }
@@ -258,7 +268,7 @@ function convertMessagesToAnthropic(messages) {
       } else if (Array.isArray(m.content)) {
         for (const b of m.content) {
           const converted = convertContentBlockToAnthropic(b);
-          if (converted) blocks.push(converted);
+          if (converted && (converted.type !== 'text' || converted.text)) blocks.push(converted);
         }
       }
       if (Array.isArray(m.tool_calls)) {
@@ -274,7 +284,7 @@ function convertMessagesToAnthropic(messages) {
           });
         }
       }
-      if (!blocks.length) blocks.push({ type: 'text', text: '' });
+      if (!blocks.length) continue;
       rawTurns.push({ role: 'assistant', content: blocks });
       continue;
     }
@@ -282,16 +292,16 @@ function convertMessagesToAnthropic(messages) {
     // 默认按 user 处理
     const blocks = [];
     if (typeof m.content === 'string') {
-      blocks.push({ type: 'text', text: m.content });
+      if (m.content) blocks.push({ type: 'text', text: m.content });
     } else if (Array.isArray(m.content)) {
       for (const b of m.content) {
         const converted = convertContentBlockToAnthropic(b);
-        if (converted) blocks.push(converted);
+        if (converted && (converted.type !== 'text' || converted.text)) blocks.push(converted);
       }
-    } else if (m.content != null) {
+    } else if (m.content != null && String(m.content)) {
       blocks.push({ type: 'text', text: String(m.content) });
     }
-    if (!blocks.length) blocks.push({ type: 'text', text: '' });
+    if (!blocks.length) blocks.push({ type: 'text', text: ' ' });
     rawTurns.push({ role: 'user', content: blocks });
   }
 
@@ -350,7 +360,14 @@ function buildAnthropicRequestBody(cfg, messages, tools, options = {}) {
   };
   if (system.length) body.system = system;
   if (anthropicTools.length) body.tools = anthropicTools;
-  if (effort && effort !== 'off') {
+  const cat = model && cfg?.modelCatalog && typeof cfg.modelCatalog === 'object' ? cfg.modelCatalog[model] : null;
+  const perModelEffort = model && cfg?.modelSettings && typeof cfg.modelSettings === 'object'
+    ? cfg.modelSettings[model]?.reasoningEffort
+    : undefined;
+  const modelCanThink = cat && typeof cat.supportsReasoning === 'boolean'
+    ? cat.supportsReasoning
+    : (supportsReasoning(model, 'anthropic') || (perModelEffort !== undefined && perModelEffort !== '' && perModelEffort !== 'off' && perModelEffort !== 'none'));
+  if (effort && effort !== 'off' && modelCanThink) {
     const budget = THINKING_BUDGETS[effort] || THINKING_BUDGETS.medium;
     body.thinking = { type: 'enabled', budget_tokens: budget };
     if (body.max_tokens <= budget) body.max_tokens = budget + 4096;
@@ -720,6 +737,17 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
       }
 
       // 读取 SSE 流
+      if (!res.body || typeof res.body.getReader !== 'function') {
+        if (retryCount < maxRetries && !controller.signal.aborted) {
+          retryCount++;
+          capabilities.retries = retryCount;
+          const delayMs = computeRetryDelay(retryCount, res, policy);
+          emitEvent({ type: 'retry', attempt: retryCount, maxRetries, delayMs, reason: '响应流为空' });
+          await sleepAbortable(delayMs, controller.signal);
+          continue outer;
+        }
+        return result('incomplete', { errorCode: 'AI_UNEXPECTED_EOF', message: '服务未返回有效响应流' });
+      }
       reader = res.body.getReader();
       let hasEmittedOutput = false;
       const tc = new Map();
@@ -771,7 +799,17 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
           }
           return result('incomplete', { errorCode: 'AI_UNEXPECTED_EOF', message: '回复连接提前结束，未执行工具' });
         }
-        if (streamOutcome.error) throw streamOutcome.error;
+        if (streamOutcome.error) {
+          if (!hasEmittedOutput && !controller.signal.aborted && retryCount < maxRetries) {
+            retryCount++;
+            capabilities.retries = retryCount;
+            const delayMs = computeRetryDelay(retryCount, null, policy);
+            emitEvent({ type: 'retry', attempt: retryCount, maxRetries, delayMs, reason: scrub(streamOutcome.error?.message || streamOutcome.error) });
+            await sleepAbortable(delayMs, controller.signal);
+            continue outer;
+          }
+          throw streamOutcome.error;
+        }
         if (!['stop', 'tool_calls'].includes(finishReason)) {
           const reason = finishReason === 'length' ? '达到长度限制' : finishReason === 'content_filter' ? '被服务过滤' : '缺少有效完成原因';
           return result('incomplete', { errorCode: 'AI_INCOMPLETE_RESPONSE', message: '回复未完整完成（' + reason + '），未执行工具' });
@@ -794,7 +832,7 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
           emitEvent({ type: 'usage', usage: usageInfo });
         }
         if (!Array.isArray(j.choices) || j.choices.length > 1) fail('AI_INVALID_EVENT', 'AI流的回复序号无效');
-        if (!j.choices.length) { if (!j.usage) fail('AI_INVALID_EVENT', 'AI流缺少回复内容'); return; }
+        if (!j.choices.length) return;
         const choice = j.choices[0], delta = choice.delta;
         if (choice.index != null && choice.index !== 0 || !delta || typeof delta !== 'object' || Array.isArray(delta)) fail('AI_INVALID_EVENT', 'AI流的回复片段无效');
         if (finishReason !== null && (choice.finish_reason != null || delta.content || delta.tool_calls?.length)) fail('AI_TERMINAL_CONFLICT', 'AI完成后仍返回回复片段');
@@ -820,13 +858,13 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
         if (delta.tool_calls != null && !Array.isArray(delta.tool_calls)) fail('AI_INVALID_TOOL_STREAM', 'AI工具片段类型无效');
         if (Array.isArray(delta.tool_calls)) {
           for (const c of delta.tool_calls) {
-            if (!c || !Number.isSafeInteger(c.index) || c.index < 0 || c.index >= 64 || c.type != null && c.type !== 'function') fail('AI_INVALID_TOOL_STREAM', 'AI工具序号或类型无效');
+            if (!c || !Number.isSafeInteger(c.index) || c.index < 0 || c.index >= 64 || (c.type != null && c.type !== '' && c.type !== 'function')) fail('AI_INVALID_TOOL_STREAM', 'AI工具序号或类型无效');
             const i = c.index;
             if (!tc.has(i)) tc.set(i, { id: '', name: '', args: '' });
             const call = tc.get(i);
             if (c.id != null) {
-              if (typeof c.id !== 'string' || !c.id || c.id.length > 200 || call.id && call.id !== c.id) fail('AI_INVALID_TOOL_STREAM', 'AI工具身份无效');
-              call.id = c.id;
+              if (typeof c.id !== 'string' || c.id.length > 200 || (!c.id && !call.id) || (call.id && c.id && call.id !== c.id)) fail('AI_INVALID_TOOL_STREAM', 'AI工具身份无效');
+              if (c.id) call.id = c.id;
             }
             if (c.function != null && (typeof c.function !== 'object' || Array.isArray(c.function))) fail('AI_INVALID_TOOL_STREAM', 'AI工具函数无效');
             if (c.function?.name != null) {
@@ -926,7 +964,7 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
             return result('incomplete', { errorCode: 'AI_INCOMPLETE_RESPONSE', message: '回复未完整完成（' + reason + '），未执行工具' });
           }
           if (tc.size && finishReason !== 'tool_calls' || !tc.size && finishReason === 'tool_calls') fail('AI_TERMINAL_CONFLICT', 'AI完成原因与工具调用不一致');
-          const toolCalls = packToolCalls(tc, false);
+          const toolCalls = packToolCalls(tc, true);
           if (reasoning && !reasoningBlocks.length) {
             reasoningBlocks = [{ type: 'thinking', thinking: reasoning }];
           }
@@ -1158,6 +1196,11 @@ function unsupportedFeature(e, protocol = 'openai') {
   let feature = ['stream_options', 'stream_options.include_usage'].includes(param) ? 'usage'
     : ['tools', 'tool_choice'].includes(param) ? 'nativeTools'
     : (param === 'reasoning_effort' || param === 'thinking') ? 'reasoningEffort' : null;
+  // 部分中转站对 stream_options / include_usage 不填 param，仅在 message 中指明未知/额外/不支持字段
+  if (!feature && /\b(?:stream_options|include_usage)\b/i.test(message)
+    && /(?:unsupported|unknown|unrecognized|extra|invalid|forbidden|not\s+(?:allowed|supported)|additional)/i.test(message)) {
+    return 'usage';
+  }
   // 部分中转站对 reasoning_effort / thinking 不填 param，仅在 message 中指明未知/不支持
   if (!feature && /(?:unsupported|unknown|unrecognized|extra|invalid).{0,40}\b(?:reasoning_effort|thinking)\b|\b(?:reasoning_effort|thinking)\b.{0,40}(?:not supported|unsupported|unknown|unrecognized)/i.test(message)) {
     return 'reasoningEffort';
@@ -1428,11 +1471,177 @@ function abortChat(requestId) {
   for (const r of requests.values()) if (requestId == null || r.context.requestId === requestId) r.controller.abort();
 }
 
+function sniffImageBuffer(buf, contentType = '') {
+  if (Buffer.isBuffer(buf) && buf.length >= 12) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return { mimeType: 'image/png', ext: '.png' };
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return { mimeType: 'image/jpeg', ext: '.jpg' };
+    if (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a') {
+      return { mimeType: 'image/gif', ext: '.gif' };
+    }
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+      return { mimeType: 'image/webp', ext: '.webp' };
+    }
+  }
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.includes('jpeg') || ct.includes('jpg')) return { mimeType: 'image/jpeg', ext: '.jpg' };
+  if (ct.includes('webp')) return { mimeType: 'image/webp', ext: '.webp' };
+  if (ct.includes('gif')) return { mimeType: 'image/gif', ext: '.gif' };
+  return { mimeType: 'image/png', ext: '.png' };
+}
+
+async function generateImage(cfg, params = {}, policy = {}) {
+  const protocol = resolveProtocol(cfg);
+  const base = normalizeBaseUrl(cfg);
+  if (!base) return { ok: false, errorCode: 'AI_NO_BASE_URL', error: '未配置 AI 服务地址（设置 → AI 助手）' };
+  if (typeof fetcher !== 'function') return { ok: false, errorCode: 'AI_NOT_INITIALIZED', error: 'AI 网络通道未初始化' };
+  if (protocol === 'anthropic' && String(cfg?.protocol || '').trim().toLowerCase() === 'anthropic') {
+    return { ok: false, errorCode: 'IMAGE_UNSUPPORTED_PROTOCOL', error: '当前配置为 Anthropic 协议，生图接口仅支持 OpenAI 兼容网关（如 WorkBuddy 网关）' };
+  }
+  const prompt = String(params?.prompt || '').trim();
+  if (!prompt) return { ok: false, errorCode: 'IMAGE_EMPTY_PROMPT', error: '缺少必填生图描述 prompt' };
+
+  const key = String((cfg && cfg.apiKey) || '').trim();
+  const scrub = value => {
+    let s = String(value || '');
+    if (key) s = s.split(key).join('[已隐藏]');
+    return s
+      .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [已隐藏]')
+      .replace(/x-api-key['":\s]+[^\s"',}]+/gi, 'x-api-key: [已隐藏]')
+      .slice(0, 600);
+  };
+
+  const candidates = buildEndpointCandidates(cfg, 'openai', 'images');
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(key ? { Authorization: 'Bearer ' + key } : {}),
+  };
+  const model = typeof params?.model === 'string' && params.model.trim() ? params.model.trim() : '';
+  const n = Number.isInteger(params?.n) ? Math.min(Math.max(params.n, 1), 4) : 1;
+  const size = typeof params?.size === 'string' && /^\d{2,5}x\d{2,5}$/i.test(params.size.trim())
+    ? params.size.trim()
+    : '1024x1024';
+  const reqBody = {
+    prompt,
+    ...(model ? { model } : {}),
+    size,
+    n,
+    response_format: params?.responseFormat || 'b64_json',
+  };
+
+  const controller = new AbortController();
+  const extSignal = policy?.signal;
+  const onAbort = () => controller.abort();
+  if (extSignal) {
+    if (extSignal.aborted) controller.abort();
+    else extSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timeoutMs = Number.isSafeInteger(policy?.timeoutMs) && policy.timeoutMs > 0 ? Math.min(policy.timeoutMs, 180000) : 120000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let lastEndpoint = candidates[0] || '';
+  try {
+    let lastFailure = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const endpoint = candidates[i];
+      lastEndpoint = endpoint;
+      const hasNext = i + 1 < candidates.length;
+      const res = await fetcher(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(reqBody),
+        signal: controller.signal,
+      });
+      const rawText = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+      const html = isHtmlContentType(res) || isHtmlText(rawText);
+      if (!res.ok) {
+        const e = html ? null : parseError(rawText);
+        const failure = {
+          ok: false,
+          httpStatus: res.status,
+          errorCode: html ? 'AI_HTML_RESPONSE' : 'IMAGE_HTTP_ERROR',
+          endpoint: scrub(endpoint),
+          error: html
+            ? '网关返回了 HTML 页面而非生图接口响应（HTTP ' + res.status + '，请求地址：' + scrub(endpoint) + '）'
+            : 'HTTP ' + res.status + (e?.message ? '：' + scrub(e.message) : '：生图请求失败') + '（请求地址：' + scrub(endpoint) + '）',
+        };
+        if (hasNext && (res.status === 404 || res.status === 405 || (html && res.status !== 401 && res.status !== 403))) {
+          lastFailure = failure;
+          continue;
+        }
+        return failure;
+      }
+      if (html) {
+        const failure = {
+          ok: false,
+          errorCode: 'AI_HTML_RESPONSE',
+          endpoint: scrub(endpoint),
+          error: '网关返回了 HTML 页面而非生图 JSON（请求地址：' + scrub(endpoint) + '）',
+        };
+        if (hasNext) { lastFailure = failure; continue; }
+        return failure;
+      }
+      let payload;
+      try { payload = JSON.parse(rawText); } catch {
+        return { ok: false, errorCode: 'IMAGE_BAD_JSON', endpoint: scrub(endpoint), error: '生图接口返回了非 JSON 响应' };
+      }
+      const list = Array.isArray(payload?.data) ? payload.data : [];
+      if (!list.length) {
+        return { ok: false, errorCode: 'IMAGE_EMPTY_DATA', endpoint: scrub(endpoint), error: '生图接口未返回图片数据' };
+      }
+      const images = [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        let buffer = null;
+        let contentType = '';
+        if (typeof item.b64_json === 'string' && item.b64_json.trim()) {
+          buffer = Buffer.from(item.b64_json.trim(), 'base64');
+        } else if (typeof item.url === 'string' && /^https?:\/\//i.test(item.url.trim())) {
+          const imgRes = await fetcher(item.url.trim(), { method: 'GET', signal: controller.signal });
+          if (!imgRes.ok) {
+            return { ok: false, errorCode: 'IMAGE_DOWNLOAD_FAILED', error: `下载生成图片失败（HTTP ${imgRes.status}）` };
+          }
+          contentType = imgRes.headers?.get?.('content-type') || '';
+          const ab = await imgRes.arrayBuffer();
+          if (ab.byteLength > 20 * 1024 * 1024) {
+            return { ok: false, errorCode: 'IMAGE_TOO_LARGE', error: '生成图片超过 20 MB 大小上限' };
+          }
+          buffer = Buffer.from(ab);
+        }
+        if (!buffer || !buffer.length) continue;
+        const { mimeType, ext } = sniffImageBuffer(buffer, contentType);
+        images.push({
+          buffer,
+          mimeType,
+          ext,
+          revisedPrompt: typeof item.revised_prompt === 'string' ? item.revised_prompt : '',
+        });
+      }
+      if (!images.length) {
+        return { ok: false, errorCode: 'IMAGE_EMPTY_DATA', endpoint: scrub(endpoint), error: '生图结果中未包含有效图片字节' };
+      }
+      return {
+        ok: true,
+        model: String(payload?.model || model || ''),
+        images,
+        usage: payload?.usage || null,
+        endpoint: scrub(endpoint),
+      };
+    }
+    return lastFailure || { ok: false, errorCode: 'IMAGE_REQUEST_FAILED', endpoint: scrub(lastEndpoint), error: '生图请求失败' };
+  } catch (err) {
+    if (extSignal?.aborted) throw Object.assign(Error('请求已停止'), { name: 'AbortError' });
+    return { ok: false, errorCode: 'IMAGE_NETWORK_ERROR', endpoint: scrub(lastEndpoint), error: scrub(err?.message || err) };
+  } finally {
+    clearTimeout(timer);
+    if (extSignal) extSignal.removeEventListener('abort', onAbort);
+  }
+}
+
 module.exports = {
   init,
   chatStream,
   abortChat,
   fetchModels,
+  generateImage,
   testConnection,
   getModelContextWindow,
   resolveModelContextWindow,

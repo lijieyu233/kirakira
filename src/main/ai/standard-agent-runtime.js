@@ -13,7 +13,9 @@ const { createSearchService, compileFilePattern } = require('../search/search-se
 const TextFormat = require('../files/text-format');
 const {
   CORE_TOOL_MAP,
+  PLAN_SUBMIT_TOOL,
   TOOLKIT_CATALOG,
+  normalizeToolkitPolicy,
   getToolsForSession,
   isReadOnlyTool,
   buildToolkitSummaryPrompt,
@@ -23,6 +25,7 @@ const {
 } = require('./ai-tool-router');
 const {
   sanitizeHistory,
+  pruneOversizedToolResults,
   shouldCompact,
   compactMessages,
 } = require('./ai-compaction');
@@ -31,6 +34,7 @@ const { createMcpManager } = require('./ai-mcp-client');
 const defaultSkillsMemory = require('./ai-skills-memory');
 const defaultWebTools = require('./ai-web-tools');
 const { createShellJobManager } = require('./ai-shell-jobs');
+const { checkEditedFile, formatDiagnosticsNote } = require('./ai-edit-diagnostics');
 
 const DEFAULT_MAX_ROUNDS = 30;
 const MAX_READ_CONCURRENCY = 6;
@@ -71,9 +75,13 @@ const SUBAGENT_TOOL_NAMES = new Set([
 ]);
 
 const WORKBENCH_TOOL_SET = new Set();
+const WORKBENCH_DOMAIN_BY_TOOL = new Map();
 for (const tk of Object.values(TOOLKIT_CATALOG)) {
   for (const t of tk.tools) {
-    if (t?.function?.name) WORKBENCH_TOOL_SET.add(t.function.name);
+    if (t?.function?.name) {
+      WORKBENCH_TOOL_SET.add(t.function.name);
+      WORKBENCH_DOMAIN_BY_TOOL.set(t.function.name, tk.domain);
+    }
   }
 }
 
@@ -160,13 +168,53 @@ function matchCommandPrefix(command, allowedPrefix) {
   return cmd === pref || (cmd.startsWith(pref) && /\s/.test(cmd[pref.length] || ''));
 }
 
+// 按非引号包裹的 && / || / ; / | / \n 拆解复合命令段，防止通过串联命令绕过黑名单与高危拦截
+function splitCompoundCommand(command) {
+  const src = String(command || '');
+  const parts = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === quote && src[i - 1] !== '\\') quote = '';
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ';' || ch === '\n' || ch === '\r') {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if ((ch === '&' && src[i + 1] === '&') || (ch === '|' && src[i + 1] === '|')) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+      i++;
+      continue;
+    }
+    if (ch === '|' || ch === '&') {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
 function isDeniedCommand(command, denyCmds) {
   if (!Array.isArray(denyCmds) || !denyCmds.length) return false;
-  const lower = String(command || '').trim().toLowerCase();
-  if (!lower) return false;
+  const segments = splitCompoundCommand(command).map(s => s.toLowerCase());
+  if (!segments.length) return false;
   return denyCmds.some(item => {
     const p = String(item || '').trim().toLowerCase();
-    return Boolean(p) && lower.startsWith(p);
+    return Boolean(p) && segments.some(seg => matchCommandPrefix(seg, p));
   });
 }
 
@@ -343,7 +391,7 @@ function assembleSystemPrompt({ projectRoot, mode, cfg, skills, rules, memoryTex
 
   const modeDescriptions = {
     ask: '当前处于 **问答模式（Ask / 只读）**：仅可使用只读工具查阅代码与网页，禁止修改文件或执行命令。',
-    plan: '当前处于 **规划模式（Plan / 只读）**：严禁写入/修改任何文件或执行 Shell 命令。请充分调研代码，必要时用 `ask_user` 澄清、`todo_write` 梳理步骤或 `spawn_subagent` 并行只读调研，最终输出清晰、可执行的结构化实施计划。',
+    plan: '当前处于 **规划模式（Plan / 只读）**：严禁写入/修改任何文件或执行 Shell 命令。请充分调研代码，必要时用 `ask_user` 澄清、`todo_write` 梳理步骤或 `spawn_subagent` 并行只读调研；方案成熟后调用 `submit_plan` 提交结构化实施计划供用户审阅与一键执行。',
     agent: '当前处于 **执行模式（Agent）**：可自主读写项目文件、运行验证命令，并按需调用 `activate_toolkit` 激活工作台扩展工具包或 MCP 工具。',
   };
 
@@ -373,7 +421,7 @@ function assembleSystemPrompt({ projectRoot, mode, cfg, skills, rules, memoryTex
     sections.push('## 项目长期记忆\n' + memoryText);
   }
 
-  const toolkitSummary = buildToolkitSummaryPrompt(mcpServers);
+  const toolkitSummary = buildToolkitSummaryPrompt(mcpServers, cfg?.toolkitPolicy);
   if (toolkitSummary) {
     sections.push('## 扩展工作台与 MCP 工具包\n' + toolkitSummary);
   }
@@ -414,6 +462,8 @@ function createStandardAgentRuntime(deps = {}) {
   const shellJobs = deps.shellJobs || createShellJobManager();
   const webTools = deps.webTools || defaultWebTools;
   const skillsModule = deps.skillsModule || defaultSkillsMemory;
+  const sessionStore = deps.sessionStore || null;
+  const workbenchUsesExternalAuth = Boolean(deps.workbenchUsesExternalAuth);
   const emitEventCb = typeof deps.emitEvent === 'function' ? deps.emitEvent : () => {};
   const dispatchRendererTool = typeof deps.dispatchRendererTool === 'function' ? deps.dispatchRendererTool : null;
   const readAuthorityPolicy = typeof deps.readAuthorityPolicy === 'function' ? deps.readAuthorityPolicy : null;
@@ -421,6 +471,29 @@ function createStandardAgentRuntime(deps = {}) {
 
   // sessionId -> runState
   const runs = new Map();
+  // sessionId -> { write, command, mcp, workbench } 跨轮次保留「本会话允许」审批状态
+  const sessionApprovals = new Map();
+
+  function getOrCreateSessionApprovals(sessionId) {
+    let entry = sessionApprovals.get(sessionId);
+    if (!entry) {
+      entry = { write: false, command: false, mcp: false, workbench: false };
+      sessionApprovals.set(sessionId, entry);
+    }
+    return entry;
+  }
+
+  function clearSessionApprovals(sessionId) {
+    sessionApprovals.delete(sessionId);
+    const run = runs.get(sessionId);
+    if (run) {
+      run.sessionApprovedWrite = false;
+      run.sessionApprovedCmd = false;
+      run.sessionApprovedMcp = false;
+      run.sessionApprovedWorkbench = false;
+      run.sessionApprovals = getOrCreateSessionApprovals(sessionId);
+    }
+  }
 
   // 合并主进程权威权限存储（若挂载）与本次 run.cfg，保证策略口径单一权威
   function resolveEffectivePolicy(run) {
@@ -468,9 +541,32 @@ function createStandardAgentRuntime(deps = {}) {
     };
   }
 
+  const PERSISTED_EVENT_TYPES = new Set([
+    'run_start', 'run_resumed', 'run_end', 'turn_start', 'turn_complete',
+    'status_change', 'round_start', 'max_rounds_reached', 'tool_start', 'tool_end',
+    'approval_request', 'approval_resolved', 'question', 'question_answered',
+    'todo_update', 'steer_queued', 'steer_applied', 'queue_update',
+    'compact_start', 'compact_end', 'toolkit_activated', 'subagent_start',
+    'subagent_end', 'plan_ready',
+  ]);
+
   function emit(event) {
+    const stamped = { timestamp: Date.now(), ...event };
+    const run = stamped.sessionId ? runs.get(stamped.sessionId) : null;
+    if (run) {
+      run.eventSeq = (run.eventSeq || 0) + 1;
+      stamped.seq = run.eventSeq;
+      if (!Array.isArray(run.eventBuffer)) run.eventBuffer = [];
+      if (run.eventBuffer.length >= 600) run.eventBuffer.shift();
+      run.eventBuffer.push(stamped);
+      if (sessionStore && PERSISTED_EVENT_TYPES.has(stamped.type)) {
+        try {
+          sessionStore.appendEvent(run.projectRoot, run.sessionId, stamped);
+        } catch {}
+      }
+    }
     try {
-      emitEventCb({ timestamp: Date.now(), ...event });
+      emitEventCb(stamped);
     } catch {
       // 事件接收端异常绝不中断主状态机
     }
@@ -614,8 +710,23 @@ function createStandardAgentRuntime(deps = {}) {
       const reason = (decision && typeof decision === 'object' && decision.reason) ? String(decision.reason) : '';
 
       if (approved && scope === 'session' && !danger) {
-        if (kind === 'write') run.sessionApprovedWrite = true;
-        if (kind === 'command') run.sessionApprovedCmd = true;
+        const appEntry = run.sessionApprovals || getOrCreateSessionApprovals(run.sessionId);
+        if (kind === 'write') {
+          run.sessionApprovedWrite = true;
+          appEntry.write = true;
+        }
+        if (kind === 'command') {
+          run.sessionApprovedCmd = true;
+          appEntry.command = true;
+        }
+        if (kind === 'mcp') {
+          run.sessionApprovedMcp = true;
+          appEntry.mcp = true;
+        }
+        if (kind === 'workbench') {
+          run.sessionApprovedWorkbench = true;
+          appEntry.workbench = true;
+        }
       }
 
       if (!run.abortController.signal.aborted && run.status === 'waiting_approval') {
@@ -795,8 +906,10 @@ function createStandardAgentRuntime(deps = {}) {
     }
 
     const { absPath: searchRoot, rootAbs } = resolveProjectPath(run.projectRoot, args?.path || '.', { allowRoot: true });
-    const maxResults = Math.max(1, Math.min(200, Number(args?.max_results) || 80));
-    const contextLines = Math.max(0, Math.min(5, Number(args?.context_lines) || 0));
+    const rawMax = Number(args?.max_results);
+    const maxResults = Math.max(1, Math.min(200, Number.isFinite(rawMax) ? Math.trunc(rawMax) : 80));
+    const rawCtx = Number(args?.context_lines);
+    const contextLines = Math.max(0, Math.min(5, Number.isFinite(rawCtx) ? Math.trunc(rawCtx) : 0));
     const owner = `std:${run.sessionId}:${callId || randomUUID().slice(0, 8)}`;
     const requestId = 'sf-' + randomUUID().replace(/-/g, '').slice(0, 12);
 
@@ -957,6 +1070,91 @@ function createStandardAgentRuntime(deps = {}) {
     };
   }
 
+  async function toolGenerateImage(run, args, callId) {
+    const prompt = String(args?.prompt || '').trim();
+    if (!prompt) return { ok: false, text: '缺少必填参数 prompt' };
+    if (typeof aiService.generateImage !== 'function') {
+      return { ok: false, text: '当前 AI 服务层不支持生图接口' };
+    }
+
+    const n = Number.isInteger(args?.n) ? Math.min(Math.max(args.n, 1), 4) : 1;
+    const size = typeof args?.size === 'string' && /^\d{2,5}x\d{2,5}$/i.test(args.size.trim())
+      ? args.size.trim()
+      : '1024x1024';
+    const model = typeof args?.model === 'string' && args.model.trim() ? args.model.trim() : '';
+
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15);
+    const fallbackRel = `generated-images/img-${stamp}-${randomUUID().slice(0, 4)}.png`;
+    const requestedRel = typeof args?.output_path === 'string' && args.output_path.trim()
+      ? args.output_path.trim()
+      : fallbackRel;
+    const baseTarget = resolveProjectPath(run.projectRoot, requestedRel, { allowRoot: false });
+
+    const perm = await checkWritePermission(run, {
+      callId,
+      toolName: 'generate_image',
+      relPath: baseTarget.relPath,
+      absPath: baseTarget.absPath,
+      summary: `调用生图接口并保存到 ${baseTarget.relPath}${model ? `（模型 ${model}）` : ''}（将消耗生图积分）`,
+      detail: { prompt, model: model || 'auto', size, n, outputPath: baseTarget.relPath },
+    });
+    if (!perm.allowed) {
+      return { ok: false, denied: true, text: perm.text };
+    }
+
+    const res = await aiService.generateImage(
+      run.cfg,
+      { prompt, model: model || undefined, size, n },
+      { signal: run.abortController?.signal }
+    );
+    if (!res?.ok || !Array.isArray(res.images) || !res.images.length) {
+      return { ok: false, text: `生图失败：${res?.error || '未返回有效图片'}` };
+    }
+
+    const turnCtx = ensureCheckpointTurn(run);
+    const savedList = [];
+    const mediaList = [];
+    const ext = path.extname(baseTarget.relPath) || res.images[0].ext || '.png';
+    const stem = baseTarget.relPath.slice(0, baseTarget.relPath.length - path.extname(baseTarget.relPath).length);
+
+    for (let i = 0; i < res.images.length; i++) {
+      const img = res.images[i];
+      const useExt = !path.extname(baseTarget.relPath) || (!args?.output_path && img.ext) ? (img.ext || '.png') : ext;
+      const relOut = i === 0 ? `${stem}${useExt}` : `${stem}-${i + 1}${useExt}`;
+      const target = resolveProjectPath(run.projectRoot, relOut, { allowRoot: false });
+      if (turnCtx) checkpointStore.snapshotBeforeWrite(turnCtx, target.absPath);
+      writeFileAtomic(target.absPath, img.buffer);
+      if (turnCtx) checkpointStore.recordAfterWrite(turnCtx, target.absPath, { additions: 1, deletions: 0 });
+      savedList.push({ relPath: target.relPath, bytes: img.buffer.length, revisedPrompt: img.revisedPrompt });
+      mediaList.push({
+        kind: 'image',
+        source: 'generate_image',
+        path: target.absPath,
+        relPath: target.relPath,
+        dataUrl: `data:${img.mimeType};base64,${img.buffer.toString('base64')}`,
+        mimeType: img.mimeType,
+        bytes: img.buffer.length,
+        label: `生成图片 · ${target.relPath}`,
+        attachToModel: false,
+      });
+    }
+
+    const parts = [
+      `已生成 ${savedList.length} 张图片：${savedList.map(s => `${s.relPath}（${s.bytes} 字节）`).join('、')}`,
+    ];
+    if (res.model) parts.push(`模型：${res.model}`);
+    if (res.usage && Number.isFinite(Number(res.usage.credit))) {
+      parts.push(`实扣积分：${res.usage.credit} credits`);
+    }
+    const revised = savedList.find(s => s.revisedPrompt)?.revisedPrompt;
+    if (revised) parts.push(`改写提示词：${revised}`);
+    return {
+      ok: true,
+      text: parts.join('\n'),
+      media: mediaList.length === 1 ? mediaList[0] : mediaList,
+    };
+  }
+
   async function checkWritePermission(run, { callId, toolName, relPath, absPath, summary, detail, wipe = false }) {
     if (run.mode === 'ask' || run.mode === 'plan') {
       return {
@@ -1018,6 +1216,15 @@ function createStandardAgentRuntime(deps = {}) {
       checkpointStore.recordAfterWrite(turnCtx, absPath, { additions, deletions });
     }
 
+    let diagResult = { ok: true, diagnostics: [] };
+    try {
+      diagResult = await checkEditedFile(absPath, afterText);
+    } catch {
+      diagResult = { ok: true, diagnostics: [] };
+    }
+    const diagNote = formatDiagnosticsNote(diagResult);
+    const diagnostics = Array.isArray(diagResult?.diagnostics) ? diagResult.diagnostics : [];
+
     const tooLarge = Buffer.byteLength(beforeText, 'utf8') > MAX_EDIT_PREVIEW_BYTES
       || Buffer.byteLength(afterText, 'utf8') > MAX_EDIT_PREVIEW_BYTES;
     const edit = {
@@ -1026,12 +1233,13 @@ function createStandardAgentRuntime(deps = {}) {
       beforeText: tooLarge ? '' : beforeText,
       afterText: tooLarge ? '' : afterText,
       ...(tooLarge ? { truncated: true, diffSummary: buildDiffSummary(beforeText, afterText) } : {}),
+      ...(diagnostics.length ? { diagnostics } : {}),
       additions,
       deletions,
       turnId: run.turnId,
       checkpointed: Boolean(turnCtx),
     };
-    return { edit, additions, deletions };
+    return { edit, additions, deletions, diagnostics, diagNote };
   }
 
   async function toolWriteFile(run, args, callId) {
@@ -1069,7 +1277,7 @@ function createStandardAgentRuntime(deps = {}) {
     });
     if (!perm.allowed) return { ok: false, denied: perm.denied, text: perm.text };
 
-    const { edit, additions, deletions } = await commitCheckedWrite(run, {
+    const { edit, additions, deletions, diagNote } = await commitCheckedWrite(run, {
       absPath,
       relPath,
       beforeText,
@@ -1078,7 +1286,7 @@ function createStandardAgentRuntime(deps = {}) {
     });
     return {
       ok: true,
-      text: `已${existed ? '写入' : '创建'} ${relPath}（+${additions} / -${deletions} 行，已记录 Checkpoint ${run.turnId}）。`,
+      text: `已${existed ? '写入' : '创建'} ${relPath}（+${additions} / -${deletions} 行，已记录 Checkpoint ${run.turnId}）。${diagNote || ''}`,
       edit,
     };
   }
@@ -1120,8 +1328,9 @@ function createStandardAgentRuntime(deps = {}) {
       }];
     }
 
-    // 先在内存中原子预演全部 edits，任何一项失败则不落盘
-    let workingText = beforeText;
+    // 先在内存中原子预演全部 edits（统一按 \n 规范化匹配，写回时保留原文件 CRLF/LF 风格）
+    const hasCrlf = /\r\n/.test(beforeText);
+    let workingText = beforeText.replace(/\r\n/g, '\n');
     let totalReplacements = 0;
     for (const op of editList) {
       if (typeof op.oldText !== 'string' || !op.oldText.length) {
@@ -1130,7 +1339,9 @@ function createStandardAgentRuntime(deps = {}) {
       if (typeof op.newText !== 'string') {
         return { ok: false, text: `第 ${op.idx} 处替换缺少字符串 new_text，文件未修改` };
       }
-      const parts = workingText.split(op.oldText);
+      const normalizedOld = op.oldText.replace(/\r\n/g, '\n');
+      const normalizedNew = op.newText.replace(/\r\n/g, '\n');
+      const parts = workingText.split(normalizedOld);
       const count = parts.length - 1;
       if (count === 0) {
         return {
@@ -1144,11 +1355,12 @@ function createStandardAgentRuntime(deps = {}) {
           text: `第 ${op.idx} 处替换在 ${relPath} 中命中 ${count} 处且未开启 replace_all，整批修改已取消（文件保持原样）。请补充更多上下文使匹配唯一或设置 replace_all: true。`,
         };
       }
-      workingText = parts.join(op.newText);
+      workingText = parts.join(normalizedNew);
       totalReplacements += count;
     }
 
-    const wipe = beforeText.trim() !== '' && workingText.trim() === '';
+    const finalAfterText = hasCrlf ? workingText.replace(/\n/g, '\r\n') : workingText;
+    const wipe = beforeText.trim() !== '' && finalAfterText.trim() === '';
     const perm = await checkWritePermission(run, {
       callId,
       toolName: 'replace_edit',
@@ -1160,16 +1372,16 @@ function createStandardAgentRuntime(deps = {}) {
     });
     if (!perm.allowed) return { ok: false, denied: perm.denied, text: perm.text };
 
-    const { edit, additions, deletions } = await commitCheckedWrite(run, {
+    const { edit, additions, deletions, diagNote } = await commitCheckedWrite(run, {
       absPath,
       relPath,
       beforeText,
-      afterText: workingText,
+      afterText: finalAfterText,
       textFormat,
     });
     return {
       ok: true,
-      text: `已完成 ${relPath} 的 ${totalReplacements} 处替换（+${additions} / -${deletions} 行，已记录 Checkpoint ${run.turnId}）。`,
+      text: `已完成 ${relPath} 的 ${totalReplacements} 处替换（+${additions} / -${deletions} 行，已记录 Checkpoint ${run.turnId}）。${diagNote || ''}`,
       edit,
     };
   }
@@ -1232,9 +1444,14 @@ function createStandardAgentRuntime(deps = {}) {
       }
     }
 
+    const hasExplicitCwd = Boolean(args?.cwd && String(args.cwd).trim() && String(args.cwd).trim() !== '.');
     const res = await shellJobs.runCommand({
       command,
-      cwd: workdir,
+      cwd: hasExplicitCwd ? workdir : (run.shellCwd || workdir),
+      forceCwd: hasExplicitCwd,
+      sessionId: run.sessionId,
+      persistent: !args?.background,
+      resetShell: Boolean(args?.reset_shell),
       timeoutMs: Number(args?.timeout_ms) || 30000,
       maxTimeoutMs: 600000,
       background: Boolean(args?.background),
@@ -1250,8 +1467,9 @@ function createStandardAgentRuntime(deps = {}) {
       };
     }
 
+    if (res?.cwd) run.shellCwd = res.cwd;
     const parts = [];
-    parts.push(`状态: ${res.status}${res.timedOut ? '（已超时终止）' : ''} | 退出码: ${res.exitCode ?? 'null'} | 耗时: ${res.durationMs ?? 0}ms`);
+    parts.push(`状态: ${res.status}${res.timedOut ? '（已超时终止）' : ''} | 退出码: ${res.exitCode ?? 'null'} | 耗时: ${res.durationMs ?? 0}ms${res?.cwd ? ` | 目录: ${res.cwd}` : ''}`);
     if (res.stdout) parts.push(`[stdout]\n${res.stdout.slice(-16000)}`);
     if (res.stderr) parts.push(`[stderr]\n${res.stderr.slice(-8000)}`);
     if (!res.stdout && !res.stderr) parts.push('（无输出）');
@@ -1446,8 +1664,13 @@ function createStandardAgentRuntime(deps = {}) {
     if (!tk) {
       return { ok: false, text: `未知扩展工具域 "${rawDomain}"。可用域：${listToolkitDomains().join(', ')}，或 mcp:<serverId>` };
     }
+    const tkPolicy = normalizeToolkitPolicy(run.cfg?.toolkitPolicy);
+    const domPolicy = tkPolicy[tk.domain] || 'enabled';
+    if (domPolicy === 'disabled') {
+      return { ok: false, denied: true, text: `工作台工具域 ${tk.domain}（${tk.label}）已在设置中禁用，无法激活。` };
+    }
     run.activeToolkits.add(tk.domain);
-    const available = run.mode === 'plan'
+    const available = (run.mode === 'plan' || domPolicy === 'readonly')
       ? tk.tools.filter(t => (tk.readOnlyTools || []).includes(t.function.name)).map(t => t.function.name)
       : tk.tools.map(t => t.function.name);
     emit({
@@ -1456,11 +1679,53 @@ function createStandardAgentRuntime(deps = {}) {
       runId: run.runId,
       turnId: run.turnId,
       domain: tk.domain,
+      policy: domPolicy,
       tools: available,
     });
     return {
       ok: true,
-      text: `已激活工作台工具包 ${tk.domain}（${tk.label}），可用工具：${available.join(', ')}，将在下一轮生效。`,
+      text: `已激活工作台工具包 ${tk.domain}（${tk.label}${domPolicy === 'readonly' ? '，仅只读' : ''}），可用工具：${available.join(', ')}，将在下一轮生效。`,
+    };
+  }
+
+  async function toolSubmitPlan(run, args) {
+    if (run.mode !== 'plan') {
+      return { ok: false, text: 'submit_plan 仅可在规划（Plan）只读模式下调用。' };
+    }
+    const title = String(args?.title || '').trim() || '实施计划';
+    const summary = String(args?.summary || '').trim();
+    const steps = Array.isArray(args?.steps)
+      ? args.steps.map(s => String(s || '').trim()).filter(Boolean)
+      : [];
+    const files = Array.isArray(args?.files)
+      ? args.files.map(f => String(f || '').trim()).filter(Boolean)
+      : [];
+    const verification = String(args?.verification || '').trim();
+    if (!summary || !steps.length) {
+      return { ok: false, text: 'submit_plan 必须提供非空的 summary 与至少一条具体步骤（steps）' };
+    }
+    const plan = {
+      planId: 'plan_' + randomUUID().replace(/-/g, '').slice(0, 10),
+      title,
+      summary,
+      steps,
+      files,
+      verification,
+      status: 'pending_approval',
+      createdAt: Date.now(),
+    };
+    run.pendingPlan = plan;
+    run.updatedAt = Date.now();
+    emit({
+      type: 'plan_ready',
+      sessionId: run.sessionId,
+      runId: run.runId,
+      turnId: run.turnId,
+      plan,
+    });
+    return {
+      ok: true,
+      text: `已提交结构化实施计划「${title}」（共 ${steps.length} 步），等待用户在界面审阅并批准执行。`,
     };
   }
 
@@ -1527,14 +1792,21 @@ function createStandardAgentRuntime(deps = {}) {
           throw Object.assign(new Error('父会话已中止'), { name: 'AbortError' });
         }
         rounds += 1;
+        const isLastRound = rounds >= MAX_SUBAGENT_ROUNDS;
+        if (isLastRound && subMessages[subMessages.length - 1]?.role !== 'user') {
+          subMessages.push({ role: 'user', content: '已到达子代理最后一轮，请不要再调用工具，直接输出最终调研结论摘要。' });
+        }
         const res = await aiService.chatStream(
           run.cfg,
           subMessages,
           null,
-          subTools,
+          isLastRound ? [] : subTools,
           { requestId: `${run.runId}-${subagentId}-r${rounds}`, sessionId: run.sessionId, subagentId },
           { retry: true, signal: run.abortController.signal }
         );
+        if (res?.usage) {
+          accumulateUsage(run.totalUsage, res.usage);
+        }
         if (run.abortController.signal.aborted || res?.aborted || res?.status === 'aborted') {
           throw Object.assign(new Error('父会话已中止'), { name: 'AbortError' });
         }
@@ -1595,7 +1867,7 @@ function createStandardAgentRuntime(deps = {}) {
             content: String(tr?.text ?? ''),
             ...(tr?.ok === false ? { is_error: true } : {}),
           });
-          if (tr?.media && tr.media.kind === 'image' && tr.media.dataUrl) {
+          if (tr?.media && !Array.isArray(tr.media) && tr.media.kind === 'image' && tr.media.dataUrl && tr.media.attachToModel !== false) {
             roundMedia.push(tr.media);
           }
         }
@@ -1656,7 +1928,7 @@ function createStandardAgentRuntime(deps = {}) {
     if (pol.runMode === 'deny') {
       return { ok: false, denied: true, text: `当前权限策略禁止调用外部 MCP 工具 ${name}（permRun=deny）。` };
     }
-    if (pol.runMode === 'ask' && !pol.rememberedRun && !pol.yolo && !run.sessionApprovedCmd) {
+    if (pol.runMode === 'ask' && !pol.rememberedRun && !pol.yolo && !run.sessionApprovedMcp && !run.sessionApprovedCmd) {
       const decision = await requestApproval(run, {
         callId,
         kind: 'mcp',
@@ -1678,15 +1950,25 @@ function createStandardAgentRuntime(deps = {}) {
 
   async function toolExecuteWorkbench(run, name, args, callId) {
     const readOnly = isReadOnlyTool(name);
+    const domain = WORKBENCH_DOMAIN_BY_TOOL.get(name);
+    if (domain) {
+      const domPolicy = normalizeToolkitPolicy(run.cfg?.toolkitPolicy)[domain] || 'enabled';
+      if (domPolicy === 'disabled') {
+        return { ok: false, denied: true, text: `工作台工具域 ${domain} 已禁用，无法调用 ${name}。` };
+      }
+      if (!readOnly && domPolicy === 'readonly') {
+        return { ok: false, denied: true, text: `工作台工具域 ${domain} 当前设为仅只读，禁止调用 ${name}。` };
+      }
+    }
     if (!readOnly && (run.mode === 'ask' || run.mode === 'plan')) {
       return { ok: false, denied: true, text: `当前处于只读模式，禁止调用有副作用的工作台工具 ${name}。` };
     }
-    if (!readOnly) {
+    if (!readOnly && !workbenchUsesExternalAuth) {
       const pol = resolveEffectivePolicy(run);
       if (pol.runMode === 'deny') {
         return { ok: false, denied: true, text: `当前权限策略禁止执行工作台操作 ${name}。` };
       }
-      if (pol.runMode === 'ask' && !pol.rememberedRun && !pol.yolo && !run.sessionApprovedCmd) {
+      if (pol.runMode === 'ask' && !pol.rememberedRun && !pol.yolo && !run.sessionApprovedWorkbench && !run.sessionApprovedCmd) {
         const decision = await requestApproval(run, {
           callId,
           kind: 'workbench',
@@ -1731,6 +2013,7 @@ function createStandardAgentRuntime(deps = {}) {
       case 'search_files': return toolSearchFiles(run, args, callId);
       case 'list_files': return toolListFiles(run, args);
       case 'read_image': return toolReadImage(run, args);
+      case 'generate_image': return toolGenerateImage(run, args, callId);
       case 'write_file': return toolWriteFile(run, args, callId);
       case 'replace_edit': return toolReplaceEdit(run, args, callId);
       case 'run_command': return toolRunCommand(run, args, callId);
@@ -1742,6 +2025,7 @@ function createStandardAgentRuntime(deps = {}) {
       case 'web_fetch': return toolWebFetch(run, args);
       case 'spawn_subagent': return toolSpawnSubagent(run, args, callId);
       case 'activate_toolkit': return toolActivateToolkit(run, args);
+      case 'submit_plan': return toolSubmitPlan(run, args);
       default:
         break;
     }
@@ -1938,6 +2222,7 @@ function createStandardAgentRuntime(deps = {}) {
       runId: run.runId,
       turnId: run.turnId,
       prompt: nextItem.text,
+      attachments: Array.isArray(nextItem.attachments) ? nextItem.attachments : [],
       queuedItemId: nextItem.id,
     });
   }
@@ -1975,13 +2260,28 @@ function createStandardAgentRuntime(deps = {}) {
               turnId: run.turnId,
               steerId: s.id,
               text: s.text,
+              attachments: Array.isArray(s.attachments) ? s.attachments : [],
             });
           }
         }
 
-        // 3. 历史清洗 + 上下文阈值自动压缩（避免刚压缩过且消息未增长时反复触发）
+        // 3. 历史清洗 + 轻度工具输出裁剪 + 上下文阈值自动压缩（避免刚压缩过且消息未增长时反复触发）
         run.messages = sanitizeHistory(run.messages);
         const canAutoCompact = run.messages.length >= run.lastCompactedMsgCount + 2 || run.lastCompactedMsgCount === 0;
+        const softCheck = shouldCompact({
+          messages: run.messages,
+          model: run.cfg?.model,
+          customWindow: Number(run.cfg?.modelSettings?.[run.cfg?.model]?.contextWindow || 0)
+            || Number(run.cfg?.customContextWindow || 0)
+            || Number(run.cfg?.modelCatalog?.[run.cfg?.model]?.contextWindow || 0)
+            || Number(run.cfg?.contextWindow || 0)
+            || undefined,
+          threshold: 0.65,
+          lastPromptTokens: run.lastUsage?.promptTokens || run.lastUsage?.prompt_tokens || 0,
+        });
+        if (softCheck.needed) {
+          run.messages = pruneOversizedToolResults(run.messages, { maxToolChars: 6000, keepTailTools: 4 });
+        }
         if (canAutoCompact) {
           const check = shouldCompact({
             messages: run.messages,
@@ -2010,6 +2310,7 @@ function createStandardAgentRuntime(deps = {}) {
           mode: run.mode,
           activeToolkits: run.activeToolkits,
           mcpTools,
+          toolkitPolicy: run.cfg?.toolkitPolicy,
         });
 
         emit({
@@ -2073,6 +2374,8 @@ function createStandardAgentRuntime(deps = {}) {
               } else if (ev.type === 'usage') {
                 sawUsageEvent = true;
                 run.lastUsage = ev.usage;
+                const previewTotal = { ...run.totalUsage };
+                accumulateUsage(previewTotal, ev.usage);
                 emit({
                   type: 'usage',
                   sessionId: run.sessionId,
@@ -2080,7 +2383,7 @@ function createStandardAgentRuntime(deps = {}) {
                   turnId: run.turnId,
                   round: run.round,
                   usage: ev.usage,
-                  totalUsage: { ...run.totalUsage },
+                  totalUsage: previewTotal,
                   contextWindow,
                 });
               } else if (ev.type === 'retry') {
@@ -2208,7 +2511,7 @@ function createStandardAgentRuntime(deps = {}) {
             content: String(res?.text ?? ''),
             ...(res?.ok === false ? { is_error: true } : {}),
           });
-          if (res?.media && res.media.kind === 'image' && res.media.dataUrl) {
+          if (res?.media && !Array.isArray(res.media) && res.media.kind === 'image' && res.media.dataUrl && res.media.attachToModel !== false) {
             roundMedia.push(res.media);
           }
         }
@@ -2301,6 +2604,7 @@ function createStandardAgentRuntime(deps = {}) {
         .filter(Boolean)
     );
 
+    const approvals = getOrCreateSessionApprovals(sessionId);
     const run = {
       sessionId,
       runId,
@@ -2321,8 +2625,15 @@ function createStandardAgentRuntime(deps = {}) {
       steers: [],
       pendingQuestion: null,
       pendingApproval: null,
-      sessionApprovedWrite: false,
-      sessionApprovedCmd: false,
+      sessionApprovals: approvals,
+      sessionApprovedWrite: Boolean(approvals.write),
+      sessionApprovedCmd: Boolean(approvals.command),
+      sessionApprovedMcp: Boolean(approvals.mcp),
+      sessionApprovedWorkbench: Boolean(approvals.workbench),
+      shellCwd: existing?.shellCwd || null,
+      pendingPlan: null,
+      eventBuffer: [],
+      eventSeq: 0,
       todoState: existing?.todoState ? { ...existing.todoState, items: [...existing.todoState.items] } : { goal: '', items: [], updatedAt: Date.now() },
       lastUsage: null,
       totalUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, cacheWriteTokens: 0 },
@@ -2369,8 +2680,12 @@ function createStandardAgentRuntime(deps = {}) {
     if (run.status !== 'max_rounds') {
       return { ok: false, sessionId, error: `会话当前状态为 ${run.status}，无法续跑` };
     }
+    const HARD_MAX_ROUNDS = 500;
+    if (run.round >= HARD_MAX_ROUNDS || run.maxRounds >= HARD_MAX_ROUNDS) {
+      return { ok: false, sessionId, error: `已达单次运行最高轮次上限（${HARD_MAX_ROUNDS} 轮），请发送新消息继续` };
+    }
     const extra = Math.max(1, Math.min(100, Number(extraRounds) || 15));
-    run.maxRounds = Math.min(200, run.maxRounds + extra);
+    run.maxRounds = Math.min(HARD_MAX_ROUNDS, Math.max(run.round + extra, run.maxRounds + extra));
     run.abortController = new AbortController();
     setStatus(run, 'running');
     emit({
@@ -2544,11 +2859,43 @@ function createStandardAgentRuntime(deps = {}) {
       hasPendingApproval: Boolean(run.pendingApproval),
       todo: run.todoState,
       activeToolkits: [...run.activeToolkits],
+      pendingPlan: run.pendingPlan || null,
+      shellCwd: run.shellCwd || null,
       lastUsage: run.lastUsage,
       totalUsage: { ...run.totalUsage },
       startedAt: run.startedAt,
       updatedAt: run.updatedAt,
     };
+  }
+
+  function getRunEvents(sessionId, afterSeq = 0, projectRoot = '') {
+    const run = runs.get(sessionId);
+    const minSeq = Number.isSafeInteger(afterSeq) ? afterSeq : 0;
+    if (run && Array.isArray(run.eventBuffer)) {
+      const events = run.eventBuffer.filter(ev => !Number.isSafeInteger(ev?.seq) || ev.seq > minSeq);
+      const lastSeq = run.eventSeq || 0;
+      return { ok: true, sessionId, events, lastSeq };
+    }
+    if (sessionStore && projectRoot) {
+      return { ok: true, sessionId, ...sessionStore.readEvents(projectRoot, sessionId, minSeq) };
+    }
+    return { ok: true, sessionId, events: [], lastSeq: 0 };
+  }
+
+  async function deleteSessionState(sessionId, projectRoot = '') {
+    const run = runs.get(sessionId);
+    if (run && (isActiveStatus(run.status) || run.status === 'max_rounds')) {
+      abortRun(sessionId);
+    }
+    clearSessionApprovals(sessionId);
+    runs.delete(sessionId);
+    if (shellJobs && typeof shellJobs.disposeSession === 'function') {
+      try { await shellJobs.disposeSession(sessionId); } catch {}
+    }
+    if (sessionStore && projectRoot) {
+      try { sessionStore.deleteSession(projectRoot, sessionId); } catch {}
+    }
+    return { ok: true, sessionId };
   }
 
   function listRuns() {
@@ -2617,8 +2964,11 @@ function createStandardAgentRuntime(deps = {}) {
     answerQuestion,
     resolveApproval,
     compactSession,
+    clearSessionApprovals,
     listRuns,
     getRunState,
+    getRunEvents,
+    deleteSessionState,
     waitForRun,
     disposeAll,
     // 供诊断与上层复用
@@ -2626,6 +2976,7 @@ function createStandardAgentRuntime(deps = {}) {
     mcpManager,
     memoryStore,
     shellJobs,
+    sessionStore,
   };
 }
 

@@ -1058,6 +1058,266 @@ function waitForEvent(events, predicate, timeoutMs = 4000) {
 
       await runtime.disposeAll();
     });
+
+    // ── 12. Windows CRLF replace_edit、跨轮次 sessionApprovals、continue >200、复合命令拒绝、9 域与 submit_plan ──
+    await test('CRLF 保留、跨轮次 sessionApprovals、continueRun>200、复合命令拦截与 submit_plan', async () => {
+      const { ws, ckptDir, memDir } = makeSubDirs('case12');
+      const crlfPath = path.join(ws, 'crlf.js');
+      fs.writeFileSync(crlfPath, 'const a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\n', 'utf8');
+      const events = [];
+      let call = 0;
+
+      const mockAiService = {
+        getModelContextWindow,
+        async chatStream(_cfg, messages, _onDelta, tools) {
+          call++;
+          if (call === 1) {
+            return {
+              ok: true,
+              status: 'completed',
+              content: '',
+              toolCalls: [{
+                id: 'e1',
+                name: 'replace_edit',
+                args: { path: 'crlf.js', edits: [{ old_text: 'const a = 1;\nconst b = 2;', new_text: 'const a = 10;\nconst b = 20;' }] },
+              }],
+            };
+          }
+          if (call === 2) {
+            // 验证写后诊断信息与工具输出，并且本会话允许在第 2 轮写入时不重复询问
+            const e1Msg = messages.find(m => m.role === 'tool' && m.tool_call_id === 'e1');
+            assert.ok(e1Msg);
+            return { ok: true, status: 'completed', content: '第一轮完成', toolCalls: [] };
+          }
+          if (call === 3) {
+            return {
+              ok: true,
+              status: 'completed',
+              content: '',
+              toolCalls: [
+                { id: 'c_bad_syntax', name: 'write_file', args: { path: 'broken.js', content: 'function x( {' } },
+                { id: 'c_compound', name: 'run_command', args: { command: 'cd sub && npm publish' } },
+              ],
+            };
+          }
+          return { ok: true, status: 'completed', content: '第二轮完成', toolCalls: [] };
+        },
+      };
+
+      const runtime = createStandardAgentRuntime({
+        aiService: mockAiService,
+        checkpointStore: createCheckpointStore({ baseDir: ckptDir }),
+        memoryStore: createMemoryStore({ baseDir: memDir }),
+        shellJobs: createShellJobManager(),
+        readAuthorityPolicy: () => ({ config: { permWrite: 'confirm', permRun: 'auto', denyCmds: ['npm publish'] }, permissions: {} }),
+        emitEvent: ev => events.push(ev),
+      });
+
+      runtime.startRun({
+        sessionId: 'sess-crlf',
+        projectRoot: ws,
+        cfg: { model: 'gpt-4o', maxRounds: 260 },
+        prompt: '修改 CRLF 文件',
+      });
+
+      const apr1 = await waitForEvent(events, e => e.type === 'approval_request' && e.callId === 'e1');
+      runtime.resolveApproval('sess-crlf', apr1.approvalId, { approved: true, scope: 'session' });
+      await runtime.waitForRun('sess-crlf');
+
+      const diskCrlf = fs.readFileSync(crlfPath, 'utf8');
+      assert.ok(diskCrlf.includes('const a = 10;\r\nconst b = 20;\r\n'));
+
+      // 第二轮：同一 sessionId 下 write 不应再次弹出审批，且 broken.js 应附带诊断警告，复合命令被拦下
+      runtime.startRun({
+        sessionId: 'sess-crlf',
+        projectRoot: ws,
+        cfg: { model: 'gpt-4o' },
+        prompt: '第二轮写损坏脚本和复合危险命令',
+      });
+      const aprComp = await waitForEvent(events, e => e.type === 'approval_request' && e.callId === 'c_compound');
+      assert.equal(aprComp.danger, true);
+      assert.equal(events.some(e => e.type === 'approval_request' && e.callId === 'c_bad_syntax'), false);
+      runtime.resolveApproval('sess-crlf', aprComp.approvalId, { approved: false });
+      await runtime.waitForRun('sess-crlf');
+
+      const badEnd = events.find(e => e.type === 'tool_end' && e.callId === 'c_bad_syntax');
+      assert.ok(badEnd.text.includes('诊断') || badEnd.text.includes('语法'));
+      await runtime.disposeAll();
+    });
+
+    await test('continueRun 突破旧 200 上限并可续跑至 >200 轮完成（最高 500）', async () => {
+      const { ws, ckptDir, memDir } = makeSubDirs('case12b');
+      fs.writeFileSync(path.join(ws, 'f.txt'), 'ok', 'utf8');
+      let roundCall = 0;
+      const runtime = createStandardAgentRuntime({
+        aiService: {
+          getModelContextWindow,
+          async chatStream() {
+            roundCall++;
+            if (roundCall <= 205) {
+              return { ok: true, status: 'completed', content: '', toolCalls: [{ id: 'rf_' + roundCall, name: 'read_file', args: { path: 'f.txt' } }] };
+            }
+            return { ok: true, status: 'completed', content: '突破200轮完成', toolCalls: [] };
+          },
+        },
+        checkpointStore: createCheckpointStore({ baseDir: ckptDir }),
+        memoryStore: createMemoryStore({ baseDir: memDir }),
+        shellJobs: createShellJobManager(),
+        emitEvent: () => {},
+      });
+      runtime.startRun({ sessionId: 'sess-205', projectRoot: ws, cfg: { model: 'gpt-4o' }, maxRounds: 100, prompt: '长循环' });
+      const s1 = await runtime.waitForRun('sess-205');
+      assert.equal(s1.status, 'max_rounds');
+      assert.equal(s1.round, 100);
+
+      const c1 = runtime.continueRun('sess-205', 100);
+      assert.equal(c1.ok, true);
+      assert.equal(c1.maxRounds, 200);
+      const s2 = await runtime.waitForRun('sess-205');
+      assert.equal(s2.status, 'max_rounds');
+      assert.equal(s2.round, 200);
+
+      const c2 = runtime.continueRun('sess-205', 50);
+      assert.equal(c2.ok, true);
+      assert.equal(c2.maxRounds, 250);
+      const s3 = await runtime.waitForRun('sess-205');
+      assert.equal(s3.status, 'done');
+      assert.equal(s3.finalText, '突破200轮完成');
+      await runtime.disposeAll();
+    });
+
+    await test('toolkitPolicy 策略拦截、plan 模式 submit_plan 发射 plan_ready 与子代理用量聚合', async () => {
+      const { ws, ckptDir, memDir } = makeSubDirs('case13');
+      const events = [];
+      let call = 0;
+
+      const mockAiService = {
+        getModelContextWindow,
+        async chatStream(_cfg, _messages, _onDelta, tools, ctx) {
+          call++;
+          if (ctx?.subagentId) {
+            return {
+              ok: true,
+              status: 'completed',
+              content: '子调研结果',
+              toolCalls: [],
+              usage: { prompt_tokens: 100, completion_tokens: 25 },
+            };
+          }
+          if (call === 1) {
+            assert.ok(tools.some(t => t.function.name === 'submit_plan'));
+            return {
+              ok: true,
+              status: 'completed',
+              content: '',
+              toolCalls: [
+                { id: 'tk_off', name: 'activate_toolkit', args: { domain: 'browser' } },
+                { id: 'sub_u', name: 'spawn_subagent', args: { role: '调研员', task: '检查' } },
+                { id: 'sp_1', name: 'submit_plan', args: { title: '改造方案', summary: '按两步完成改造', steps: ['步骤1', '步骤2'], files: ['a.js'] } },
+              ],
+            };
+          }
+          return { ok: true, status: 'completed', content: '规划已提交', toolCalls: [] };
+        },
+      };
+
+      const runtime = createStandardAgentRuntime({
+        aiService: mockAiService,
+        checkpointStore: createCheckpointStore({ baseDir: ckptDir }),
+        memoryStore: createMemoryStore({ baseDir: memDir }),
+        shellJobs: createShellJobManager(),
+        emitEvent: ev => events.push(ev),
+      });
+
+      runtime.startRun({
+        sessionId: 'sess-plan-tk',
+        projectRoot: ws,
+        mode: 'plan',
+        cfg: { model: 'gpt-4o', toolkitPolicy: { browser: 'disabled' } },
+        prompt: '给出改造方案',
+      });
+
+      const finalState = await runtime.waitForRun('sess-plan-tk');
+      assert.equal(finalState.status, 'done');
+      assert.equal(events.find(e => e.type === 'tool_end' && e.callId === 'tk_off').ok, false);
+      assert.ok(events.some(e => e.type === 'plan_ready' && e.plan?.title === '改造方案'));
+      assert.ok(finalState.totalUsage.promptTokens >= 100);
+
+      await runtime.disposeAll();
+    });
+
+    await test('generate_image 写入工作区并发射前端预览 media，不注入非视觉模型上下文且受只读模式限制', async () => {
+      const { ws, ckptDir, memDir } = makeSubDirs('case14-image');
+      const pngBuf = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+      const events = [];
+      let round = 0;
+      let genCalls = 0;
+
+      const mockAiService = {
+        getModelContextWindow,
+        async generateImage(cfg, params) {
+          genCalls++;
+          assert.equal(cfg.baseUrl, 'http://127.0.0.1:8787/v1');
+          assert.equal(params.prompt, '橘猫坐在月亮上');
+          return {
+            ok: true,
+            model: 'hunyuan-image-v3.0',
+            usage: { credit: 5.71 },
+            images: [{ buffer: pngBuf, mimeType: 'image/png', ext: '.png', revisedPrompt: 'orange cat on moon' }],
+          };
+        },
+        async chatStream(_cfg, messages) {
+          round++;
+          if (round === 1) {
+            return {
+              ok: true,
+              status: 'completed',
+              content: '',
+              toolCalls: [{ id: 'img_1', name: 'generate_image', args: { prompt: '橘猫坐在月亮上', output_path: 'art/cat.png' } }],
+            };
+          }
+          // generate_image 的产物仅做 UI 预览，不能注入 image_url 到普通文本模型上下文
+          assert.equal(messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')), false);
+          return { ok: true, status: 'completed', content: '图片已生成并保存。', toolCalls: [] };
+        },
+      };
+
+      const runtime = createStandardAgentRuntime({
+        aiService: mockAiService,
+        checkpointStore: createCheckpointStore({ baseDir: ckptDir }),
+        memoryStore: createMemoryStore({ baseDir: memDir }),
+        shellJobs: createShellJobManager(),
+        emitEvent: ev => events.push(ev),
+      });
+
+      runtime.startRun({
+        sessionId: 'sess-gen-img',
+        projectRoot: ws,
+        mode: 'agent',
+        cfg: { baseUrl: 'http://127.0.0.1:8787/v1', model: 'deepseek-v4.1-flash', permWrite: 'auto' },
+        prompt: '帮我画一只橘猫坐在月亮上',
+      });
+
+      const finalState = await runtime.waitForRun('sess-gen-img');
+      assert.equal(finalState.status, 'done');
+      assert.equal(genCalls, 1);
+      const saved = path.join(ws, 'art', 'cat.png');
+      assert.equal(fs.existsSync(saved), true);
+      assert.equal(Buffer.compare(fs.readFileSync(saved), pngBuf), 0);
+
+      const endEv = events.find(e => e.type === 'tool_end' && e.callId === 'img_1');
+      assert.ok(endEv && endEv.ok === true);
+      assert.equal(endEv.media?.source, 'generate_image');
+      assert.equal(endEv.media?.relPath, 'art/cat.png');
+      assert.equal(endEv.media?.attachToModel, false);
+      assert.match(endEv.text, /5\.71 credits/);
+
+      // ask 只读模式下不向模型提供 generate_image
+      const askTools = require('../src/main/ai/ai-tool-router').getToolsForSession({ mode: 'ask' }).map(t => t.function.name);
+      assert.equal(askTools.includes('generate_image'), false);
+
+      await runtime.disposeAll();
+    });
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

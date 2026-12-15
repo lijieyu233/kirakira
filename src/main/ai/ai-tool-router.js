@@ -76,11 +76,20 @@ const CORE_TOOLS = Object.freeze([
     path: { type: 'string', description: '图片相对路径（png/jpg/webp/gif 等）' },
   }, ['path']),
 
-  fnTool('run_command', '在项目目录执行本地 Shell 命令，支持超时与后台运行。', {
+  fnTool('generate_image', '调用当前服务商的生图接口（如 WorkBuddy 网关 /v1/images/generations）生成图片并保存到项目目录。注意：真实消耗生图积分，仅在 agent 模式且用户要求生图时调用。', {
+    prompt: { type: 'string', description: '英文或中文文生图提示词' },
+    output_path: { type: 'string', description: '保存的项目内相对路径（可选，默认 generated-images/img-*.png）' },
+    model: { type: 'string', description: '指定生图模型 ID（可选，如 hunyuan-image-v3.0、hy-image-3.5，不填由网关自动选择）' },
+    size: { type: 'string', description: '图片尺寸，格式 宽x高，默认 1024x1024' },
+    n: { type: 'integer', minimum: 1, maximum: 4, description: '生成张数，默认 1' },
+  }, ['prompt']),
+
+  fnTool('run_command', '在项目目录执行本地 Shell 命令；前台命令默认复用当前会话的持久化终端（保留 cd 与环境变量），支持超时与后台运行。', {
     command: { type: 'string', description: '要执行的命令' },
     cwd: { type: 'string', description: '相对工作目录（可选）' },
     timeout_ms: { type: 'integer', minimum: 1000, maximum: 600000, description: '超时毫秒数' },
     background: { type: 'boolean', description: '是否以后台任务启动并立即返回 job_id' },
+    reset_shell: { type: 'boolean', description: '是否重置当前会话的持久化终端工作目录与环境变量' },
   }, ['command']),
 
   fnTool('read_command_output', '读取后台或长耗时命令任务的输出日志。', {
@@ -156,6 +165,22 @@ const CORE_TOOLS = Object.freeze([
 
 const CORE_TOOL_MAP = new Map(CORE_TOOLS.map(t => [t.function.name, t]));
 
+const PLAN_SUBMIT_TOOL = fnTool('submit_plan', '在只读规划模式下提交结构化实施计划卡片，供用户审阅后一键批准并开始执行。', {
+  title: { type: 'string', description: '简洁明确的计划标题' },
+  summary: { type: 'string', description: '整体思路与影响范围说明' },
+  steps: {
+    type: 'array',
+    description: '按执行顺序列出具体步骤',
+    items: { type: 'string' },
+  },
+  files: {
+    type: 'array',
+    description: '预计涉及修改或新增的项目相对路径（可选）',
+    items: { type: 'string' },
+  },
+  verification: { type: 'string', description: '完成后的验证方式与命令（可选）' },
+}, ['title', 'summary', 'steps']);
+
 const ASK_CORE_NAMES = new Set([
   'read_file', 'glob_files', 'search_files', 'list_files', 'read_image', 'web_search', 'web_fetch',
 ]);
@@ -200,13 +225,12 @@ const TOOLKIT_CATALOG = Object.freeze({
       fnTool('browser_scroll', '滚动当前网页视口。', {
         direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'] },
       }, ['direction']),
-      fnTool('browser_capture', '截取当前网页视口或指定区域保存到项目内相对路径。', {
-        path: { type: 'string' },
+      fnTool('browser_capture', '截取当前网页视口或指定矩形区域，返回本机 PNG 路径与尺寸；x/y/width/height 需同时提供或全部省略。', {
         x: { type: 'integer', minimum: 0 },
         y: { type: 'integer', minimum: 0 },
-        width: { type: 'integer', minimum: 1 },
-        height: { type: 'integer', minimum: 1 },
-      }, ['path']),
+        width: { type: 'integer', minimum: 1, maximum: 16384 },
+        height: { type: 'integer', minimum: 1, maximum: 16384 },
+      }),
       fnTool('browser_tabs', '查看当前内置浏览器的标签页、最近关闭项与标签组。', {}),
     ],
   },
@@ -257,14 +281,14 @@ const TOOLKIT_CATALOG = Object.freeze({
         write: { type: 'boolean' },
         snapshot: { type: 'string' },
       }, ['connection', 'sql', 'snapshot']),
-      fnTool('database_job', '分页读取 SQL 查询结果、取消或导出结果。', {
+      fnTool('database_job', '分页读取 SQL 查询结果、取消或导出结果；调用前须通过 database_state 获取 snapshot。', {
         operation: { type: 'string', enum: ['read', 'cancel', 'export'] },
         job: { type: 'string' },
         offset: { type: 'integer', minimum: 0 },
         limit: { type: 'integer', minimum: 1, maximum: 500 },
         destination: { type: 'string' },
         snapshot: { type: 'string' },
-      }, ['operation', 'job']),
+      }, ['operation', 'job', 'snapshot']),
     ],
   },
 
@@ -469,6 +493,8 @@ const READ_ONLY_TOOL_NAMES = new Set([
   ...ASK_CORE_NAMES,
   'read_command_output',
   'activate_toolkit',
+  'spawn_subagent',
+  'submit_plan',
   // 兼容完整浏览器/项目/工作台只读工具名
   'browser_selection',
   'browser_frames',
@@ -515,7 +541,7 @@ function normalizeMcpTool(tool, fallbackServerId) {
     };
   }
   const serverId = sanitizeIdentifier(tool.serverId || tool.server || fallbackServerId);
-  const rawToolName = String(tool.name || '').trim();
+  const rawToolName = String(tool.originalName || tool.name || tool.toolName || '').trim();
   if (!rawToolName) return null;
   const fullName = rawToolName.startsWith('mcp__')
     ? rawToolName
@@ -549,8 +575,29 @@ function isReadOnlyTool(name) {
   return READ_ONLY_TOOL_NAMES.has(String(name || '').trim());
 }
 
-function getToolsForSession({ mode = 'agent', activeToolkits = [], mcpTools = [] } = {}) {
+const TOOLKIT_DOMAINS = Object.freeze(
+  Object.values(TOOLKIT_CATALOG).map(tk => Object.freeze({
+    id: tk.domain,
+    label: tk.label,
+    description: tk.description,
+    toolCount: Array.isArray(tk.tools) ? tk.tools.length : 0,
+    readOnlyCount: Array.isArray(tk.readOnlyTools) ? tk.readOnlyTools.length : 0,
+  }))
+);
+
+function normalizeToolkitPolicy(raw) {
+  const out = {};
+  const src = raw && typeof raw === 'object' ? raw : {};
+  for (const domain of Object.keys(TOOLKIT_CATALOG)) {
+    const val = String(src[domain] || 'enabled').trim().toLowerCase();
+    out[domain] = (val === 'disabled' || val === 'readonly') ? val : 'enabled';
+  }
+  return out;
+}
+
+function getToolsForSession({ mode = 'agent', activeToolkits = [], mcpTools = [], toolkitPolicy = null } = {}) {
   const normalizedMode = String(mode || 'agent').trim().toLowerCase();
+  const policy = normalizeToolkitPolicy(toolkitPolicy);
   const active = new Set(
     (Array.isArray(activeToolkits) ? activeToolkits : [...(activeToolkits || [])])
       .map(d => String(d || '').trim().toLowerCase())
@@ -579,8 +626,12 @@ function getToolsForSession({ mode = 'agent', activeToolkits = [], mcpTools = []
         push(tool);
       }
     }
-    for (const tool of PLAN_WORKBENCH_READ_TOOLS) push(tool);
+    push(PLAN_SUBMIT_TOOL);
+    if (policy.project !== 'disabled') {
+      for (const tool of PLAN_WORKBENCH_READ_TOOLS) push(tool);
+    }
     for (const domain of active) {
+      if (policy[domain] === 'disabled') continue;
       const tk = getToolkit(domain);
       if (!tk) continue;
       const ro = new Set(tk.readOnlyTools || []);
@@ -591,12 +642,20 @@ function getToolsForSession({ mode = 'agent', activeToolkits = [], mcpTools = []
     return out;
   }
 
-  // agent 模式：全部核心工具 + 已激活 toolkit + 已连接 MCP 工具
+  // agent 模式：全部核心工具 + 已激活 toolkit（受 domain 策略约束） + 已连接 MCP 工具
   for (const tool of CORE_TOOLS) push(tool);
 
   for (const domain of active) {
+    const domPolicy = policy[domain] || 'enabled';
+    if (domPolicy === 'disabled') continue;
     const tk = getToolkit(domain);
-    if (tk) {
+    if (!tk) continue;
+    if (domPolicy === 'readonly') {
+      const ro = new Set(tk.readOnlyTools || []);
+      for (const tool of tk.tools) {
+        if (ro.has(tool.function.name)) push(tool);
+      }
+    } else {
       for (const tool of tk.tools) push(tool);
     }
   }
@@ -621,13 +680,21 @@ function getToolsForSession({ mode = 'agent', activeToolkits = [], mcpTools = []
   return out;
 }
 
-function buildToolkitSummaryPrompt(mcpServers = []) {
+function buildToolkitSummaryPrompt(mcpServers = [], toolkitPolicy = null) {
+  const policy = normalizeToolkitPolicy(toolkitPolicy);
   const lines = [
     '可用扩展工具包（需要时调用 `activate_toolkit({ domain })` 按需激活）：',
   ];
   for (const tk of Object.values(TOOLKIT_CATALOG)) {
-    const names = tk.tools.map(t => t.function.name).join(', ');
-    lines.push(`- ${tk.domain}（${tk.label}）：${tk.description}［工具：${names}］`);
+    const domPolicy = policy[tk.domain] || 'enabled';
+    if (domPolicy === 'disabled') continue;
+    const ro = new Set(tk.readOnlyTools || []);
+    const names = (domPolicy === 'readonly'
+      ? tk.tools.filter(t => ro.has(t.function.name))
+      : tk.tools
+    ).map(t => t.function.name).join(', ');
+    const tag = domPolicy === 'readonly' ? '（仅只读）' : '';
+    lines.push(`- ${tk.domain}（${tk.label}${tag}）：${tk.description}［工具：${names}］`);
   }
   if (Array.isArray(mcpServers) && mcpServers.length) {
     lines.push('已配置的 MCP 扩展服务：');
@@ -648,7 +715,10 @@ function buildToolkitSummaryPrompt(mcpServers = []) {
 module.exports = {
   CORE_TOOLS,
   CORE_TOOL_MAP,
+  PLAN_SUBMIT_TOOL,
   TOOLKIT_CATALOG,
+  TOOLKIT_DOMAINS,
+  normalizeToolkitPolicy,
   getToolsForSession,
   isReadOnlyTool,
   buildToolkitSummaryPrompt,

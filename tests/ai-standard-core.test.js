@@ -639,7 +639,7 @@ async function test(name, fn) {
 
     // ── 7. ai-tool-router: 模式过滤、只读判定、工具包按需激活与 MCP 挂载 ──
     await test('ai-tool-router 模式过滤(ask/plan/agent)、isReadOnlyTool、toolkit 激活与 MCP 挂载', async () => {
-      assert.equal(ToolRouter.CORE_TOOLS.length, 16);
+      assert.equal(ToolRouter.CORE_TOOLS.length, 17);
       assert.equal(Object.keys(ToolRouter.TOOLKIT_CATALOG).length, 9);
 
       // ask 模式仅只读核心工具
@@ -657,6 +657,7 @@ async function test(name, fn) {
       assert(planNames.includes('git_state'));
       assert(planNames.includes('database_state'));
       assert(!planNames.includes('write_file'));
+      assert(!planNames.includes('generate_image'));
       assert(!planNames.includes('replace_edit'));
       assert(!planNames.includes('run_command'));
       assert(!planNames.includes('git_control'));
@@ -672,6 +673,7 @@ async function test(name, fn) {
       });
       const agentNames = agentTools.map(t => t.function.name);
       assert(agentNames.includes('write_file'));
+      assert(agentNames.includes('generate_image'));
       assert(agentNames.includes('activate_toolkit'));
       assert(agentNames.includes('git_state'));
       assert(agentNames.includes('git_control'));
@@ -940,6 +942,214 @@ async function test(name, fn) {
       );
       assert.deepEqual(sent[1].thinking, { type: 'disabled' });
       assert.equal(sent[1].reasoning_effort, undefined);
+    });
+
+    // ── 13. OpenAI & Anthropic 网关协议兼容性边界 ─────────────────────────
+    await test('OpenAI SSE 空 choices、续传 tool_calls 空 id、空参数 packing 与 stream_options 降级', async () => {
+      let call = 0;
+      const bodies = [];
+      AI.init({
+        fetch: async (_url, opts) => {
+          call++;
+          bodies.push(JSON.parse(opts.body));
+          if (call === 1) {
+            return mockErrorResponse(400, { error: { message: 'Unknown field: stream_options is not supported' } });
+          }
+          return mockStreamResponse([
+            openaiFrame({ choices: [] }),
+            openaiFrame({
+              choices: [{
+                delta: {
+                  tool_calls: [{ index: 0, id: 'call_empty_args', type: 'function', function: { name: 'ui_state', arguments: '' } }],
+                },
+                finish_reason: null,
+              }],
+            }),
+            openaiFrame({
+              choices: [{
+                delta: {
+                  tool_calls: [{ index: 0, id: '', type: '', function: { arguments: '{}' } }],
+                },
+                finish_reason: 'tool_calls',
+              }],
+            }),
+            'data: [DONE]\n\n',
+          ]);
+        },
+      });
+      const res = await AI.chatStream(
+        { baseUrl: 'https://gateway.example.com/v1', apiKey: 'sk-1', model: 'gpt-4o', protocol: 'openai' },
+        [{ role: 'user', content: '查看状态' }],
+        () => {},
+        [{ type: 'function', function: { name: 'ui_state', parameters: { type: 'object', properties: {} } } }],
+        { requestId: 'req-oai-edge' },
+        { retryBaseMs: 5 }
+      );
+      assert.equal(call, 2);
+      assert.equal(bodies[1].stream_options, undefined);
+      assert.equal(res.ok, true);
+      assert.equal(res.toolCalls.length, 1);
+      assert.equal(res.toolCalls[0].id, 'call_empty_args');
+      assert.equal(res.toolCalls[0].args && typeof res.toolCalls[0].args, 'object');
+    });
+
+    await test('Anthropic 过滤无签名 thinking、非推理模型跳过 body.thinking、清理空文本块', async () => {
+      let sentBody = null;
+      AI.init({
+        fetch: async (_url, opts) => {
+          sentBody = JSON.parse(opts.body);
+          return mockStreamResponse([
+            anthropicFrame('message_start', { message: { usage: { input_tokens: 12, output_tokens: 0 } } }),
+            anthropicFrame('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+            anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '完成' } }),
+            anthropicFrame('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } }),
+            anthropicFrame('message_stop', {}),
+          ]);
+        },
+      });
+      const msgs = [
+        { role: 'user', content: '' },
+        {
+          role: 'assistant',
+          content: '',
+          thinkingBlocks: [{ type: 'thinking', thinking: 'no sig' }],
+        },
+        { role: 'user', content: '继续' },
+      ];
+      const res = await AI.chatStream(
+        { baseUrl: 'https://anthropic.example.com', apiKey: 'sk-ant', model: 'claude-3-5-sonnet-20241022', protocol: 'anthropic' },
+        msgs,
+        () => {},
+        [],
+        { requestId: 'req-ant-edge' },
+        { retryBaseMs: 5 }
+      );
+      assert.equal(res.ok, true);
+      assert.equal(sentBody.thinking, undefined);
+      for (const m of sentBody.messages) {
+        assert.ok(!Array.isArray(m.content) || m.content.every(b => !(b.type === 'text' && b.text === '') && !(b.type === 'thinking' && !b.signature)));
+      }
+    });
+
+    // ── 14. 9 域策略、52 项契约一致性、MCP toolName 归一化、plan submit_plan、预剪裁与桥接防连续 user ──
+    await test('toolkitPolicy 9 域策略过滤、MCP toolName 归一、plan submit_plan、预剪裁与压缩桥接', async () => {
+      assert.equal(ToolRouter.TOOLKIT_DOMAINS.length, 9);
+      const policy = ToolRouter.normalizeToolkitPolicy({ browser: 'disabled', git: 'readonly', project: 'enabled' });
+      assert.equal(policy.browser, 'disabled');
+      assert.equal(policy.git, 'readonly');
+
+      const summary = ToolRouter.buildToolkitSummaryPrompt([], policy);
+      assert.equal(summary.includes('- browser（'), false);
+      assert.ok(summary.includes('- git（') && summary.includes('（仅只读）'));
+
+      const gitReadOnlyTools = ToolRouter.getToolsForSession({
+        mode: 'agent',
+        activeToolkits: ['browser', 'git'],
+        toolkitPolicy: policy,
+        mcpTools: [
+          { serverId: 'gh', toolName: 'list_prs', description: 'List PRs', inputSchema: { type: 'object', properties: {} } },
+          { serverId: 'gh', name: 'mcp__gh__get_pr', description: 'Get PR', inputSchema: { type: 'object', properties: {} } },
+        ],
+      }).map(t => t.function.name);
+      assert.equal(gitReadOnlyTools.includes('browser_open'), false);
+      assert.ok(gitReadOnlyTools.includes('git_state'));
+      assert.equal(gitReadOnlyTools.includes('git_control'), false);
+      assert.ok(gitReadOnlyTools.includes('mcp__gh__list_prs'));
+      assert.ok(gitReadOnlyTools.includes('mcp__gh__get_pr'));
+      assert.equal(gitReadOnlyTools.includes('submit_plan'), false);
+
+      const planTools = ToolRouter.getToolsForSession({ mode: 'plan' }).map(t => t.function.name);
+      assert.ok(planTools.includes('submit_plan'));
+      assert.equal(ToolRouter.isReadOnlyTool('submit_plan'), true);
+
+      // 52 个工作台工具 Schema 字段与渲染端契约逐一核对
+      const fsRead = name => fs.readFileSync(path.join(__dirname, '../renderer', name), 'utf8');
+      const rendererCode = [
+        'ai-workbench-tools.js',
+        'ai-project-tools.js',
+        'ai-browser-tools.js',
+        'ai-ssh-tools.js',
+        'ai-launch-tools.js',
+      ].map(fsRead).join('\n');
+      for (const meta of Object.values(ToolRouter.TOOLKIT_CATALOG)) {
+        for (const t of meta.tools) {
+          assert.ok(rendererCode.includes(t.function.name), `缺少渲染端定义: ${t.function.name}`);
+        }
+      }
+
+      // 预剪裁超长旧工具输出 + 压缩后防连续 user 消息
+      const bloated = [
+        { role: 'user', content: '问题1' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'old_1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'old_1', name: 'read_file', content: 'A'.repeat(20000) },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'new_1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'new_1', name: 'read_file', content: 'B'.repeat(500) },
+        { role: 'user', content: '问题2' },
+        { role: 'assistant', content: '收尾回复' },
+      ];
+      const pruned = Compaction.pruneOversizedToolResults(bloated, { maxToolChars: 4000, keepTailTools: 1 });
+      assert.ok(Array.isArray(pruned));
+      assert.equal(pruned[2]._pruned, true);
+      assert.ok(pruned[2].content.length <= 4200);
+      assert.equal(pruned[4].content, 'B'.repeat(500));
+
+      const compactRes = await Compaction.compactMessages({
+        cfg: { baseUrl: 'https://api.example.com/v1', model: 'gpt-4o' },
+        messages: bloated,
+        keepRecent: 2,
+        aiService: { async chatStream() { return { ok: true, complete: true, content: '## 当前目标\n测试摘要' }; } },
+      });
+      const nonSys = compactRes.messages.filter(m => m.role !== 'system');
+      assert.equal(nonSys[0].role, 'user');
+      assert.equal(nonSys[1].role, 'assistant');
+      assert.equal(nonSys[2].role, 'user');
+    });
+
+    await test('aiService.generateImage 支持 /v1/images/generations 回退、b64_json 与 URL 下载', async () => {
+      const pngBuf = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+      const seen = [];
+      AI.init({
+        async fetch(url, init) {
+          seen.push({ url: String(url), method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null });
+          if (String(url) === 'http://127.0.0.1:8787/images/generations') {
+            return mockErrorResponse(404, { error: { message: 'not found' } });
+          }
+          if (String(url) === 'http://127.0.0.1:8787/v1/images/generations') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'content-type': 'application/json' }),
+              text: async () => JSON.stringify({
+                model: 'hunyuan-image-v3.0',
+                data: [{ b64_json: pngBuf.toString('base64') }, { url: 'https://cos.example.invalid/pic.png' }],
+                usage: { credit: 5.5 },
+              }),
+            };
+          }
+          if (String(url) === 'https://cos.example.invalid/pic.png') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'content-type': 'image/png' }),
+              arrayBuffer: async () => pngBuf.buffer.slice(pngBuf.byteOffset, pngBuf.byteOffset + pngBuf.byteLength),
+            };
+          }
+          throw Error('unexpected url: ' + url);
+        },
+      });
+      const res = await AI.generateImage({ baseUrl: 'http://127.0.0.1:8787', apiKey: 'agt_key' }, { prompt: '星空猫', n: 2 });
+      assert.equal(res.ok, true);
+      assert.equal(res.model, 'hunyuan-image-v3.0');
+      assert.equal(res.usage.credit, 5.5);
+      assert.equal(res.images.length, 2);
+      assert.equal(res.images[0].mimeType, 'image/png');
+      assert.equal(res.images[0].ext, '.png');
+      assert.equal(Buffer.compare(res.images[1].buffer, pngBuf), 0);
+      assert.deepEqual(seen.map(x => x.url), [
+        'http://127.0.0.1:8787/images/generations',
+        'http://127.0.0.1:8787/v1/images/generations',
+        'https://cos.example.invalid/pic.png',
+      ]);
     });
 
     console.log(`结果: ${passed} 通过, 0 失败`);
