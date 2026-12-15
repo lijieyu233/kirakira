@@ -8547,10 +8547,6 @@ const AiPanel = (() => {
     return !!head && showHistoryWorkspaceMenu(head, x, y);
   }
 
-  function openWorkspaceRoots() {
-    return new Map((window.App?.getProjects?.() || []).map(project => [pathKey(project.path), project.path]).filter(([key]) => key));
-  }
-
   function historyStatusIcon(running, unread) {
     const tip = running ? ' title="运行中"' : unread ? ' title="已完成 · 未查看"' : '';
     return '<span class="ai-hist-indicator" aria-hidden="true"' + tip + '>' +
@@ -8585,7 +8581,6 @@ const AiPanel = (() => {
     const expandedFor = (key, items) => activity
       ? activity.expansion.get(key) ?? true
       : narrow || (historyWorkspaces.get(key)?.expanded ?? defaultHistoryExpanded(key, items, root, running));
-    const opened = dsh ? openWorkspaceRoots() : new Map();
     const catalog = currentCodexCatalog();
     const bindings = new Map((catalog?.bindings || []).map(entry => [pathKey(entry.rootDir), entry]));
     const currentBinding = (catalog?.workspaceRoot === root ? catalog.activeBinding : null) || bindings.get(root);
@@ -8630,7 +8625,7 @@ const AiPanel = (() => {
       groups.get(key).push(session);
     }
     if (!flat && !narrow && !activity) {
-      for (const key of [...opened.keys(), ...registered.keys()]) {
+      for (const key of registered.keys()) {
         if (!groups.has(key) && (!codex || !codexArchivedProjects.has(registered.get(key)?.id))) groups.set(key, []);
       }
     }
@@ -8649,7 +8644,7 @@ const AiPanel = (() => {
       || order(a) - order(b) || Number(b === root) - Number(a === root));
     const orderAdditions = codex && catalog && !narrow && !activity ? new Map() : null;
     const ordered = codex ? applyCodexOrder(defaultOrder, 'projects', ([key]) => key, orderAdditions) : defaultOrder;
-    const isOtherWorkspace = key => dsh && !activity && !flat && !tree && key !== root && !opened.has(key) && !registered.has(key);
+    const isOtherWorkspace = key => dsh && !activity && !flat && !tree && key !== root && !registered.has(key);
     const showOther = narrow || (otherWorkspacesExpanded ?? ordered.every(([key]) => isOtherWorkspace(key)));
     const entries = tree ? historyTree(ordered, expandedFor) : ordered;
     const otherIds = [];
@@ -8661,7 +8656,7 @@ const AiPanel = (() => {
       const recent = key === codexRecentKey;
       const groupRoot = codex
         ? boundRoots.get(workspace?.id) || workspace?.roots[0] || ''
-        : unassigned ? '' : items[0]?.rootDir || opened.get(key) || workspace?.rootDir || '';
+        : unassigned ? '' : items[0]?.rootDir || workspace?.rootDir || '';
       const current = codex ? key === currentProject : !unassigned && key === root;
       const editorCurrent = codex ? key === editorProject : !unassigned && key === editor;
       const savedExpansion = codex ? codexExpansion.get(codexExpansionId(key)) : undefined;
@@ -8927,7 +8922,7 @@ const AiPanel = (() => {
         const root = jump.dataset.histJump, key = pathKey(root);
         const registered = (catalogUsable() && dshCatalog.workspaces.has(key)) ||
           currentCodexCatalog()?.projects.some(project => project.roots.some(directory => pathKey(directory) === key));
-        const known = registered || openWorkspaceRoots().has(key) ||
+        const known = registered ||
           sessionsForHist().all.some(item => !item.unknownRoot && pathKey(item.rootDir) === key);
         if (known && await App.openProject(root).catch(() => false)) App.showTool('sessions');
         return;

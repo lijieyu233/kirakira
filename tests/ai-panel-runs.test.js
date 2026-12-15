@@ -1673,7 +1673,10 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     let reads = 0;
     f.catalogRead = async () => {
       reads++;
-      return {ok:true,items:[
+      return {ok:true,workspaces:[
+        {rootDir:f.A, title:'A'},
+        {rootDir:f.B, title:'B'},
+      ],items:[
         {sessionId:'session-own', title:'A 的会话', cwd:f.A, updatedAt:30},
         {sessionId:'session-next', title:'B 的会话', cwd:f.B, updatedAt:20},
         {sessionId:'session-third', title:'第三个工作区会话', cwd:third, updatedAt:10},
@@ -1718,7 +1721,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     assert.equal(f.element('.ai-hist-group-title[aria-current="location"]').closest('.ai-hist-group').dataset.root,f.B);
     assert.equal(reads,1);
   });
-  await test('MyIDE 已打开项目和 DSH 工作区直接合并，同路径去重且保留空工作区', async () => {
+  await test('DSH 工作区按宿主登记展示，不混入未登记的 IDE 已打开项目，同路径去重且保留 DSH 空工作区', async () => {
     const f=fixture(), dshOnly=path.join(f.dir,'dsh-only'), dshEmpty=path.join(f.dir,'dsh-empty');
     const dshSpelling=f.A.toUpperCase().replaceAll('\\','/')+'/';
     f.w.App.getProjects=()=>[{path:f.A},{path:f.B}];
@@ -1736,9 +1739,9 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     f.openSessions();
     await until(()=>f.element('[data-id="host:session-foreign"]'));
     const groups=()=>[...f.w.document.querySelectorAll('.ai-hist-group:not([hidden])')];
-    assert.equal(groups().length,4);
+    assert.equal(groups().length,3);
     const names=groups().map(group=>group.querySelector('.ai-hist-workspace-name').textContent);
-    assert.deepEqual([...names].sort(),['B','共享工作区','DSH 已登记','DSH 空工作区'].sort());
+    assert.deepEqual([...names].sort(),['共享工作区','DSH 已登记','DSH 空工作区'].sort());
     assert(!f.element('[data-id="host:session-foreign"]').closest('.ai-hist-group').hidden);
     assert(f.element('[data-id="host:session-other"]').closest('.ai-hist-group').hidden);
     const empty=groups().find(group=>group.dataset.root===dshEmpty);
@@ -1854,21 +1857,27 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     assert.equal(f.w.document.activeElement,options);
     assert(f.element('[data-id="'+id+'"]'));
   });
-  await test('没有 DSH 会话的已打开项目也能从会话栏跳转', async () => {
-    const f = fixture();
+  await test('未登记的已打开空项目不混入 DSH 会话栏，DSH 已登记空工作区可跳转', async () => {
+    const f = fixture(), dshEmpty = path.join(f.dir, 'dsh-empty');
     f.w.App.getProjects = () => [{path:f.A}, {path:f.B}];
     f.w.App.openProject = async root => { f.switchRoot(root); return true; };
-    f.dshCatalog = [{sessionId:'session-own', title:'A 的会话', cwd:f.A}];
+    f.catalogRead = async () => ({
+      ok: true,
+      workspaces: [{rootDir:f.A, title:'A'}, {rootDir:dshEmpty, title:'DSH 空工作区'}],
+      items: [{sessionId:'session-own', title:'A 的会话', cwd:f.A}],
+    });
     await f.w.AiPanel.setConfig({engine:'dsh'});
     f.w.App.showTool('sessions');
     await until(() => f.element('[data-id="session-own"]'));
-    const empty = [...f.w.document.querySelectorAll('.ai-hist-group')].find(group => group.dataset.root === f.B);
+    const groups = [...f.w.document.querySelectorAll('.ai-hist-group')];
+    assert(!groups.some(group => group.dataset.root === f.B));
+    const empty = groups.find(group => group.dataset.root === dshEmpty);
     assert(empty.querySelector('[data-hist-toggle]').disabled);
     assert.equal(empty.querySelector('.ai-hist-workspace-count').textContent,'0');
     empty.querySelector('[data-hist-jump]').click();
-    await until(() => f.w.App.root === f.B);
+    await until(() => f.w.App.root === dshEmpty);
     const current = f.element('.ai-hist-group-title[aria-current="location"]').closest('.ai-hist-group');
-    assert.equal(current.dataset.root,f.B);
+    assert.equal(current.dataset.root,dshEmpty);
     assert(!current.querySelector('[data-hist-toggle]').textContent.includes('当前'));
     assert.equal(f.w.App.getTool(),'sessions');
   });
