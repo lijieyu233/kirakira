@@ -192,8 +192,10 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     gitRefreshes.length = 0;
 
     // 1. 点击左侧书架按钮 → 进入独立书架空间
+    aiEditorProjectChanges.length = 0;
     d.getElementById('tool-bookshelf').click();
     await tick(30);
+    assert(aiEditorProjectChanges.some(c => c?.followEditor === true), '进入阅读空间应通知 AiPanel 切换至阅读/书库会话');
     assert.equal(w.App.getSpaceMode(), 'bookshelf');
     assert.equal(d.body.dataset.appSpace, 'bookshelf');
     assert.equal(d.getElementById('space-mode-badge').hidden, false);
@@ -208,14 +210,18 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     assert.equal(gitRefreshes.length, 0, '进入书架空间不得触发 Git 扫描');
 
     // 2. 添加并切换两个独立书库：顶栏展示书库列表，零污染开发项目清单
+    aiEditorProjectChanges.length = 0;
     await w.App.openBookshelfLibrary('D:/lib-a');
     await tick(30);
+    assert(aiEditorProjectChanges.some(c => c?.followEditor === true), '打开 lib-a 书库应通知 AiPanel 切换会话');
     assert.equal(d.querySelectorAll('.shelf-card').length, 1);
     assert.match(d.querySelector('.shelf-card').textContent, /三体/);
     assert.equal(d.querySelector('.shelf-feedback').classList.contains('is-visible'), false, '常规扫描成功静默，不常驻底部提示条');
 
+    aiEditorProjectChanges.length = 0;
     await w.App.openBookshelfLibrary('D:/lib-b');
     await tick(30);
+    assert(aiEditorProjectChanges.some(c => c?.followEditor === true), '切换至 lib-b 书库应通知 AiPanel 切换会话');
     assert.equal(d.querySelectorAll('.shelf-card').length, 1);
     assert.match(d.querySelector('.shelf-card').textContent, /海贼/);
     assert.equal(setRecentCalls.length, 0, '书库切换绝不污染开发 fs.setRecent');
@@ -246,8 +252,10 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     await tick(15);
     assert.equal(w.App.getSpaceMode(), 'bookshelf', '书架空间内允许打开书籍大纲，不误踢回开发空间');
 
+    aiEditorProjectChanges.length = 0;
     d.getElementById('btn-leave-study').click();
     await tick(35);
+    assert(aiEditorProjectChanges.some(c => c === null || c?.followEditor !== true), '离开阅读空间返回开发应恢复开发锚点会话（不传 followEditor: true）');
     assert.equal(w.App.getSpaceMode(), 'dev');
     assert.equal(d.body.dataset.appSpace, undefined);
     assert.equal(d.getElementById('space-mode-badge').hidden, true);
@@ -266,8 +274,10 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     await tick(30);
     assert.equal(w.App.getSpaceMode(), 'bookshelf');
     assert.equal(d.getElementById('space-mode-badge').textContent, '阅读空间');
+    aiEditorProjectChanges.length = 0;
     d.getElementById('tool-git').click();
     await tick(35);
+    assert(aiEditorProjectChanges.some(c => c === null || c?.followEditor !== true), '从阅读空间点开发工具返回开发应恢复开发锚点会话');
     assert.equal(w.App.getSpaceMode(), 'dev');
     assert.equal(w.App.root, 'D:/dev-proj');
   } finally {

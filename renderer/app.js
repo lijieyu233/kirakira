@@ -2103,7 +2103,7 @@ const App = (() => {
         renderProjectBar();
         renderToolStrip();
         renderEmptyRecent();
-        window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
+        window.AiPanel?.onEditorProjectChange?.();
         return true;
       }
       if (!await saveBeforeLeaving()) return false;
@@ -2113,7 +2113,7 @@ const App = (() => {
       const sessionSidebar = !wasOtherSpace && (root || sideTool === 'sessions')
         ? { selected: getSidePanelTool() === 'sessions', collapsed: sideCollapsed }
         : null;
-      window.AiPanel?.beforeProjectChange?.(p);
+      if (!wasOtherSpace) window.AiPanel?.beforeProjectChange?.(p);
       if (p !== devRoot || refreshCurrent) Viewer.closeAll();
       await activateProject(p, sessionSidebar, { skipStudySync: true });
       return true;
@@ -2275,7 +2275,7 @@ const App = (() => {
       }
       renderProjectBar();
       renderEmptyRecent();
-      window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
+      window.AiPanel?.onEditorProjectChange?.();
       return true;
     });
   }
@@ -2320,6 +2320,7 @@ const App = (() => {
     else window.Bookshelf?.show?.();
     syncSpaceChrome();
     renderToolStrip();
+    window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
     return Promise.resolve(true);
   }
 
@@ -2365,6 +2366,7 @@ const App = (() => {
     }
     syncSpaceChrome();
     renderToolStrip();
+    window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
     return Promise.resolve(true);
   }
 
@@ -2399,6 +2401,7 @@ const App = (() => {
     renderProjectBar();
     renderToolStrip();
     renderEmptyRecent();
+    window.AiPanel?.onEditorProjectChange?.();
     return true;
   }
 
@@ -2442,6 +2445,7 @@ const App = (() => {
     renderProjectBar();
     renderToolStrip();
     window.Shortcuts?.invalidateContext?.();
+    window.AiPanel?.onEditorProjectChange?.(restoreStudy ? { followEditor: true } : undefined);
     return true;
   }
 
@@ -2460,6 +2464,7 @@ const App = (() => {
     }
     window.ReadingSpace?.refreshLibraries?.();
     await window.Bookshelf?.onLibraryChanged?.(p);
+    window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
     return true;
   }
 
@@ -2478,7 +2483,10 @@ const App = (() => {
       try { window.Reader?.setLibraryRoot?.(next); } catch {
         try { if (next) localStorage.setItem('myide-bookshelf-root', next); else localStorage.removeItem('myide-bookshelf-root'); } catch {}
       }
-      if (spaceMode === 'bookshelf') await window.Bookshelf?.onLibraryChanged?.(next);
+      if (spaceMode === 'bookshelf') {
+        await window.Bookshelf?.onLibraryChanged?.(next);
+        window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
+      }
     }
     window.ReadingSpace?.refreshLibraries?.();
     return true;

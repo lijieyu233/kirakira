@@ -1166,6 +1166,145 @@ async function test(name, fn) {
     }
   });
 
+  await test('8. 开发空间切换项目保持当前会话，仅学习与阅读空间切换并在返回开发后恢复锚点会话', async () => {
+    const f = createPanelFixture();
+    const devA = f.projectRoot;
+    const devB = 'D:/dev-b';
+    const devC = 'D:/dev-c';
+    const study1 = 'D:/study-1';
+    const study2 = 'D:/study-2';
+    const libA = 'D:/lib-a';
+    const libB = 'D:/lib-b';
+    const savedDiskRoots = [];
+    let spaceMode = 'dev';
+    let shelfRoot = '';
+    try {
+      f.w.myIDE.ai.standard.sessions = {
+        save: async (rootDir) => { savedDiskRoots.push(rootDir); return { ok: true }; },
+        list: async () => ({ ok: true, sessions: [] }),
+        listAll: async () => ({ ok: true, sessions: [] }),
+        get: async () => ({ ok: false }),
+      };
+      f.w.App.getSpaceMode = () => spaceMode;
+      f.w.App.getBookshelfRoot = () => shelfRoot;
+      f.w.App.getPageContext = () => {
+        if (spaceMode === 'bookshelf') {
+          return { id: 'bookshelf', name: '书架', tool: 'bookshelf', projectContext: false, spaceMode: 'bookshelf', bookshelfActive: true };
+        }
+        return { id: 'project', name: '项目', tool: spaceMode === 'study' ? 'study' : 'project', projectContext: true };
+      };
+      await f.w.AiPanel.setConfig({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
+      const doc = f.w.document;
+      const input = doc.getElementById('ai-input');
+
+      // 1) 在开发空间项目 A 发送一条消息并完成（形成 A 会话）
+      input.value = '开发A的问题';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 1);
+      const devASid = f.state.runs[0].sessionId;
+      f.state.onEvent({ type: 'run_start', sessionId: devASid, runId: 'r_a', turnId: f.state.runs[0].turnId });
+      f.state.onEvent({ type: 'text_delta', sessionId: devASid, delta: '开发A的回答' });
+      f.state.onEvent({ type: 'run_end', sessionId: devASid, turnId: f.state.runs[0].turnId, status: 'done', text: '开发A的回答' });
+      await tick();
+
+      // 2) 开发空间内 A -> B -> C 切换具体项目：会话始终停留在 A
+      f.w.AiPanel.beforeProjectChange(devB);
+      f.w.App.root = devB;
+      f.w.AiPanel.onEditorProjectChange();
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().current, devASid);
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + devA);
+      assert(doc.getElementById('ai-msgs').textContent.includes('开发A的回答'));
+
+      f.w.AiPanel.beforeProjectChange(devC);
+      f.w.App.root = devC;
+      f.w.AiPanel.onEditorProjectChange();
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().current, devASid);
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + devA);
+      assert(doc.getElementById('ai-msgs').textContent.includes('开发A的回答'));
+
+      // 3) 进入学习空间（study1 -> study2）：各自切换到对应学习目录会话
+      spaceMode = 'study';
+      f.w.App.root = study1;
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + study1);
+      assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, 'study-1');
+      assert(!doc.getElementById('ai-msgs').textContent.includes('开发A的回答'));
+
+      input.value = '学习1笔记';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 2);
+      const study1Sid = f.state.runs[1].sessionId;
+      f.state.onEvent({ type: 'run_start', sessionId: study1Sid, runId: 'r_s1', turnId: f.state.runs[1].turnId });
+      f.state.onEvent({ type: 'text_delta', sessionId: study1Sid, delta: '学习1回答' });
+      f.state.onEvent({ type: 'run_end', sessionId: study1Sid, turnId: f.state.runs[1].turnId, status: 'done', text: '学习1回答' });
+      await tick();
+
+      f.w.App.root = study2;
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + study2);
+      assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, 'study-2');
+
+      // 4) 进入阅读空间：先测试未选书库时的独立 :reader 会话（且不写虚假磁盘目录），再切 libA -> libB
+      spaceMode = 'bookshelf';
+      shelfRoot = '';
+      f.w.App.root = devC;
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:reader');
+      assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, '阅读空间');
+      input.value = '空书库阅读提问';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 3);
+      f.state.onEvent({ type: 'run_start', sessionId: f.state.runs[2].sessionId, runId: 'r_r0', turnId: f.state.runs[2].turnId });
+      f.state.onEvent({ type: 'text_delta', sessionId: f.state.runs[2].sessionId, delta: '空书库回答' });
+      f.state.onEvent({ type: 'run_end', sessionId: f.state.runs[2].sessionId, turnId: f.state.runs[2].turnId, status: 'done', text: '空书库回答' });
+      await tick();
+      assert.equal(savedDiskRoots.includes('reader'), false, '空书库不应将 "reader" 当作真实磁盘目录调用 sessions.save');
+
+      shelfRoot = libA;
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + libA);
+      assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, 'lib-a');
+      input.value = '书库A提问';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 4);
+      f.state.onEvent({ type: 'run_start', sessionId: f.state.runs[3].sessionId, runId: 'r_la', turnId: f.state.runs[3].turnId });
+      f.state.onEvent({ type: 'text_delta', sessionId: f.state.runs[3].sessionId, delta: '书库A回答' });
+      f.state.onEvent({ type: 'run_end', sessionId: f.state.runs[3].sessionId, turnId: f.state.runs[3].turnId, status: 'done', text: '书库A回答' });
+      await tick();
+
+      shelfRoot = libB;
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + libB);
+      assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, 'lib-b');
+      assert(!doc.getElementById('ai-msgs').textContent.includes('书库A回答'));
+
+      // 5) 返回开发空间（此时编辑器仍在 devC）：应精确恢复离开前锚定的 devA 会话，并在之后切开发项目仍保持不切
+      spaceMode = 'dev';
+      f.w.App.root = devC;
+      f.w.AiPanel.onEditorProjectChange();
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + devA);
+      assert.equal(f.w.AiPanel.aiState().current, devASid);
+      assert(doc.getElementById('ai-msgs').textContent.includes('开发A的回答'));
+
+      f.w.AiPanel.beforeProjectChange('D:/dev-d');
+      f.w.App.root = 'D:/dev-d';
+      f.w.AiPanel.onEditorProjectChange();
+      await tick();
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + devA);
+      assert.equal(f.w.AiPanel.aiState().current, devASid);
+    } finally {
+      f.close();
+    }
+  });
+
   console.log(`ai-standard-ui: ${passed} 通过 / 0 失败`);
 })().catch(err => {
   console.error(err.stack || err);

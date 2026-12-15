@@ -795,8 +795,21 @@ const AiPanel = (() => {
   let curSessionId = null;   // 当前会话 id（历史会话列表用）
   // 正文身份与可续聊身份必须一起确认；只读/加载中不能退回 inspect 自动创建另一条会话。
   let dshSessionAccess = null;
-  const editorRoot = () => window.App?.root || '';
+  const currentSpaceMode = () => {
+    const mode = window.App?.getSpaceMode?.();
+    return (mode === 'study' || mode === 'bookshelf' || mode === 'browser' || mode === 'dev') ? mode : 'dev';
+  };
+  const editorRoot = () => (currentSpaceMode() === 'bookshelf' ? (window.App?.getBookshelfRoot?.() || '') : (window.App?.root || ''));
   let conversationRoot = null, conversationPage = null;
+  let lastSessionSpace = 'dev';
+  let devSpaceAnchor = null; // { root: string, page: object | null }
+  function updateDevSpaceAnchor(explicitRoot = null, explicitPage = null) {
+    if (currentSpaceMode() !== 'dev') return;
+    const r = normalizeConversationRoot(explicitRoot ?? workspaceRoot());
+    if (!r) return;
+    const page = explicitPage || conversationPage || { id: 'project', name: sessionRootLabel(r), projectContext: true };
+    devSpaceAnchor = { root: r, page: { ...page } };
+  }
   const normalizeConversationRoot = root => (typeof root === 'string' && root.trim() ? root : '');
   function clearEmptyConversationRoot() {
     if (conversationRoot !== null && !normalizeConversationRoot(conversationRoot)) {
@@ -7473,7 +7486,15 @@ const AiPanel = (() => {
   const LS_SESS = 'myide-ai-sessions';
   const SESS_LIMIT = 30;
   // 历史和运行身份始终使用会话工作区，编辑器切换不会迁移会话。
-  function sessKey() { return backgroundView?.scope || LS_SESS + ':' + workspaceRoot()+(nativeEngine()?':'+getConfig().engine+(isCodex()&&dshScope()==='reader'?':reader':''):''); }
+  function sessKey() {
+    if (backgroundView?.scope) return backgroundView.scope;
+    const root = workspaceRoot();
+    if (nativeEngine()) {
+      return LS_SESS + ':' + root + ':' + getConfig().engine + (isCodex() && dshScope() === 'reader' ? ':reader' : '');
+    }
+    const readerOnly = !root && (currentSpaceMode() === 'bookshelf' || ['reader', 'bookshelf'].includes(currentPage().id));
+    return LS_SESS + ':' + (readerOnly ? 'reader' : root);
+  }
   /**
    * 后台运行记录的键：挂起与恢复**必须用同一个算法**。
    *
@@ -7623,23 +7644,26 @@ const AiPanel = (() => {
     const nextAll = preserveTs ? all.map(x => x.id === curSessionId ? nextEntry : x) : [nextEntry, ...all.filter(x => x.id !== curSessionId)];
     saveSessions(nextAll, targetKey);
     if (isStandardEngine() && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
-      const root = targetKey.startsWith(LS_SESS + ':') ? targetKey.slice(LS_SESS.length + 1) : workspaceRoot();
-      const rk = pathKey(root);
-      const summary = {
-        id: nextEntry.id,
-        title: nextEntry.title,
-        projectRoot: root,
-        ts: nextEntry.ts,
-        updatedAt: nextEntry.ts,
-        usage: nextEntry.usage,
-      };
-      standardDiskSessionsCache = [
-        summary,
-        ...standardDiskSessionsCache.filter(x => !(x?.id === nextEntry.id && pathKey(x?.projectRoot) === rk)),
-      ];
-      Promise.resolve(window.myIDE.ai.standard.sessions.save(root, nextEntry)).catch(() => {});
+      const rawRoot = targetKey.startsWith(LS_SESS + ':') ? targetKey.slice(LS_SESS.length + 1) : workspaceRoot();
+      const root = rawRoot === 'reader' ? '' : rawRoot;
+      if (root) {
+        const rk = pathKey(root);
+        const summary = {
+          id: nextEntry.id,
+          title: nextEntry.title,
+          projectRoot: root,
+          ts: nextEntry.ts,
+          updatedAt: nextEntry.ts,
+          usage: nextEntry.usage,
+        };
+        standardDiskSessionsCache = [
+          summary,
+          ...standardDiskSessionsCache.filter(x => !(x?.id === nextEntry.id && pathKey(x?.projectRoot) === rk)),
+        ];
+        Promise.resolve(window.myIDE.ai.standard.sessions.save(root, nextEntry)).catch(() => {});
+      }
     }
-    if (!backgroundView) { renderCurrentSessionTitle(); refreshHistInPlace(); }
+    if (!backgroundView) { renderCurrentSessionTitle(); refreshHistInPlace(); updateDevSpaceAnchor(); }
     rememberSession(targetKey);
     if(backgroundView||nativeEngine()||isStandardEngine())localStorage.removeItem(targetKey+':draft');
   }
@@ -7982,11 +8006,12 @@ const AiPanel = (() => {
     const origin = document.getElementById('ai-session-origin'), bar = document.getElementById('ai-session-preview-bar');
     const foreign = dshSessionAccess?.foreign;
     const root = sessionRoot(), detached = !!root && pathKey(root) !== pathKey(editorRoot());
+    const inBookshelf = currentSpaceMode() === 'bookshelf';
     if (origin) {
       const page = currentPage();
       origin.classList.remove('hidden');
-      const label = foreign || detached || page.projectContext ? sessionRootLabel(root) : page.name;
-      origin.title = foreign || detached ? '会话工程：'+root : page.projectContext ? '当前工程：'+(root || '未打开工程') : page.name+'（未附带项目文件）';
+      const label = foreign || detached || page.projectContext || (inBookshelf && root) ? sessionRootLabel(root) : (inBookshelf ? '阅读空间' : page.name);
+      origin.title = foreign || detached ? '会话工程：'+root : inBookshelf ? (root ? '当前书库：'+root : '阅读空间（未选择书库目录）') : page.projectContext ? '当前工程：'+(root || '未打开工程') : page.name+'（未附带项目文件）';
       const engine = getConfig().engine;
       const showOrigin = (foreign && isDsh(engine)) || (detached && engine === 'antigravity');
       origin.classList.toggle('is-detached', showOrigin);
@@ -9793,6 +9818,7 @@ const AiPanel = (() => {
     renderSessionOrigin();
     renderCurrentSessionTitle();
     renderCodexGoal();
+    updateDevSpaceAnchor();
     refreshHistInPlace();
     restoreBackgroundRun();
   }
@@ -10695,6 +10721,7 @@ const AiPanel = (() => {
     renderUsage();renderBackgroundStatus();scrollBottom();
     if (getConfig().engine === 'antigravity') rememberLastAntigravitySession();
     ensureDshWatch(record.run.status !== 'active');
+    updateDevSpaceAnchor();
     return true;
   }
   let visibleBackgroundCompletions = [];
@@ -10745,15 +10772,52 @@ const AiPanel = (() => {
     status.replaceChildren(...buttons);
   }
   function beforeProjectChange(nextRoot) {
+    if (currentSpaceMode() !== 'dev') return;
     clearEmptyConversationRoot();
     const root = normalizeConversationRoot(editorRoot());
     if (root && conversationRoot === null && pathKey(root) !== pathKey(nextRoot)) {
       conversationPage = currentPage();
       conversationRoot = root;
     }
+    updateDevSpaceAnchor();
   }
   function onEditorProjectChange(options = null) {
+    const space = currentSpaceMode();
+    const prevSpace = lastSessionSpace;
+    if (space !== 'browser') lastSessionSpace = space;
     const followEditor = options?.followEditor === true;
+    // 学习空间与阅读空间始终切换到对应空间的目标目录会话，不继承开发空间锁定工程
+    if (space === 'study' || space === 'bookshelf') {
+      conversationRoot = null;
+      conversationPage = null;
+      if (loadedSessionKey !== sessKey()) onProjectChange();
+      else {
+        onPageChange();
+        renderSessionOrigin();
+        refreshHistInPlace();
+      }
+      return;
+    }
+    // 从学习/阅读等非开发空间返回开发空间时，恢复离开前锚定的开发空间会话
+    if (space === 'dev' && prevSpace !== 'dev' && !followEditor) {
+      const anchorRoot = normalizeConversationRoot(devSpaceAnchor?.root);
+      const curEditor = normalizeConversationRoot(editorRoot());
+      if (anchorRoot && (!curEditor || pathKey(anchorRoot) !== pathKey(curEditor))) {
+        conversationRoot = anchorRoot;
+        conversationPage = devSpaceAnchor?.page ? { ...devSpaceAnchor.page } : { id: 'project', name: sessionRootLabel(anchorRoot), projectContext: true };
+      } else {
+        conversationRoot = null;
+        conversationPage = null;
+      }
+      if (loadedSessionKey !== sessKey()) onProjectChange();
+      else {
+        onPageChange();
+        renderSessionOrigin();
+        refreshHistInPlace();
+      }
+      updateDevSpaceAnchor();
+      return;
+    }
     const currentConv = normalizeConversationRoot(conversationRoot);
     if (followEditor || (conversationRoot !== null && (!currentConv || pathKey(currentConv) === pathKey(editorRoot())))) {
       conversationRoot = null;
@@ -10765,6 +10829,7 @@ const AiPanel = (() => {
       renderSessionOrigin();
       refreshHistInPlace();
     }
+    updateDevSpaceAnchor();
   }
   async function hydrateStandardSessionsAndReattach(expectedKey, ticket) {
     const stillValid = () => ticket === sessionLoadTicket && sessKey() === expectedKey && isStandardEngine() && !backgroundView;
@@ -11007,6 +11072,7 @@ const AiPanel = (() => {
     }
     if (codex && visibleHistoryRefresh()) void refreshCodexCatalog({ background: true });
     if (getConfig().engine === 'antigravity' && visibleHistoryRefresh() === refreshAntigravityCatalog) void refreshAntigravityCatalog({ background: true });
+    updateDevSpaceAnchor();
   }
 
   // ---------- 项目规则文件 ----------
@@ -12504,6 +12570,7 @@ const AiPanel = (() => {
     loadedSessionKey = sessKey();
     refreshModelSel();setBusyUI(false);
     rememberSession();
+    updateDevSpaceAnchor();
     if (nativeEngine()) try { localStorage.setItem(sessKey()+':draft', curSessionId); } catch {}
     else {
       try { localStorage.removeItem(sessKey()+':active'); localStorage.removeItem(sessKey()+':draft'); } catch {}
@@ -12872,6 +12939,11 @@ const AiPanel = (() => {
     const v = String(prompt || '').trim();
     if (!v) return false;
     if (window.App && App.showAi) App.showAi();
+    if (currentSpaceMode() === 'bookshelf' && !isDsh() && getConfig().engine !== 'antigravity'
+      && ((conversationRoot !== null && pathKey(workspaceRoot()) !== pathKey(editorRoot()))
+        || (loadedSessionKey !== null && loadedSessionKey !== sessKey()))) {
+      onEditorProjectChange({ followEditor: true });
+    }
     ctxFiles = ctxFiles.filter((f) => f.special !== 'reader');
     const parts = [];
     if (bookTitle) parts.push('书籍：《' + bookTitle + '》');
