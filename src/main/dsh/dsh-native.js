@@ -12,15 +12,20 @@ function catalogEntry(item){
   return {...item,hostId:String(item.sessionId||''),rootId:cwd,rootDir,workspaceName:rootDir?(flavor.basename(rootDir)||rootDir):''};
 }
 function nativeUrl(value){const url=new URL(value);if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||url.username||url.password||url.pathname!=='/'||!url.port)throw Error('原生 DSH 连接地址无效');return url;}
-async function install({home,runtime,disabled=false}){
-  const profile=path.join(home,'profiles','desktop'),manifest=JSON.parse(await fs.readFile(path.join(profile,'package.json'),'utf8'));
-  if(!manifest.dsh?.profile?.bundles?.includes('@deepseek-ai/dsh-web-app'))throw Error('桌面 DSH profile 不提供原生会话服务');
+async function stageBridgePlugin({home,runtime,discoveryFile}){
   const directory=path.join(home,'myide'),source=await fs.readFile(path.join(__dirname,'dsh-native-plugin.cjs'),'utf8');
   const revision=crypto.createHash('sha256').update(source).digest('hex').slice(0,12),plugin=path.join(directory,'native-bridge-'+revision+'.cjs');
   await fs.mkdir(directory,{recursive:true});let previous='';try{previous=await fs.readFile(plugin,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}
   if(previous!==source)await fs.writeFile(plugin,source);
+  const runtimeRoot=runtime.runtimeRoot||path.join(path.dirname(runtime.executable),'resources','app.asar','dsh');
+  const discovery=discoveryFile||path.join(home,'myide-native.json');
+  return {revision,plugin,runtimeRoot,discovery,directory};
+}
+async function install({home,runtime,disabled=false}){
+  const profile=path.join(home,'profiles','desktop'),manifest=JSON.parse(await fs.readFile(path.join(profile,'package.json'),'utf8'));
+  if(!manifest.dsh?.profile?.bundles?.includes('@deepseek-ai/dsh-web-app'))throw Error('桌面 DSH profile 不提供原生会话服务');
+  const {revision,plugin,runtimeRoot:root,discovery,directory}=await stageBridgePlugin({home,runtime});
   const patch=path.join(profile,'cordis.patch.yml');let text='';try{text=await fs.readFile(patch,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}
-  const root=path.join(path.dirname(runtime.executable),'resources','app.asar','dsh'),discovery=path.join(home,'myide-native.json');
   const row={id:'myide-native-bridge',name:plugin,...disabled?{disabled:true}:{},config:{runtimeRoot:root,discoveryFile:discovery,revision}};
   // 旧实现只在缺少当前 revision 时往后追加一条同 id 的配置，插件每改一次就多一条，加载器却按第一条解析；
   // 结果用户 profile 里叠了多条（其中一条还是早期写坏的 runtimeRoot），改代码永远不生效、且一直报会话未激活。
@@ -574,21 +579,22 @@ async function connectNative(options){
   bridgeConnections.set(key,operation);
   try{return await operation;}finally{if(bridgeConnections.get(key)===operation)bridgeConnections.delete(key);}
 }
-async function connectNativeOnce({home,runtime,skipInstall=false,discoveryFile,fetcher=fetch,waitMs=15000}){
+async function connectNativeOnce({home,runtime,skipInstall=false,discoveryFile,profileName='desktop',expectedRevision,notRunningMessage,notRunningCode,fetcher=fetch,waitMs=15000}){
   const installed=!skipInstall&&await install({home,runtime});
+  const targetRevision=installed?installed.revision:expectedRevision;
   const deadline=Date.now()+waitMs;let issue='未找到 DSH 的连接信息',upgradeAttempted=false;
   do{
     try{
       const info=JSON.parse(await fs.readFile(discoveryFile||path.join(home,'myide-native.json'),'utf8'));
-      if(info.version!==1||info.profile!=='desktop'&&!skipInstall||!Number.isSafeInteger(info.pid)||info.pid<=0){issue='DSH 的连接信息无效';throw Error(issue);}
+      if(info.version!==1||(profileName?info.profile!==profileName:false)||!Number.isSafeInteger(info.pid)||info.pid<=0){issue='DSH 的连接信息无效';throw Error(issue);}
       try{process.kill(info.pid,0);}catch(error){if(error.code!=='EPERM'){issue='DSH 尚未运行或正在重新启动';throw error;}}
       const url=nativeUrl(info.url);issue='DSH 本机服务尚未响应';
       const response=await fetcher(url.href,{redirect:'manual',signal:AbortSignal.timeout(Math.max(1,Math.min(5000,deadline-Date.now())))}),cookie=response.headers.get('set-cookie')?.split(';')[0];await response.body?.cancel();
       if(response.status!==303||!cookie){issue='DSH 本机授权未成功（HTTP '+response.status+'）';throw Error(issue);}
       const rpc=new NativeRpc(url.origin,cookie,fetcher);
-      if(installed&&!healthyBridge(await bridgeHealth(rpc,deadline),installed.revision)){
+      if(targetRevision&&!healthyBridge(await bridgeHealth(rpc,deadline),targetRevision)){
         issue='DSH 连接器更新尚未生效（真实旁听健康检查未通过）';
-        if(upgradeAttempted){rpc.close();throw Error(issue);}
+        if(!installed||upgradeAttempted){rpc.close();throw Error(issue);}
         upgradeAttempted=true;
         try{await reloadBridge(rpc,{home,runtime,revision:installed.revision,deadline});}catch(error){error.bridgeUpgradeFailed=true;throw error;}finally{rpc.close();}
         continue;
@@ -596,6 +602,9 @@ async function connectNativeOnce({home,runtime,skipInstall=false,discoveryFile,f
       return rpc;
     }catch(error){if(error.bridgeUpgradeFailed)throw error;if(error.code==='ENOENT')issue='未找到 DSH 的连接信息';if(Date.now()>=deadline)break;await pause(200);}
   }while(true);
-  throw Error(issue+'。请确认 DeepSeek Harness 桌面程序已打开，然后点击「重新连接」。');
+  const fallback=notRunningMessage||(issue+'。请确认 DeepSeek Harness 桌面程序已打开，然后点击「重新连接」。');
+  const err=new Error(fallback);
+  if(notRunningCode)err.code=notRunningCode;
+  throw err;
 }
-module.exports={inputQueueView,connectNative,NativeRpc,install,nativeUrl,configOptions,selectionWithReasoning,turnFailure,foldHistory,historyEventVisible,absoluteCatalogRoot,catalogEntry};
+module.exports={inputQueueView,connectNative,stageBridgePlugin,NativeRpc,install,nativeUrl,configOptions,selectionWithReasoning,turnFailure,foldHistory,historyEventVisible,absoluteCatalogRoot,catalogEntry};

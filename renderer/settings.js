@@ -17,6 +17,7 @@ const Settings = (() => {
   const AI_ENGINES = [
     { id: 'standard', name: '普通助手', badge: 'API', desc: '使用自定义服务商与 API Key 对话和补全' },
     { id: 'dsh', name: 'DeepSeek Harness', badge: '原生', desc: '连接本机 Harness，使用原生会话、工具与 MCP' },
+    { id: 'dsh-cli', name: 'DeepSeek Harness（CLI）', badge: 'CLI', desc: '独立后台常驻 DSH CLI 运行任务，无需打开桌面程序' },
     { id: 'codex', name: 'Codex（原生连接）', badge: '桌面联动', desc: '使用本机 Codex 已有登录态，盾牌菜单控权限' },
     { id: 'codex-cli', name: 'Codex（CLI）', badge: 'CLI', desc: '独立后台常驻 Codex CLI 运行任务' },
     { id: 'antigravity', name: 'Antigravity（CLI）', badge: 'CLI', desc: '连接本机 Antigravity CLI，支持双向原生会话' },
@@ -1614,7 +1615,7 @@ const Settings = (() => {
     const epoch = renderEpoch;
     const aiAlive = () => isCurrentEpoch(hostBox, epoch, 'ai');
     let modelsReqSeq = 0, testReqSeq = 0, metaReqSeq = 0, agyReqSeq = 0, codexReqSeq = 0, dshReqSeq = 0;
-    const probeState = { standard: null, dsh: null, codex: null, 'codex-cli': null, antigravity: null, 'antigravity-desktop': null };
+    const probeState = { standard: null, dsh: null, 'dsh-cli': null, codex: null, 'codex-cli': null, antigravity: null, 'antigravity-desktop': null };
     document.getElementById('set-title').textContent = 'AI 助手';
     setSub('');
     setHint('');
@@ -1659,7 +1660,7 @@ const Settings = (() => {
     if (initModelVal && cfg.reasoningEffort && !modelSettings[initModelVal]?.reasoningEffort) {
       modelSettings[initModelVal] = { ...(modelSettings[initModelVal] || {}), reasoningEffort: String(cfg.reasoningEffort).trim().toLowerCase() };
     }
-    const initEngine = ['dsh', 'codex', 'codex-cli', 'antigravity', 'antigravity-desktop'].includes(cfg.engine) ? cfg.engine : 'standard';
+    const initEngine = ['dsh', 'dsh-cli', 'codex', 'codex-cli', 'antigravity', 'antigravity-desktop'].includes(cfg.engine) ? cfg.engine : 'standard';
     const initMeta = AI_ENGINES.find(e => e.id === initEngine) || AI_ENGINES[0];
 
     list.innerHTML = `
@@ -2000,8 +2001,8 @@ const Settings = (() => {
         }
       } else if (v === 'codex' || v === 'codex-cli') {
         dotTone = probeState[v] === 'ok' ? '' : (probeState[v] === 'err' ? 'err' : 'muted');
-      } else if (v === 'dsh') {
-        dotTone = probeState.dsh === 'ok' ? '' : (probeState.dsh === 'err' ? 'err' : 'muted');
+      } else if (v === 'dsh' || v === 'dsh-cli') {
+        dotTone = probeState[v] === 'ok' ? '' : (probeState[v] === 'err' ? 'err' : 'muted');
       } else if (v === 'antigravity') {
         dotTone = probeState.antigravity === 'ok' ? '' : (probeState.antigravity === 'err' ? 'err' : 'muted');
       }
@@ -2054,7 +2055,7 @@ const Settings = (() => {
         btn.setAttribute('aria-pressed', String(on));
       });
       for (const engine of ['dsh', 'codex', 'antigravity']) {
-        document.getElementById('ai-cfg-' + engine + '-wrap').classList.toggle('hidden', engine === 'codex' ? !(v === 'codex' || v === 'codex-cli') : v !== engine);
+        document.getElementById('ai-cfg-' + engine + '-wrap').classList.toggle('hidden', engine === 'codex' ? !(v === 'codex' || v === 'codex-cli') : engine === 'dsh' ? !(v === 'dsh' || v === 'dsh-cli') : v !== engine);
       }
       document.getElementById('ai-cfg-antigravity-desktop-note')?.classList.toggle('hidden', v !== 'antigravity-desktop');
       document.getElementById('ai-cfg-standard-wrap')?.classList.toggle('hidden', v !== 'standard');
@@ -2191,7 +2192,7 @@ const Settings = (() => {
     };
     document.getElementById('ai-codex-detect').onclick = checkCodex;
     document.getElementById('ai-dsh-pick').onclick = async () => {
-      const file = await window.myIDE.fs.pickFile('选择 DSH 启动器', [{ name: 'DSH 启动器', extensions: ['cmd'] }]);
+      const file = await window.myIDE.fs.pickFile('选择 DSH 启动器', [{ name: 'DSH 启动器', extensions: ['cmd', 'ps1'] }]);
       if (!aiAlive()) return;
       if (file) { document.getElementById('ai-cfg-dsh').value = file; syncDirty(); }
     };
@@ -2201,20 +2202,23 @@ const Settings = (() => {
       const button = document.getElementById('ai-dsh-detect');
       if (button.disabled) return;
       const seq = ++dshReqSeq;
+      const targetEngine = engineSel.value === 'dsh-cli' ? 'dsh-cli' : 'dsh';
       button.disabled = true;
       setDotTone(dot, 'warn');
       status.textContent = '正在检查…';
       try {
-        const result = await window.myIDE.ai.dshStatus(document.getElementById('ai-cfg-dsh').value.trim());
+        const result = await window.myIDE.ai.dshStatus(document.getElementById('ai-cfg-dsh').value.trim(), targetEngine);
         if (!aiAlive() || seq !== dshReqSeq) return;
-        status.textContent = result.ok ? '已找到本机 DSH' : (result.error || '未找到可用的 DSH');
+        status.textContent = result.ok ? ('已找到本机 ' + (targetEngine === 'dsh-cli' ? 'DSH CLI' : 'DSH') + (result.source === 'npm' ? '（npm）' : '')) : (result.error || '未找到可用的 DSH');
         probeState.dsh = result.ok ? 'ok' : 'err';
+        probeState['dsh-cli'] = result.ok ? 'ok' : 'err';
         setDotTone(dot, result.ok ? '' : 'err');
         syncHeroBadge();
       } catch (error) {
         if (!aiAlive() || seq !== dshReqSeq) return;
         status.textContent = error.message;
         probeState.dsh = 'err';
+        probeState['dsh-cli'] = 'err';
         setDotTone(dot, 'err');
         syncHeroBadge();
       } finally {
@@ -3343,7 +3347,7 @@ const Settings = (() => {
     document.getElementById('ai-cfg-test').onclick = async (event) => {
       if (engineSel.value === 'antigravity') { await checkAntigravity(true); return; }
       if (engineSel.value === 'codex' || engineSel.value === 'codex-cli') { await checkCodex(); return; }
-      if (engineSel.value === 'dsh') { await checkDsh(); return; }
+      if (engineSel.value === 'dsh' || engineSel.value === 'dsh-cli') { await checkDsh(); return; }
       const testBtn = event?.currentTarget || document.getElementById('ai-cfg-test');
       const draft = readStandardDraft();
       if (!draft.baseUrl) {

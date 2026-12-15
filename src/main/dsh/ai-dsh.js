@@ -33,6 +33,7 @@ function promptContent(messages,page){
 }
 function createService(options={}){
   const runs=new Map(),sessions=new Map(),saved=new Map(),blocked=new Map(),identities=new Map(),observers=new Set();
+  const engineName=options.engine||'dsh',profileName=options.profileName||'desktop',skipInstall=options.skipInstall===true;
   let connection=null,starting=null,server=null,token=null,disposed=false,loaded=false,disposal=null;
   const emit=(run,event)=>{if(!run.controller.signal.aborted)run.onEvent({...event,context:run.context});};
   const live=run=>{if(disposed||run.controller.signal.aborted)throw Error('Harness 请求已停止');};
@@ -85,11 +86,11 @@ function createService(options={}){
     if(connection&&!connection.rpc.closed){if(connection.launcher!==(cfg.dshPath||''))throw Error('启动器已改变，请重启 KiraKira 后使用');return connection;}
     if(starting)return starting;
     starting=(async()=>{
-      await load();const runtime=await (options.resolveRuntime||resolveRuntime)(cfg.dshPath||undefined);if(disposed)throw Error('Harness 宿主已关闭');
+      await load();if(options.ensureBackend)await options.ensureBackend(cfg);const runtime=await (options.resolveRuntime||resolveRuntime)(cfg.dshPath||undefined);if(disposed)throw Error('Harness 宿主已关闭');
       await fs.mkdir(home(),{recursive:true});if(disposed)throw Error('Harness 宿主已关闭');
       if(!server){token=crypto.randomBytes(32).toString('hex');server=http.createServer(mcp);await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});}
       if(disposed)throw Error('Harness 宿主已关闭');
-      let child,own;if(!options.spawn){const rpc=await (options.connectNative||require('./dsh-native').connectNative)({home:home(),runtime});own={rpc,launcher:cfg.dshPath||'',capabilities:{native:true}};}else{const env={...process.env,DSH_HOME:home(),ELECTRON_RUN_AS_NODE:'1'};delete env.MYIDE_DSH_API_KEY;
+      let child,own;if(!options.spawn){const rpc=await (options.connectNative||require('./dsh-native').connectNative)({home:home(),runtime,profileName,discoveryFile:options.discoveryFile?.(),skipInstall});own={rpc,launcher:cfg.dshPath||'',capabilities:{native:true}};}else{const env={...process.env,DSH_HOME:home(),ELECTRON_RUN_AS_NODE:'1'};delete env.MYIDE_DSH_API_KEY;
       // ACP 仅保留为注入进程的协议单元测试适配；产品连接桌面原生服务，不以 ACP 作为回退。
       child=options.spawn(runtime.executable,[...runtime.args,'--profile','acp'],{env,cwd:home(),stdio:['pipe','pipe','pipe'],windowsHide:true});
       own={child,rpc:new Rpc(child),launcher:cfg.dshPath||'',capabilities:null};}connection=own;
@@ -156,7 +157,7 @@ function createService(options={}){
   async function chat(cfg,messages,tools,context,onEvent,onTool){
     if(runs.has(context.requestId))throw Error('Harness 请求身份重复');
     const run={context,onEvent,onTool,controller:new AbortController(),tools:new Map(),permissions:new Map(),sequence:0,text:'',session:null,nativeActive:false};runs.set(context.requestId,run);
-    const result=(status,extra={})=>({ok:status==='completed',status,complete:status==='completed',aborted:status==='aborted',finishReason:status==='completed'?'stop':null,toolCalls:[],engine:'dsh',text:run.text,context,...extra});
+    const result=(status,extra={})=>({ok:status==='completed',status,complete:status==='completed',aborted:status==='aborted',finishReason:status==='completed'?'stop':null,toolCalls:[],engine:engineName,text:run.text,context,...extra});
     try{
       assertNotCatalogConfig(cfg);
       emit(run,{type:'status',text:'正在连接本机 Harness'});const prompt=promptContent(messages,context.page),{session,conn}=await attach(cfg,context,tools,run);live(run);
@@ -429,6 +430,11 @@ function createService(options={}){
     // stdin EOF 让官方 profile 停稳并 flush；仅对未退出的自有进程使用有界兜底。
     if(own&&!own.child){own.rpc.close();disposal=Promise.resolve();return disposal;}disposal=own?new Promise(resolve=>{if(own.child.exitCode!==null)return resolve();const timer=setTimeout(()=>{own.child.kill();resolve();},2000);own.child.once('exit',()=>{clearTimeout(timer);resolve();});own.rpc.close();own.child.stdin.end();}):Promise.resolve();return disposal;
   }
-  return {chat,hasRun,submitInput,inputQueue,updateQueue,permissionPresets,toolResult,permissionResult,questionResult,abort,dispose,inspect,listSessions,workspaceRegistry,manageWorkspace,rename,history,bindSession,watch};
+  async function stopManagedBackend(stopFn){
+    if(runs.size>0)throw Error(options.stopBusyMessage||'请等待当前 DSH 任务结束，再关闭 CLI');
+    connection?.rpc.close();
+    if(stopFn)await stopFn();
+  }
+  return {chat,hasRun,hasAnyRun:()=>runs.size>0,stopManagedBackend,submitInput,inputQueue,updateQueue,permissionPresets,toolResult,permissionResult,questionResult,abort,dispose,inspect,listSessions,workspaceRegistry,manageWorkspace,rename,history,bindSession,watch};
 }
 module.exports={createService,IDE_STATE,promptContent};

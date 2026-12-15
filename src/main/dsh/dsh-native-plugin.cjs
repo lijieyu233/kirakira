@@ -208,7 +208,11 @@ class MyIdeNativeBridge {
         const identity=JSON.stringify([request.url,request.headers]);const previous=bindings.get(agent);
         if(previous?.identity===identity)return response({ok:true,value:{attached:true}});
         if(previous)await previous.fiber.dispose();
-        const modulePath=path.join(config.runtimeRoot,'node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js');
+        let modulePath=path.join(config.runtimeRoot,'node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js');
+        if(!fs.existsSync(modulePath)){
+          const {createRequire}=require('node:module');
+          modulePath=createRequire(path.join(config.runtimeRoot,'package.json')).resolve('@deepseek-ai/dsh-mcp-client');
+        }
         const McpClient=await import(pathToFileURL(modulePath).href);
         const fiber=await agent.ctx.plugin(McpClient,{transport:'streamable-http',serverName:'myide',url:request.url,headers:request.headers,failOnStartupError:true});
         bindings.set(agent,{identity,fiber});

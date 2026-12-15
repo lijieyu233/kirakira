@@ -47,4 +47,7 @@ assert.equal(isolation.owner(11,{requestId:'implicit'}),11);
 const cliOwner=isolation.register(12,{...a,requestId:'cli-a'},'codex-cli');
 assert.equal(cliOwner,JSON.stringify([12,'codex-cli',a.rootId,a.sessionId]));
 assert.notEqual(cliOwner,isolation.owner(12,{engine:'codex',rootId:a.rootId,sessionId:a.sessionId}));
-console.log('AI项目运行归属：三引擎、双项目、无请求授权、旧轮次拒绝与宿主清理通过');
+const dshCliOwner=isolation.register(13,{...a,requestId:'dsh-cli-a'},'dsh-cli');
+assert.equal(dshCliOwner,JSON.stringify([13,'dsh-cli',a.rootId,a.sessionId]));
+assert.notEqual(dshCliOwner,isolation.owner(13,{engine:'dsh',rootId:a.rootId,sessionId:a.sessionId}));
+console.log('AI项目运行归属：多引擎、双项目、无请求授权、旧轮次拒绝与宿主清理通过');

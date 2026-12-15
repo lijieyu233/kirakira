@@ -33,7 +33,31 @@ for(const op of ['open','page','resource','close'])ipcMain.handle('reader:'+op,a
 const G = require('./src/main/git/git-service');
 const DB = require('./src/main/db/db-service');
 const AI = require('./src/main/ai/ai-service');
+const dshHomeDir=()=>UI_CHECK?path.join(app.getPath('userData'),'harness-home'):(process.env.DSH_HOME||path.join(os.homedir(),'.dsh'));
 const DSH=require('./src/main/dsh/ai-dsh').createService({homeDir:()=>UI_CHECK?path.join(app.getPath('userData'),'harness-home'):undefined,mappingFile:()=>path.join(app.getPath('userData'),'dsh-native-sessions.json')});
+const dshCliHost = require('./src/main/dsh/dsh-cli-host').createCliHost({
+  stateDirectory: () => path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'MyIDE', 'dsh-cli'),
+  homeDir: () => dshHomeDir(),
+  launcherPath: async () => (await mainWindow?.webContents.executeJavaScript('AiPanel.getConfig().dshPath || ""').catch(() => '')) || '',
+});
+function cliDshLifecycle() {
+  return process.platform === 'win32' && ownsWindow && !UI_CHECK && !LIVE_CHECK && !SMOKE;
+}
+const DSH_CLI = require('./src/main/dsh/ai-dsh').createService({
+  engine: 'dsh-cli',
+  profileName: 'web',
+  skipInstall: true,
+  homeDir: () => UI_CHECK ? path.join(app.getPath('userData'), 'harness-home') : undefined,
+  mappingFile: () => path.join(app.getPath('userData'), 'dsh-cli-sessions.json'),
+  discoveryFile: () => path.join(dshHomeDir(), 'myide-cli-native.json'),
+  resolveRuntime: require('./src/main/dsh/dsh-runtime').resolveCliRuntime,
+  ensureBackend: async () => {
+    if (!cliDshLifecycle()) return;
+    const st = await dshCliHost.status();
+    if (!st.cliRunning) throw Object.assign(Error('请点击「启动 CLI」启动独立 DSH CLI 后台'), { code: 'DSH_CLI_OFF' });
+  },
+  stopBusyMessage: '请等待当前 DSH CLI 任务结束，再关闭 CLI',
+});
 const sharedCodexHost = require('./src/main/codex/codex-shared-host').createSharedHost({
   desktopPath: async () => await mainWindow?.webContents.executeJavaScript('AiPanel.getConfig().codexDesktopPath || ""'),
 });
@@ -383,7 +407,7 @@ const aiPermissionsBridge = require('./src/main/ai/ai-permission-bridge').create
   ownerOf: (event,context) => aiSender(event,context), windowFor: owner => mainWindow && mainWindow.webContents.id === aiOwners.host(owner) ? mainWindow : null,
   policyFile: () => path.join(UI_CHECK ? app.getPath('userData') : path.join(os.homedir(), '.myide'), 'ai-permissions.json'),
   onAntigravityPermissionChange: () => ANTIGRAVITY.syncPermissionMode(),
-  stopRequest: (owner,context)=>{const result=aiRuns.finish(owner,context,'cancelled');if(result.ok){AI.abortChat(context.requestId);DSH.abort(context.requestId);CODEX.abort(context.requestId);CODEX_CLI.abort(context.requestId);cancelAiSearch(context.requestId);mainWindow?.webContents.send('ai:stopped',context);}},
+  stopRequest: (owner,context)=>{const result=aiRuns.finish(owner,context,'cancelled');if(result.ok){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.abort(context.requestId);CODEX_CLI.abort(context.requestId);cancelAiSearch(context.requestId);mainWindow?.webContents.send('ai:stopped',context);}},
 });
 
 function loadState() {
@@ -605,7 +629,7 @@ function createWindow() {
   launchExit.bindWindow(mainWindow);
   const aiHost = mainWindow.webContents;
   const aiHostId = aiHost.id;
-  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} antigravityQueueReady.clear(); };
+  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} antigravityQueueReady.clear(); };
   // ── 宿主窗口不许被导航走（2026-10-29）────────────────────────────────
   // 事故：用户点击 AI 回复里的普通 <a href="..."> 链接，整个窗口从
   // file:///.../index.html 导航到外网地址 —— 应用界面全消失，只剩一片空白，
@@ -3354,6 +3378,8 @@ const antigravityBridge = antigravityIpc.createIpc({
 });
 
 // AI 助手：流式对话（chunk 事件推送渲染层）+ 中断；tools = 原生 function calling
+const isDshEngine = engine => engine === 'dsh' || engine === 'dsh-cli';
+const dshServiceOf = engine => engine === 'dsh-cli' && typeof DSH_CLI !== 'undefined' ? DSH_CLI : DSH;
 const isCodexEngine = engine => engine === 'codex' || engine === 'codex-cli';
 const codexServiceOf = engine => engine === 'codex-cli' && typeof CODEX_CLI !== 'undefined' ? CODEX_CLI : CODEX;
 const aiSender = (e,context) => {
@@ -3364,14 +3390,14 @@ const aiSender = (e,context) => {
 };
 const dshChatAdmissions=new Set();
 const dshPageMatches=(a,b)=>!!a&&!!b&&a.id===b.id&&a.projectContext===b.projectContext;
-async function dshInputPage(event,context,page){
+async function dshInputPage(event,context,page,expectedEngine){
   const state=await event.sender.executeJavaScript('AiPanel.dshView()');
-  if(state.engine!=='dsh'||state.rootId!==context.rootId||state.sessionId!==context.sessionId||!dshPageMatches(state.page,page))throw Error('原生输入的项目、会话或页面已变化');
+  if(!isDshEngine(state.engine)||(expectedEngine&&state.engine!==expectedEngine)||state.rootId!==context.rootId||state.sessionId!==context.sessionId||!dshPageMatches(state.page,page))throw Error('原生输入的项目、会话或页面已变化');
   return state.page;
 }
-async function dshForeignView(event, context, hostId, access = 'ready') {
+async function dshForeignView(event, context, hostId, access = 'ready', expectedEngine) {
   const view = await event.sender.executeJavaScript('AiPanel.dshView()');
-  if (view.engine !== 'dsh' || view.access !== access || view.foreignHostId !== hostId
+  if (!isDshEngine(view.engine) || (expectedEngine && view.engine !== expectedEngine) || view.access !== access || view.foreignHostId !== hostId
       || (context.rootId !== undefined && view.rootId !== context.rootId) || view.sessionId !== context.sessionId || view.page?.projectContext !== false)
     throw Error('跨工程会话归属已变化');
   return view;
@@ -3395,16 +3421,17 @@ ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
   let record;
   try {
     aiSender(e);
-    if(cfg?.engine==='dsh'){
-      if (foreignHostId) await dshForeignView(e,context,foreignHostId);
-      const admission=JSON.stringify([e.sender.id,context?.rootId,context?.sessionId]);
-      if(dshChatAdmissions.has(admission)||DSH.hasRun(context))throw Error('当前 DSH 任务仍在运行，请使用排队或插入而非新建运行');
+    if(isDshEngine(cfg?.engine)){
+      const dshSvc = dshServiceOf(cfg.engine);
+      if (foreignHostId) await dshForeignView(e,context,foreignHostId,'ready',cfg.engine);
+      const admission=JSON.stringify([e.sender.id,cfg.engine,context?.rootId,context?.sessionId]);
+      if(dshChatAdmissions.has(admission)||dshSvc.hasRun(context))throw Error('当前 DSH 任务仍在运行，请使用排队或插入而非新建运行');
       dshChatAdmissions.add(admission);dshAdmission=admission;
       if(cfg.dshInputMode!==undefined){
         if(!['queue','steer'].includes(cfg.dshInputMode))throw Error('原生输入模式无效');
         const slot=await ownedDshWatch(e,cfg.dshWatchId);
-        if(slot.state.rootId!==context.rootId||slot.state.sessionId!==context.sessionId||slot.latest?.connected===false||!slot.latest?.running||typeof cfg.expectedRunId!=='string'||cfg.expectedRunId!==slot.latest.runId)throw Error('DSH 目标轮次已变化，未发送旧输入');
-        nativeStart={page:await dshInputPage(e,context,requestedPage),hostId:slot.state.hostId};
+        if(slot.state.engine!==cfg.engine||slot.state.rootId!==context.rootId||slot.state.sessionId!==context.sessionId||slot.latest?.connected===false||!slot.latest?.running||typeof cfg.expectedRunId!=='string'||cfg.expectedRunId!==slot.latest.runId)throw Error('DSH 目标轮次已变化，未发送旧输入');
+        nativeStart={page:await dshInputPage(e,context,requestedPage,cfg.engine),hostId:slot.state.hostId};
       }
     }
     if (isCodexEngine(cfg?.engine)) codexView = await codexSessionView(e, context, cfg.engine);
@@ -3439,22 +3466,23 @@ ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
       if (start.previous && start.previous.context.requestId !== context.requestId) aiPermissionsBridge.cancel(owner);
       aiPermissionsBridge.newSession(owner, context);
     }
-    if (start.previous) { AI.abortChat(start.previous.context.requestId);DSH.abort(start.previous.context.requestId);CODEX.abort(start.previous.context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(start.previous.context.requestId); cancelAiSearch(start.previous.context.requestId); }
+    if (start.previous) { AI.abortChat(start.previous.context.requestId);DSH.abort(start.previous.context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(start.previous.context.requestId);CODEX.abort(start.previous.context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(start.previous.context.requestId); cancelAiSearch(start.previous.context.requestId); }
   } catch (error) { if(dshAdmission)dshChatAdmissions.delete(dshAdmission);
     if (antigravityAdmission) antigravityAdmissions.delete(antigravityAdmission);
     return { ...(cfg?.engine === 'antigravity' ? antigravityIpc.failure(error) : { error: error.message, errorCode: error.code }), context }; }
   let r;
-  if(cfg?.engine==='dsh'){
+  if(isDshEngine(cfg?.engine)){
+    const dshSvc = dshServiceOf(cfg.engine);
     try{
-      const page = foreignHostId ? (await dshForeignView(e,context,foreignHostId)).page
-        : await dshInputPage(e,context,nativeStart?.page || requestedPage);
+      const page = foreignHostId ? (await dshForeignView(e,context,foreignHostId,'ready',cfg.engine)).page
+        : await dshInputPage(e,context,nativeStart?.page || requestedPage,cfg.engine);
       aiRuns.assert(aiSender(e,context),context);
       record.nativePage = page;
-      r=await DSH.chat(cfg,messages,foreignHostId ? [] : tools||[],{...context,page,...(foreignHostId ? {foreign:true,expectedHostId:foreignHostId} : nativeStart ? {expectedHostId:nativeStart.hostId} : {})},event=>{
+      r=await dshSvc.chat(cfg,messages,foreignHostId ? [] : tools||[],{...context,page,...(foreignHostId ? {foreign:true,expectedHostId:foreignHostId} : nativeStart ? {expectedHostId:nativeStart.hostId} : {})},event=>{
         if(record.status!=='active')return;
         if(event.type==='text')send('ai:chunk',{delta:event.delta,messageId:event.messageId,context});else send('ai:dsh-event',{...event,context});
-      },event=>{try{aiRuns.assert(aiSender(e,context),context);send('ai:dsh-event',{type:'tool',...event,context});}catch{DSH.toolResult(context,event.call.id,{ok:false,text:'请求已停止，未执行工具'});}});
-    }catch(error){r={ok:false,status:'failed',complete:false,error:error.message,engine:'dsh',context};}
+      },event=>{try{aiRuns.assert(aiSender(e,context),context);send('ai:dsh-event',{type:'tool',...event,context});}catch{dshSvc.toolResult(context,event.call.id,{ok:false,text:'请求已停止，未执行工具'});}});
+    }catch(error){r={ok:false,status:'failed',complete:false,error:error.message,engine:cfg.engine,context};}
     finally{if(dshAdmission)dshChatAdmissions.delete(dshAdmission);}
   }else if(isCodexEngine(cfg?.engine)){
     const codexSvc = codexServiceOf(cfg.engine);
@@ -3710,54 +3738,85 @@ ipcMain.handle('ai:codex-lifecycle', async (event, action) => {
     return { ok: true, supported: true, ...await sharedCodexHost.status() };
   } catch (error) { return { ok: false, error: error.message }; }
 });
-ipcMain.handle('ai:dsh-tool-result',(event,context,id,result)=>{try{aiRuns.assert(aiSender(event,context),context);return DSH.toolResult(context,id,result);}catch{return {ok:false};}});
-ipcMain.handle('ai:dsh-permission-result',(event,context,id,optionId)=>{try{aiRuns.assert(aiSender(event,context),context);return DSH.permissionResult(context,id,optionId);}catch{return {ok:false};}});
-ipcMain.handle('ai:dsh-question-result',(event,context,id,answers)=>{try{aiRuns.assert(aiSender(event,context),context);return DSH.questionResult(context,id,answers);}catch{return {ok:false};}});
+function assertDshRun(event,context){
+  const record=aiRuns.assert(aiSender(event,context),context);
+  const engine=aiOwners.engine(event.sender.id,context);
+  if(!isDshEngine(engine))throw Error('不是当前 DSH 运行');
+  return Object.assign(record,{dshEngine:engine,dshService:dshServiceOf(engine)});
+}
+ipcMain.handle('ai:dsh-tool-result',(event,context,id,result)=>{try{return assertDshRun(event,context).dshService.toolResult(context,id,result);}catch{return {ok:false};}});
+ipcMain.handle('ai:dsh-permission-result',(event,context,id,optionId)=>{try{return assertDshRun(event,context).dshService.permissionResult(context,id,optionId);}catch{return {ok:false};}});
+ipcMain.handle('ai:dsh-question-result',(event,context,id,answers)=>{try{return assertDshRun(event,context).dshService.questionResult(context,id,answers);}catch{return {ok:false};}});
 ipcMain.handle('ai:dsh-options',async(event,cfg,sessionId,tools,apply,foreignHostId)=>{
   try{
     aiSender(event);if(typeof sessionId!=='string'||!sessionId||sessionId.length>200)throw Error('Harness 会话身份无效');
+    const expectedEngine=isDshEngine(cfg?.engine)?cfg.engine:'dsh';
+    const dshSvc=dshServiceOf(expectedEngine);
     if (foreignHostId) {
-      const view = await dshForeignView(event,{sessionId},foreignHostId);
-      return await DSH.inspect(cfg,{...view,foreign:true,expectedHostId:foreignHostId},[],apply===true);
+      const view = await dshForeignView(event,{sessionId},foreignHostId,'ready',expectedEngine);
+      return await dshSvc.inspect(cfg,{...view,foreign:true,expectedHostId:foreignHostId},[],apply===true);
     }
     const { engine, rootId, page, sessionId: selected }=await event.sender.executeJavaScript('AiPanel.dshView()');
-    if(engine!=='dsh'||selected!==sessionId)throw Error('Harness 会话身份已变化');
+    if(!isDshEngine(engine)||engine!==expectedEngine||selected!==sessionId)throw Error('Harness 会话身份已变化');
     const state={rootId,page};
     const allowed=(tools||[]).filter(tool=>tool?.function?.name&&(!['list_files','read_file','search_files','write_file','replace_edit','run_command',...require('./renderer/ai-project-tools').projectOnly].includes(tool.function.name)||state.page.projectContext));
-    return await DSH.inspect(cfg,{sessionId,...state},allowed,apply===true);
+    return await dshSvc.inspect(cfg,{sessionId,...state},allowed,apply===true);
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
+});
+ipcMain.handle('ai:dsh-status',async(event,launcher,engine)=>{
+  try{
+    aiSender(event);
+    const runtime=await (engine==='dsh-cli'
+      ? require('./src/main/dsh/dsh-runtime').resolveCliRuntime(launcher||undefined)
+      : require('./src/main/dsh/dsh-runtime').resolveRuntime(launcher||undefined));
+    return {ok:true,launcher:runtime.launcher,source:runtime.source};
   }catch(error){return {ok:false,error:error.message};}
 });
-ipcMain.handle('ai:dsh-status',async(event,launcher)=>{
-  try{aiSender(event);const runtime=await require('./src/main/dsh/dsh-runtime').resolveRuntime(launcher||undefined);return {ok:true,launcher:runtime.launcher};}catch(error){return {ok:false,error:error.message};}
+ipcMain.handle('ai:dsh-lifecycle', async (event, action) => {
+  try {
+    aiSender(event);
+    if (!['cli-status', 'start-cli', 'stop-cli'].includes(action)) throw Error('不支持的 DSH 进程操作');
+    if (!cliDshLifecycle()) return { ok: true, supported: false };
+    switch (action) {
+      case 'cli-status': break;
+      case 'start-cli': await dshCliHost.start(); break;
+      case 'stop-cli': await DSH_CLI.stopManagedBackend(() => dshCliHost.stop()); break;
+    }
+    const st = await dshCliHost.status();
+    return { ok: true, supported: true, cliRunning: st.cliRunning };
+  } catch (error) { return { ok: false, error: error.message }; }
 });
 // 宿主会话目录：MyIDE 的「历史会话」以它为准（用户要求与 DSH 双向一致）。
 // 只读 + 改名两个入口；不改 MyIDE 自己的 localStorage 记录，避免两份数据打架。
 ipcMain.handle('ai:dsh-sessions',async(event,cfg)=>{
   try {
     aiSender(event);
-    const [items, registry] = await Promise.all([DSH.listSessions(cfg), DSH.workspaceRegistry()]);
+    const svc=dshServiceOf(cfg?.engine);
+    const [items, registry] = await Promise.all([svc.listSessions(cfg), svc.workspaceRegistry()]);
     return {ok:true, items, ...registry};
   } catch (error) { return {ok:false, error:error.message}; }
 });
 ipcMain.handle('ai:dsh-workspace',async(event,cfg,operation,target)=>{
-  try{aiSender(event);return {ok:true,...await DSH.manageWorkspace(cfg,operation,target)};}catch(error){return {ok:false,error:error.message};}
+  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).manageWorkspace(cfg,operation,target)};}catch(error){return {ok:false,error:error.message};}
 });
 ipcMain.handle('ai:dsh-rename',async(event,cfg,sessionId,title)=>{
-  try{aiSender(event);return {ok:true,...await DSH.rename(cfg,sessionId,title)};}catch(error){return {ok:false,error:error.message};}
+  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).rename(cfg,sessionId,title)};}catch(error){return {ok:false,error:error.message};}
 });
 // 历史正文：历史列表里的会话能点开、能把 DSH 那边已经发生的对话读回来。
 // 之前点一条只在 DSH 里存在的会话，界面只改了 curSessionId，正文永远空着。
 ipcMain.handle('ai:dsh-history',async(event,cfg,sessionId)=>{
-  try{aiSender(event);return {ok:true,...await DSH.history(cfg,sessionId)};}catch(error){return {ok:false,error:error.message};}
+  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).history(cfg,sessionId)};}catch(error){return {ok:false,error:error.message};}
 });
 ipcMain.handle('ai:dsh-bind',async(event,cfg,state,sessionId)=>{
   try {
     aiSender(event,state);
+    const expectedEngine=isDshEngine(cfg?.engine)?cfg.engine:'dsh';
+    const svc=dshServiceOf(expectedEngine);
     if (state?.foreignHostId) {
-      const view = await dshForeignView(event,state,sessionId,'loading');
-      return {ok:true,...await DSH.bindSession(cfg,{...view,foreign:true},sessionId)};
+      const view = await dshForeignView(event,state,sessionId,'loading',expectedEngine);
+      return {ok:true,...await svc.bindSession(cfg,{...view,foreign:true},sessionId)};
     }
-    return {ok:true,...await DSH.bindSession(cfg,{sessionId,...state},sessionId)};
+    return {ok:true,...await svc.bindSession(cfg,{sessionId,...state},sessionId)};
   } catch(error) { return {ok:false,error:error.message}; }
 });
 // 外部 DSH 轮次没有本地 aiRuns 身份：独立观察通道只展示宿主状态，不能冒充一次 chat。
@@ -3768,7 +3827,7 @@ async function ownedDshWatch(event,id){
   aiSender(event);const slot=dshWatches.get(dshWatchKey(event.sender,id));
   if(!slot||slot.controller.signal.aborted||!slot.handle)throw Error('DSH 实时订阅已过期');
   const page=await dshWatchPage(event.sender);
-  if(page.engine!=='dsh'||page.rootId!==slot.state.rootId||page.scope!==slot.state.scope||page.sessionId!==slot.state.sessionId)throw Error('会话视图已变化，请重新选择后操作');
+  if(!isDshEngine(page.engine)||page.engine!==slot.state.engine||page.rootId!==slot.state.rootId||page.scope!==slot.state.scope||page.sessionId!==slot.state.sessionId)throw Error('会话视图已变化，请重新选择后操作');
   return slot;
 }
 ipcMain.handle('ai:dsh-watch',async(event,cfg,state)=>{
@@ -3777,14 +3836,15 @@ ipcMain.handle('ai:dsh-watch',async(event,cfg,state)=>{
     aiSender(event);
     if(!state||['watchId','hostId','sessionId'].some(k=>typeof state[k]!=='string'||!state[k]||state[k].length>200)||typeof state.rootId!=='string'||!['project','reader'].includes(state.scope))throw Error('DSH 实时订阅身份无效');
     const page=await dshWatchPage(event.sender);
-    if(page.engine!=='dsh'||page.rootId!==state.rootId||page.scope!==state.scope||page.sessionId!==state.sessionId || page.foreignHostId && (page.access!=='ready'||page.foreignHostId!==state.hostId))throw Error('会话视图已变化，未建立旧订阅');
+    const expectedEngine=isDshEngine(cfg?.engine)?cfg.engine:page.engine;
+    if(!isDshEngine(page.engine)||page.engine!==expectedEngine||page.rootId!==state.rootId||page.scope!==state.scope||page.sessionId!==state.sessionId || page.foreignHostId && (page.access!=='ready'||page.foreignHostId!==state.hostId))throw Error('会话视图已变化，未建立旧订阅');
     key=dshWatchKey(event.sender,state.watchId);
     if(dshWatches.has(key))throw Error('DSH 实时订阅身份重复');
-    slot={state:{watchId:state.watchId,sessionId:state.sessionId,hostId:state.hostId,rootId:state.rootId,scope:state.scope},controller:new AbortController(),handle:null};dshWatches.set(key,slot);
+    slot={state:{watchId:state.watchId,sessionId:state.sessionId,hostId:state.hostId,rootId:state.rootId,scope:state.scope,engine:page.engine},controller:new AbortController(),handle:null};dshWatches.set(key,slot);
     const close=()=>{slot.controller.abort();slot.handle?.close();dshWatches.delete(key);event.sender.removeListener('destroyed',close);};slot.close=close;
     event.sender.once('destroyed',close);
     slot.enrich=value=>{slot.latest={...slot.latest,...value};return {...value,...slot.state};};
-    slot.handle=await DSH.watch(cfg,state,value=>{if(!slot.controller.signal.aborted&&!event.sender.isDestroyed())event.sender.send('ai:dsh-watch',slot.enrich(value));},slot.controller.signal);
+    slot.handle=await dshServiceOf(page.engine).watch(cfg,state,value=>{if(!slot.controller.signal.aborted&&!event.sender.isDestroyed())event.sender.send('ai:dsh-watch',slot.enrich(value));},slot.controller.signal);
     if(slot.controller.signal.aborted){slot.handle.close();throw Error('DSH 实时订阅已解除');}
     return {ok:true,watchId:state.watchId};
   }catch(error){slot?.close?.();return {ok:false,error:error.message};}
@@ -3794,19 +3854,21 @@ ipcMain.handle('ai:dsh-sync',async(event,id)=>{try{const slot=await ownedDshWatc
 ipcMain.handle('ai:dsh-host-control',async(event,id,action)=>{try{const slot=await ownedDshWatch(event,id);if(!action||Object.keys(action).some(k=>!['operation','runId','id','answers','optionId'].includes(k)))throw Error('会话操作参数无效');return {ok:true,...await slot.handle.control(action)};}catch(error){return {ok:false,error:error.message};}});
 async function ownedDshInput(event,cfg,target){
   aiSender(event);
-  if(cfg?.engine!=='dsh'||!target||!['run','watch'].includes(target.kind))throw Error('原生输入目标无效');
+  if(!isDshEngine(cfg?.engine)||!target||!['run','watch'].includes(target.kind))throw Error('原生输入目标无效');
   if(target.kind==='watch'){
     const slot=await ownedDshWatch(event,target.watchId);
+    if(slot.state.engine!==cfg.engine)throw Error('原生输入引擎已变化');
     if(slot.latest?.connected===false)throw Error('DSH 实时订阅未连接');
     if(target.runId!==undefined&&target.runId!==slot.latest?.runId)throw Error('DSH 目标轮次已变化');
-    return {slot};
+    return {slot,engine:slot.state.engine};
   }
   const context=target.context;
   aiRuns.assert(aiSender(event,context),context);
-  const page=await dshInputPage(event,context,target.page);
+  if(aiOwners.engine(event.sender.id,context)!==cfg.engine)throw Error('原生输入引擎归属已变化');
+  const page=await dshInputPage(event,context,target.page,cfg.engine);
   const record=aiRuns.assert(aiSender(event,context),context);
   if (!record.nativePage || record.nativePage.id !== page.id) throw Error('原生输入运行或页面归属已变化');
-  return {context:{...context,page:record.nativePage},
+  return {engine:cfg.engine,context:{...context,page:record.nativePage},
     inputPage:{...page,projectContext:page.projectContext && record.nativePage.projectContext}};
 }
 ipcMain.handle('ai:dsh-input',async(event,cfg,target,input)=>{
@@ -3814,22 +3876,24 @@ ipcMain.handle('ai:dsh-input',async(event,cfg,target,input)=>{
     const owned=await ownedDshInput(event,cfg,target);
     if(!owned.context)throw Error('外部运行的新输入须建立独立 KiraKira 运行');
     if(!input||Object.keys(input).some(key=>!['requestId','mode','messages'].includes(key)))throw Error('原生输入参数无效');
-    return {ok:true,accepted:true,...await DSH.submitInput(owned.context,input.requestId,input.mode,input.messages,owned.inputPage)};
+    return {ok:true,accepted:true,...await dshServiceOf(owned.engine).submitInput(owned.context,input.requestId,input.mode,input.messages,owned.inputPage)};
   }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 ipcMain.handle('ai:dsh-queue',async(event,cfg,target)=>{
-  try{const owned=await ownedDshInput(event,cfg,target);return {ok:true,queue:owned.context?await DSH.inputQueue(owned.context):await owned.slot.handle.inputQueue()};}
+  try{const owned=await ownedDshInput(event,cfg,target);return {ok:true,queue:owned.context?await dshServiceOf(owned.engine).inputQueue(owned.context):await owned.slot.handle.inputQueue()};}
   catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 ipcMain.handle('ai:dsh-queue-update',async(event,cfg,target,action)=>{
-  try{const owned=await ownedDshInput(event,cfg,target);return {ok:true,accepted:true,...await (owned.context?DSH.updateQueue(owned.context,action):owned.slot.handle.updateQueue(action))};}
+  try{const owned=await ownedDshInput(event,cfg,target);return {ok:true,accepted:true,...await (owned.context?dshServiceOf(owned.engine).updateQueue(owned.context,action):owned.slot.handle.updateQueue(action))};}
   catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 ipcMain.handle('ai:dsh-permission-presets',async(event,target,preset)=>{
   try{
     if(preset!==undefined&&(typeof preset!=='string'||!/^[\w-]{1,80}$/.test(preset)))throw Error('DSH 权限档位无效');
-    const owned=await ownedDshInput(event,{engine:'dsh'},target);
-    const state=await (owned.context?DSH.permissionPresets(owned.context,preset):owned.slot.handle.permissionPresets(preset));
+    const view=await event.sender.executeJavaScript('AiPanel.dshView()');
+    const engine=isDshEngine(view?.engine)?view.engine:'dsh';
+    const owned=await ownedDshInput(event,{engine},target);
+    const state=await (owned.context?dshServiceOf(owned.engine).permissionPresets(owned.context,preset):owned.slot.handle.permissionPresets(preset));
     return {ok:true,...state};
   }catch(error){return {ok:false,error:error.message};}
 });
@@ -3842,7 +3906,7 @@ ipcMain.handle('ai:abort', async (e, context) => {
       const sent = await ANTIGRAVITY.abort(scope.requestId);
       return { ok: !!sent, stopping: !!sent };
     }
-    const result = aiRuns.finish(aiSender(e,context), context, 'cancelled'); if (result.ok) { aiPermissionsBridge.cancel(aiSender(e,context)); AI.abortChat(context.requestId);DSH.abort(context.requestId);CODEX.abort(context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(context.requestId); cancelAiSearch(context.requestId); } return result; }
+    const result = aiRuns.finish(aiSender(e,context), context, 'cancelled'); if (result.ok) { aiPermissionsBridge.cancel(aiSender(e,context)); AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.abort(context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(context.requestId); cancelAiSearch(context.requestId); } return result; }
   catch (error) { return { error: error.message, errorCode: error.code }; }
 });
 ipcMain.handle('ai:finish', (e, context) => {
@@ -5316,5 +5380,5 @@ app.whenReady().then(async () => {
 });
 
 const launchExit = require('./src/main/launch/launch-exit').createExitCoordinator({ app, service: launchService, dialog,
-  getWindow: () => mainWindow, beforeQuit: () => Promise.all([DSH.dispose(),CODEX.dispose(),CODEX_CLI.dispose(),ANTIGRAVITY.dispose(),antigravityBridge.dispose?.(),shieldDecrypt.dispose()]), report: result => LOG('退出未确认: ' + JSON.stringify(result)) });
+  getWindow: () => mainWindow, beforeQuit: () => Promise.all([DSH.dispose(),DSH_CLI.dispose(),CODEX.dispose(),CODEX_CLI.dispose(),ANTIGRAVITY.dispose(),antigravityBridge.dispose?.(),shieldDecrypt.dispose()]), report: result => LOG('退出未确认: ' + JSON.stringify(result)) });
 process.on('uncaughtException', (e) => { if (e && e.code === 'EPIPE') return; LOG('MAIN CRASH: ' + (e && e.stack || e)); if (SMOKE) app.exit(1); });

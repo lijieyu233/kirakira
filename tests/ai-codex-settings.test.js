@@ -12,7 +12,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   w.AiPanel={PROVIDERS:[provider],providerOf:()=>provider,getConfig:()=>({...config}),setConfig:async value=>{calls.push({kind:'save',value});config={...config,...value};return {ok:true};},loadPerms:()=>({})};
   let statusResult={ok:true,version:'fixture-version'};
   const desktopPath='D:\\自定义程序\\Codex Desktop.exe';
-  w.myIDE={fs:{pickFile:async(title,filters)=>{calls.push({kind:'pick',title,filters});return title==='选择 Codex 桌面端'?desktopPath:'selected-codex.cmd';}},ai:{codexStatus:async launcher=>{calls.push({kind:'status',launcher});return statusResult;},dshStatus:async launcher=>{calls.push({kind:'dsh',launcher});return {ok:true};},chat:async()=>{throw Error('不得用真实模型测试原生连接');}}};
+  w.myIDE={fs:{pickFile:async(title,filters)=>{calls.push({kind:'pick',title,filters});return title==='选择 Codex 桌面端'?desktopPath:'selected-codex.cmd';}},ai:{codexStatus:async launcher=>{calls.push({kind:'status',launcher});return statusResult;},dshStatus:async(launcher,engine)=>{calls.push({kind:'dsh',launcher,engine});return {ok:true};},chat:async()=>{throw Error('不得用真实模型测试原生连接');}}};
   w.eval(source);const q=selector=>w.document.querySelector(selector);
   const select=engine=>{q('#ai-cfg-engine').value=engine;q('#ai-cfg-engine').dispatchEvent(new w.Event('change'));};
   try{
@@ -27,7 +27,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     q('#ai-cfg-save').click();await tick();assert.equal(config.codexPath,'selected-codex.cmd');assert.equal(config.codexModel,'native-model');assert.equal(config.codexReasoning,'high');assert.equal(config.dshModel,'harness-model');assert.equal(config.apiKey,'fixture-only');assert.equal(config.baseUrl,'https://gateway.invalid/v1');
     assert.equal(config.codexDesktopPath,desktopPath);
     select('codex-cli');assert(!q('#ai-cfg-codex-wrap').classList.contains('hidden'));assert(q('#ai-cfg-dsh-wrap').classList.contains('hidden'));statusResult={ok:true,version:'cli-fixture'};q('#ai-cfg-test').click();await tick();assert.equal(calls.at(-1).kind,'status');assert.match(q('#ai-codex-status').textContent,/cli-fixture/);
-    select('dsh');assert(q('#ai-cfg-codex-wrap').classList.contains('hidden'));assert(!q('#ai-cfg-dsh-wrap').classList.contains('hidden'));q('#ai-cfg-test').click();await tick();assert.equal(calls.at(-1).kind,'dsh');
+    select('dsh');assert(q('#ai-cfg-codex-wrap').classList.contains('hidden'));assert(!q('#ai-cfg-dsh-wrap').classList.contains('hidden'));q('#ai-cfg-test').click();await tick();assert.equal(calls.at(-1).kind,'dsh');assert.equal(calls.at(-1).engine,'dsh');
+    select('dsh-cli');assert(!q('#ai-cfg-dsh-wrap').classList.contains('hidden'));q('#ai-cfg-test').click();await tick();assert.equal(calls.at(-1).kind,'dsh');assert.equal(calls.at(-1).engine,'dsh-cli');assert.match(q('#ai-dsh-status').textContent,/DSH CLI/);
     select('standard');assert(q('#ai-cfg-dsh-wrap').classList.contains('hidden'));assert(q('#ai-cfg-codex-wrap').classList.contains('hidden'));
     q('#ai-cfg-save').click();await tick();assert.equal(config.engine,'standard');assert.equal(config.codexModel,'native-model');assert.equal(config.codexReasoning,'high');assert.equal(config.codexPath,'selected-codex.cmd');
     w.Modal.hide();w.Settings.open('ai');assert.equal(q('#ai-cfg-engine').value,'standard');assert.equal(q('#ai-cfg-codex').value,'selected-codex.cmd');assert.equal(q('#ai-cfg-url').value,'https://gateway.invalid/v1');
@@ -41,6 +42,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   for(const [method,suffix,args]of [['codexToolResult','tool-result',[context,'id',{ok:true}]],['codexPermissionResult','permission-result',[context,'id','decline']],['codexQuestionResult','question-result',[context,'id',{}]],['codexOptions','options',[{engine:'codex'},'session',[],false]],['codexStatus','status',['fixture.cmd']]]){
     await api.ai[method](...args);assert.equal(invoked.at(-1)[0],'ai:codex-'+suffix);assert.equal(invoked.at(-1)[1],args[0]);
   }
+  await api.ai.dshStatus('dsh.cmd','dsh-cli');assert.deepEqual(invoked.at(-1),['ai:dsh-status','dsh.cmd','dsh-cli']);
+  await api.ai.dshLifecycle('cli-status');assert.deepEqual(invoked.at(-1),['ai:dsh-lifecycle','cli-status']);
   let received;const unsubscribe=api.ai.onCodexEvent(value=>{received=value;});const value={type:'native'};ipc.emit('ai:codex-event',{},value);assert.equal(received,value);unsubscribe();assert.equal(ipc.listenerCount('ai:codex-event'),0);
   console.log('Codex预加载桥：独立IPC与可注销事件监听通过');
   const liveFile=path.resolve(__dirname,'../scripts/check-ai-codex-live.js'),{spawnSync}=require('child_process');
