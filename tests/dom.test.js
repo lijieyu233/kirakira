@@ -156,7 +156,13 @@ function makeDom() {
   }
   // 注入真实样式表：让 getComputedStyle 反映 display，防「类存在但 CSS 没定义」盲区
   const st = w.document.createElement('style');
-  st.textContent = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+  st.textContent = [
+    'styles.css',
+    'themes/base-controls.css',
+    'themes/family-geometric.css',
+    'themes/family-artistic.css',
+    'themes/family-scifi.css',
+  ].map((f) => fs.readFileSync(path.join(__dirname, '..', 'renderer', f), 'utf8')).join('\n');
   w.document.head.appendChild(st);
   const petSt = w.document.createElement('style');
   petSt.textContent = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'pet.css'), 'utf8');
@@ -3692,6 +3698,14 @@ assert_(panel, 'CM6 搜索面板出现');
     assert_(dom.window.document.activeElement?.dataset?.theme === 'workbuddy', '方向键应先聚焦到 workbuddy');
     dom.window.document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', {key:'ArrowDown', bubbles:true, cancelable:true}));
     assert_(dom.window.document.activeElement?.dataset?.theme === 'jelly-light', '方向键应跳过分组标题聚焦到 jelly-light');
+    // 浓度切控：顶栏菜单顶部三段切换实时生效、不关菜单
+    const lvBar = menu.querySelector('.theme-level-bar');
+    assert_(lvBar && lvBar.querySelectorAll('.theme-level-btn[data-style-level]').length === 3, '顶栏主题菜单顶部包含 L1/L2/L3 浓度切控');
+    assert_(lvBar.querySelector('.theme-level-btn[data-style-level="l2"]').getAttribute('aria-pressed') === 'true', '默认高亮 L2 平衡');
+    click(lvBar.querySelector('.theme-level-btn[data-style-level="l3"]'));
+    assert_(!menu.hidden && g(dom, 'Theme.getStyleLevel()') === 'l3' && $(dom, 'body').classList.contains('style-level-l3'), '点击 L3 即时生效且保持菜单打开便于预览');
+    click(lvBar.querySelector('.theme-level-btn[data-style-level="l2"]'));
+    assert_(g(dom, 'Theme.getStyleLevel()') === 'l2' && $(dom, 'body').classList.contains('style-level-l2'), '切回默认 L2');
     click(antigravity);
     assert_(g(dom, 'Theme.current()') === 'antigravity' && menu.hidden, '直接切到反重力深色');
     click(trigger);
@@ -3716,6 +3730,11 @@ assert_(panel, 'CM6 搜索面板出现');
     click($(dom, '.set-cat[data-cat=font]'));
     await tick();
     assert_($(dom, '.theme-opt'), '主题选项出现');
+    assert_($(dom, '#set-style-level-group') && $allIn($(dom, '#set-style-level-group'), '.set-style-level-opt[data-style-level]').length === 3, '设置页外观包含风格浓度三段切控');
+    click($(dom, '#set-style-level-group .set-style-level-opt[data-style-level="l1"]'));
+    assert_(g(dom, 'Theme.getStyleLevel()') === 'l1' && $(dom, 'body').classList.contains('style-level-l1'), '设置页切到 L1 即时生效');
+    click($(dom, '#set-style-level-group .set-style-level-opt[data-style-level="l2"]'));
+    assert_(g(dom, 'Theme.getStyleLevel()') === 'l2' && $(dom, 'body').classList.contains('style-level-l2'), '设置页切回 L2');
     assert_($allIn($(dom, '#set-list'), '.theme-options').length === 1, '内置和自定义主题使用同一网格');
     assert_($allIn($(dom, '#set-list'), '.theme-group-hd').length === 8, '设置页主题网格应包含 8 个风格分组标题');
     assert_(!$(dom, '.set-cat[data-cat=theme]') && $(dom, '#set-title').textContent === '外观', '外观为唯一侧栏入口');

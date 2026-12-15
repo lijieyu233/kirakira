@@ -1163,10 +1163,32 @@ const Settings = (() => {
           </span>
         </div>`).join('')}
       </div>`).join('');
+    const styleLevels = Array.isArray(Theme.STYLE_LEVELS) ? Theme.STYLE_LEVELS : [
+      { id: 'l1', label: 'L1 轻壳', desc: '专注护眼' },
+      { id: 'l2', label: 'L2 平衡', desc: '质感控件' },
+      { id: 'l3', label: 'L3 沉浸', desc: '全幅氛围' },
+    ];
+    const curStyleLevel = typeof Theme.getStyleLevel === 'function' ? Theme.getStyleLevel() : 'l2';
+    const curLevelMeta = styleLevels.find((lv) => lv.id === curStyleLevel) || styleLevels[1];
     list.innerHTML = `
       <div class="set-group">
         <div class="set-group-head">
           <h3 class="set-group-title" id="set-appearance-theme" tabindex="-1">界面主题</h3>
+        </div>
+        <div class="set-card set-style-level-card" id="set-style-level-group" style="margin-bottom:10px">
+          <div class="set-item">
+            <div class="set-item-copy">
+              <div class="set-toggle-title">风格浓度</div>
+              <div class="set-toggle-note" id="set-style-level-note">${esc(curLevelMeta.label)} · ${esc(curLevelMeta.desc)}</div>
+            </div>
+            <div class="set-item-ctrl">
+              <div class="set-style-level-seg" role="radiogroup" aria-label="风格浓度">
+                ${styleLevels.map((lv) => `
+                  <button type="button" class="set-style-level-opt${lv.id === curStyleLevel ? ' active' : ''}" data-style-level="${lv.id}" role="radio" aria-checked="${lv.id === curStyleLevel ? 'true' : 'false'}" title="${esc(lv.label)}：${esc(lv.desc)}">${esc(lv.label)}</button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
         </div>
         <div class="theme-options" role="group" aria-label="界面主题"></div>
         <div class="set-card" style="margin-top:10px">
@@ -1182,6 +1204,11 @@ const Settings = (() => {
           </details>
         </div>
       </div>`;
+    list.querySelectorAll('.set-style-level-opt[data-style-level]').forEach((btn) => {
+      btn.onclick = () => {
+        if (typeof Theme.setStyleLevel === 'function') Theme.setStyleLevel(btn.dataset.styleLevel);
+      };
+    });
     const grid = list.querySelector('.theme-options');
     const allChoices = Theme.choices();
     const byId = new Map(allChoices.map((c) => [c.id, c]));

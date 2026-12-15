@@ -18,6 +18,9 @@ collect('src/main');
 for (const f of fs.readdirSync(path.join(root, 'renderer'))) {
   if (f.endsWith('.js')) files.push('renderer/' + f);
 }
+if (fs.existsSync(path.join(root, 'renderer', 'themes'))) {
+  collect('renderer/themes');
+}
 for (const f of fs.readdirSync(path.join(root, 'plugins'))) {
   if (f.endsWith('.js') && !f.startsWith('_')) files.push('plugins/' + f);
 }
@@ -61,6 +64,11 @@ if (fail) {
 const textAssets = [...files];
 for (const f of fs.readdirSync(path.join(root, 'renderer'))) {
   if (/\.(css|html)$/.test(f)) textAssets.push('renderer/' + f);
+}
+if (fs.existsSync(path.join(root, 'renderer', 'themes'))) {
+  for (const f of fs.readdirSync(path.join(root, 'renderer', 'themes'))) {
+    if (/\.(css|html)$/.test(f)) textAssets.push('renderer/themes/' + f);
+  }
 }
 const damaged = [];
 for (const f of [...new Set(textAssets)]) {

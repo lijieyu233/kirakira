@@ -15,17 +15,22 @@
 (()=>{
   const W=AiWorkbench,F=W.fail;
 
-  // ---------- 外观：主题 + 正文字号 ----------
+  // ---------- 外观：主题 + 风格浓度 + 正文字号 ----------
   SettingKeys.register({
     module:'appearance',group:'外观',
-    read:()=>({theme:Theme.current(),fontSize:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--editor-font-size'))||13}),
+    read:()=>({theme:Theme.current(),styleLevel:Theme.getStyleLevel?.()||'l2',fontSize:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--editor-font-size'))||13}),
     write:v=>{
       if(v.theme!==undefined){Theme.set(v.theme);if(Theme.current()!==v.theme)return false;}
+      if(v.styleLevel!==undefined&&typeof Theme.setStyleLevel==='function'){
+        if(!['l1','l2','l3'].includes(v.styleLevel))return false;
+        Theme.setStyleLevel(v.styleLevel);
+      }
       if(v.fontSize!==undefined)Viewer.applyFontSize(v.fontSize);
       return true;
     },
     keys:{
       'appearance.theme':{type:'string',label:'主题',description:'codex / antigravity / workbuddy / jelly-light / jelly-dark / construct-* / impress-* / pixel-* / pop-* / atom-* / cyber-*，或 user:<id> 自建主题',param:'theme'},
+      'appearance.styleLevel':{type:'string',enum:['l1','l2','l3'],label:'风格浓度',description:'l1（轻壳护眼）/ l2（平衡质感）/ l3（全幅沉浸）',param:'styleLevel'},
       'appearance.fontSize':{type:'number',label:'正文字号',minimum:10,maximum:20,param:'fontSize'},
     },
   });
@@ -105,7 +110,7 @@
   });
 
   // ---------- 状态 ----------
-  const keys=['myide-theme','myide-custom-theme','myide-editor-font','myide-sidebar-width:v2','myide-ai-width:v2','myide-ai-open','myide-keys'];
+  const keys=['myide-theme','myide-style-level','myide-custom-theme','myide-editor-font','myide-sidebar-width:v2','myide-ai-width:v2','myide-ai-open','myide-keys'];
   const stored=()=>Object.fromEntries(keys.map(k=>[k,localStorage.getItem(k)]));
   const restoreStorage=values=>{for(const [k,v]of Object.entries(values))if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);};
 
@@ -113,7 +118,7 @@
     // 注意：这里只放「可稳定比对」的字段。keyCount/modules 会随注册表变化，
     // 但它们是常量；真正不能进哈希的是各键的实时值（宽度会被窗口夹回去，
     // 只要哈希含它就必然误报 STATE_CHANGED）。键值统一由 settings_keys 读。
-    return {theme:Theme.current(),custom:Theme.getCustom(),
+    return {theme:Theme.current(),styleLevel:Theme.getStyleLevel?.()||'l2',custom:Theme.getCustom(),
       themes:(Theme.ORDER||['codex','antigravity','workbuddy','jelly-light','jelly-dark','construct-red','construct-bauhaus','construct-iron','impress-monet','impress-sunrise','impress-starry','pixel-parchment','pixel-gameboy','pixel-arcade','pop-lichtenstein','pop-warhol','pop-noir','atom-googie','atom-vault','atom-phosphor','cyber-nightcity','cyber-ghost','cyber-2049']).concat(Theme.getUserThemes().map(t=>'user:'+t.id)),
       fontSize:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--editor-font-size'))||13,
       layout:layoutRead(),shortcuts:Shortcuts.bindings(),stored:stored(),
@@ -133,7 +138,9 @@
       F('STATE_CHANGED','设置已有后续变更（'+changed.join('、')+'），未覆盖');
     }
     const p=change.before;
-    Theme.set(p.theme);for(const [k,v]of Object.entries(p.custom||{}))if(v)Theme.pick(k,v);
+    Theme.set(p.theme);
+    if(p.styleLevel&&typeof Theme.setStyleLevel==='function')Theme.setStyleLevel(p.styleLevel);
+    for(const [k,v]of Object.entries(p.custom||{}))if(v)Theme.pick(k,v);
     Viewer.applyFontSize(p.fontSize);
     document.getElementById('sidebar').style.width=p.layout.sidebarStyle??'';
     document.getElementById('ai-panel').style.width=p.layout.aiStyle??'';

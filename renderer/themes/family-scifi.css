@@ -1,0 +1,1111 @@
+/* ==========================================================================
+   renderer/themes/family-scifi.css
+   科幻未来家族：原子朋克 (style-atom) + 赛博朋克 (style-cyber)
+   阶段 2C：全组件 L1 / L2 / L3 分层皮肤 + 专属物理微动效（严格服从 --motion-scale）
+   红线守卫：
+     1. 全部规则严格以 body.style-atom 或 body.style-cyber 开头；
+     2. #toolbar / #tool-strip 相关定位或边框增强严格受 :not(.chrome-autohide-top) 保护，绝不覆盖 #tool-strip position；
+     3. 严禁在 .cm-editor / .cm-content / .md-view 正文区叠加霓虹 text-shadow、扫描线、故障抖动或覆盖排版几何；
+     4. 高亮强调主按钮与胶囊始终配高对比深墨字 var(--on-accent)。
+   ========================================================================== */
+
+/* ==========================================================================
+   一、原子朋克 (body.style-atom：太空搪瓷 / 避难所蓝金 / 阴极荧光)
+   ========================================================================== */
+
+/* ---------- 1.0 基础变量与共性结构 ---------- */
+body.style-atom {
+  --island-radius: 12px;
+  --ui-radius: 8px;
+  --st-radius: 8px;
+  --st-radius-sm: 6px;
+  --st-radius-lg: 12px;
+  --st-border-w: 1.5px;
+  --st-switch-radius: 999px;
+  --st-badge-radius: 999px;
+  --st-focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 36%, transparent);
+  --atom-ease-damp: cubic-bezier(0.22, 1.38, 0.36, 1);
+  --atom-ease-snap: cubic-bezier(0.3, 1.25, 0.4, 1);
+  --atom-tube-glow: color-mix(in srgb, var(--accent) 28%, transparent);
+  --atom-scan-tint: color-mix(in srgb, var(--border) 34%, transparent);
+}
+body.style-atom.theme-light-family {
+  --atom-tube-glow: color-mix(in srgb, var(--accent) 22%, transparent);
+  --atom-scan-tint: color-mix(in srgb, var(--border) 18%, transparent);
+}
+
+/* 等宽数字对齐（仪表刻度读数） */
+body.style-atom :is(#statusbar, #sb-font-val, #sb-tf-val, .set-stepper .st-val, .ai-font-controls output, .ai-history-pop-ts) {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 活动工具栏 / 项目胶囊 / 收起编辑区高亮（单行保留 #btn-editor-collapse 契约） */
+body.style-atom :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active, #btn-editor-collapse:is([aria-expanded="false"], .active)) {
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  transition: background-color calc(130ms * var(--motion-scale, 1)) ease-out, color calc(130ms * var(--motion-scale, 1)) ease-out, box-shadow calc(150ms * var(--motion-scale, 1)) ease-out, transform calc(100ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom #tool-strip-bottom .tool-btn.active::before {
+  display: none;
+}
+
+/* 标签页激活态 */
+body.style-atom .tab {
+  border-radius: var(--st-radius-sm) var(--st-radius-sm) 0 0;
+  transition: background-color calc(130ms * var(--motion-scale, 1)) ease-out, color calc(130ms * var(--motion-scale, 1)) ease-out, box-shadow calc(140ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom .tab.active {
+  box-shadow: inset 0 2.5px 0 var(--accent), 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+/* 绝对扁平的序列铭牌与状态徽章（严禁电木厚底） */
+body.style-atom :is(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge, .ai-history-pop-scope) {
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--border) 72%, transparent);
+  box-shadow: none;
+}
+
+/* 设置页主按钮高度对齐 */
+body.style-atom #set-box .tb-btn.primary:not(:disabled) {
+  height: 32px;
+  min-height: 32px;
+}
+
+/* ---------- 1.1 原子朋克 L1 轻壳层（低噪点硬件诊断终端：8~10px 微弧，去厚镀铬与强辉光） ---------- */
+body.style-atom.style-level-l1 {
+  --island-radius: 10px;
+  --ui-radius: 8px;
+  --st-radius: 8px;
+  --st-radius-sm: 6px;
+  --st-radius-lg: 10px;
+  --st-border-w: 1px;
+}
+body.style-atom.style-level-l1:not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+body.style-atom.style-level-l1:not(.chrome-autohide-top) #toolbar {
+  border-bottom: 1px solid var(--border);
+  box-shadow: none;
+}
+body.style-atom.style-level-l1 #statusbar {
+  border-top: 1px solid var(--border);
+  box-shadow: none;
+}
+body.style-atom.style-level-l1 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled) {
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid color-mix(in srgb, var(--style-btn-lo, var(--accent)) 85%, transparent);
+  border-bottom-width: 1px;
+  box-shadow: none;
+  font-weight: 600;
+  transition: background-color calc(130ms * var(--motion-scale, 1)) ease-out, filter calc(120ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom.style-level-l1 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled):hover {
+  filter: brightness(1.05);
+}
+body.style-atom.style-level-l1 :is(.m-ok.m-danger):not(:disabled) {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fffdf8;
+}
+body.style-atom.style-level-l1 :is(.set-card, .modal-panel, #set-box, #theme-menu, #ctx-menu, #space-switcher-menu, #tree-hide-menu, .empty-card) {
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+body.style-atom.style-level-l1.theme-light-family :is(.set-card, .modal-panel, #set-box, #theme-menu, #ctx-menu, .empty-card) {
+  box-shadow: 0 6px 18px rgba(19, 49, 48, 0.09);
+}
+body.style-atom.style-level-l1 :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, .ai-input-box) {
+  border: 1px solid var(--btn-border);
+  box-shadow: none;
+  transition: border-color calc(120ms * var(--motion-scale, 1)) ease-out, box-shadow calc(120ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom.style-level-l1 :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input):focus-visible,
+body.style-atom.style-level-l1 .ai-input-box:focus-within {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+body.style-atom.style-level-l1 :is(details.ai-tool, .ai-tool) {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+body.style-atom.style-level-l1 .toast {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+}
+body.style-atom.style-level-l1 .toast.ok { border-left-color: var(--green); }
+body.style-atom.style-level-l1 .toast.err { border-left-color: var(--red); }
+
+/* ---------- 1.2 原子朋克 L2 平衡态 + L3 底座（12px 显像管微弧、镀铬内高光、电木 3D 胶囊、机械拨杆开关） ---------- */
+body.style-atom:is(.style-level-l2, .style-level-l3):not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
+  border: 1.5px solid var(--border);
+  border-radius: var(--island-radius);
+  box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14));
+}
+body.style-atom:is(.style-level-l2, .style-level-l3):not(.chrome-autohide-top) #toolbar {
+  border-bottom: 1.5px solid var(--border);
+  box-shadow: inset 0 -1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14));
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) #statusbar {
+  border-top: 1.5px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14));
+}
+
+/* 镀铬内高光描边面板 / 弹窗 / 设置卡 / 菜单 */
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.set-card, .modal-panel, #set-box, #theme-menu, #ctx-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop, .ai-reading-pop, .ai-history-pop) {
+  border: 1.5px solid var(--border);
+  box-shadow:
+    inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14)),
+    0 12px 32px rgba(0, 0, 0, 0.28);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) .set-card {
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14));
+}
+body.style-atom:is(.style-level-l2, .style-level-l3).theme-light-family :is(.modal-panel, #set-box, #theme-menu, #ctx-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop, .ai-reading-pop, .ai-history-pop) {
+  box-shadow:
+    inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.72)),
+    0 12px 30px rgba(19, 49, 48, 0.14);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.modal-panel, #set-box) {
+  border-radius: 14px;
+}
+
+/* 电木 3D 胶囊主按钮（饱满胶囊圆角 + 顶内高光 + 3px 加厚底边 + 按压压合 translateY(2px)） */
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled) {
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--style-btn-lo, var(--accent)) 85%, transparent);
+  border-bottom: 3px solid var(--style-btn-lo, var(--accent));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 1.5px 0 color-mix(in srgb, var(--border) 42%, transparent);
+  transition:
+    transform calc(100ms * var(--motion-scale, 1)) ease-out,
+    border-bottom-width calc(100ms * var(--motion-scale, 1)) ease-out,
+    filter calc(120ms * var(--motion-scale, 1)) ease-out,
+    box-shadow calc(140ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled):hover {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.44),
+    0 2px 8px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled) {
+  transform: translateY(2px);
+  border-bottom-width: 1px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) .m-ok.m-danger:not(:disabled) {
+  background: var(--red);
+  color: #fffdf8;
+  border-color: color-mix(in srgb, var(--red) 72%, #000);
+  border-bottom: 3px solid color-mix(in srgb, var(--red) 60%, #000);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) .empty-cta .empty-btn-kbd {
+  border-radius: 999px;
+  color: var(--on-accent);
+  background: color-mix(in srgb, var(--on-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--on-accent) 30%, transparent);
+}
+
+/* 次级按钮微弧搪瓷质感 */
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.m-cancel, .empty-sec-btn) {
+  border-radius: 999px;
+  border: 1.5px solid var(--btn-border);
+  box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.16));
+  transition: transform calc(100ms * var(--motion-scale, 1)) ease-out, background-color calc(130ms * var(--motion-scale, 1)) ease-out, border-color calc(130ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.m-cancel, .empty-sec-btn):active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* 内凹仪表槽输入框与单圈焦点（#ai-input 与底栏轻量 select 交给 .ai-input-box 外壳承载） */
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter, .ai-input-box) {
+  border-radius: 8px;
+  border: 1.5px solid var(--btn-border);
+  box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.18);
+  transition: border-color calc(130ms * var(--motion-scale, 1)) ease-out, box-shadow calc(140ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom:is(.style-level-l2, .style-level-l3).theme-light-family :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .ai-input-box) {
+  box-shadow: inset 0 1.5px 3px rgba(19, 49, 48, 0.1);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter):focus-visible,
+body.style-atom:is(.style-level-l2, .style-level-l3) .ai-input-box:focus-within {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14), 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+/* 机械拨杆风格开关（复古仪控卡扣质感） */
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.set-sw-track, .bp-switch-track) {
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: color-mix(in srgb, var(--bg-input) 78%, var(--border));
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.28), inset 0 -1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14));
+  transition: background-color calc(160ms * var(--motion-scale, 1)) var(--atom-ease-snap), border-color calc(160ms * var(--motion-scale, 1)) ease-out, box-shadow calc(160ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.set-sw-track, .bp-switch-track)::after {
+  top: 1px;
+  left: 1px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  background: linear-gradient(180deg, color-mix(in srgb, #ffffff 34%, var(--bg-panel)), var(--bg-panel));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 1px 3px rgba(0, 0, 0, 0.34);
+  transition: transform calc(160ms * var(--motion-scale, 1)) var(--atom-ease-snap), background-color calc(150ms * var(--motion-scale, 1)) ease-out, border-color calc(150ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.set-sw input:checked + .set-sw-track, .bp-switch input:checked + .bp-switch-track) {
+  background: var(--accent);
+  border-color: var(--style-btn-lo, var(--accent));
+  box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.22), 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.set-sw input:checked + .set-sw-track, .bp-switch input:checked + .bp-switch-track)::after {
+  transform: translateX(16px);
+  background: var(--on-accent);
+  border-color: color-mix(in srgb, var(--on-accent) 40%, var(--style-btn-lo, var(--border)));
+}
+
+/* 镀铬刻度滑块 */
+body.style-atom:is(.style-level-l2, .style-level-l3) input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  background: var(--st-slider-track);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) input[type="range"]::-webkit-slider-thumb {
+  border-radius: 50%;
+  background: var(--accent);
+  border: 1.5px solid var(--on-accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 1px 3px rgba(0, 0, 0, 0.34);
+  transition: transform calc(140ms * var(--motion-scale, 1)) var(--atom-ease-snap), box-shadow calc(140ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+/* 分段控键（跑道胶囊轨道 + 高对比反白锁焦） */
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.set-seg, .set-style-level-seg, .mi-motion-seg, .bg-fit-opts, #theme-menu .theme-level-bar) {
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.set-style-level-opt, .mi-motion-opt, .bg-fit-opt, #theme-menu .theme-level-bar .theme-level-btn),
+body.style-atom:is(.style-level-l2, .style-level-l3) .set-seg-opt span {
+  border-radius: 999px;
+  transition: background-color calc(130ms * var(--motion-scale, 1)) ease-out, color calc(130ms * var(--motion-scale, 1)) ease-out, box-shadow calc(130ms * var(--motion-scale, 1)) ease-out;
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(.set-style-level-opt.active, .mi-motion-opt.active, .bg-fit-opt.active, #theme-menu .theme-level-bar .theme-level-btn.active),
+body.style-atom:is(.style-level-l2, .style-level-l3) .set-seg-opt.active span {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+/* 复古仪控 AI 工具块、状态指示灯与消息卡 */
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(details.ai-tool, .ai-tool) {
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: color-mix(in srgb, var(--bg-input) 86%, var(--bg-panel));
+  box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14));
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) details.ai-tool > summary {
+  padding: 2px 4px;
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(details.ai-tool[data-state="running"], .ai-tool[data-state="running"]) {
+  border-color: var(--accent);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(details.ai-tool[data-state="completed"], .ai-tool[data-state="completed"]) {
+  border-color: color-mix(in srgb, var(--green) 58%, var(--border));
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(details.ai-tool[data-state="failed"], .ai-tool[data-state="failed"]) {
+  border-color: color-mix(in srgb, var(--red) 66%, var(--border));
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) .ai-msg.ai-user .ai-md {
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.16));
+}
+
+/* 简洁搪瓷 Toast */
+body.style-atom:is(.style-level-l2, .style-level-l3) .toast {
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  border-left: 4px solid var(--accent);
+  box-shadow:
+    inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.2)),
+    0 10px 26px rgba(0, 0, 0, 0.26);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) .toast.ok { border-left-color: var(--green); }
+body.style-atom:is(.style-level-l2, .style-level-l3) .toast.err { border-left-color: var(--red); }
+
+/* 欢迎空态 .empty-card（显像管微弧镀铬卡） */
+body.style-atom:is(.style-level-l2, .style-level-l3) .empty-card {
+  border-radius: 14px;
+  border: 1.5px solid var(--border);
+  box-shadow:
+    inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.22)),
+    0 18px 46px rgba(0, 0, 0, 0.26);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3).theme-light-family .empty-card {
+  box-shadow:
+    inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.72)),
+    0 16px 40px rgba(19, 49, 48, 0.14);
+}
+body.style-atom:is(.style-level-l2, .style-level-l3) .empty-mark {
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.3)), 0 2px 8px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* ---------- 1.3 原子朋克 L3 全幅沉浸（1958 双线镀铬框 + 极轻外框 CRT 扫描线 + 真空管暖光呼吸 + 专属微动效） ---------- */
+body.style-atom.style-level-l3 .empty-card,
+body.style-atom.style-level-l3 .modal-panel,
+body.style-atom.style-level-l3 #set-box {
+  border: 2px solid var(--border);
+  box-shadow:
+    inset 0 0 0 2px var(--bg-panel),
+    inset 0 0 0 3.5px color-mix(in srgb, var(--border) 66%, var(--style-chrome, rgba(255, 255, 255, 0.3))),
+    inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.28)),
+    0 22px 54px rgba(0, 0, 0, 0.34);
+}
+body.style-atom.style-level-l3.theme-light-family :is(.empty-card, .modal-panel, #set-box) {
+  box-shadow:
+    inset 0 0 0 2px var(--bg-panel),
+    inset 0 0 0 3.5px color-mix(in srgb, var(--border) 55%, transparent),
+    inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.72)),
+    0 18px 44px rgba(19, 49, 48, 0.16);
+}
+
+/* 1958 镀铬双线状态栏与顶栏氛围（严格不触碰 .cm-editor 正文区，顶栏严格受 :not(.chrome-autohide-top) 保护） */
+body.style-atom.style-level-l3:not(.chrome-autohide-top) #toolbar {
+  position: relative;
+  border-bottom: 2px solid var(--border);
+  box-shadow:
+    inset 0 -3px 0 var(--bg-title),
+    inset 0 -4px 0 color-mix(in srgb, var(--border) 55%, var(--style-chrome, rgba(255, 255, 255, 0.25)));
+  background-image: repeating-linear-gradient(
+    0deg,
+    transparent 0 3px,
+    color-mix(in srgb, var(--atom-scan-tint) 35%, transparent) 3px 4px
+  );
+}
+body.style-atom.style-level-l3 #statusbar {
+  border-top: 2px solid var(--border);
+  box-shadow:
+    inset 0 3px 0 var(--bg-title),
+    inset 0 4px 0 color-mix(in srgb, var(--border) 55%, var(--style-chrome, rgba(255, 255, 255, 0.25)));
+  background-image: repeating-linear-gradient(
+    0deg,
+    transparent 0 3px,
+    color-mix(in srgb, var(--atom-scan-tint) 42%, transparent) 3px 4px
+  );
+}
+
+/* 欢迎空态极轻 CRT 扫描线氛围（pointer-events: none，绝不影响点击或正文编辑区） */
+body.style-atom.style-level-l3 .empty-card::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.42;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 3px,
+    color-mix(in srgb, var(--atom-scan-tint) 40%, transparent) 3px 4px
+  );
+}
+body.style-atom.style-level-l3 .empty-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* 真空管暖光呼吸律动（运行态指示点） */
+body.style-atom.style-level-l3 :is(#ai-runstate.running .ai-run-ico, .ai-history-pop-dot.running) {
+  animation: atom-tube-breathe calc(1800ms * var(--motion-scale, 1)) ease-in-out infinite;
+}
+body.style-atom.style-level-l3 :is(#ai-runstate.running, details.ai-tool[data-state="running"], .ai-tool[data-state="running"]) {
+  animation: atom-tube-halo calc(1800ms * var(--motion-scale, 1)) ease-in-out infinite;
+}
+
+/* L3 JS 专属微特效：阻尼过冲回摆与真空管微闪（320ms 自动清理） */
+body.style-atom.style-level-l3 .atom-fx-overshoot {
+  animation: atom-damp-overshoot calc(320ms * var(--motion-scale, 1)) var(--atom-ease-damp) both;
+}
+body.style-atom.style-level-l3 .atom-fx-warmup {
+  animation: atom-tube-warmup calc(320ms * var(--motion-scale, 1)) ease-out both;
+}
+
+@keyframes atom-tube-breathe {
+  0%, 100% {
+    opacity: 0.72;
+    filter: drop-shadow(0 0 2px var(--atom-tube-glow));
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 6px var(--accent));
+  }
+}
+
+@keyframes atom-tube-halo {
+  0%, 100% {
+    box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14)), 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  50% {
+    box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.24)), 0 0 10px 0 var(--atom-tube-glow);
+  }
+}
+
+@keyframes atom-damp-overshoot {
+  0% {
+    transform: translateY(2px) scale(0.96);
+  }
+  48% {
+    transform: translateY(-1.5px) scale(1.035);
+  }
+  76% {
+    transform: translateY(0.5px) scale(0.992);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes atom-tube-warmup {
+  0% {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 0 0 0 var(--atom-tube-glow);
+  }
+  38% {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 0 14px 2px var(--atom-tube-glow);
+  }
+  65% {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 6px 1px var(--atom-tube-glow);
+  }
+  100% {
+    box-shadow: inset 0 1px 0 var(--style-chrome, rgba(255, 255, 255, 0.14)), 0 0 0 0 transparent;
+  }
+}
+
+
+/* ==========================================================================
+   二、赛博朋克 (body.style-cyber：夜之城电光黄 / 攻壳光学青 / 2049 全息橘)
+   ========================================================================== */
+
+/* ---------- 2.0 基础变量与共性结构 ---------- */
+body.style-cyber {
+  --island-radius: 2px;
+  --ui-radius: 2px;
+  --st-radius: 2px;
+  --st-radius-sm: 1px;
+  --st-radius-lg: 2px;
+  --st-border-w: 1px;
+  --st-switch-radius: 2px;
+  --st-badge-radius: 2px;
+  --st-focus-ring: 0 0 0 1.5px var(--cyber-edge, var(--accent));
+  --cyber-ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --cyber-chamfer: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+}
+
+/* 等宽数字对齐（遥测延迟/字号/计数） */
+body.style-cyber :is(#statusbar, #sb-font-val, #sb-tf-val, .set-stepper .st-val, .ai-font-controls output, .ai-history-pop-ts) {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 面板头分隔线 */
+body.style-cyber :is(#sidebar #tree-head, #sidebar .panel-title, #tabbar, .ai-panel-header) {
+  border-bottom: 1px solid var(--border);
+}
+
+/* 活动工具栏 / 项目锚点 / 收起编辑区高亮（单行保留 #btn-editor-collapse 契约） */
+body.style-cyber :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active, #btn-editor-collapse:is([aria-expanded="false"], .active)) {
+  border-radius: 2px;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid var(--accent);
+  transition: background-color calc(105ms * var(--motion-scale, 1)) var(--cyber-ease-snap), color calc(105ms * var(--motion-scale, 1)) var(--cyber-ease-snap), box-shadow calc(120ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber #tool-strip-bottom .tool-btn.active::before {
+  display: none;
+}
+
+/* 标签页激活态 */
+body.style-cyber .tab {
+  border-radius: 2px 2px 0 0;
+  transition: background-color calc(105ms * var(--motion-scale, 1)) var(--cyber-ease-snap), color calc(105ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber .tab.active {
+  border-top: 2px solid var(--accent);
+}
+
+/* 绝对扁平的信号状态徽章（严禁切角实心或外发光投影） */
+body.style-cyber :is(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge, .ai-history-pop-scope) {
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 52%, var(--border));
+  box-shadow: none;
+  clip-path: none;
+}
+
+/* 正文纯净守卫：显式确保编辑与阅读正文零 text-shadow */
+body.style-cyber :is(.cm-editor, .cm-content, .md-view, .tree-row, .ai-md) {
+  text-shadow: none;
+}
+
+/* ---------- 2.1 赛博朋克 L1 轻壳层（极简低眩光深夜底板 + 1px 霓虹细边界，零发光、零扫描线、零切角遮挡） ---------- */
+body.style-cyber.style-level-l1:not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  box-shadow: none;
+}
+body.style-cyber.style-level-l1:not(.chrome-autohide-top) #toolbar {
+  border-bottom: 1px solid var(--border);
+  box-shadow: none;
+}
+body.style-cyber.style-level-l1 #statusbar {
+  border-top: 1px solid var(--border);
+  box-shadow: none;
+}
+body.style-cyber.style-level-l1 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active, #btn-editor-collapse:is([aria-expanded="false"], .active)) {
+  box-shadow: none;
+}
+body.style-cyber.style-level-l1 .tab.active {
+  box-shadow: none;
+}
+body.style-cyber.style-level-l1 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled) {
+  border-radius: 2px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  clip-path: none;
+  box-shadow: none;
+  transition: filter calc(100ms * var(--motion-scale, 1)) var(--cyber-ease-snap), background-color calc(100ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber.style-level-l1 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled):hover {
+  filter: brightness(1.06);
+}
+body.style-cyber.style-level-l1 .m-ok.m-danger:not(:disabled) {
+  background: var(--red);
+  border-color: var(--red);
+  color: #ffffff;
+}
+body.style-cyber.style-level-l1 :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, .ai-input-box) {
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  box-shadow: none;
+  transition: border-color calc(100ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber.style-level-l1 :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input):focus-visible,
+body.style-cyber.style-level-l1 .ai-input-box:focus-within {
+  outline: none;
+  border-color: var(--cyber-edge, var(--accent));
+  box-shadow: 0 0 0 1px var(--cyber-edge, var(--accent));
+}
+body.style-cyber.style-level-l1 :is(.set-card, .modal-panel, #set-box, #theme-menu, #ctx-menu, #space-switcher-menu, #tree-hide-menu, .empty-card) {
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+body.style-cyber.style-level-l1 :is(details.ai-tool, .ai-tool) {
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+body.style-cyber.style-level-l1 .toast {
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+}
+body.style-cyber.style-level-l1 .toast.ok { border-left-color: var(--green); }
+body.style-cyber.style-level-l1 .toast.err { border-left-color: var(--red); }
+
+/* ---------- 2.2 赛博朋克 L2 平衡态 + L3 底座（45° 斜切主按钮 + 光束斜扫 + 切角控件 + 左霓虹光条浮层） ---------- */
+body.style-cyber:is(.style-level-l2, .style-level-l3):not(.chrome-autohide-top) #toolbar {
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 -1px 0 var(--cyber-glow, rgba(0, 240, 255, 0.18));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) #statusbar {
+  border-top: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--cyber-glow, rgba(0, 240, 255, 0.18));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3):not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  box-shadow: inset 0 1px 0 var(--cyber-glow, rgba(0, 240, 255, 0.18));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active, #btn-editor-collapse:is([aria-expanded="false"], .active)) {
+  box-shadow: 0 0 10px var(--cyber-accent-glow, rgba(252, 238, 10, 0.28));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .tab.active {
+  box-shadow: inset 0 1px 0 var(--cyber-accent-glow, rgba(252, 238, 10, 0.28));
+}
+
+/* 45° 斜切主操作按钮 + 高对比 var(--on-accent) 深墨字 + 悬停 45° 光束斜扫 ::after */
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled) {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0;
+  border: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+  transition:
+    transform calc(100ms * var(--motion-scale, 1)) var(--cyber-ease-snap),
+    filter calc(115ms * var(--motion-scale, 1)) var(--cyber-ease-snap),
+    background-color calc(115ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled)::after {
+  content: '';
+  position: absolute;
+  top: -35%;
+  bottom: -35%;
+  left: -45%;
+  width: 46%;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 0%, rgba(255, 255, 255, 0.48) 50%, transparent 100%);
+  transform: translateX(-160%) skewX(-28deg);
+  opacity: 0;
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled):hover {
+  filter: brightness(1.07);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled):hover::after {
+  animation: cyber-scan-sheen calc(460ms * var(--motion-scale, 1)) var(--cyber-ease-snap) forwards;
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.94);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .m-ok.m-danger:not(:disabled) {
+  background: var(--red);
+  color: #ffffff;
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .empty-cta .empty-btn-kbd {
+  border-radius: 2px;
+  color: var(--on-accent);
+  background: color-mix(in srgb, var(--on-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--on-accent) 34%, transparent);
+}
+
+/* 锐利次级按钮 */
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.m-cancel, .empty-sec-btn) {
+  border-radius: 2px;
+  border: 1px solid var(--btn-border);
+  transition: border-color calc(110ms * var(--motion-scale, 1)) var(--cyber-ease-snap), background-color calc(110ms * var(--motion-scale, 1)) var(--cyber-ease-snap), box-shadow calc(120ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.m-cancel, .empty-sec-btn):hover {
+  border-color: var(--cyber-edge, var(--accent));
+  box-shadow: 0 0 8px var(--cyber-glow, rgba(0, 240, 255, 0.18));
+}
+
+/* 赛博斜角输入框与切角表单控件（#ai-input 与底栏轻量 select 交给 .ai-input-box 外壳承载） */
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter) {
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 46%, var(--border));
+  background-color: var(--bg-input);
+  transition: border-color calc(110ms * var(--motion-scale, 1)) var(--cyber-ease-snap), box-shadow calc(120ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.m-input, .m-prompt-input, .ai-input-box) {
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 58%, var(--border));
+  background-image:
+    linear-gradient(-135deg, color-mix(in srgb, var(--cyber-edge, var(--accent)) 45%, transparent) 0 5px, transparent 5px),
+    linear-gradient(45deg, color-mix(in srgb, var(--cyber-edge, var(--accent)) 36%, transparent) 0 5px, transparent 5px);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter):focus-visible {
+  outline: none;
+  border-color: var(--cyber-edge, var(--accent));
+  box-shadow: 0 0 0 1px var(--cyber-edge, var(--accent)), 0 0 10px var(--cyber-glow, rgba(0, 240, 255, 0.18));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .ai-input-box:focus-within {
+  border-color: var(--cyber-edge, var(--accent));
+  box-shadow: 0 0 0 1px var(--cyber-edge, var(--accent)), 0 0 10px var(--cyber-glow, rgba(0, 240, 255, 0.18));
+}
+
+/* 45° 切角开关 */
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.set-sw-track, .bp-switch-track) {
+  border-radius: 0;
+  clip-path: polygon(4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%, 0 4px);
+  background: var(--bg-input);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 55%, var(--border));
+  transition: background-color calc(120ms * var(--motion-scale, 1)) var(--cyber-ease-snap), box-shadow calc(120ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.set-sw-track, .bp-switch-track)::after {
+  border-radius: 0;
+  clip-path: polygon(3px 0, 100% 0, 100% calc(100% - 3px), calc(100% - 3px) 100%, 0 100%, 0 3px);
+  background: color-mix(in srgb, var(--cyber-edge, var(--text)) 68%, var(--bg-panel));
+  border: 0;
+  box-shadow: none;
+  transition: transform calc(120ms * var(--motion-scale, 1)) var(--cyber-ease-snap), background-color calc(120ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.set-sw input:checked + .set-sw-track, .bp-switch input:checked + .bp-switch-track) {
+  background: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.set-sw input:checked + .set-sw-track, .bp-switch input:checked + .bp-switch-track)::after {
+  transform: translateX(16px);
+  background: var(--on-accent);
+}
+
+/* 霓虹高亮滑块 */
+body.style-cyber:is(.style-level-l2, .style-level-l3) input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 24%, var(--bg-input));
+  border: 1px solid var(--border);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) input[type="range"]::-webkit-slider-thumb {
+  border-radius: 1px;
+  background: var(--accent);
+  border: 1px solid var(--on-accent);
+  box-shadow: 0 0 8px var(--cyber-accent-glow, rgba(252, 238, 10, 0.3));
+  transition: transform calc(100ms * var(--motion-scale, 1)) var(--cyber-ease-snap), box-shadow calc(120ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+
+/* 分段控键（暗槽锐角 + 电光反白锁焦） */
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.set-seg, .set-style-level-seg, .mi-motion-seg, .bg-fit-opts, #theme-menu .theme-level-bar) {
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.set-style-level-opt, .mi-motion-opt, .bg-fit-opt, #theme-menu .theme-level-bar .theme-level-btn),
+body.style-cyber:is(.style-level-l2, .style-level-l3) .set-seg-opt span {
+  border-radius: 1px;
+  transition: background-color calc(105ms * var(--motion-scale, 1)) var(--cyber-ease-snap), color calc(105ms * var(--motion-scale, 1)) var(--cyber-ease-snap);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.set-style-level-opt.active, .mi-motion-opt.active, .bg-fit-opt.active, #theme-menu .theme-level-bar .theme-level-btn.active),
+body.style-cyber:is(.style-level-l2, .style-level-l3) .set-seg-opt.active span {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  box-shadow: 0 0 8px var(--cyber-accent-glow, rgba(252, 238, 10, 0.24));
+}
+
+/* 锐利弹窗、菜单、设置卡与左霓虹光条 Toast */
+body.style-cyber:is(.style-level-l2, .style-level-l3) .set-card {
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--cyber-edge, var(--accent)) 45%, transparent);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.modal-panel, #theme-menu, #ctx-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop, .ai-reading-pop, .ai-history-pop) {
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 58%, var(--border));
+  border-left: 2px solid var(--cyber-edge, var(--accent));
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--cyber-glow, rgba(0, 240, 255, 0.18));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) #set-box {
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 60%, var(--border));
+  border-left: 2px solid var(--cyber-edge, var(--accent));
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.62), 0 0 0 1px var(--cyber-glow, rgba(0, 240, 255, 0.22));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .toast {
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 60%, var(--border));
+  border-left: 3px solid var(--accent);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52), 0 0 12px var(--cyber-glow, rgba(0, 240, 255, 0.18));
+  animation: cyber-toast-in calc(130ms * var(--motion-scale, 1)) var(--cyber-ease-snap) both;
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .toast.ok { border-left-color: var(--green); }
+body.style-cyber:is(.style-level-l2, .style-level-l3) .toast.err { border-left-color: var(--red); }
+
+/* AI 工作台工具卡、用户消息与欢迎空态（利落赛博边缘细亮线） */
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(details.ai-tool, .ai-tool) {
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--cyber-edge, var(--accent));
+  box-shadow: inset 0 1px 0 var(--cyber-glow, rgba(0, 240, 255, 0.16));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(details.ai-tool[data-state="running"], .ai-tool[data-state="running"]) {
+  border-left-color: var(--accent);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(details.ai-tool[data-state="completed"], .ai-tool[data-state="completed"]) {
+  border-left-color: var(--green);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(details.ai-tool[data-state="failed"], .ai-tool[data-state="failed"]) {
+  border-left-color: var(--red);
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .ai-msg.ai-user .ai-md {
+  border-radius: 2px;
+  border: 1px solid var(--border-mid);
+  box-shadow: inset 2px 0 0 var(--cyber-edge, var(--accent));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .empty-card {
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 60%, var(--border));
+  box-shadow: 0 24px 58px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--cyber-glow, rgba(0, 240, 255, 0.2));
+}
+body.style-cyber:is(.style-level-l2, .style-level-l3) .empty-mark {
+  border-radius: 2px;
+  border: 1px solid var(--cyber-edge, var(--border-mid));
+  box-shadow: 0 0 14px var(--cyber-glow, rgba(0, 240, 255, 0.2));
+}
+
+/* ---------- 2.3 赛博朋克 L3 全幅沉浸（四角 L 型瞄准角标 + 极轻外底扫描线 opacity: 0.05 + 霓虹心跳脉冲 + 专属微动效） ---------- */
+body.style-cyber.style-level-l3 :is(.modal-panel, #sidebar > [id^="panel-"]:not(.hidden) > .panel-title, #sidebar > [id^="panel-"]:not(.hidden) .git-head > .panel-title) {
+  position: relative;
+}
+
+/* 四角 L 型瞄准角标（纯 CSS 多层 linear-gradient，pointer-events: none 绝不阻挡点击） */
+body.style-cyber.style-level-l3 :is(.empty-card, .modal-panel)::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  pointer-events: none;
+  z-index: 4;
+  background-repeat: no-repeat;
+  background-image:
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent)));
+  background-size:
+    12px 1.5px, 1.5px 12px,
+    12px 1.5px, 1.5px 12px,
+    12px 1.5px, 1.5px 12px,
+    12px 1.5px, 1.5px 12px;
+  background-position:
+    left top, left top,
+    right top, right top,
+    left bottom, left bottom,
+    right bottom, right bottom;
+  opacity: 0.9;
+  animation: cyber-reticle-lock calc(220ms * var(--motion-scale, 1)) var(--cyber-ease-snap) both;
+}
+
+/* 活动侧栏面板头与 AI 面板头紧凑四角 L 型瞄准角标 */
+body.style-cyber.style-level-l3 :is(#sidebar > [id^="panel-"]:not(.hidden) > .panel-title, #sidebar > [id^="panel-"]:not(.hidden) .git-head > .panel-title, .ai-panel-header)::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  pointer-events: none;
+  z-index: 2;
+  background-repeat: no-repeat;
+  background-image:
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent))),
+    linear-gradient(var(--cyber-edge, var(--accent)), var(--cyber-edge, var(--accent)));
+  background-size:
+    7px 1.5px, 1.5px 7px,
+    7px 1.5px, 1.5px 7px,
+    7px 1.5px, 1.5px 7px,
+    7px 1.5px, 1.5px 7px;
+  background-position:
+    left top, left top,
+    right top, right top,
+    left bottom, left bottom,
+    right bottom, right bottom;
+  opacity: 0.72;
+}
+
+/* 极轻外底扫描线氛围（opacity: 0.05，严格只落空态/顶栏/状态栏，绝不进入 .cm-editor 正文！） */
+body.style-cyber.style-level-l3 .empty-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  height: auto;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.05;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 2px,
+    var(--cyber-edge, var(--accent)) 2px 3px
+  );
+}
+body.style-cyber.style-level-l3 .empty-card > * {
+  position: relative;
+  z-index: 1;
+}
+body.style-cyber.style-level-l3:not(.chrome-autohide-top) #toolbar {
+  position: relative;
+  border-bottom: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 65%, var(--border));
+  box-shadow: inset 0 -1px 0 var(--cyber-glow, rgba(0, 240, 255, 0.24));
+}
+body.style-cyber.style-level-l3:not(.chrome-autohide-top) #toolbar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.05;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 2px,
+    var(--cyber-edge, var(--accent)) 2px 3px
+  );
+}
+body.style-cyber.style-level-l3 #statusbar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.05;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 2px,
+    var(--cyber-edge, var(--accent)) 2px 3px
+  );
+}
+
+/* 克制霓虹心跳脉冲（运行态指示点） */
+body.style-cyber.style-level-l3 :is(#ai-runstate.running .ai-run-ico, .ai-history-pop-dot.running) {
+  animation: cyber-neon-heartbeat calc(1500ms * var(--motion-scale, 1)) ease-out infinite;
+}
+body.style-cyber.style-level-l3 :is(details.ai-tool[data-state="running"], .ai-tool[data-state="running"]) {
+  animation: cyber-tool-heartbeat calc(1500ms * var(--motion-scale, 1)) ease-out infinite;
+}
+
+/* L3 JS 专属微特效：瞬间故障解码态 & 切角光晕冲压脉冲（260ms） */
+body.style-cyber.style-level-l3 .cyber-fx-scramble {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+body.style-cyber.style-level-l3 .cyber-fx-stamp-ring {
+  position: fixed;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 0 12px var(--cyber-accent-glow, rgba(252, 238, 10, 0.34)), inset 0 0 6px var(--cyber-glow, rgba(0, 240, 255, 0.2));
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+  will-change: transform, opacity;
+  animation: cyber-chamfer-stamp calc(260ms * var(--motion-scale, 1)) var(--cyber-ease-snap) forwards;
+}
+
+@keyframes cyber-scan-sheen {
+  0% {
+    opacity: 0;
+    transform: translateX(-160%) skewX(-28deg);
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(360%) skewX(-28deg);
+  }
+}
+
+@keyframes cyber-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes cyber-reticle-lock {
+  0% {
+    opacity: 0.35;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 0.9;
+    transform: none;
+  }
+}
+
+@keyframes cyber-neon-heartbeat {
+  0%, 100% {
+    opacity: 0.78;
+    filter: drop-shadow(0 0 2px var(--cyber-accent-glow, rgba(252, 238, 10, 0.3)));
+  }
+  40% {
+    opacity: 1;
+    filter: drop-shadow(0 0 7px var(--accent));
+  }
+}
+
+@keyframes cyber-tool-heartbeat {
+  0%, 100% {
+    box-shadow: inset 0 1px 0 var(--cyber-glow, rgba(0, 240, 255, 0.16)), 0 0 0 0 transparent;
+  }
+  40% {
+    box-shadow: inset 0 1px 0 var(--cyber-glow, rgba(0, 240, 255, 0.24)), 0 0 10px 0 var(--cyber-accent-glow, rgba(252, 238, 10, 0.24));
+  }
+}
+
+@keyframes cyber-chamfer-stamp {
+  0% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+  45% {
+    opacity: 0.72;
+    transform: scale(1.1, 1.18);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.02, 1.04);
+  }
+}
+
+
+/* ==========================================================================
+   三、动效总开关优雅降级（motion-reduced / motion-off / motion-resizing / prefers-reduced-motion）
+   ========================================================================== */
+body.style-atom:is(.motion-reduced, .motion-off) :is(#ai-runstate.running, #ai-runstate.running .ai-run-ico, details.ai-tool[data-state="running"], .ai-tool[data-state="running"], .ai-history-pop-dot.running, .atom-fx-overshoot, .atom-fx-warmup),
+body.style-cyber:is(.motion-reduced, .motion-off) :is(#ai-runstate.running .ai-run-ico, details.ai-tool[data-state="running"], .ai-tool[data-state="running"], .ai-history-pop-dot.running, .empty-card::after, .modal-panel::after, .cyber-fx-stamp-ring) {
+  animation: none !important;
+}
+
+body.style-atom:is(.motion-reduced, .motion-off) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled),
+body.style-cyber:is(.motion-reduced, .motion-off) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled) {
+  transform: none;
+}
+
+body.style-cyber:is(.motion-reduced, .motion-off) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled):hover::after {
+  animation: none !important;
+  opacity: 0;
+}
+
+body.style-atom.motion-resizing *,
+body.style-cyber.motion-resizing * {
+  transition: none !important;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.style-atom :is(#ai-runstate.running, #ai-runstate.running .ai-run-ico, details.ai-tool[data-state="running"], .ai-tool[data-state="running"], .ai-history-pop-dot.running, .atom-fx-overshoot, .atom-fx-warmup),
+  body.style-cyber :is(#ai-runstate.running .ai-run-ico, details.ai-tool[data-state="running"], .ai-tool[data-state="running"], .ai-history-pop-dot.running, .empty-card::after, .modal-panel::after, .cyber-fx-stamp-ring) {
+    animation: none !important;
+  }
+  body.style-atom :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled),
+  body.style-cyber :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled) {
+    transform: none;
+  }
+  body.style-cyber :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled):hover::after {
+    animation: none !important;
+    opacity: 0;
+  }
+}

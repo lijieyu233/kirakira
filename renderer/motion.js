@@ -55,6 +55,9 @@ const Motion = (() => {
     const eff = effectiveLevel();
     body.classList.remove('motion-standard', 'motion-reduced', 'motion-off');
     body.classList.add('motion-' + eff);
+    try {
+      window.dispatchEvent(new CustomEvent('myide:motion-change', { detail: { level, effective: eff } }));
+    } catch {}
   }
 
   function refreshMotionCard() {

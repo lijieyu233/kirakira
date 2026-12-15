@@ -1,5 +1,6 @@
 const assert=require('assert/strict'),fs=require('fs'),path=require('path'),{JSDOM}=require('jsdom');
 const read=file=>fs.readFileSync(path.join(__dirname,'../renderer',file),'utf8'),tick=()=>new Promise(r=>setTimeout(r,0));
+const readAllThemeCss=()=>['styles.css','themes/base-controls.css','themes/family-geometric.css','themes/family-artistic.css','themes/family-scifi.css'].map(read).join('\n');
 let passed=0;
 function fixture(saved){
  const dom=new JSDOM(read('index.html'),{url:'https://tools.test',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window,d=w.document,calls=[],notices=[];
@@ -203,7 +204,7 @@ async function test(name,fn){const f=fixture();try{await fn(f);passed++;console.
   assert(ai.getAttribute('aria-label')==='AI 助手'&&ai.title.includes('alt+1')&&ai.getAttribute('aria-keyshortcuts').includes('Alt+1'),'右侧 AI 按钮同步快捷键与可读属性');
  });
  await test('styles.css：#tool-sidebar-r .sr-only 不覆盖 #tool-ai，且各视觉风格均含 #btn-editor-collapse 高亮',async ()=>{
-  const css=read('styles.css');
+  const css=readAllThemeCss();
   assert(css.includes('#tool-strip-right .tool-btn.sr-only'),'包含右侧隐藏按钮降维规则');
   for(const family of ['theme-antigravity','style-jelly','style-construct','style-pixel','style-pop','style-atom','style-cyber']){
    const m=css.match(new RegExp(`body\\.${family}[^\\n]*#btn-editor-collapse`));
@@ -316,7 +317,7 @@ async function test(name,fn){const f=fixture();try{await fn(f);passed++;console.
  });
  await test('构成/印象等风格主题下顶栏与左侧工具条自动隐藏保持脱离文档流',async f=>{
   const {w,d,q}=f;
-  const css=read('styles.css');
+  const css=readAllThemeCss();
   const st=d.createElement('style');
   st.textContent=css;
   d.head.append(st);
@@ -602,7 +603,7 @@ async function test(name,fn){const f=fixture();try{await fn(f);passed++;console.
   assert(!q('#tool-db').classList.contains('tool-hidden'),'从底部空白处菜单成功恢复');
 
   // 验证多主题 CSS 规则覆盖 #tool-strip-bottom
-  const css=read('styles.css');
+  const css=readAllThemeCss();
   assert(/#tool-strip-bottom\s*\{[^}]*position:\s*absolute[^}]*left:\s*50%[^}]*translateX\(-50%\)/.test(css),'#tool-strip-bottom 在状态栏中严格水平居中');
   assert(/body\.tool-dock-dragging\s+#tool-strip-bottom/.test(css),'拖拽态提示规则存在');
   assert(/#tool-strip-bottom\s+\.tool-btn\.active::before/.test(css),'底部停靠图标使用水平底部激活指示条');

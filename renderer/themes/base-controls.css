@@ -1,0 +1,319 @@
+/* ==========================================================================
+   renderer/themes/base-controls.css
+   7 大视觉风格全组件皮肤变量契约 + L1/L2/L3 浓度基础层 + 双入口切控 UI
+   注意：皮肤覆写严格限定于 7 大视觉风格家族，绝不影响 codex/antigravity/workbuddy。
+   ========================================================================== */
+
+/* ---------- 1. 全局 --motion-scale 动效缩放变量联动 ---------- */
+body {
+  --motion-scale: 1;
+}
+body.motion-reduced {
+  --motion-scale: 0.45;
+}
+body.motion-off {
+  --motion-scale: 0.001;
+}
+@media (prefers-reduced-motion: reduce) {
+  body {
+    --motion-scale: 0.001;
+  }
+}
+body.motion-resizing :is(#sidebar, #content, #ai-panel, #git-log-panel) {
+  transition: none !important;
+  animation: none !important;
+}
+
+/* ---------- 2. 顶栏 #theme-menu 顶部紧凑 L1 / L2 / L3 浓度切控 ---------- */
+#theme-menu .theme-level-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  margin: 0 0 4px;
+  border-radius: max(2px, calc(var(--ui-radius, 6px) - 1px));
+  border: 1px solid var(--ui-line, var(--border-mid));
+  background: var(--bg-input, var(--bg));
+}
+#theme-menu .theme-level-bar .theme-level-btn {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: max(0px, calc(var(--ui-radius, 6px) - 3px));
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
+}
+#theme-menu .theme-level-bar .theme-level-btn:hover {
+  color: var(--text-bright);
+  background: var(--bg-hover);
+}
+#theme-menu .theme-level-bar .theme-level-btn.active {
+  background: var(--bg-selected);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+#theme-menu .theme-level-bar .theme-level-btn::after {
+  content: none;
+}
+
+/* ---------- 3. 设置页「外观」风格浓度分段控键（与 .mi-motion-seg 视觉统一） ---------- */
+.set-style-level-seg {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: 32px;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--set-radius-md, var(--ui-radius, 6px));
+  border: 1px solid var(--set-line, var(--ui-line, var(--btn-border)));
+  background: var(--bg-input);
+  max-width: 100%;
+}
+.set-style-level-opt {
+  appearance: none;
+  border: 0;
+  border-radius: var(--set-radius-xs, max(0px, calc(var(--ui-radius, 6px) - 2px)));
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  min-height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+.set-style-level-opt:hover {
+  color: var(--text-bright);
+}
+.set-style-level-opt.active {
+  background: var(--set-surface-2, var(--bg-selected));
+  color: var(--text-bright);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.set-style-level-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+body.theme-light-family #set-box .set-style-level-seg {
+  background: color-mix(in srgb, var(--text) 6%, var(--bg-panel));
+  border-color: var(--set-line);
+}
+body.theme-light-family #set-box .set-style-level-opt.active {
+  background: var(--bg);
+  color: var(--text-bright);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+/* ---------- 4. 7 大视觉风格全组件皮肤变量契约（严格排除 3 套默认内置主题） ---------- */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber) {
+  --st-radius: var(--ui-radius, 6px);
+  --st-radius-sm: max(0px, calc(var(--ui-radius, 6px) - 2px));
+  --st-radius-lg: var(--island-radius, 10px);
+  --st-border-w: 1px;
+  --st-shadow-card: none;
+  --st-shadow-btn: none;
+  --st-focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent);
+  --st-slider-track: var(--ui-slider-track, color-mix(in srgb, var(--text) 18%, var(--bg-input)));
+  --st-slider-fill: var(--accent);
+  --st-switch-radius: 999px;
+  --st-badge-radius: var(--st-radius-sm);
+  --st-toast-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  --st-fx-opacity: 0;
+  --st-ambient-opacity: 0;
+}
+
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber).style-level-l1 {
+  --st-fx-opacity: 0;
+  --st-ambient-opacity: 0;
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber).style-level-l2 {
+  --st-fx-opacity: 0.35;
+  --st-ambient-opacity: 0.45;
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber).style-level-l3 {
+  --st-fx-opacity: 1;
+  --st-ambient-opacity: 1;
+}
+
+/* ---------- 5. 7 大视觉风格全组件基础皮肤框架（低特异性 :where 便于家族文件覆写） ---------- */
+/* 5.1 按钮体系 */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.tb-btn, .vt-btn, .m-btn, .m-ok, .m-cancel, .lp-foot-btn, .ig-btn, .fl-btn, .empty-cta, .empty-sec-btn) {
+  border-radius: var(--st-radius);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.tb-btn.primary, .m-ok, .lp-foot-btn.primary, .ig-btn.primary, .empty-cta) {
+  box-shadow: var(--st-shadow-btn);
+}
+
+/* 5.2 输入框、文本域、下拉选择框 */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(
+    input[type="text"],
+    input[type="search"],
+    input[type="number"],
+    input[type="password"],
+    textarea:not(#ai-input),
+    select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
+    .m-input,
+    #tree-search,
+    #bw-url,
+    #set-keys-filter
+  ) {
+  border-radius: var(--st-radius-sm);
+  border-width: var(--st-border-w);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(
+    input[type="text"],
+    input[type="search"],
+    input[type="number"],
+    input[type="password"],
+    textarea:not(#ai-input),
+    select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
+    .m-input
+  ):focus {
+  box-shadow: var(--st-focus-ring);
+}
+
+/* 5.3 Checkbox / Radio / Switch / Range Slider */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.set-sw-track, .bp-switch-track) {
+  border-radius: var(--st-switch-radius);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.set-sw-track)::after,
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.bp-switch-track)::after {
+  border-radius: var(--st-switch-radius);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(input[type="range"])::-webkit-slider-runnable-track {
+  background: var(--st-slider-track);
+  border-radius: var(--st-switch-radius);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(input[type="range"])::-webkit-slider-thumb {
+  background: var(--st-slider-fill);
+  border-radius: var(--st-switch-radius);
+}
+
+/* 5.4 弹窗与对话框 */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.modal-panel, dialog#launch-dialog, dialog.ql-dialog) {
+  border-radius: var(--st-radius-lg);
+  border-width: var(--st-border-w);
+  box-shadow: var(--st-shadow-card);
+}
+
+/* 5.5 右键菜单与下拉菜单 */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(#ctx-menu, #theme-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop) {
+  border-radius: var(--st-radius);
+  border-width: var(--st-border-w);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.ctx-item, .space-sw-item) {
+  border-radius: var(--st-radius-sm);
+}
+
+/* 5.6 通知 Toast 与徽章 */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.toast) {
+  border-radius: var(--st-radius);
+  box-shadow: var(--st-toast-shadow);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge) {
+  border-radius: var(--st-badge-radius);
+}
+
+/* 5.7 AI 工作台卡片 / 工具块 / 输入框（外壳由 .ai-input-box 承载，内嵌 #ai-input 与轻量下拉保持无框通透） */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.ai-msg.ai-user .ai-md, .ai-tool-body, .ai-input-box, .ai-max-rounds-bar) {
+  border-radius: var(--st-radius);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  .ai-input-box #ai-input,
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  .ai-input-box #ai-input:is(:focus, :focus-visible) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  .ai-input-box .ai-compose-actions :is(#ai-model, #ai-std-mode, #ai-dsh-reasoning) {
+  border: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+/* 5.8 设置页卡片与分段控件 */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.set-card) {
+  border-radius: var(--st-radius-lg);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.set-seg, .set-style-level-seg, .mi-motion-seg, .bg-fit-opts) {
+  border-radius: var(--st-radius);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.set-seg-opt, .set-style-level-opt, .mi-motion-opt, .bg-fit-opt) {
+  border-radius: var(--st-radius-sm);
+}
+
+/* 5.9 欢迎空态卡片、侧栏列表与标签栏 */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.empty-card) {
+  border-radius: var(--st-radius-lg);
+  box-shadow: var(--st-shadow-card);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.tree-row) {
+  border-radius: var(--st-radius-sm);
+}
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+  :where(.tab) {
+  border-radius: var(--st-radius-sm) var(--st-radius-sm) 0 0;
+}
+
+/* ---------- 6. 设置页在 7 大视觉风格下的统一禁用态收敛 ---------- */
+body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber) #set-box .tb-btn.primary:disabled,
+#set-box .tb-btn:disabled {
+  background: var(--btn-bg);
+  color: var(--text-dim);
+  border: 1px solid var(--set-line, var(--ui-line));
+  border-bottom-width: 1px;
+  border-radius: var(--set-radius-sm, var(--ui-radius, 6px));
+  clip-path: none;
+  box-shadow: none;
+  filter: none;
+  text-shadow: none;
+  transform: none;
+  opacity: 0.54;
+  cursor: default;
+}

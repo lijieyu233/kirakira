@@ -85,6 +85,10 @@ function createFixture({ saved = {}, reducedMedia = false, withViewTransition = 
 
   for (const file of [
     'renderer/theme.js',
+    'renderer/themes/theme-fx.js',
+    'renderer/themes/fx-geometric.js',
+    'renderer/themes/fx-artistic.js',
+    'renderer/themes/fx-scifi.js',
     'renderer/plugin-loader.js',
     'renderer/shortcuts.js',
     'renderer/settings.js',
@@ -329,6 +333,198 @@ function createFixture({ saved = {}, reducedMedia = false, withViewTransition = 
     } finally {
       f.close();
     }
+  });
+
+  await test('Theme L1/L2/L3 风格浓度状态、持久化、自定义主题继承与双入口双向联动', async () => {
+    const f = createFixture();
+    try {
+      const { w, d } = f;
+      assert.equal(w.Theme.STYLE_LEVELS.length, 3);
+      assert.equal(w.Theme.getStyleLevel(), 'l2', '默认风格浓度应为 l2');
+      assert(d.body.classList.contains('style-level-l2'));
+      assert.equal(d.body.dataset.styleLevel, 'l2');
+
+      const events = [];
+      const onEv = (e) => events.push(e.detail);
+      w.addEventListener('myide:style-level-change', onEv);
+
+      // 合法切换 + 持久化 + 非法值回退 l2
+      assert.equal(w.Theme.setStyleLevel('l3'), 'l3');
+      assert.equal(w.localStorage.getItem('myide-style-level'), 'l3');
+      assert(d.body.classList.contains('style-level-l3'));
+      assert(!d.body.classList.contains('style-level-l2'));
+      assert.equal(d.body.dataset.styleLevel, 'l3');
+      assert.equal(events.at(-1).level, 'l3');
+
+      assert.equal(w.Theme.setStyleLevel('unknown-level'), 'l2');
+      assert.equal(w.localStorage.getItem('myide-style-level'), 'l2');
+      assert(d.body.classList.contains('style-level-l2'));
+
+      // user:* 自定义主题继承基底 style-* 与全局 style-level-*
+      w.Theme.set('cyber-nightcity');
+      w.Theme.setStyleLevel('l3');
+      const uid = w.Theme.addUserTheme('我的赛博主题');
+      w.Theme.set('codex');
+      assert(!d.body.classList.contains('style-cyber'));
+      assert(!d.body.classList.contains('has-visual-style'));
+      assert(d.body.classList.contains('style-level-l3'), '默认内置主题也保留全局浓度类');
+      w.Theme.set('user:' + uid);
+      assert(d.body.classList.contains('theme-cyber-nightcity'));
+      assert(d.body.classList.contains('style-cyber'), '自定义主题应自动继承基底 style-cyber');
+      assert(d.body.classList.contains('style-level-l3'), '自定义主题应保留全局 style-level-l3');
+      assert.equal(d.body.dataset.styleLevel, 'l3');
+
+      // 双入口双向同步：顶栏 #theme-menu + 设置页外观
+      const trigger = d.getElementById('btn-theme');
+      w.Theme.initPicker(trigger);
+      w.Settings.open('font');
+      await tick(20);
+      const setGroup = d.getElementById('set-style-level-group');
+      assert(setGroup, '设置页外观应渲染风格浓度分段控件');
+      assert.equal(setGroup.querySelector('.set-style-level-opt[data-style-level="l3"]').getAttribute('aria-checked'), 'true');
+
+      trigger.click();
+      const menu = d.getElementById('theme-menu');
+      assert(!menu.hidden, '顶栏主题菜单已打开');
+      const l1Btn = menu.querySelector('.theme-level-btn[data-style-level="l1"]');
+      assert(l1Btn, '顶栏菜单顶部应含 L1/L2/L3 浓度切控');
+      l1Btn.click();
+      assert(!menu.hidden, '切换风格浓度不应关闭顶栏主题菜单，便于实时预览');
+      assert.equal(w.Theme.getStyleLevel(), 'l1');
+      assert.equal(l1Btn.getAttribute('aria-pressed'), 'true');
+      assert.equal(setGroup.querySelector('.set-style-level-opt[data-style-level="l1"]').getAttribute('aria-checked'), 'true', '顶栏切浓度应实时同步设置页');
+
+      setGroup.querySelector('.set-style-level-opt[data-style-level="l3"]').click();
+      assert.equal(w.Theme.getStyleLevel(), 'l3');
+      assert.equal(menu.querySelector('.theme-level-btn[data-style-level="l3"]').getAttribute('aria-pressed'), 'true', '设置页切浓度应实时同步顶栏菜单');
+
+      w.removeEventListener('myide:style-level-change', onEv);
+      w.Modal.hide();
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('ThemeFX 在 L1/L2/motion-reduced/motion-off 下不激活，在 L3 标准动效下正确挂载与安全清理', async () => {
+    const f1 = createFixture();
+    try {
+      const { w, d } = f1;
+      let mounts = 0;
+      let unmounts = 0;
+      let timerFired = 0;
+      let overlayEl = null;
+
+      w.ThemeFX.register('style-cyber', {
+        mount(ctx) {
+          mounts++;
+          overlayEl = ctx.spawnOverlayContainer('cyber-test');
+          ctx.setTimeout(() => { timerFired++; }, 30);
+        },
+        unmount() {
+          unmounts++;
+        },
+      });
+
+      // 默认 codex + l2 不激活
+      assert.equal(w.ThemeFX.isActive('style-cyber'), false);
+      assert.equal(mounts, 0);
+
+      // 切到 cyber-nightcity + l2（仍不激活）
+      w.Theme.set('cyber-nightcity');
+      w.Theme.setStyleLevel('l2');
+      assert.equal(w.ThemeFX.isActive('style-cyber'), false);
+      assert.equal(mounts, 0);
+
+      // 切到 l1（仍不激活）
+      w.Theme.setStyleLevel('l1');
+      assert.equal(w.ThemeFX.isActive('style-cyber'), false);
+      assert.equal(mounts, 0);
+
+      // 切到 l3 + standard（应激活并挂载 overlay）
+      w.Theme.setStyleLevel('l3');
+      assert.equal(w.ThemeFX.isActive('style-cyber'), true);
+      assert.equal(mounts, 1);
+      assert(overlayEl && overlayEl.isConnected, '应创建固定透传 overlay 容器');
+      assert.equal(overlayEl.style.pointerEvents, 'none');
+
+      // 切到 motion-reduced → 自动卸载并清理 overlay 与定时器
+      w.Motion.setLevel('reduced');
+      assert.equal(w.ThemeFX.isActive('style-cyber'), false);
+      assert.equal(unmounts, 1);
+      assert(!overlayEl.isConnected, '卸载后应自动清理 overlay DOM');
+
+      // 切到 motion-off 仍不激活
+      w.Motion.setLevel('off');
+      assert.equal(w.ThemeFX.isActive('style-cyber'), false);
+      assert.equal(mounts, 1);
+
+      // 恢复 standard → 重新激活
+      w.Motion.setLevel('standard');
+      assert.equal(w.ThemeFX.isActive('style-cyber'), true);
+      assert.equal(mounts, 2);
+
+      // 切换主题为 codex → 自动卸载
+      w.Theme.set('codex');
+      assert.equal(w.ThemeFX.isActive('style-cyber'), false);
+      assert.equal(unmounts, 2);
+
+      // 验证 isInsideEditor 保护编辑器正文不触发特效
+      const cm = d.createElement('div');
+      cm.className = 'cm-editor';
+      const inner = d.createElement('span');
+      cm.appendChild(inner);
+      d.body.appendChild(cm);
+      assert.equal(w.ThemeFX.isInsideEditor(inner), true);
+      assert.equal(w.ThemeFX.isInsideEditor(d.getElementById('toolbar')), false);
+
+      await tick(45);
+      assert.equal(timerFired, 0, '卸载时应清理未触发的定时器，无泄露');
+    } finally {
+      f1.close();
+    }
+
+    // 系统 prefers-reduced-motion: reduce 下即使 L3 也严禁激活
+    const f2 = createFixture({ reducedMedia: true });
+    try {
+      let mounts = 0;
+      f2.w.Theme.set('cyber-nightcity');
+      f2.w.Theme.setStyleLevel('l3');
+      f2.w.ThemeFX.register('style-cyber', { mount() { mounts++; } });
+      assert.equal(f2.w.ThemeFX.isActive('style-cyber'), false);
+      assert.equal(mounts, 0);
+    } finally {
+      f2.close();
+    }
+  });
+
+  await test('模块化主题文件加载顺序与浅色色板校准契约检查', async () => {
+    const html = read('renderer/index.html');
+    const orderCss = [
+      'styles.css',
+      'motion.css',
+      'themes/base-controls.css',
+      'themes/family-geometric.css',
+      'themes/family-artistic.css',
+      'themes/family-scifi.css',
+    ];
+    for (let i = 1; i < orderCss.length; i++) {
+      assert(html.indexOf(orderCss[i - 1]) < html.indexOf(orderCss[i]), `${orderCss[i]} 应在 ${orderCss[i - 1]} 之后引入`);
+    }
+    const orderJs = [
+      'theme.js',
+      'themes/theme-fx.js',
+      'themes/fx-geometric.js',
+      'themes/fx-artistic.js',
+      'themes/fx-scifi.js',
+    ];
+    for (let i = 1; i < orderJs.length; i++) {
+      assert(html.indexOf(orderJs[i - 1]) < html.indexOf(orderJs[i]), `${orderJs[i]} 应在 ${orderJs[i - 1]} 之后引入`);
+    }
+    const stylesCss = read('renderer/styles.css');
+    const jellyLightBlock = (stylesCss.match(/body\.theme-jelly-light\s*\{[^}]*\}/) || [''])[0];
+    assert(jellyLightBlock.includes('--ui-slider-track: #d8e6f8'), 'jelly-light 应补齐 --ui-slider-track: #d8e6f8');
+    const baseCss = read('renderer/themes/base-controls.css');
+    assert(!/body\[class\*=["']style-["']\]/.test(baseCss), '禁止宽泛匹配 body[class*="style-"] 以免误伤挂有 style-level-* 的默认内置主题');
   });
 
   console.log(`ALL ${passed} motion tests passed`);

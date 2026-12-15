@@ -4,6 +4,14 @@ const Theme = (() => {
   const A_KEY = 'myide-accent';        // 旧版单独强调色键（首次加载迁移后删除）
   const C_KEY = 'myide-custom-theme';  // 当前覆盖层颜色 JSON（用户主题激活时含其配色）
   const UT_KEY = 'myide-user-themes';  // 用户自定义主题列表 [{id, name, base, colors}]
+  const STYLE_LEVEL_KEY = 'myide-style-level';
+  const STYLE_LEVELS = [
+    { id: 'l1', label: 'L1 轻壳', desc: '专注护眼' },
+    { id: 'l2', label: 'L2 平衡', desc: '质感控件' },
+    { id: 'l3', label: 'L3 沉浸', desc: '全幅氛围' },
+  ];
+  const STYLE_LEVEL_IDS = STYLE_LEVELS.map((item) => item.id);
+  const DEFAULT_STYLE_LEVEL = 'l2';
   // 内置 3 套经典工作台主题 + 7 大视觉风格共 20 套子主题（合计 23 套）；未知主题回退 Codex
   const DEFAULT = 'codex';
   const ORDER = [
@@ -99,7 +107,85 @@ const Theme = (() => {
   };
 
   let activeId = DEFAULT; // 'codex' | 'antigravity' | 'user:<id>'
+  let styleLevel = DEFAULT_STYLE_LEVEL;
+  const changeListeners = new Set();
   const isUserId = (t) => typeof t === 'string' && t.indexOf('user:') === 0;
+  const normalizeStyleLevel = (lv) => (STYLE_LEVEL_IDS.includes(lv) ? lv : DEFAULT_STYLE_LEVEL);
+
+  function readStoredStyleLevel() {
+    try {
+      return normalizeStyleLevel(localStorage.getItem(STYLE_LEVEL_KEY));
+    } catch {
+      return DEFAULT_STYLE_LEVEL;
+    }
+  }
+
+  function currentStyleClass(id = activeId) {
+    return STYLE_CLS[baseOf(id)] || '';
+  }
+
+  function syncStyleLevelBody() {
+    const body = document.body;
+    if (!body) return;
+    body.classList.remove('style-level-l1', 'style-level-l2', 'style-level-l3');
+    body.classList.add('style-level-' + styleLevel);
+    body.dataset.styleLevel = styleLevel;
+  }
+
+  function syncStyleLevelControls() {
+    const meta = STYLE_LEVELS.find((item) => item.id === styleLevel) || STYLE_LEVELS[1];
+    document.querySelectorAll('#theme-menu .theme-level-btn[data-style-level]').forEach((btn) => {
+      const active = btn.dataset.styleLevel === styleLevel;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const setGroup = document.getElementById('set-style-level-group');
+    if (setGroup) {
+      const note = setGroup.querySelector('#set-style-level-note');
+      if (note) note.textContent = `${meta.label} · ${meta.desc}`;
+      setGroup.querySelectorAll('.set-style-level-opt[data-style-level]').forEach((btn) => {
+        const active = btn.dataset.styleLevel === styleLevel;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+    }
+  }
+
+  function notifyChange(type) {
+    const base = baseOf(activeId);
+    const styleClass = STYLE_CLS[base] || '';
+    const detail = { type, level: styleLevel, theme: activeId, base, styleClass };
+    for (const fn of [...changeListeners]) {
+      try { fn(detail); } catch {}
+    }
+    try {
+      if (type === 'style-level') {
+        window.dispatchEvent(new CustomEvent('myide:style-level-change', { detail }));
+      } else {
+        window.dispatchEvent(new CustomEvent('myide:theme-change', { detail }));
+      }
+    } catch {}
+  }
+
+  function onChange(fn) {
+    if (typeof fn !== 'function') return () => {};
+    changeListeners.add(fn);
+    return () => changeListeners.delete(fn);
+  }
+
+  function getStyleLevel() {
+    return styleLevel;
+  }
+
+  function setStyleLevel(level) {
+    const next = normalizeStyleLevel(level);
+    styleLevel = next;
+    try { localStorage.setItem(STYLE_LEVEL_KEY, next); } catch {}
+    syncStyleLevelBody();
+    syncStyleLevelControls();
+    notifyChange('style-level');
+    return styleLevel;
+  }
 
   // ---------- 用户自定义主题存储 ----------
   function userThemes() {
@@ -118,12 +204,19 @@ const Theme = (() => {
   }
   function applyBase(b) {
     const resolved = ORDER.includes(b) ? b : DEFAULT;
-    const kept = [...document.body.classList].filter(c => !c.startsWith('theme-') && !c.startsWith('style-'));
+    const kept = [...document.body.classList].filter(
+      (c) => !c.startsWith('theme-') && !c.startsWith('style-') && c !== 'has-visual-style'
+    );
     if (CLS[resolved]) kept.push(CLS[resolved]);
-    if (STYLE_CLS[resolved]) kept.push(STYLE_CLS[resolved]);
+    if (STYLE_CLS[resolved]) {
+      kept.push(STYLE_CLS[resolved]);
+      kept.push('has-visual-style');
+    }
     if (isLightBase(resolved)) kept.push('theme-light-family');
+    kept.push('style-level-' + styleLevel);
     const nextClass = kept.join(' ');
     if (document.body.className !== nextClass) document.body.className = nextClass;
+    document.body.dataset.styleLevel = styleLevel;
   }
 
   // ---------- 覆盖层（当前生效的自定义颜色） ----------
@@ -205,6 +298,7 @@ const Theme = (() => {
     if (prevLight !== nextLight) {
       try { window.BrowserPanel?.syncThemeColorScheme?.({ prevLight, nextLight }); } catch {}
     }
+    notifyChange('theme');
     return nextId;
   }
   function current() { return activeId; }
@@ -277,6 +371,27 @@ const Theme = (() => {
       const byId = new Map(all.map(c => [c.id, c]));
       const nodes = [];
       const buttons = [];
+      // 顶部紧凑风格浓度三段切控（L1 轻壳 | L2 平衡 | L3 沉浸），点击实时预览不关菜单
+      const levelWrap = document.createElement('div');
+      levelWrap.className = 'theme-level-bar';
+      levelWrap.setAttribute('role', 'group');
+      levelWrap.setAttribute('aria-label', '风格浓度');
+      for (const lv of STYLE_LEVELS) {
+        const lbtn = document.createElement('button');
+        const active = lv.id === styleLevel;
+        lbtn.type = 'button';
+        lbtn.className = 'theme-level-btn' + (active ? ' active' : '');
+        lbtn.dataset.styleLevel = lv.id;
+        lbtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        lbtn.title = `${lv.label}：${lv.desc}`;
+        lbtn.textContent = lv.label;
+        lbtn.onclick = (ev) => {
+          ev.stopPropagation();
+          setStyleLevel(lv.id);
+        };
+        levelWrap.appendChild(lbtn);
+      }
+      nodes.push(levelWrap);
       const makeBtn = choice => {
         const item = document.createElement('button');
         item.type = 'button'; item.dataset.theme = choice.id; item.tabIndex = -1;
@@ -369,6 +484,7 @@ const Theme = (() => {
   function getAccent() { return getCustom().accent; }
 
   function init() {
+    styleLevel = readStoredStyleLevel();
     let t = null;
     try { t = localStorage.getItem(KEY); } catch {}
     if (isUserId(t) && findUser(t.slice(5))) {
@@ -379,6 +495,7 @@ const Theme = (() => {
       activeId = ORDER.includes(t) ? t : DEFAULT;
       applyBase(activeId);
     }
+    syncStyleLevelBody();
     applyCustom();
     Bg.init();
   }
@@ -386,6 +503,7 @@ const Theme = (() => {
     toggle, set, current, name, init, isLight,
     setAccent, getAccent, pick, clearCustom, getCustom, getFields,
     addUserTheme, removeUserTheme, getUserThemes, choices, makeSwatch, initPicker,
+    STYLE_LEVELS, getStyleLevel, setStyleLevel, onChange,
     // 供设置页 / 自检脚本枚举主题（别在别处再抄一份主题名，抄了就会漂）
     ORDER, NAMES, GROUPS, isLightBase,
   };
