@@ -580,9 +580,11 @@ const App = (() => {
     try { st = JSON.parse(localStorage.getItem(TOOL_STATE_PREFIX + root) || 'null'); } catch {}
     const keepSessions = sessionSidebar?.selected === true;
     const at = keepSessions ? 'sessions' : st && ALL_TOOLS.includes(st.activeTool) &&
+      st.activeTool !== 'study' && st.activeTool !== 'bookshelf' &&
       (!sessionSidebar || st.activeTool !== 'sessions') ? st.activeTool
       : (st && st.activeTool === null ? null : 'project');
     sideTool = keepSessions ? 'sessions' : st && SIDE_TOOLS.includes(st.sideTool) &&
+      st.sideTool !== 'study' && st.sideTool !== 'bookshelf' &&
       (!sessionSidebar || st.sideTool !== 'sessions') ? st.sideTool : 'project';
     const prev = activeTool;
     activeTool = at;
@@ -597,10 +599,15 @@ const App = (() => {
   let lastProjectPanelVisible = false;
   let lastLaunchPanelVisible = false;
   function renderToolStrip() {
+    if (spaceMode === 'dev') {
+      if (sideTool === 'study') sideTool = 'project';
+      if (activeTool === 'study') activeTool = null;
+    }
     const sidebarTool = activeTool === 'browser' ? (browserReturn?.tool ?? sideTool) : activeTool;
     // 侧栏面板：db/remote 激活时显示对应侧栏；只占主编辑区的工具（browser/clipboard/log/bookshelf/quick-launch）保留原左侧栏面板
     let sidePanel = sideTool;
     if (['db', 'remote'].includes(sidebarTool)) sidePanel = sidebarTool;
+    if (spaceMode === 'dev' && sidePanel === 'study') sidePanel = 'project';
     const sidebarVisible = !sideCollapsed && !document.body.classList.contains('sidebar-collapsed');
     const activeSideTool = sidebarVisible && SIDE_PANELS.includes(sidePanel) ? sidePanel : null;
     // 弹出侧边栏与只弹出主编辑区的按钮各自按真实可见态激活，互不顶掉彼此高亮；AI 面板在右侧独立处理。
@@ -630,6 +637,7 @@ const App = (() => {
     for (const t of SIDE_PANELS) {
       const p = document.getElementById('panel-' + t);
       if (!p) continue;
+      if (t === 'study' && spaceMode !== 'study') { p.classList.add('hidden'); continue; }
       if (spaceMode === 'bookshelf' && t === 'bookshelf') { p.classList.remove('hidden'); continue; }
       p.classList.toggle('hidden', sideCollapsed || sidePanel !== t);
     }
@@ -639,7 +647,7 @@ const App = (() => {
     });
     document.body.classList.toggle('side-panel-empty', !hasSidePanel);
     syncSidebarScrollHint();
-    const studyHostSpaceAllowed = spaceMode !== 'bookshelf' && spaceMode !== 'browser';
+    const studyHostSpaceAllowed = spaceMode === 'study';
     window.StudyPanel?.syncVisible?.(studyHostSpaceAllowed && !sideCollapsed && sidePanel === 'study' && !document.body.classList.contains('sidebar-collapsed'));
     window.Bookshelf?.syncSidebarVisible?.(!sideCollapsed && sidePanel === 'bookshelf' && !document.body.classList.contains('sidebar-collapsed'));
     const projectPanelVisible = !sideCollapsed && sidePanel === 'project' && !document.body.classList.contains('sidebar-collapsed');
@@ -2100,6 +2108,19 @@ const App = (() => {
         if (prevTool === 'browser' && window.BrowserPanel?.visible) BrowserPanel.hide();
       }
       if (p === devRoot && !refreshCurrent && wasOtherSpace) {
+        const snapTool = lastDevSnapshot.activeTool;
+        const snapSide = lastDevSnapshot.sideTool || 'project';
+        const prevToolState = activeTool;
+        if (snapTool && ALL_TOOLS.includes(snapTool) && snapTool !== 'study' && snapTool !== 'bookshelf' && snapTool !== 'browser') {
+          activeTool = snapTool;
+          sideTool = SIDE_TOOLS.includes(snapSide) && snapSide !== 'study' && snapSide !== 'bookshelf' ? snapSide : 'project';
+          sideCollapsed = !!lastDevSnapshot.sideCollapsed;
+        } else {
+          activeTool = 'project';
+          sideTool = 'project';
+          sideCollapsed = false;
+        }
+        applyToolChange(prevToolState, activeTool, true);
         renderProjectBar();
         renderToolStrip();
         renderEmptyRecent();
@@ -2135,7 +2156,6 @@ const App = (() => {
     if (root) {
       addStudyProject(root);
       pushStudyRecent(root);
-      if (reloadSession) await Session.restore();
       activeTool = isMainOnlyActive() ? activeTool : 'study';
       sideTool = 'study';
       sideCollapsed = false;
@@ -2145,8 +2165,8 @@ const App = (() => {
       sideTool = 'study';
       sideCollapsed = false;
     }
-    renderToolStrip();
     if (reloadStudy) await window.StudyPanel?.onStudyScopeChange?.(root || '');
+    if (root && reloadSession) await Session.restore();
     window.StudyPanel?.refreshDirCard?.();
     renderProjectBar();
     renderToolStrip();
@@ -2432,13 +2452,13 @@ const App = (() => {
     notifyMainSpace(spaceMode);
 
     if (targetTool) {
-      activeTool = bookshelfReturnSnap.activeTool;
-      sideTool = bookshelfReturnSnap.sideTool;
+      activeTool = restoreStudy ? bookshelfReturnSnap.activeTool : (DEV_SPACE_TOOLS.has(bookshelfReturnSnap.activeTool) || bookshelfReturnSnap.activeTool === null ? bookshelfReturnSnap.activeTool : 'project');
+      sideTool = restoreStudy ? bookshelfReturnSnap.sideTool : (SIDE_TOOLS.includes(bookshelfReturnSnap.sideTool) && bookshelfReturnSnap.sideTool !== 'study' && bookshelfReturnSnap.sideTool !== 'bookshelf' ? bookshelfReturnSnap.sideTool : 'project');
       sideCollapsed = bookshelfReturnSnap.sideCollapsed;
       showTool(targetTool);
     } else {
-      activeTool = bookshelfReturnSnap.activeTool;
-      sideTool = bookshelfReturnSnap.sideTool;
+      activeTool = restoreStudy ? bookshelfReturnSnap.activeTool : (ALL_TOOLS.includes(bookshelfReturnSnap.activeTool) && bookshelfReturnSnap.activeTool !== 'study' && bookshelfReturnSnap.activeTool !== 'bookshelf' ? bookshelfReturnSnap.activeTool : (bookshelfReturnSnap.activeTool === null ? null : 'project'));
+      sideTool = restoreStudy ? bookshelfReturnSnap.sideTool : (SIDE_TOOLS.includes(bookshelfReturnSnap.sideTool) && bookshelfReturnSnap.sideTool !== 'study' && bookshelfReturnSnap.sideTool !== 'bookshelf' ? bookshelfReturnSnap.sideTool : 'project');
       sideCollapsed = bookshelfReturnSnap.sideCollapsed;
     }
     syncSpaceChrome();

@@ -1618,7 +1618,84 @@ async function runTest(name, fn, options) {
     );
   }
 
-  console.log(`\n全部通过 (${passed}/17)`);
+  await runTest('18. 切换学习项目时立即隔离视频列表与播放器，拦截在途 B 站轮询回写污染新项目', async ({ w, dirs, cacheStore, cacheWrites, normKey, biliStopCalls }) => {
+    const projA = 'D:\\proj-study-a';
+    const projB = 'D:\\proj-study-b';
+    dirs.add(normKey(projA));
+    dirs.add(normKey(projB));
+
+    let space = 'study';
+    w.App.getSpaceMode = () => space;
+    w.App.getStudyRoot = () => (space === 'study' ? w.App.root : '');
+
+    // 1) 在学习项目 A 添加一个 B 站视频并打开面板触发轮询
+    w.App.root = projA;
+    await w.StudyPanel.onStudyScopeChange(projA);
+    await w.StudyPanel.addVideosToPlaylist([{
+      mode: 'bilibili',
+      url: 'https://www.bilibili.com/video/BV1testA111111',
+      title: '项目A专属视频',
+      duration: 180,
+      lastTime: 25,
+    }], { activateMode: 'first' });
+    assert.equal(w.StudyPanel.getPlaylist().videos.length, 1);
+
+    // 模拟 B 站后台轮询慢返回：切换目录期间仍在途
+    let resolveSlowBili = null;
+    const origBiliState = w.myIDE.study.biliState;
+    w.myIDE.study.biliState = () => new Promise((resolve) => {
+      resolveSlowBili = resolve;
+    });
+    w.StudyPanel.syncVisible(true);
+    await tick(15);
+    assert(typeof resolveSlowBili === 'function', '已发起在途 B 站轮询请求');
+
+    // 2) 切换到全新空学习项目 B，并在目录读取完成前后让旧的慢 B 站轮询返回
+    const stopCountBefore = biliStopCalls.length;
+    cacheWrites.length = 0;
+    w.App.root = projB;
+    const switchPromise = w.StudyPanel.onStudyScopeChange(projB);
+    await tick(10);
+    resolveSlowBili({
+      ok: true,
+      url: 'https://www.bilibili.com/video/BV1testA111111',
+      title: '项目A专属视频',
+      duration: 180,
+      currentTime: 66,
+      paused: false,
+      hasVideo: true,
+    });
+    await switchPromise;
+    await tick(25);
+    w.myIDE.study.biliState = origBiliState;
+
+    // 断言：新项目 B 的视频列表保持为空、旧播放器已停止、localStorage 与缓存均无跨项目污染
+    assert(biliStopCalls.length > stopCountBefore, '切换学习项目必须立即停播并卸载旧 B 站播放器');
+    assert.equal(w.StudyPanel.getStudyRoot(), projB);
+    assert.equal(w.StudyPanel.getPlaylist().videos.length, 0, '全新学习项目 B 不得继承项目 A 的视频列表');
+    assert.equal(w.StudyPanel.getState().biliUrl, '', '全新学习项目 B 不得残留项目 A 的播放器状态');
+    const lsB = JSON.parse(w.localStorage.getItem('myide-study-state:v2:' + projB.toLowerCase()) || '{}');
+    assert.deepEqual(lsB.videos || [], [], '项目 B 的 localStorage 不得被在途轮询写入项目 A 的视频');
+    const cachedB = cacheStore.get(normKey(projB + '\\.myide\\study\\playlist.json'));
+    if (cachedB) {
+      const parsedB = JSON.parse(cachedB);
+      assert.deepEqual(parsedB.videos || [], [], '项目 B 的 playlist.json 缓存不得包含项目 A 的视频');
+    }
+    assert.equal(
+      cacheWrites.some((cw) => normKey(cw.projectRoot) === normKey(projB) && cw.relPath === 'playlist.json'),
+      false,
+      '切换到空学习项目 B 期间不得向 B 写入 playlist.json'
+    );
+
+    // 3) 切回项目 A：项目 A 的视频仍完整保留
+    w.App.root = projA;
+    await w.StudyPanel.onStudyScopeChange(projA);
+    await tick(20);
+    assert.equal(w.StudyPanel.getPlaylist().videos.length, 1);
+    assert.equal(w.StudyPanel.getPlaylist().videos[0].title, '项目A专属视频');
+  });
+
+  console.log(`\n全部通过 (${passed}/18)`);
 })().catch((err) => {
   console.error(err);
   process.exit(1);

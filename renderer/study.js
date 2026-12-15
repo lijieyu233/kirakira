@@ -190,6 +190,7 @@ const StudyPanel = (() => {
   let undoTimer = null;
 
   let loadedScopeRoot = '';
+  let scopeSwitching = false;
   let lastWatchedScopeRoot = '';
   let suppressingVideoEvents = false;
   let cacheScopeInfo = { cacheBase: '', scopeId: 'global', scopeDir: '' };
@@ -911,9 +912,23 @@ const StudyPanel = (() => {
     return `${LS_KEY}:${root ? normPath(root) : 'global'}`;
   }
 
-  function saveLocalMeta(scopeRoot = projectRoot()) {
+  function activePersistenceScope(explicitScopeRoot) {
+    if (explicitScopeRoot !== undefined) return normalizeRootDir(explicitScopeRoot);
+    return scopeInitialized ? normalizeRootDir(loadedScopeRoot) : projectRoot();
+  }
+
+  function canImplicitlyPersistScope(explicitScopeRoot) {
+    if (explicitScopeRoot !== undefined) return true;
+    if (scopeSwitching) return false;
+    if (scopeInitialized && normPath(projectRoot()) !== normPath(loadedScopeRoot)) return false;
+    return true;
+  }
+
+  function saveLocalMeta(scopeRoot = undefined) {
+    if (!canImplicitlyPersistScope(scopeRoot)) return;
+    const targetScope = activePersistenceScope(scopeRoot);
     try {
-      localStorage.setItem(localScopeStorageKey(scopeRoot), JSON.stringify({
+      localStorage.setItem(localScopeStorageKey(targetScope), JSON.stringify({
         activeId: playlist.activeId,
         videos: playlist.videos,
         speed: state.speed,
@@ -1058,23 +1073,27 @@ const StudyPanel = (() => {
     return entry;
   }
 
-  async function persistPlaylistCache(scopeRoot = projectRoot()) {
-    saveLocalMeta(scopeRoot);
+  async function persistPlaylistCache(scopeRoot = undefined) {
+    if (!canImplicitlyPersistScope(scopeRoot)) return;
+    const targetScope = activePersistenceScope(scopeRoot);
+    saveLocalMeta(targetScope);
     const payload = JSON.stringify({
       version: 2,
-      scope: normalizeRootDir(scopeRoot),
+      scope: targetScope,
       activeId: playlist.activeId || '',
       speed: state.speed,
       withFrame: !!state.withFrame,
       videos: playlist.videos,
       updatedAt: new Date().toISOString(),
     }, null, 2);
-    await writeCacheFile('playlist.json', payload, scopeRoot);
+    await writeCacheFile('playlist.json', payload, targetScope);
   }
 
-  async function persistTranscriptCache(videoId = activeVideoId(), cues = state.cues, source = state.subtitleSource, title = state.title, scopeRoot = projectRoot()) {
+  async function persistTranscriptCache(videoId = activeVideoId(), cues = state.cues, source = state.subtitleSource, title = state.title, scopeRoot = undefined) {
     const rel = transcriptCacheRel(videoId);
     if (!rel || !Array.isArray(cues) || !cues.length) return;
+    if (!canImplicitlyPersistScope(scopeRoot)) return;
+    const targetScope = activePersistenceScope(scopeRoot);
     const payload = JSON.stringify({
       videoId,
       title,
@@ -1082,12 +1101,14 @@ const StudyPanel = (() => {
       cues,
       updatedAt: new Date().toISOString(),
     }, null, 2);
-    await writeCacheFile(rel, payload, scopeRoot);
+    await writeCacheFile(rel, payload, targetScope);
   }
 
-  async function persistOutlineFile(sections = state.outline, source = state.outlineSource, videoId = activeVideoId(), scopeRoot = projectRoot()) {
+  async function persistOutlineFile(sections = state.outline, source = state.outlineSource, videoId = activeVideoId(), scopeRoot = undefined) {
     const rel = outlineCacheRel(videoId);
     if (!rel || !Array.isArray(sections) || !sections.length) return;
+    if (!canImplicitlyPersistScope(scopeRoot)) return;
+    const targetScope = activePersistenceScope(scopeRoot);
     const payload = JSON.stringify({
       videoId,
       title: state.title,
@@ -1095,7 +1116,7 @@ const StudyPanel = (() => {
       updatedAt: new Date().toISOString(),
       sections,
     }, null, 2);
-    await writeCacheFile(rel, payload, scopeRoot);
+    await writeCacheFile(rel, payload, targetScope);
   }
 
   function outlineSignature(sections = state.outline, source = state.outlineSource) {
@@ -2002,7 +2023,7 @@ const StudyPanel = (() => {
   }
 
   /* ---------- 专题作用域与初始化加载（不再写入 .study/ 或 study/） ---------- */
-  async function loadScopePlaylist() {
+  async function loadScopePlaylist({ skipPrevFlush = false } = {}) {
     clearTimeout(fsChangeTimer);
     fsChangeTimer = null;
     clearUndoState();
@@ -2012,15 +2033,16 @@ const StudyPanel = (() => {
     const nextRoot = projectRoot();
     const scopeChanged = normPath(nextRoot) !== normPath(loadedScopeRoot);
 
-    if (scopeChanged && loadedScopeRoot !== '') {
+    if (!skipPrevFlush && scopeChanged && loadedScopeRoot !== '') {
       syncActiveIntoPlaylist({ touch: false });
       await persistPlaylistCache(loadedScopeRoot);
+      if (seq !== projectLoadSeq || revAtStart !== stateRevision) return;
     }
 
     loadedScopeRoot = nextRoot;
     playlist.activeId = '';
     playlist.videos = [];
-    if (scopeChanged) {
+    if (scopeChanged && !skipPrevFlush) {
       activeFileLoadSeq++;
       lastHandledFileKey = '';
       lastHandledStudySig = '';
@@ -2148,13 +2170,55 @@ const StudyPanel = (() => {
   }
 
   async function flushPersistence() {
+    if (scopeSwitching) return;
+    const scope = activePersistenceScope();
     syncActiveIntoPlaylist({ touch: false });
-    saveLocalMeta();
-    await persistPlaylistCache();
+    saveLocalMeta(scope);
+    await persistPlaylistCache(scope);
   }
 
   async function onStudyScopeChange(nextRoot) {
     const normalized = normalizeRootDir(nextRoot || '');
+    const scopeChanged = normPath(normalized) !== normPath(loadedScopeRoot);
+    if (scopeChanged) {
+      clearInterval(biliPollTimer);
+      biliPollTimer = null;
+      stateRevision++;
+      const switchSeq = ++projectLoadSeq;
+      scopeSwitching = true;
+      try {
+        if (scopeInitialized && loadedScopeRoot !== '') {
+          syncActiveIntoPlaylist({ touch: false });
+          await persistPlaylistCache(loadedScopeRoot);
+        }
+        if (switchSeq !== projectLoadSeq) return;
+        activeFileLoadSeq++;
+        lastHandledFileKey = '';
+        lastHandledStudySig = '';
+        applyBoundNoteState('', [], '');
+        lastBoundVideos = [];
+        playlist.activeId = '';
+        playlist.videos = [];
+        resetCurrentPlayerState({ clearPlaylistSelection: true });
+        loadedScopeRoot = normalized;
+        studyScopeOverride = normalized;
+        fileTreeCache.clear();
+        fileTreeExpanded.clear();
+        fileTreeLoading.clear();
+        fileTreeErrors.clear();
+        fileTreeSelectedPath = '';
+        fileTreeLoadSeq++;
+        if (normalized) {
+          await ensureFileDirLoaded(normalized, { force: true });
+          if (switchSeq !== projectLoadSeq) return;
+        }
+      } finally {
+        if (switchSeq === projectLoadSeq) scopeSwitching = false;
+      }
+      await loadScopePlaylist({ skipPrevFlush: true });
+      return;
+    }
+
     studyScopeOverride = normalized;
     fileTreeCache.clear();
     fileTreeExpanded.clear();
@@ -2162,11 +2226,10 @@ const StudyPanel = (() => {
     fileTreeErrors.clear();
     fileTreeSelectedPath = '';
     fileTreeLoadSeq++;
-    const scopeChanged = normPath(normalized) !== normPath(loadedScopeRoot);
     if (normalized) {
       await ensureFileDirLoaded(normalized, { force: true });
     }
-    if (scopeInitialized && !scopeChanged) {
+    if (scopeInitialized) {
       syncUi();
       renderSubList();
       scheduleDockSync();
@@ -2486,11 +2549,12 @@ const StudyPanel = (() => {
   }
 
   function isStudyHostSpaceAllowed() {
-    const appSpace = typeof window.App?.getSpaceMode === 'function'
-      ? window.App.getSpaceMode()
-      : (typeof document !== 'undefined' ? document.body?.dataset?.appSpace : undefined);
-    // 开发空间（dev）与学习空间（study）的左侧栏均可承载学习面板及小窗/中栏；仅阅读/浏览器独立空间禁止挂载
-    return appSpace !== 'bookshelf' && appSpace !== 'browser';
+    if (typeof window.App?.getSpaceMode === 'function') {
+      // 宿主启用空间体系后，仅学习空间允许渲染学习面板与挂载小窗/中栏视频
+      return window.App.getSpaceMode() === 'study';
+    }
+    const appSpace = typeof document !== 'undefined' ? document.body?.dataset?.appSpace : undefined;
+    return appSpace !== 'bookshelf' && appSpace !== 'browser' && appSpace !== 'dev';
   }
 
   function isCenterAreaAvailable() {
@@ -2633,6 +2697,7 @@ const StudyPanel = (() => {
   }
 
   async function stopBiliPlaybackNow() {
+    biliDockMountSeq++;
     lastDockRectKey = '';
     lastDockTargetKey = '';
     biliDockMounted = false;
@@ -5014,12 +5079,21 @@ const StudyPanel = (() => {
       if (!silent) MI.toast('B 站同步接口未就绪', 'err');
       return { ok: false, error: 'B 站同步接口未就绪' };
     }
+    if (scopeSwitching || (scopeInitialized && normPath(projectRoot()) !== normPath(loadedScopeRoot))) {
+      return { ok: false, stale: true };
+    }
+    const scopeAtStart = activePersistenceScope();
+    const seqAtStart = projectLoadSeq;
     const revAtStart = stateRevision;
+    const isStaleScope = () => scopeSwitching
+      || seqAtStart !== projectLoadSeq
+      || stateRevision !== revAtStart
+      || normPath(activePersistenceScope()) !== normPath(scopeAtStart);
     const res = await window.myIDE.study.biliState(
       silent ? (state.biliUrl || undefined) : undefined,
       silent ? undefined : { fromBrowser: true }
     );
-    if (silent && (state.mode !== 'bilibili' || stateRevision !== revAtStart)) {
+    if (isStaleScope() || (silent && state.mode !== 'bilibili')) {
       return { ok: false, stale: true };
     }
     if (!res?.ok) {
@@ -5118,10 +5192,12 @@ const StudyPanel = (() => {
 
     const vid = syncActiveIntoPlaylist({ touch: !silent || switchedVideo || metaChanged });
     if (switchedVideo && vid) {
-      const tr = await readVideoTranscript(vid, projectLoadSeq);
+      const tr = await readVideoTranscript(vid, seqAtStart, scopeAtStart);
+      if (isStaleScope()) return { ok: false, stale: true };
       state.cues = tr.found ? tr.cues : [];
       state.subtitleSource = tr.source || '';
-      const out = await readVideoOutline(vid, projectLoadSeq);
+      const out = await readVideoOutline(vid, seqAtStart, scopeAtStart);
+      if (isStaleScope()) return { ok: false, stale: true };
       state.outline = out.found ? out.sections : [];
       state.outlineSource = out.source || '';
       renderSubList();
@@ -5129,9 +5205,10 @@ const StudyPanel = (() => {
       renderSubList();
     }
 
+    if (isStaleScope()) return { ok: false, stale: true };
     syncUi();
-    saveLocalMeta();
-    if (!silent || switchedVideo || metaChanged) await persistPlaylistCache();
+    saveLocalMeta(scopeAtStart);
+    if (!silent || switchedVideo || metaChanged) await persistPlaylistCache(scopeAtStart);
     if (popoutMode && switchedVideo && state.title) {
       try { void window.myIDE?.study?.popoutSync?.({ source: 'main', title: state.title, biliUrl: state.biliUrl }); } catch {}
     }
@@ -7203,9 +7280,15 @@ const StudyPanel = (() => {
   function syncBiliPolling({ skipImmediate = false } = {}) {
     clearInterval(biliPollTimer);
     biliPollTimer = null;
+    if (scopeSwitching || !isStudyHostSpaceAllowed() || (scopeInitialized && normPath(projectRoot()) !== normPath(loadedScopeRoot))) {
+      return;
+    }
     if ((visible || centerStageMode || popoutMode) && state.mode === 'bilibili') {
       if (!skipImmediate) void syncFromBilibili({ silent: true });
       biliPollTimer = setInterval(() => {
+        if (scopeSwitching || !isStudyHostSpaceAllowed() || (scopeInitialized && normPath(projectRoot()) !== normPath(loadedScopeRoot))) {
+          return;
+        }
         if ((visible || centerStageMode || popoutMode) && state.mode === 'bilibili') {
           void syncFromBilibili({ silent: true });
         }

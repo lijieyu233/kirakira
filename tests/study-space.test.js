@@ -133,7 +133,7 @@ function createSpaceFixture() {
     onPageChange() {},
     onProjectsChange() {},
     beforeProjectChange(next) { aiEvents.push({ op: 'before', next }); },
-    onEditorProjectChange() { aiEvents.push({ op: 'after', root: w.App?.root || null }); },
+    onEditorProjectChange(opts) { aiEvents.push({ op: 'after', root: w.App?.root || null, opts: opts || null }); },
   };
 
   w.myIDE = {
@@ -372,7 +372,8 @@ function createSpaceFixture() {
     await tick(25);
     assert.equal(w.App.getSpaceMode(), 'study');
     assert.equal(viewerEvents.filter((e) => e.op === 'closeAll').length, 0, '进入学习空间不关闭开发代码标签');
-    assert.equal(aiEvents.length, 0, '进入学习空间不重置右侧 AI 对话');
+    assert.equal(aiEvents.filter((e) => e.op === 'before').length, 0, '进入学习空间不锁定或重置开发工程');
+    assert(aiEvents.some((e) => e.op === 'after' && e.opts?.followEditor === true), '进入学习空间通知 AI 切换到学习目录会话');
     assert.equal(w.Viewer.openTabs.length, 0, '学习空间拥有独立空标签区');
 
     // 在学习空间通过左侧浮岛目录卡切换学习目录并打开笔记
@@ -404,7 +405,8 @@ function createSpaceFixture() {
     assert.equal(viewerEvents.filter((e) => e.op === 'closeAll').length, 0, '离开学习空间不调用 closeAll');
     assert.equal(treeRoots.length, 0, '返回开发空间不重建文件树');
     assert.equal(gitRefreshes.length, 0, '返回开发空间不重扫 Git');
-    assert.equal(aiEvents.length, 0, '返回开发空间不打断右侧 AI 对话');
+    assert.equal(aiEvents.filter((e) => e.op === 'before').length, 0, '离开学习空间不覆盖开发锚点');
+    assert(aiEvents.some((e) => e.op === 'after' && e.opts?.followEditor !== true), '离开学习空间返回开发恢复开发锚点会话');
 
     // 再次切回学习空间：notes.md 学习标签依然完整保留
     await w.App.enterStudySpace();
@@ -517,6 +519,36 @@ function createSpaceFixture() {
     assert.equal(resizerEl.classList.contains('hidden'), true, '折叠后隐藏拖拽分隔条');
     d.getElementById('study-doc-outline-head').click();
     assert.equal(docOutlineEl.classList.contains('is-collapsed'), false, '再次点击展开文档大纲');
+  });
+
+  await run('5. 开发空间严禁渲染学习面板或挂出视频：从学习空间点击同开发项目或残留旧 tool-state 均自动收回 #panel-study', async ({ w, d }) => {
+    await w.App.openProject('D:/dev-proj');
+    await tick(20);
+    await w.App.openStudyProject('D:/study-a');
+    await tick(25);
+    assert.equal(w.App.getSpaceMode(), 'study');
+    assert.equal(d.getElementById('panel-study').classList.contains('hidden'), false);
+    assert.equal(w.App.isSidePanelVisible('study'), true);
+
+    // 1) 在学习空间直接打开当前 devRoot（wasOtherSpace && p === devRoot），必须恢复开发侧栏并彻底隐藏学习面板
+    await w.App.openProject('D:/dev-proj');
+    await tick(25);
+    assert.equal(w.App.getSpaceMode(), 'dev');
+    assert.equal(d.getElementById('panel-study').classList.contains('hidden'), true, '切回同开发项目后 #panel-study 必须隐藏');
+    assert.equal(w.App.isSidePanelVisible('study'), false, '开发空间内学习侧栏必须不可见');
+    assert.equal(w.StudyPanel.getState().biliDockMounted, false, '开发空间内绝不挂载 B 站小窗视频');
+    assert.equal(w.StudyPanel.getState().biliPolling, false, '开发空间内绝不后台轮询 B 站视频');
+    assert.equal(d.getElementById('panel-project').classList.contains('hidden'), false, '开发空间恢复项目文件树侧栏');
+
+    // 2) 若本地缓存残留了 { activeTool: "study", sideTool: "study" }，在开发空间打开该项目也必须强制矫正
+    w.localStorage.setItem('myide-tool-state:D:/dev-proj-2', JSON.stringify({ activeTool: 'study', sideTool: 'study' }));
+    await w.App.openProject('D:/dev-proj-2');
+    await tick(25);
+    assert.equal(w.App.getSpaceMode(), 'dev');
+    assert.equal(d.getElementById('panel-study').classList.contains('hidden'), true, '残留 study tool-state 不得在开发空间显示学习面板');
+    assert.equal(w.App.isSidePanelVisible('study'), false);
+    assert.equal(w.StudyPanel.getState().biliDockMounted, false);
+    assert.notEqual(w.App.getTool(), 'study');
   });
 
   console.log(`\n全部通过 (${passed}/${passed})`);
