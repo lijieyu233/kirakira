@@ -115,6 +115,7 @@ const Settings = (() => {
           <div class="set-side-label set-side-label-gap">工具与系统</div>
           <button type="button" class="set-cat" data-cat="git">${icon('M5 4v8m6-8v3c0 2-6 1-6 3M5 2a1 1 0 1 0 0 2 1 1 0 0 0 0-2m0 10a1 1 0 1 0 0 2 1 1 0 0 0 0-2m6-10a1 1 0 1 0 0 2 1 1 0 0 0 0-2')} Git</button>
           <button type="button" class="set-cat" data-cat="translate">${icon('M2 3h8M6 2v1M4 3c0 4 2 5 5 6M8 3c0 4-2 5-6 6m7 4 2.5-7L14 13m-4-2h3')} 翻译</button>
+          <button type="button" class="set-cat" data-cat="asr">${icon('M8 2a2.5 2.5 0 0 1 2.5 2.5v3a2.5 2.5 0 0 1-5 0v-3A2.5 2.5 0 0 1 8 2zM4 7.5a4 4 0 0 0 8 0M8 11.5V14M5.5 14h5')} 语音转写</button>
           <button type="button" class="set-cat" data-cat="ai">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z')} AI 助手</button>
           <button type="button" class="set-cat" data-cat="storage">${icon('M3 2h8l2 2v10H3zM5 2v4h5V2M5 14v-4h6v4')} 本地设置</button>
           <div class="set-side-foot" id="set-side-storage">${storageDotHtml()}</div>
@@ -179,6 +180,7 @@ const Settings = (() => {
       else if (cat.dataset.cat === 'editor') renderEditor();
       else if (cat.dataset.cat === 'git') void renderGit();
       else if (cat.dataset.cat === 'translate') renderTranslate();
+      else if (cat.dataset.cat === 'asr') renderAsr();
       else if (cat.dataset.cat === 'ai') renderAi();
       else if (cat.dataset.cat === 'storage') renderStorage();
     };
@@ -1606,6 +1608,178 @@ const Settings = (() => {
       };
     }
     paint();
+  }
+
+  // ---------- 语音转写 (ASR) 视图 ----------
+  const ASR_STORAGE_KEY = 'myide-study-asr';
+  function readAsrConfig() {
+    const defaults = { endpoint: '', apiKey: '', model: 'faster-whisper-base', language: 'auto', vadFilter: true };
+    try {
+      const raw = localStorage.getItem(ASR_STORAGE_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      return {
+        endpoint: String(parsed?.endpoint || '').trim(),
+        apiKey: String(parsed?.apiKey || '').trim(),
+        model: String(parsed?.model || 'faster-whisper-base').trim() || 'faster-whisper-base',
+        language: String(parsed?.language || 'auto').trim() || 'auto',
+        vadFilter: parsed?.vadFilter !== false,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+  function saveAsrConfig(cfg) {
+    localStorage.setItem(ASR_STORAGE_KEY, JSON.stringify({
+      endpoint: String(cfg?.endpoint || '').trim(),
+      apiKey: String(cfg?.apiKey || '').trim(),
+      model: String(cfg?.model || 'faster-whisper-base').trim() || 'faster-whisper-base',
+      language: String(cfg?.language || 'auto').trim() || 'auto',
+      vadFilter: cfg?.vadFilter !== false,
+    }));
+  }
+
+  function renderAsr() {
+    clearKeysFilter();
+    const hostBox = activeBox;
+    const epoch = renderEpoch;
+    let testReqSeq = 0;
+    document.getElementById('set-title').textContent = '语音转写';
+    setSub('');
+    setHint('');
+    document.getElementById('set-reset-all').classList.add('hidden');
+    const list = document.getElementById('set-list');
+    let cfg = readAsrConfig();
+
+    const setAsrResult = (text, tone = '') => {
+      const el = document.getElementById('asr-cfg-result');
+      if (!el) return;
+      el.textContent = text;
+      el.classList.remove('is-ok', 'is-err');
+      if (tone) el.classList.add('is-' + tone);
+    };
+
+    list.innerHTML = `<div class="set-group">
+      <div class="set-group-head">
+        <h3 class="set-group-title">OpenAI 兼容 Whisper 转写服务</h3>
+        <button type="button" class="tb-btn set-btn-sm" id="asr-cfg-test">${icon('M6 2.5v3M10 2.5v3M4 5.5h8v2a4 4 0 0 1-8 0zM8 11.5v2.5')} 测试连接</button>
+      </div>
+      <div class="set-card">
+        <div class="set-card-pad">
+          <div class="set-field">
+            <label class="m-label" for="asr-cfg-endpoint">接口地址（Endpoint）</label>
+            <input id="asr-cfg-endpoint" value="${esc(cfg.endpoint)}" placeholder="http://134.175.67.86:8094/v1/audio/transcriptions" spellcheck="false">
+          </div>
+          <div class="set-field">
+            <label class="m-label" for="asr-cfg-key">API Key（Bearer Token）</label>
+            <div class="set-input-row">
+              <input id="asr-cfg-key" type="password" autocomplete="off" placeholder="输入鉴权 Token（无鉴权可留空）" value="${esc(cfg.apiKey)}" spellcheck="false">
+              <button type="button" class="tb-btn set-ghost-btn ai-key-eye-btn" id="asr-cfg-key-toggle" aria-label="显示 API Key" aria-pressed="false" title="显示 / 隐藏 API Key">${EYE_SVG}</button>
+            </div>
+          </div>
+          <div class="set-grid-2" style="margin-bottom:12px">
+            <div class="set-field">
+              <label class="m-label" for="asr-cfg-model">模型名称</label>
+              <input id="asr-cfg-model" list="asr-cfg-models" value="${esc(cfg.model)}" placeholder="faster-whisper-base" spellcheck="false">
+              <datalist id="asr-cfg-models">
+                <option value="faster-whisper-base"></option>
+                <option value="faster-whisper-small"></option>
+                <option value="faster-whisper-medium"></option>
+                <option value="faster-whisper-large-v3"></option>
+                <option value="whisper-1"></option>
+              </datalist>
+            </div>
+            <div class="set-field">
+              <label class="m-label" for="asr-cfg-lang">默认语言</label>
+              <select id="asr-cfg-lang" aria-label="默认识别语言">
+                <option value="auto">自动检测 (auto)</option>
+                <option value="zh">中文 (zh)</option>
+                <option value="en">英文 (en)</option>
+                <option value="ja">日文 (ja)</option>
+                <option value="ko">韩文 (ko)</option>
+              </select>
+            </div>
+          </div>
+          ${switchRowHtml('asr-cfg-vad', cfg.vadFilter, '开启 VAD 过滤', '启用静音分段检测，减少无声片段误识别与重复文本')}
+          <div class="set-note set-inline-status-msg" id="asr-cfg-result" role="status"></div>
+        </div>
+      </div>
+    </div>`;
+
+    const endpointEl = document.getElementById('asr-cfg-endpoint');
+    const keyEl = document.getElementById('asr-cfg-key');
+    const keyToggleEl = document.getElementById('asr-cfg-key-toggle');
+    const modelEl = document.getElementById('asr-cfg-model');
+    const langEl = document.getElementById('asr-cfg-lang');
+    const vadEl = document.getElementById('asr-cfg-vad');
+    const testBtn = document.getElementById('asr-cfg-test');
+
+    if (langEl) {
+      if (![...langEl.options].some((o) => o.value === cfg.language)) {
+        const opt = document.createElement('option');
+        opt.value = cfg.language;
+        opt.textContent = cfg.language;
+        langEl.appendChild(opt);
+      }
+      langEl.value = cfg.language;
+    }
+
+    const readAndSave = () => {
+      cfg = {
+        endpoint: endpointEl.value.trim(),
+        apiKey: keyEl.value.trim(),
+        model: modelEl.value.trim() || 'faster-whisper-base',
+        language: langEl.value || 'auto',
+        vadFilter: Boolean(vadEl.checked),
+      };
+      try {
+        saveAsrConfig(cfg);
+        setAsrResult(cfg.endpoint ? '已自动保存（所有请求经主进程发出）' : '请填写接口地址后使用学习台语音转写', cfg.endpoint ? 'ok' : '');
+      } catch (err) {
+        setAsrResult('保存失败：' + (err?.message || err), 'err');
+      }
+    };
+
+    endpointEl.addEventListener('input', readAndSave);
+    keyEl.addEventListener('input', readAndSave);
+    modelEl.addEventListener('input', readAndSave);
+    langEl.addEventListener('change', readAndSave);
+    vadEl.addEventListener('change', readAndSave);
+
+    if (keyToggleEl && keyEl) {
+      keyToggleEl.onclick = () => {
+        const showing = keyEl.type === 'text';
+        keyEl.type = showing ? 'password' : 'text';
+        keyToggleEl.setAttribute('aria-pressed', String(!showing));
+        keyToggleEl.setAttribute('aria-label', showing ? '显示 API Key' : '隐藏 API Key');
+        keyToggleEl.innerHTML = showing ? EYE_SVG : EYE_OFF_SVG;
+      };
+    }
+
+    testBtn.onclick = async () => {
+      readAndSave();
+      if (!cfg.endpoint) {
+        setAsrResult('请先填写接口地址', 'err');
+        return;
+      }
+      if (!window.myIDE?.study?.transcribeTest) {
+        setAsrResult('当前环境不支持语音转写连接测试', 'err');
+        return;
+      }
+      const seq = ++testReqSeq;
+      testBtn.disabled = true;
+      setAsrResult('正在测试连接与鉴权…');
+      let res;
+      try {
+        res = await window.myIDE.study.transcribeTest(cfg);
+      } catch (err) {
+        res = { ok: false, error: err?.message || '连接测试失败' };
+      }
+      if (!isCurrentEpoch(hostBox, epoch, 'asr') || seq !== testReqSeq) return;
+      testBtn.disabled = false;
+      if (res?.ok) setAsrResult(res.message || '连接成功', 'ok');
+      else setAsrResult(res?.error || '连接失败', 'err');
+    };
   }
 
   // ---------- AI 助手视图（Hero 主卡 + 胶囊直切 + 分组微面卡片） ----------

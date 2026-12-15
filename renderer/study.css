@@ -2176,3 +2176,35 @@ body.study-doc-outline-resizing {
   text-align: center;
   line-height: 1.5;
 }
+
+.study-asr-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(240px, 100%);
+  margin: 4px auto 2px;
+}
+
+.study-asr-progress-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  overflow: hidden;
+}
+
+.study-asr-progress-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+
+.study-asr-progress-pct {
+  min-width: 34px;
+  text-align: right;
+  font-size: 0.78em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}

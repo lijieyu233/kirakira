@@ -153,6 +153,9 @@ const StudyPanel = (() => {
   let stateRevision = 0;
   let projectLoadSeq = 0;
   let subFetching = false;
+  let subTranscribing = false;
+  let transcribeTaskId = '';
+  let transcribeProgress = null;
   let lastSubError = null;
   let biliConnState = 'idle'; // 'idle' | 'linked' | 'paused' | 'no-video' | 'error'
 
@@ -4282,8 +4285,27 @@ const StudyPanel = (() => {
       clearBtn.onclick = () => clearSubtitleSearch();
       acts.appendChild(clearBtn);
     } else if (state.mode === 'bilibili') {
+      if (subTranscribing) {
+        const pct = Math.max(0, Math.min(100, Number(transcribeProgress?.progress) || 0));
+        title.textContent = '正在语音转写 B 站字幕';
+        desc.textContent = transcribeProgress?.message || '正在处理音频并转写…';
+        const progWrap = document.createElement('div');
+        progWrap.className = 'study-asr-progress';
+        progWrap.innerHTML = `<div class="study-asr-progress-track"><div class="study-asr-progress-bar" style="width:${pct}%"></div></div><span class="study-asr-progress-pct">${pct}%</span>`;
+        empty.append(title, desc, progWrap);
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'study-mini-btn';
+        cancelBtn.textContent = '取消转写';
+        cancelBtn.onclick = () => { void cancelTranscribe(); };
+        acts.append(cancelBtn);
+        empty.append(acts);
+        return empty;
+      }
+
       title.textContent = lastSubError ? '未能获取 B 站字幕' : '尚无 B 站字幕';
-      desc.textContent = lastSubError?.message || '可一键提取当前 B 站视频字幕，或先打开内置浏览器登录观看';
+      desc.textContent = lastSubError?.message || '可提取当前 B 站字幕、使用语音转写生成字幕，或打开内置浏览器登录';
       if (lastSubError) desc.classList.add('is-error');
 
       const fetchBtn = document.createElement('button');
@@ -4293,16 +4315,45 @@ const StudyPanel = (() => {
       fetchBtn.disabled = subFetching;
       fetchBtn.onclick = () => { void fetchBilibiliSubtitles(); };
 
+      const asrBtn = document.createElement('button');
+      asrBtn.type = 'button';
+      asrBtn.className = 'study-mini-btn';
+      asrBtn.textContent = lastSubError?.needsAsrSetup ? '去配置语音转写' : '语音转写字幕';
+      asrBtn.onclick = () => {
+        if (lastSubError?.needsAsrSetup) openAsrSettings();
+        else void transcribeSubtitles();
+      };
+
       const browserBtn = document.createElement('button');
       browserBtn.type = 'button';
       browserBtn.className = 'study-mini-btn';
       browserBtn.textContent = '打开内置浏览器';
       browserBtn.onclick = () => { openBuiltinBrowser(); };
 
-      acts.append(fetchBtn, browserBtn);
+      acts.append(fetchBtn, asrBtn, browserBtn);
     } else {
-      title.textContent = '尚无同步字幕';
-      desc.textContent = '支持导入 .srt / .vtt / JSON 字幕，或交给 AI 调用本地 Whisper 转写';
+      if (subTranscribing) {
+        const pct = Math.max(0, Math.min(100, Number(transcribeProgress?.progress) || 0));
+        title.textContent = '正在语音转写本地视频字幕';
+        desc.textContent = transcribeProgress?.message || '正在读取媒体并转写…';
+        const progWrap = document.createElement('div');
+        progWrap.className = 'study-asr-progress';
+        progWrap.innerHTML = `<div class="study-asr-progress-track"><div class="study-asr-progress-bar" style="width:${pct}%"></div></div><span class="study-asr-progress-pct">${pct}%</span>`;
+        empty.append(title, desc, progWrap);
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'study-mini-btn';
+        cancelBtn.textContent = '取消转写';
+        cancelBtn.onclick = () => { void cancelTranscribe(); };
+        acts.append(cancelBtn);
+        empty.append(acts);
+        return empty;
+      }
+
+      title.textContent = lastSubError ? '语音转写未完成' : '尚无同步字幕';
+      desc.textContent = lastSubError?.message || '支持导入 .srt / .vtt / JSON 字幕，或使用语音转写生成字幕';
+      if (lastSubError) desc.classList.add('is-error');
 
       const importBtn = document.createElement('button');
       importBtn.type = 'button';
@@ -4310,13 +4361,22 @@ const StudyPanel = (() => {
       importBtn.textContent = '导入字幕';
       importBtn.onclick = () => { void importSubtitleFile(); };
 
+      const asrBtn = document.createElement('button');
+      asrBtn.type = 'button';
+      asrBtn.className = 'study-mini-btn';
+      asrBtn.textContent = lastSubError?.needsAsrSetup ? '去配置语音转写' : '语音转写字幕';
+      asrBtn.onclick = () => {
+        if (lastSubError?.needsAsrSetup) openAsrSettings();
+        else void transcribeSubtitles();
+      };
+
       const whisperBtn = document.createElement('button');
       whisperBtn.type = 'button';
       whisperBtn.className = 'study-mini-btn';
       whisperBtn.textContent = 'AI 调 Whisper 转写';
       whisperBtn.onclick = () => { void askAi('whisper'); };
 
-      acts.append(importBtn, whisperBtn);
+      acts.append(importBtn, asrBtn, whisperBtn);
     }
 
     empty.append(title, desc, acts);
@@ -5296,6 +5356,156 @@ const StudyPanel = (() => {
     }
   }
 
+  function readAsrConfig() {
+    const defaults = { endpoint: '', apiKey: '', model: 'faster-whisper-base', language: 'auto', vadFilter: true };
+    try {
+      const raw = localStorage.getItem('myide-study-asr');
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      return {
+        endpoint: String(parsed?.endpoint || '').trim(),
+        apiKey: String(parsed?.apiKey || '').trim(),
+        model: String(parsed?.model || 'faster-whisper-base').trim() || 'faster-whisper-base',
+        language: String(parsed?.language || 'auto').trim() || 'auto',
+        vadFilter: parsed?.vadFilter !== false,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  function openAsrSettings() {
+    if (typeof window.Settings?.open === 'function') {
+      window.Settings.open('asr');
+    } else {
+      MI.toast('请在「设置 → 语音转写」中配置接口地址', 'err');
+    }
+  }
+
+  async function cancelTranscribe() {
+    if (!subTranscribing || !transcribeTaskId) return { ok: false };
+    try {
+      return await window.myIDE?.study?.transcribeCancel?.(transcribeTaskId);
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  async function transcribeSubtitles(urlOverride = '') {
+    if (!window.myIDE?.study?.transcribe) {
+      MI.toast('语音转写接口不可用', 'err');
+      return { ok: false, error: '语音转写接口不可用' };
+    }
+    if (subTranscribing) return { ok: false, busy: true };
+
+    const cfg = readAsrConfig();
+    if (!cfg.endpoint) {
+      const msg = '尚未配置语音转写服务地址，请先在「设置 → 语音转写」中配置';
+      lastSubError = { message: msg, errorCode: 'ASR_NOT_CONFIGURED', needsAsrSetup: true };
+      setStatus(msg);
+      renderSubList();
+      MI.toast(msg, 'err');
+      openAsrSettings();
+      return { ok: false, error: msg, errorCode: 'ASR_NOT_CONFIGURED' };
+    }
+
+    const isBili = state.mode === 'bilibili';
+    const rawUrl = String(urlOverride || state.biliUrl || '').trim();
+    const targetUrl = isBili ? (rawUrl ? normalizeBiliInput(rawUrl) : '') : '';
+    const filePath = !isBili ? String(state.sourcePath || '').trim() : '';
+    if (!isBili && !filePath) {
+      const msg = '请先打开一个本地视频后再进行语音转写';
+      MI.toast(msg, 'err');
+      return { ok: false, error: msg, errorCode: 'ASR_FILE_REQUIRED' };
+    }
+
+    const taskId = 'asr-' + Date.now() + '-' + Math.random().toString(16).slice(2, 6);
+    subTranscribing = true;
+    transcribeTaskId = taskId;
+    transcribeProgress = { stage: 'fetching_audio', progress: 0, message: '正在准备语音转写…' };
+    lastSubError = null;
+    if (state.subView === 'videos') state.subView = 'cues';
+    syncUi();
+    renderSubList();
+    setStatus(transcribeProgress.message);
+
+    try {
+      const res = await window.myIDE.study.transcribe({
+        mode: isBili ? 'bilibili' : 'local',
+        url: targetUrl || undefined,
+        filePath: filePath || undefined,
+        config: cfg,
+        taskId,
+      });
+
+      if (!res?.ok) {
+        if (res?.cancelled) {
+          lastSubError = null;
+          setStatus('已取消语音转写');
+          return { ok: false, cancelled: true, errorCode: 'TRANSCRIBE_CANCELLED' };
+        }
+        const msg = res?.error || '语音转写失败';
+        const needsSetup = res?.errorCode === 'ASR_NOT_CONFIGURED' || res?.errorCode === 'ASR_AUTH_FAILED';
+        lastSubError = { message: msg, errorCode: res?.errorCode || '', needsAsrSetup: needsSetup };
+        setStatus(msg);
+        MI.toast(msg, 'err');
+        return { ok: false, error: msg, errorCode: res?.errorCode };
+      }
+
+      const cues = Array.isArray(res.cues) ? res.cues : [];
+      if (!cues.length) {
+        lastSubError = { message: '语音转写未返回有效字幕片段', errorCode: 'ASR_EMPTY' };
+        setStatus(lastSubError.message);
+        return { ok: false, error: lastSubError.message };
+      }
+
+      stateRevision++;
+      if (isBili) {
+        if (res.video?.url) state.biliUrl = res.video.url;
+        else if (targetUrl) state.biliUrl = targetUrl;
+        if (res.video?.title) state.title = res.video.title;
+        if (Number.isFinite(res.video?.duration) && res.video.duration > 0) state.duration = res.video.duration;
+      }
+      state.cues = cues;
+      state.subtitleSource = 'asr:' + (cfg.model || 'whisper');
+      lastSubError = null;
+      autoFollow = true;
+      lastActiveCueIdx = -1;
+
+      const vid = syncActiveIntoPlaylist({ touch: true });
+      if (vid) {
+        await persistTranscriptCache(vid.id, state.cues, state.subtitleSource, state.title);
+        if (!state.outline.length || state.outlineSource !== 'ai') {
+          const sections = buildQuickOutlineFromCues(state.cues);
+          if (sections.length) {
+            state.outline = sections;
+            state.outlineSource = 'auto';
+            vid.outlineCount = sections.length;
+            await persistOutlineFile(sections, 'auto', vid.id);
+          }
+        }
+      }
+      await persistPlaylistCache();
+      if (state.subView === 'videos') state.subView = 'cues';
+      syncUi();
+      renderSubList();
+      highlightActiveCue({ forceScroll: true });
+      if (isBili) {
+        syncBiliPolling();
+        scheduleDockSync();
+      }
+      setStatus(`语音转写完成（${cues.length} 段）`);
+      notify();
+      return { ok: true, count: cues.length, cues };
+    } finally {
+      subTranscribing = false;
+      transcribeTaskId = '';
+      transcribeProgress = null;
+      syncUi();
+      renderSubList();
+    }
+  }
+
   function openBuiltinBrowser(rawUrl = '') {
     const explicit = String(rawUrl || '').trim();
     const fullUrl = normalizeBiliInput(explicit || state.biliUrl) || 'https://www.bilibili.com';
@@ -6251,6 +6461,7 @@ const StudyPanel = (() => {
     if (state.mode === 'bilibili') {
       items.push(
         { label: subFetching ? '提取 B 站字幕中…' : '提取 B 站字幕', disabled: subFetching, act: () => fetchBilibiliSubtitles() },
+        { label: subTranscribing ? '取消语音转写' : '语音转写字幕', act: () => (subTranscribing ? cancelTranscribe() : transcribeSubtitles()) },
         { label: '同步当前 B 站页', act: () => syncFromBilibili() },
         { label: '刷新小窗画面', act: () => refreshMiniDockView() },
         { label: isBrowserMainActive() ? '缩回小窗播放' : '打开原网页', act: () => (isBrowserMainActive() ? dockBackToCorner() : openBuiltinBrowser()) },
@@ -6270,6 +6481,7 @@ const StudyPanel = (() => {
     } else {
       items.push(
         { label: '导入字幕 (.srt / .vtt / JSON)…', act: () => importSubtitleFile() },
+        { label: subTranscribing ? '取消语音转写' : '语音转写字幕', disabled: !subTranscribing && !state.sourcePath, act: () => (subTranscribing ? cancelTranscribe() : transcribeSubtitles()) },
         { label: '多选本地视频…', act: () => importLocalVideo() },
         { label: '画中画 (PiP)', disabled: !state.sourcePath, act: () => togglePip() },
         { label: localCollapsed ? '展开视频画面' : '收起视频画面', disabled: !state.sourcePath, act: () => setLocalCollapsed(!localCollapsed) },
@@ -7443,6 +7655,18 @@ const StudyPanel = (() => {
     try {
       window.myIDE?.study?.onPopoutState?.(handlePopoutState);
       window.myIDE?.study?.onPopoutClosed?.(handlePopoutClosed);
+      window.myIDE?.study?.onTranscribeProgress?.((info) => {
+        if (!subTranscribing || !info) return;
+        transcribeProgress = info;
+        if (info.message) setStatus(info.message);
+        const pctEl = subListEl?.querySelector('.study-asr-progress-pct');
+        const barEl = subListEl?.querySelector('.study-asr-progress-bar');
+        const descEl = subListEl?.querySelector('.study-sub-empty-desc');
+        const pct = Math.max(0, Math.min(100, Number(info.progress) || 0));
+        if (pctEl) pctEl.textContent = pct + '%';
+        if (barEl) barEl.style.width = pct + '%';
+        if (descEl && info.message) descEl.textContent = info.message;
+      });
     } catch {}
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -7520,6 +7744,8 @@ const StudyPanel = (() => {
     insertOutlineIntoNotes,
     syncFromBilibili,
     fetchBilibiliSubtitles,
+    transcribeSubtitles,
+    cancelTranscribe,
     openBilibiliUrl,
     browseBilibiliToPick,
     openVideoInput,

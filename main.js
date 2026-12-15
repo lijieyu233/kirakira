@@ -1810,6 +1810,7 @@ ipcMain.handle('fs:pickImage', async () => {
 
 // ---------- 学习工作台 IPC（独立 studyBiliView 解耦播放 + .myide/study 元数据存储 + 左上角小窗/中栏/浮窗）----------
 const studyBiliSubtitles = require('./src/main/browser/browser-subtitles').createService();
+const studyTranscribe = require('./src/main/study/study-transcribe').createService();
 const studyCache = require('./src/main/study/study-cache').createService({
   fs,
   path,
@@ -2843,6 +2844,50 @@ ipcMain.handle('study:bili-subtitles', async (event, url, language) => {
   } catch (e) {
     return { ok: false, error: e?.message || '提取 B 站字幕失败', errorCode: e?.code };
   }
+});
+ipcMain.handle('study:transcribe-test', async (event, config) => {
+  if (event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不可用' };
+  return studyTranscribe.testConnection(config);
+});
+ipcMain.handle('study:transcribe', async (event, opts = {}) => {
+  if (event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不可用' };
+  const mode = opts?.mode === 'bilibili' ? 'bilibili' : 'local';
+  const cleanUrl = typeof opts?.url === 'string' ? opts.url.trim() : '';
+  const taskId = typeof opts?.taskId === 'string' && opts.taskId.trim() ? opts.taskId.trim() : undefined;
+  let wc = null;
+  if (mode === 'bilibili') {
+    let targetView = getAliveStudyBiliView();
+    if (cleanUrl) {
+      if (!targetView || (targetView.webContents.isLoading?.() && !isStudyViewMatchingUrl(targetView, cleanUrl))) {
+        targetView = findBrowserBiliView(cleanUrl, { strict: false })
+          || collectBrowserViews().find((v) => !v.webContents.isLoading?.())
+          || ensureStudyBiliView();
+      }
+    } else if (!targetView || !isBiliVideoWebContents(targetView.webContents)) {
+      targetView = findBrowserBiliView('', { strict: false });
+    }
+    wc = targetView?.webContents;
+    if (!wc || wc.isDestroyed()) {
+      return { ok: false, errorCode: 'BROWSER_NOT_OPEN', error: '请先打开 B 站视频并登录 B 站' };
+    }
+  }
+  return studyTranscribe.transcribe({
+    mode,
+    url: cleanUrl || undefined,
+    filePath: typeof opts?.filePath === 'string' ? opts.filePath.trim() : undefined,
+    config: opts?.config || {},
+    wc,
+    taskId,
+    onProgress: (info) => {
+      if (isMainWinAlive() && !event.sender.isDestroyed()) {
+        try { event.sender.send('study:transcribe-progress', info); } catch {}
+      }
+    },
+  });
+});
+ipcMain.handle('study:transcribe-cancel', async (event, taskId) => {
+  if (event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不可用' };
+  return studyTranscribe.cancel(taskId);
 });
 ipcMain.handle('study:bili-capture', async (event, targetUrl) => {
   if (event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不可用' };
