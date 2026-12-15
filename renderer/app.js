@@ -39,6 +39,7 @@ const App = (() => {
       mask.appendChild(box);
       Modal.stack.push(box);
       window.BrowserPanel?.syncOverlay?.();
+      window.ReadingSpace?.syncPipOverlay?.();
     },
     hide() {
       const top = Modal.stack.pop();
@@ -53,6 +54,7 @@ const App = (() => {
         }
       }
       window.BrowserPanel?.syncOverlay?.();
+      window.ReadingSpace?.syncPipOverlay?.();
     },
     confirm(title, text, opts = {}) {
       return new Promise((resolve) => {

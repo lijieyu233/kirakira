@@ -28,7 +28,15 @@ const readerGlossary=require('./src/main/reader/reader-glossary');
 const readerEdgeTts=require('./src/main/reader/reader-edge-tts');
 const readerPdfEnhance=require('./src/main/reader/reader-pdf-enhance');
 const readerExtraFormats=require('./src/main/reader/reader-extra-formats');
+const readerWebClipper=require('./src/main/reader/reader-web-clipper');
+const readerStats=require('./src/main/reader/reader-stats');
 const readerCrypto=require('crypto');
+function resolveReaderStatsFile(workspaceRoot){
+  if(typeof workspaceRoot==='string'&&workspaceRoot.trim()&&path.isAbsolute(workspaceRoot)){
+    return path.join(path.resolve(workspaceRoot),'.myide','reader','stats.json');
+  }
+  return path.join(getReaderGlobalDir(),'reader-stats.json');
+}
 function assertReaderSource(event){
   if(event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)throw Error('无效的阅读来源');
 }
@@ -513,6 +521,241 @@ ipcMain.handle('reader:pdf-ocr',async(event,payload={})=>{
       error:error.message,
       fallbackHint:readerPdfEnhance.DEFAULT_FALLBACK_HINT,
     };
+  }
+});
+const READER_CLIP_MAX_PDF_BYTES = 150 * 1024 * 1024;
+const READER_CLIP_MAX_HTML_BYTES = 20 * 1024 * 1024;
+async function readStreamWithLimit(body, maxBytes) {
+  if (!body || typeof body.getReader !== 'function') return Buffer.alloc(0);
+  const reader = body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw Error(`文件体积超过上限（${Math.round(maxBytes / (1024 * 1024))}MB），已中止下载`);
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  return Buffer.concat(chunks, total);
+}
+ipcMain.handle('reader:clip-current-page', async (event, payload = {}) => {
+  try {
+    assertReaderSource(event);
+    const workspaceRoot = typeof payload?.workspaceRoot === 'string' ? payload.workspaceRoot.trim() : '';
+    if (!workspaceRoot || !path.isAbsolute(workspaceRoot)) {
+      throw Error('请先在阅读空间选择有效的书库目录');
+    }
+    const subDir = typeof payload?.subDir === 'string' && payload.subDir.trim()
+      ? payload.subDir.trim()
+      : readerWebClipper.DEFAULT_SUB_DIR;
+
+    const activeView = (bwView && isWcAlive(bwView.webContents))
+      ? bwView
+      : (browserTabViews && browserTabViews.active && isWcAlive(browserTabViews.active.webContents)
+        ? browserTabViews.active
+        : null);
+
+    let pageUrl = typeof payload?.url === 'string' ? payload.url.trim() : '';
+    let pageTitle = typeof payload?.title === 'string' ? payload.title.trim() : '';
+    let contentType = typeof payload?.contentType === 'string' ? payload.contentType.trim() : '';
+    let html = typeof payload?.html === 'string' ? payload.html : '';
+
+    if (activeView && isWcAlive(activeView.webContents)) {
+      const wc = activeView.webContents;
+      const wcUrl = String(bwPendingUrls.get(activeView) ?? wc.getURL() ?? '').trim();
+      const sameAsActive = !pageUrl || pageUrl === wcUrl;
+      if (!pageUrl && wcUrl) pageUrl = wcUrl;
+      if (!pageTitle && sameAsActive) pageTitle = String(wc.getTitle() || '').trim();
+      if (!html && wcUrl && sameAsActive && /^https?:\/\//i.test(wcUrl)) {
+        try {
+          const snap = await Promise.race([
+            wc.executeJavaScript(`(() => {
+              try {
+                const ct = String(document.contentType || '');
+                const hasPdfEmbed = !!document.querySelector('embed[type="application/pdf"], object[type="application/pdf"]');
+                const root = document.documentElement;
+                const rawHtml = root ? root.outerHTML : '';
+                return {
+                  url: location.href || '',
+                  title: document.title || '',
+                  contentType: hasPdfEmbed && !ct ? 'application/pdf' : ct,
+                  hasPdfEmbed,
+                  html: rawHtml.length > 20971520 ? rawHtml.slice(0, 20971520) : rawHtml,
+                };
+              } catch (e) {
+                return { url: location.href || '', title: document.title || '', contentType: '', html: '' };
+              }
+            })()`, false),
+            new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
+          ]);
+          if (snap && typeof snap === 'object') {
+            if (snap.url && /^https?:\/\//i.test(snap.url)) pageUrl = snap.url;
+            if (snap.title && !pageTitle) pageTitle = snap.title;
+            if (snap.contentType && !contentType) contentType = snap.contentType;
+            if (snap.hasPdfEmbed && !contentType) contentType = 'application/pdf';
+            if (snap.html) html = snap.html;
+          }
+        } catch {}
+      }
+    }
+
+    if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) {
+      throw Error('仅支持剪藏 http 或 https 网页与在线 PDF');
+    }
+
+    const target = readerWebClipper.detectClipTarget({ url: pageUrl, contentType });
+    if (!target.supported) {
+      throw Error('当前页面协议不支持剪藏');
+    }
+
+    if (target.isPdf) {
+      const ses = session.fromPartition(BROWSER_PARTITION);
+      const res = await ses.fetch(pageUrl, { redirect: 'follow' });
+      if (!res.ok) {
+        throw Error(`下载在线 PDF 失败（HTTP ${res.status}）`);
+      }
+      const finalUrl = res.url || pageUrl;
+      if (!/^https?:\/\//i.test(finalUrl)) {
+        throw Error('重定向目标协议不安全，已中止下载');
+      }
+      const respType = String(res.headers.get('content-type') || '').trim();
+      const respMime = respType.split(';')[0].trim().toLowerCase();
+      const lenHeader = Number(res.headers.get('content-length') || 0);
+      if (Number.isFinite(lenHeader) && lenHeader > READER_CLIP_MAX_PDF_BYTES) {
+        throw Error(`在线 PDF 超过 150MB 上限（${Math.round(lenHeader / (1024 * 1024))}MB）`);
+      }
+
+      if (respMime === 'text/html' || respMime === 'application/xhtml+xml') {
+        const htmlBuf = await readStreamWithLimit(res.body, READER_CLIP_MAX_HTML_BYTES);
+        const fallbackHtml = html || htmlBuf.toString('utf8');
+        const saved = await readerWebClipper.saveClippedArticle({
+          libraryRoot: workspaceRoot,
+          subDir,
+          title: pageTitle,
+          url: finalUrl,
+          html: fallbackHtml,
+        });
+        return { ok: true, kind: 'article', ...saved };
+      }
+
+      const pdfBuf = await readStreamWithLimit(res.body, READER_CLIP_MAX_PDF_BYTES);
+      const headText = pdfBuf.subarray(0, 1024).toString('latin1');
+      if (!headText.includes('%PDF-') && respMime !== 'application/pdf' && respMime !== 'application/x-pdf') {
+        throw Error('目标链接返回的不是有效的 PDF 文件');
+      }
+      const pdfTitle = (pageTitle && !/^https?:\/\//i.test(pageTitle))
+        ? pageTitle
+        : (target.suggestedFileName || '在线文档.pdf');
+      const saved = await readerWebClipper.saveClippedBinary({
+        libraryRoot: workspaceRoot,
+        subDir,
+        title: pdfTitle,
+        url: finalUrl,
+        ext: '.pdf',
+        bytes: pdfBuf,
+      });
+      return { ok: true, kind: 'pdf', ...saved };
+    }
+
+    if (!html || !html.trim()) {
+      const ses = session.fromPartition(BROWSER_PARTITION);
+      const res = await ses.fetch(pageUrl, { redirect: 'follow' });
+      if (!res.ok) throw Error(`抓取网页内容失败（HTTP ${res.status}）`);
+      const finalUrl = res.url || pageUrl;
+      if (!/^https?:\/\//i.test(finalUrl)) throw Error('重定向目标协议不安全');
+      const respType = String(res.headers.get('content-type') || '').trim();
+      const respMime = respType.split(';')[0].trim().toLowerCase();
+      if (respMime === 'application/pdf' || respMime === 'application/x-pdf') {
+        const pdfBuf = await readStreamWithLimit(res.body, READER_CLIP_MAX_PDF_BYTES);
+        const saved = await readerWebClipper.saveClippedBinary({
+          libraryRoot: workspaceRoot,
+          subDir,
+          title: pageTitle || target.suggestedFileName || '在线文档.pdf',
+          url: finalUrl,
+          ext: '.pdf',
+          bytes: pdfBuf,
+        });
+        return { ok: true, kind: 'pdf', ...saved };
+      }
+      const htmlBuf = await readStreamWithLimit(res.body, READER_CLIP_MAX_HTML_BYTES);
+      html = htmlBuf.toString('utf8');
+      pageUrl = finalUrl;
+    }
+
+    const saved = await readerWebClipper.saveClippedArticle({
+      libraryRoot: workspaceRoot,
+      subDir,
+      title: pageTitle,
+      url: pageUrl,
+      html,
+    });
+    return { ok: true, kind: 'article', ...saved };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
+  }
+});
+ipcMain.handle('reader:stats-get', async (event, payload = {}) => {
+  try {
+    assertReaderSource(event);
+    const statsFile = resolveReaderStatsFile(payload?.workspaceRoot);
+    const loaded = await readerStats.loadStats(statsFile);
+    const days = Number.isInteger(Number(payload?.days)) ? Number(payload.days) : readerStats.DEFAULT_HEATMAP_DAYS;
+    const topLimit = Number.isInteger(Number(payload?.topLimit)) ? Number(payload.topLimit) : readerStats.DEFAULT_TOP_BOOKS;
+    const summary = readerStats.getSummaryStats(loaded.data, { now: payload?.now, topLimit });
+    const heatmap = readerStats.getHeatmapData(loaded.data, { days, now: payload?.now });
+    return {
+      ok: true,
+      filePath: loaded.filePath,
+      legacyImportedAt: loaded.data.legacyImportedAt || 0,
+      summary,
+      heatmap,
+    };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
+  }
+});
+ipcMain.handle('reader:stats-record', async (event, payload = {}) => {
+  try {
+    assertReaderSource(event);
+    const statsFile = resolveReaderStatsFile(payload?.workspaceRoot);
+    const recorded = await readerStats.recordReadingSession(statsFile, {
+      bookId: payload?.bookId,
+      bookTitle: payload?.bookTitle || '',
+      seconds: payload?.seconds || 0,
+      pagesRead: payload?.pagesRead || 0,
+      date: payload?.date,
+      now: payload?.now,
+    });
+    const summary = readerStats.getSummaryStats(recorded.data, { now: payload?.now });
+    return { ok: true, date: recorded.date, filePath: recorded.filePath, summary };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
+  }
+});
+ipcMain.handle('reader:stats-import-legacy', async (event, payload = {}) => {
+  try {
+    assertReaderSource(event);
+    const statsFile = resolveReaderStatsFile(payload?.workspaceRoot);
+    const imported = await readerStats.importLegacyBookSeconds(statsFile, payload?.legacyMap || {});
+    return {
+      ok: true,
+      filePath: imported.filePath,
+      importedBooks: imported.importedBooks,
+      skippedEntries: imported.skippedEntries,
+      addedSeconds: imported.addedSeconds,
+    };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
   }
 });
 for(const [op,method]of [
@@ -1153,6 +1396,10 @@ function createWindow() {
     if (studyBiliView && studyBiliDockMounted && isWcAlive(studyBiliView.webContents) && children.includes(studyBiliView)) {
       wakeStudyMiniView(studyBiliView);
     }
+    if (readerPipView && readerPipMounted && readerPipVisible && activeAppSpace === 'bookshelf' && isWcAlive(readerPipView.webContents) && children.includes(readerPipView)) {
+      try { if (typeof readerPipView.webContents.setBackgroundThrottling === 'function') readerPipView.webContents.setBackgroundThrottling(false); } catch {}
+      try { if (typeof readerPipView.webContents.invalidate === 'function') readerPipView.webContents.invalidate(); } catch {}
+    }
   };
   mainWindow.on('restore', refreshMountedNativeViews);
   mainWindow.on('show', refreshMountedNativeViews);
@@ -1212,6 +1459,7 @@ function createWindow() {
     try { closeBwPopout(); } catch {}
     try { studyPopout.dispose(); } catch {}
     disposeStudyBiliView();
+    disposeReaderPipView();
     bwMutedTabs.clear();
     try { browserTabViews.dispose(); } catch {}
     activeAppSpace = 'dev';
@@ -1348,6 +1596,10 @@ function getOverlayChildViews(cv) {
 function applyAppSpace(nextSpace) {
   if (!VALID_APP_SPACES.has(nextSpace)) return { ok: false, error: '无效的工作空间' };
   activeAppSpace = nextSpace;
+  if (nextSpace !== 'bookshelf') {
+    // 切离阅读空间时彻底停播并卸载阅读态悬浮视频小窗，防止黑框与后台漏音
+    disposeReaderPipView();
+  }
   if (nextSpace === 'bookshelf') {
     bwVisibilityRevision++;
     bwHideDesired = true;
@@ -1393,7 +1645,7 @@ ipcMain.handle('browser:translation-keys',(event,keys)=>{
 const browserInteractions=require('./src/main/browser/browser-interactions').createService({directory:()=>path.join(app.getPath('userData'),'ai-browser-artifacts')});
 const browserFavicon=require('./src/main/browser/browser-favicon').createService();
 const browserColorScheme=require('./src/main/browser/browser-color-scheme').createService({nativeTheme,onError:error=>sendBrowserState({colorSchemeError:String(error.message||error)})});
-app.on('will-quit',()=>{closeBwPopout();browserColorScheme.dispose();biliPurify.dispose();stopStudyRootWatch();stopStudyCacheWatch();studyPopout.dispose();disposeStudyBiliView();});
+app.on('will-quit',()=>{closeBwPopout();browserColorScheme.dispose();biliPurify.dispose();stopStudyRootWatch();stopStudyCacheWatch();studyPopout.dispose();disposeStudyBiliView();disposeReaderPipView();});
 const browserFullscreen=require('./src/main/browser/browser-fullscreen').createService({getWindow:()=>mainWindow,headless:HIDDEN_WINDOW});
 ipcMain.handle('browser:fullscreen', (e,enabled)=>{
   try{if(!mainWindow||e.sender!==mainWindow.webContents)throw Error('只能由 KiraKira 窗口操作浏览器全屏');return browserFullscreen.set(enabled);}catch(error){return {error:error.message};}
@@ -3055,6 +3307,400 @@ ipcMain.handle('study:bili-stop', (event) => {
   if (!isMainWinAlive() || event.sender !== mainWindow.webContents) return { ok: false, error: '窗口不可用' };
   disposeStudyBiliView();
   return { ok: true };
+});
+
+// ---------- 阅读空间可拖拽悬浮视频小窗（独立 WebContentsView，严禁复用 studyBiliView，严禁绑定 bili-purify）----------
+let readerPipView = null;
+let readerPipMounted = false;
+let readerPipVisible = false;
+let readerPipBounds = null;
+let readerPipUrl = '';
+let readerPipSeq = 0;
+
+function normalizeReaderPipUrl(rawInput) {
+  const text = String(rawInput || '').trim();
+  if (!text) return '';
+  if (/^BV[0-9A-Za-z]{10,16}$/i.test(text)) {
+    return `https://www.bilibili.com/video/${text}`;
+  }
+  if (/^av\d{1,14}$/i.test(text)) {
+    return `https://www.bilibili.com/video/${text.toLowerCase()}`;
+  }
+  try {
+    const u = new URL(text);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.href;
+  } catch {
+    return '';
+  }
+}
+
+function isReaderPipBiliUrl(url) {
+  try {
+    const host = new URL(String(url || '')).hostname.toLowerCase();
+    return host === 'bilibili.com' || host.endsWith('.bilibili.com') || host === 'b23.tv';
+  } catch {
+    return false;
+  }
+}
+
+function isValidPipRect(rect) {
+  return !!(
+    rect
+    && Number.isFinite(Number(rect.x))
+    && Number.isFinite(Number(rect.y))
+    && Number.isFinite(Number(rect.width))
+    && Number.isFinite(Number(rect.height))
+    && Number(rect.width) >= 40
+    && Number(rect.height) >= 30
+  );
+}
+
+function normalizePipRect(rect) {
+  return {
+    x: Math.max(0, Math.round(Number(rect.x))),
+    y: Math.max(0, Math.round(Number(rect.y))),
+    width: Math.round(Number(rect.width)),
+    height: Math.round(Number(rect.height)),
+  };
+}
+
+function getAliveReaderPipView() {
+  if (!readerPipView) return null;
+  if (!isWcAlive(readerPipView.webContents)) {
+    readerPipView = null;
+    readerPipMounted = false;
+    readerPipVisible = false;
+    return null;
+  }
+  return readerPipView;
+}
+
+function detachReaderPipView({ pause = false } = {}) {
+  readerPipMounted = false;
+  const view = getAliveReaderPipView();
+  if (view && isMainWinAlive()) {
+    try {
+      const cv = mainWindow.contentView;
+      if (cv && Array.isArray(cv.children) && cv.children.includes(view)) {
+        cv.removeChildView(view);
+      }
+    } catch {}
+  }
+  if (pause && view && isWcAlive(view.webContents)) {
+    const wc = view.webContents;
+    try { if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(true); } catch {}
+    try {
+      wc.executeJavaScript(`(() => {
+        try {
+          document.querySelectorAll('video, audio, bwp-video').forEach((m) => {
+            try { m.pause?.(); } catch {}
+          });
+        } catch {}
+      })()`, false).catch(() => {});
+    } catch {}
+  }
+}
+
+function disposeReaderPipView() {
+  readerPipSeq++;
+  const view = readerPipView;
+  readerPipView = null;
+  readerPipMounted = false;
+  readerPipVisible = false;
+  readerPipBounds = null;
+  readerPipUrl = '';
+  if (!view) return;
+  if (isMainWinAlive()) {
+    try {
+      const cv = mainWindow.contentView;
+      if (cv && Array.isArray(cv.children) && cv.children.includes(view)) {
+        cv.removeChildView(view);
+      }
+    } catch {}
+  }
+  const wc = view.webContents;
+  if (isWcAlive(wc)) {
+    try { if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(true); } catch {}
+    try {
+      wc.executeJavaScript(`(() => {
+        try {
+          document.querySelectorAll('video, audio, bwp-video').forEach((m) => {
+            try { m.muted = true; m.pause?.(); } catch {}
+          });
+        } catch {}
+      })()`, false).catch(() => {});
+    } catch {}
+    try { studyMiniCssKeys.delete(wc); } catch {}
+    try { wc.close(); } catch {
+      try { if (typeof wc.destroy === 'function') wc.destroy(); } catch {}
+    }
+  }
+}
+
+function mountReaderPipView(view, rect) {
+  if (!view || !isWcAlive(view.webContents) || !isMainWinAlive()) return false;
+  if (activeAppSpace !== 'bookshelf' || !readerPipVisible || !isValidPipRect(rect)) {
+    detachReaderPipView({ pause: false });
+    return false;
+  }
+  const normalized = normalizePipRect(rect);
+  readerPipBounds = normalized;
+  try {
+    if (typeof view.webContents.setBackgroundThrottling === 'function') {
+      view.webContents.setBackgroundThrottling(false);
+    }
+    if (typeof view.webContents.setAudioMuted === 'function') {
+      view.webContents.setAudioMuted(false);
+    }
+  } catch {}
+  applyBwBounds(view, normalized);
+  const cv = mainWindow.contentView;
+  if (cv) {
+    const overlays = getOverlayChildViews(cv).filter((c) => c !== view);
+    try { cv.addChildView(view); } catch {}
+    for (const ov of overlays) { try { cv.addChildView(ov); } catch {} }
+  }
+  readerPipMounted = true;
+  try { if (typeof view.webContents.invalidate === 'function') view.webContents.invalidate(); } catch {}
+  return true;
+}
+
+function ensureReaderPipView() {
+  const existing = getAliveReaderPipView();
+  if (existing) return existing;
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: BROWSER_PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  try { if (typeof view.setBackgroundColor === 'function') view.setBackgroundColor('#000000'); } catch {}
+  try { view.setBounds({ x: 0, y: 0, width: 420, height: 240 }); } catch {}
+  const wc = view.webContents;
+  try {
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  } catch {}
+
+  const applyPipPageHooks = () => {
+    if (readerPipView !== view || !isWcAlive(wc)) return;
+    const curUrl = wc.getURL() || readerPipUrl || '';
+    if (isReaderPipBiliUrl(curUrl)) {
+      applyBiliCodecPreference(wc);
+      ensureStudyMiniCss(view, {
+        isValid: () => readerPipView === view && isWcAlive(wc) && activeAppSpace === 'bookshelf',
+      }).catch(() => {});
+    }
+  };
+  wc.on('did-commit-navigation', (_e, _u, _inPlace, isMainFrame) => {
+    if (isMainFrame) applyPipPageHooks();
+  });
+  wc.on('dom-ready', applyPipPageHooks);
+  wc.on('did-finish-load', applyPipPageHooks);
+  wc.on('render-process-gone', () => {
+    if (readerPipView === view) disposeReaderPipView();
+  });
+  wc.on('destroyed', () => {
+    if (readerPipView === view) {
+      readerPipView = null;
+      readerPipMounted = false;
+      readerPipVisible = false;
+    }
+  });
+  readerPipView = view;
+  return view;
+}
+
+function formatPipTime(sec) {
+  const total = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n) => (n < 10 ? '0' + n : String(n));
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+ipcMain.handle('reader:pip-video-open', async (event, payload = {}) => {
+  try {
+    assertReaderSource(event);
+    if (activeAppSpace !== 'bookshelf') {
+      disposeReaderPipView();
+      return { ok: false, blockedBySpace: true, error: '仅在阅读空间内支持打开悬浮视频小窗' };
+    }
+    const targetUrl = normalizeReaderPipUrl(payload?.url);
+    if (!targetUrl) {
+      throw Error('请输入有效的 B 站 BV 号或 http/https 视频链接');
+    }
+    const seq = ++readerPipSeq;
+    const view = ensureReaderPipView();
+    const wc = view.webContents;
+    const needLoad = (wc.getURL() !== targetUrl && readerPipUrl !== targetUrl) || !!payload?.forceReload;
+    readerPipUrl = targetUrl;
+    readerPipVisible = true;
+    const rect = payload?.bounds || readerPipBounds;
+    if (isValidPipRect(rect)) {
+      mountReaderPipView(view, rect);
+    }
+    if (needLoad) {
+      try { await wc.loadURL(targetUrl); } catch (loadErr) {
+        if (seq !== readerPipSeq || readerPipView !== view) return { ok: false, stale: true };
+        throw loadErr;
+      }
+    }
+    if (seq !== readerPipSeq || readerPipView !== view || activeAppSpace !== 'bookshelf' || !isWcAlive(wc)) {
+      if (activeAppSpace !== 'bookshelf') disposeReaderPipView();
+      return { ok: false, stale: true };
+    }
+    if (isReaderPipBiliUrl(wc.getURL() || targetUrl)) {
+      applyBiliCodecPreference(wc);
+      await ensureStudyMiniCss(view, {
+        isValid: () => seq === readerPipSeq && readerPipView === view && activeAppSpace === 'bookshelf' && isWcAlive(wc),
+      }).catch(() => {});
+    }
+    if (readerPipVisible && isValidPipRect(readerPipBounds || rect)) {
+      mountReaderPipView(view, readerPipBounds || rect);
+    }
+    return {
+      ok: true,
+      url: wc.getURL() || targetUrl,
+      title: wc.getTitle() || '',
+      mounted: readerPipMounted,
+      bounds: readerPipBounds,
+    };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
+  }
+});
+
+ipcMain.handle('reader:pip-video-close', (event) => {
+  try {
+    assertReaderSource(event);
+    disposeReaderPipView();
+    return { ok: true, closed: true };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
+  }
+});
+
+ipcMain.handle('reader:pip-video-set-bounds', (event, rect) => {
+  try {
+    assertReaderSource(event);
+    if (activeAppSpace !== 'bookshelf') {
+      disposeReaderPipView();
+      return { ok: false, blockedBySpace: true };
+    }
+    const view = getAliveReaderPipView();
+    if (!view) return { ok: true, mounted: false };
+    if (!isValidPipRect(rect)) {
+      detachReaderPipView({ pause: false });
+      return { ok: true, mounted: false };
+    }
+    const normalized = normalizePipRect(rect);
+    readerPipBounds = normalized;
+    if (readerPipVisible) {
+      mountReaderPipView(view, normalized);
+    }
+    return { ok: true, mounted: readerPipMounted, bounds: readerPipBounds };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
+  }
+});
+
+ipcMain.handle('reader:pip-video-set-visible', (event, payload = {}) => {
+  try {
+    assertReaderSource(event);
+    if (activeAppSpace !== 'bookshelf') {
+      disposeReaderPipView();
+      return { ok: true, visible: false, mounted: false };
+    }
+    const view = getAliveReaderPipView();
+    if (!view) {
+      readerPipVisible = false;
+      readerPipMounted = false;
+      return { ok: true, visible: false, mounted: false };
+    }
+    const visible = !!(typeof payload === 'boolean' ? payload : payload?.visible);
+    readerPipVisible = visible;
+    if (!visible) {
+      detachReaderPipView({ pause: !!(payload && payload.pause) });
+      return { ok: true, visible: false, mounted: false };
+    }
+    const rect = (payload && payload.bounds) || readerPipBounds;
+    if (isValidPipRect(rect)) {
+      mountReaderPipView(view, rect);
+    }
+    return { ok: true, visible: readerPipVisible, mounted: readerPipMounted, bounds: readerPipBounds };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
+  }
+});
+
+ipcMain.handle('reader:pip-video-get-time', async (event) => {
+  try {
+    assertReaderSource(event);
+    const view = getAliveReaderPipView();
+    if (!view) return { ok: false, error: '当前未打开悬浮视频小窗' };
+    const wc = view.webContents;
+    const info = await Promise.race([
+      wc.executeJavaScript(`(() => {
+        try {
+          const findVideo = (root) => {
+            if (!root) return null;
+            const list = root.querySelectorAll ? root.querySelectorAll('video, bwp-video') : [];
+            for (const el of list) {
+              if (el && (typeof el.currentTime === 'number' || Number.isFinite(Number(el.currentTime)))) {
+                return el;
+              }
+            }
+            const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+            for (const el of all) {
+              if (el && el.shadowRoot) {
+                const found = findVideo(el.shadowRoot);
+                if (found) return found;
+              }
+            }
+            return null;
+          };
+          const v = findVideo(document);
+          const ct = v && Number.isFinite(Number(v.currentTime)) ? Number(v.currentTime) : 0;
+          const dur = v && Number.isFinite(Number(v.duration)) ? Number(v.duration) : 0;
+          const paused = v ? !!v.paused : true;
+          return {
+            currentTime: ct,
+            duration: dur,
+            paused,
+            hasVideo: !!v,
+            title: document.title || '',
+            url: location.href || '',
+          };
+        } catch {
+          return { currentTime: 0, duration: 0, paused: true, hasVideo: false, title: document.title || '', url: location.href || '' };
+        }
+      })()`, false),
+      new Promise((resolve) => setTimeout(() => resolve({
+        currentTime: 0, duration: 0, paused: true, hasVideo: false, title: wc.getTitle() || '', url: wc.getURL() || readerPipUrl,
+      }), 3000)),
+    ]);
+    const currentTime = Number.isFinite(Number(info?.currentTime)) ? Number(info.currentTime) : 0;
+    const duration = Number.isFinite(Number(info?.duration)) ? Number(info.duration) : 0;
+    const url = info?.url || wc.getURL() || readerPipUrl;
+    const title = (info?.title || wc.getTitle() || '').replace(/\s*[_-]\s*哔哩哔哩.*$/i, '').trim() || url;
+    return {
+      ok: true,
+      currentTime,
+      duration,
+      paused: !!info?.paused,
+      hasVideo: !!info?.hasVideo,
+      formattedTime: formatPipTime(currentTime),
+      url,
+      title,
+    };
+  } catch (error) {
+    return { ok: false, error: error.message, errorCode: error.code };
+  }
 });
 const studyPopout = require('./src/main/study/study-popout').createService({
   BrowserWindow,

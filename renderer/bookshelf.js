@@ -30,6 +30,10 @@ window.Bookshelf = (() => {
     chevronRight: '<path d="M6 4.5L9.5 8 6 11.5"/>',
     exportMd: '<path d="M8 10V2.8M5 5.6L8 2.6l3 3M2.8 11.5v1.8h10.4v-1.8"/>',
     copy: '<rect x="5" y="5" width="8" height="8" rx="1.4"/><path d="M10 5V3H3v7h2"/>',
+    dashboard: '<rect x="2.2" y="2.2" width="11.6" height="11.6" rx="1.8"/><path d="M5.2 10.6V8.2M8 10.6V5.4M10.8 10.6V6.8"/>',
+    flame: '<path d="M8.5 2.2c.2 2-1.2 3-1.2 4.6 0 .8.6 1.4 1.3 1.4.8 0 1.3-.7 1.4-1.6 1.5 1.1 2.4 2.5 2.4 4.1A4.4 4.4 0 0 1 8 14.8a4.4 4.4 0 0 1-4.4-4.2c0-2.5 1.8-4.5 4.9-8.4z"/>',
+    card: '<rect x="2.2" y="3.4" width="11.6" height="9.2" rx="1.5"/><path d="M2.2 6.6h11.6M5 9.6h3.5"/>',
+    jump: '<path d="M9.5 3h3.5v3.5M13 3L7.5 8.5M11 9v4H3V5h4"/>',
   };
   const svg = name => '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">' + (icons[name] || '') + '</svg>';
 
@@ -47,6 +51,22 @@ window.Bookshelf = (() => {
   let coverObserver = null;
   let draggingBookIds = [];
   let notesState = { root: null, loading: false, error: '', items: [], query: '', bookId: 'all' };
+  let dashboardState = {
+    root: null,
+    loading: false,
+    error: '',
+    summary: null,
+    heatmap: [],
+    dueQueue: [],
+    dueByBook: [],
+    dueCount: 0,
+    reviewIndex: 0,
+    flipped: false,
+    reviewing: false,
+    reviewedTodayCount: 0,
+    hoverCell: null,
+  };
+  let dashboardLoadSeq = 0;
   const collapsedDirs = new Set();
   const selectedIds = new Set();
   const opening = new Set();
@@ -873,6 +893,7 @@ window.Bookshelf = (() => {
     viewSec.append(text('div', '智能视图', 'bs-side-sec-title'));
     const smartList = [
       ['all', 'book', '全部书籍', activeBooks.length],
+      ['dashboard', 'dashboard', '学习仪表盘', dashboardState.dueCount],
       ['reading', 'clock', '继续阅读', readingCount],
       ['pinned', 'pin', '已置顶', pinnedCount],
       ['annotated', 'note', '有笔记 / 书签', annotatedCount],
@@ -888,7 +909,17 @@ window.Bookshelf = (() => {
       row.className = 'bs-side-item' + (smartView === id && !activeShelf && !activeDir ? ' active' : '');
       row.dataset.bsSmart = id;
       row.innerHTML = svg(ic);
-      row.append(text('span', label, 'bs-side-label'), text('span', String(cnt), 'bs-side-count'));
+      const countEl = text(
+        'span',
+        id === 'dashboard' ? (cnt > 0 ? String(cnt) : '') : String(cnt),
+        id === 'dashboard'
+          ? (cnt > 0 ? 'bs-side-count bs-side-due-badge' : 'bs-side-count bs-side-due-empty')
+          : 'bs-side-count'
+      );
+      if (id === 'dashboard' && cnt > 0) {
+        countEl.title = `今日待复习闪卡 ${cnt} 张`;
+      }
+      row.append(text('span', label, 'bs-side-label'), countEl);
       row.onclick = () => {
         smartView = id;
         activeShelf = '';
@@ -898,6 +929,9 @@ window.Bookshelf = (() => {
         if (id === 'notes') {
           if (!visible()) App.showTool('bookshelf');
           void loadNotesCenter(true);
+        } else if (id === 'dashboard') {
+          if (!visible()) App.showTool('bookshelf');
+          void loadDashboardData(true);
         } else {
           if (!visible() && inBookshelfSpace()) App.showTool('bookshelf');
         }
@@ -1259,6 +1293,580 @@ window.Bookshelf = (() => {
     }
   }
 
+  function formatDurationLabel(minutes) {
+    const mins = Math.max(0, Number(minutes) || 0);
+    if (mins === 0) return '0 分钟';
+    if (mins < 60) return `${Math.round(mins * 10) / 10} 分钟`;
+    const hrs = Math.round((mins / 60) * 10) / 10;
+    return `${hrs} 小时`;
+  }
+
+  function findBookInLibrary(bookId) {
+    if (!bookId) return null;
+    const all = Reader.library(true) || [];
+    const exact = all.find(b => b && b.id === bookId);
+    if (exact) return exact;
+    const norm = String(bookId).replace(/\\/g, '/').toLowerCase();
+    return all.find(b => b && String(b.path || '').replace(/\\/g, '/').toLowerCase() === norm) || null;
+  }
+
+  async function loadDashboardData(force = false) {
+    const info = Reader.workspaceInfo();
+    const root = info.root || '';
+    if (!root) {
+      dashboardState = {
+        ...dashboardState,
+        root: null,
+        loading: false,
+        error: '',
+        summary: null,
+        heatmap: [],
+        dueQueue: [],
+        dueByBook: [],
+        dueCount: 0,
+        reviewIndex: 0,
+        flipped: false,
+      };
+      renderSidebar();
+      if (smartView === 'dashboard') renderDashboard();
+      return;
+    }
+    if (!force && dashboardState.root === root && !dashboardState.loading && dashboardState.summary) {
+      if (smartView === 'dashboard') renderDashboard();
+      return;
+    }
+    const seq = ++dashboardLoadSeq;
+    dashboardState.root = root;
+    dashboardState.loading = true;
+    dashboardState.error = '';
+    if (smartView === 'dashboard') renderDashboard();
+
+    try {
+      await window.ReaderPlus?.migrateLegacyReadingStats?.(root);
+      await window.ReaderPlus?.flushReadingStats?.();
+    } catch {}
+
+    try {
+      const api = window.myIDE?.reader;
+      const [statsRes, dueRes] = await Promise.all([
+        api?.statsGet ? api.statsGet({ workspaceRoot: root, days: 180, topLimit: 5 }) : Promise.resolve({ ok: false }),
+        api?.flashcardsCrossDue ? api.flashcardsCrossDue({ workspaceRoot: root, untilEndOfDay: true }) : Promise.resolve({ ok: false }),
+      ]);
+      if (seq !== dashboardLoadSeq) return;
+      dashboardState.loading = false;
+      if (statsRes?.ok) {
+        dashboardState.summary = statsRes.summary || null;
+        dashboardState.heatmap = Array.isArray(statsRes.heatmap) ? statsRes.heatmap : [];
+      } else if (statsRes?.error) {
+        dashboardState.error = statsRes.error;
+      }
+      if (dueRes?.ok) {
+        dashboardState.dueQueue = Array.isArray(dueRes.queue) ? dueRes.queue : [];
+        dashboardState.dueByBook = Array.isArray(dueRes.byBook) ? dueRes.byBook : [];
+        dashboardState.dueCount = Number(dueRes.totalDue) || dashboardState.dueQueue.length;
+      } else {
+        dashboardState.dueQueue = [];
+        dashboardState.dueByBook = [];
+        dashboardState.dueCount = 0;
+      }
+      if (dashboardState.reviewIndex >= dashboardState.dueQueue.length) {
+        dashboardState.reviewIndex = 0;
+      }
+      dashboardState.flipped = false;
+    } catch (err) {
+      if (seq !== dashboardLoadSeq) return;
+      dashboardState.loading = false;
+      dashboardState.error = err?.message || String(err);
+    }
+    renderSidebar();
+    if (smartView === 'dashboard') renderDashboard();
+  }
+
+  async function loadDashboardDueBadgeOnly() {
+    const info = Reader.workspaceInfo();
+    const root = info.root || '';
+    if (!root) {
+      if (dashboardState.dueCount !== 0) {
+        dashboardState.dueCount = 0;
+        renderSidebar();
+      }
+      return;
+    }
+    try {
+      await window.ReaderPlus?.migrateLegacyReadingStats?.(root);
+      const api = window.myIDE?.reader;
+      if (!api?.flashcardsCrossDue) return;
+      const dueRes = await api.flashcardsCrossDue({ workspaceRoot: root, untilEndOfDay: true });
+      if (!dueRes?.ok) return;
+      const nextCount = Number(dueRes.totalDue) || (Array.isArray(dueRes.queue) ? dueRes.queue.length : 0);
+      dashboardState.dueQueue = Array.isArray(dueRes.queue) ? dueRes.queue : [];
+      dashboardState.dueByBook = Array.isArray(dueRes.byBook) ? dueRes.byBook : [];
+      dashboardState.dueCount = nextCount;
+      renderSidebar();
+    } catch {}
+  }
+
+  async function reviewDashboardFlashcard(card, rating) {
+    if (!card || dashboardState.reviewing) return;
+    const root = Reader.workspaceInfo().root;
+    if (!root || !window.myIDE?.reader?.flashcardsReview) return;
+    dashboardState.reviewing = true;
+    try {
+      const res = await window.myIDE.reader.flashcardsReview({
+        workspaceRoot: root,
+        bookId: card.bookId,
+        cardId: card.id,
+        rating,
+      });
+      if (!res?.ok) throw Error(res?.error || '闪卡评分保存失败');
+      dashboardState.reviewedTodayCount += 1;
+      const idx = dashboardState.dueQueue.findIndex(c => c.id === card.id && c.bookId === card.bookId);
+      if (idx >= 0) {
+        dashboardState.dueQueue.splice(idx, 1);
+      }
+      // 评分 1（重来）按 10 分钟重练放回队尾；2/3/4 移出今日到期队列
+      if (rating === 1 && res.card) {
+        dashboardState.dueQueue.push({
+          ...card,
+          ...res.card,
+          bookId: card.bookId,
+          bookTitle: card.bookTitle,
+        });
+      }
+      dashboardState.dueCount = dashboardState.dueQueue.length;
+      if (dashboardState.reviewIndex >= dashboardState.dueQueue.length) {
+        dashboardState.reviewIndex = 0;
+      }
+      dashboardState.flipped = false;
+      renderSidebar();
+      renderDashboard();
+    } catch (err) {
+      feedback('闪卡评分失败：' + (err?.message || err), true);
+    } finally {
+      dashboardState.reviewing = false;
+    }
+  }
+
+  function renderHeatmapSection(container) {
+    const card = document.createElement('section');
+    card.className = 'sd-card sd-heatmap-card';
+
+    const head = document.createElement('div');
+    head.className = 'sd-card-head';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'sd-card-title-wrap';
+    titleWrap.append(
+      text('h2', '180 天阅读热力图', 'sd-card-title'),
+      text('span', '悬停查看每日阅读时长与翻页数', 'sd-heatmap-tip')
+    );
+    const tipEl = titleWrap.querySelector('.sd-heatmap-tip');
+
+    const legend = document.createElement('div');
+    legend.className = 'sd-heatmap-legend';
+    legend.append(text('span', '少', 'sd-legend-label'));
+    for (let lv = 0; lv <= 4; lv++) {
+      const sw = document.createElement('span');
+      sw.className = 'sd-heat-cell sd-legend-swatch';
+      sw.dataset.level = String(lv);
+      legend.append(sw);
+    }
+    legend.append(text('span', '多', 'sd-legend-label'));
+    head.append(titleWrap, legend);
+    card.append(head);
+
+    const series = Array.isArray(dashboardState.heatmap) ? dashboardState.heatmap : [];
+    if (!series.length) {
+      card.append(text('div', '暂无热力图数据，开始阅读后将自动记录每日阅读时长。', 'sd-empty-inline'));
+      container.append(card);
+      return;
+    }
+
+    // 按周一(0)~周日(6)排布成周列，与中文日历习惯一致
+    const firstDow = (Number(series[0].dayOfWeek) + 6) % 7;
+    const cells = [];
+    for (let i = 0; i < firstDow; i++) cells.push(null);
+    for (const item of series) cells.push(item);
+    while (cells.length % 7 !== 0) cells.push(null);
+    const weekCols = cells.length / 7;
+
+    const scrollWrap = document.createElement('div');
+    scrollWrap.className = 'sd-heatmap-scroll';
+
+    const matrix = document.createElement('div');
+    matrix.className = 'sd-heatmap-matrix';
+
+    // 月份标签行
+    const monthRow = document.createElement('div');
+    monthRow.className = 'sd-heatmap-months';
+    monthRow.style.gridTemplateColumns = `repeat(${weekCols}, 13px)`;
+    let lastMonth = '';
+    for (let w = 0; w < weekCols; w++) {
+      let label = '';
+      for (let d = 0; d < 7; d++) {
+        const c = cells[w * 7 + d];
+        if (!c) continue;
+        const m = c.date.slice(5, 7);
+        if (m !== lastMonth) {
+          if (w === 0 || Number(c.date.slice(8, 10)) <= 7) {
+            label = `${Number(m)}月`;
+            lastMonth = m;
+            break;
+          }
+          lastMonth = m;
+        }
+      }
+      const mEl = text('span', label, 'sd-month-label');
+      monthRow.append(mEl);
+    }
+
+    const bodyRow = document.createElement('div');
+    bodyRow.className = 'sd-heatmap-body';
+
+    const weekdayCol = document.createElement('div');
+    weekdayCol.className = 'sd-heatmap-weekdays';
+    for (const wd of ['一', '', '三', '', '五', '', '日']) {
+      weekdayCol.append(text('span', wd, 'sd-weekday-label'));
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'sd-heatmap-grid';
+    grid.dataset.sdHeatmapGrid = '';
+    grid.style.gridTemplateColumns = `repeat(${weekCols}, 13px)`;
+
+    for (const item of cells) {
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      if (!item) {
+        cell.className = 'sd-heat-cell is-pad';
+        cell.tabIndex = -1;
+        cell.disabled = true;
+      } else {
+        cell.className = 'sd-heat-cell';
+        cell.dataset.level = String(item.level ?? 0);
+        cell.dataset.date = item.date;
+        cell.dataset.minutes = String(item.minutes ?? 0);
+        const desc = item.seconds > 0
+          ? `${item.date} · 阅读 ${item.minutes} 分钟${item.pagesRead > 0 ? ` · ${item.pagesRead} 页` : ''}`
+          : `${item.date} · 无阅读记录`;
+        cell.title = desc;
+        cell.setAttribute('aria-label', desc);
+        const showTip = () => {
+          dashboardState.hoverCell = item;
+          if (tipEl) tipEl.textContent = desc;
+        };
+        cell.addEventListener('mouseenter', showTip);
+        cell.addEventListener('focus', showTip);
+      }
+      grid.append(cell);
+    }
+
+    bodyRow.append(weekdayCol, grid);
+    matrix.append(monthRow, bodyRow);
+    scrollWrap.append(matrix);
+    card.append(scrollWrap);
+    container.append(card);
+  }
+
+  function renderTopBooksSection(container) {
+    const card = document.createElement('section');
+    card.className = 'sd-card sd-top-card';
+
+    const head = document.createElement('div');
+    head.className = 'sd-card-head';
+    head.append(
+      text('h2', '最常读书籍 Top 5', 'sd-card-title'),
+      text('span', '点击一键进入阅读', 'sd-card-sub')
+    );
+    card.append(head);
+
+    const topBooks = dashboardState.summary?.topBooks || [];
+    if (!topBooks.length) {
+      card.append(text('div', '还没有阅读时长记录，打开任意书籍精读即可自动累计。', 'sd-empty-inline'));
+      container.append(card);
+      return;
+    }
+
+    const list = document.createElement('div');
+    list.className = 'sd-top-list';
+    topBooks.forEach((b, idx) => {
+      const matched = findBookInLibrary(b.bookId);
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'sd-top-row';
+      row.dataset.sdTopBook = b.bookId;
+      row.title = matched ? `点击继续阅读《${matched.title}》` : b.bookTitle;
+
+      const rank = text('span', String(idx + 1), 'sd-top-rank' + (idx < 3 ? ' is-top' : ''));
+      const infoWrap = document.createElement('div');
+      infoWrap.className = 'sd-top-info';
+      const titleLine = document.createElement('div');
+      titleLine.className = 'sd-top-line';
+      titleLine.append(
+        text('span', matched?.title || b.bookTitle || b.bookId, 'sd-top-title'),
+        text('span', formatDurationLabel(b.totalMinutes), 'sd-top-mins')
+      );
+      const barTrack = document.createElement('div');
+      barTrack.className = 'sd-top-bar';
+      const barFill = document.createElement('div');
+      barFill.className = 'sd-top-bar-fill';
+      const pct = Math.max(6, Math.min(100, Math.round((Number(b.share) || 0) * 100)));
+      barFill.style.width = `${pct}%`;
+      barTrack.append(barFill);
+      infoWrap.append(titleLine, barTrack);
+
+      row.append(rank, infoWrap);
+      row.onclick = () => {
+        if (matched) {
+          void openBook(matched.id);
+        } else {
+          feedback('当前书库中未找到该书籍文件', true);
+        }
+      };
+      list.append(row);
+    });
+    card.append(list);
+    container.append(card);
+  }
+
+  function renderCrossReviewSection(container) {
+    const card = document.createElement('section');
+    card.className = 'sd-card sd-review-card';
+    card.dataset.sdReviewCard = '';
+
+    const queue = dashboardState.dueQueue || [];
+    const head = document.createElement('div');
+    head.className = 'sd-card-head';
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'sd-card-title-wrap';
+    titleGroup.append(
+      text('h2', '今日待复习闪卡', 'sd-card-title'),
+      text('span', queue.length ? `剩余 ${queue.length} 张` : '今日已完成', 'sd-review-badge' + (queue.length ? ' is-due' : ' is-done'))
+    );
+    head.append(titleGroup);
+    if (dashboardState.reviewedTodayCount > 0) {
+      head.append(text('span', `本次已评 ${dashboardState.reviewedTodayCount} 张`, 'sd-card-sub'));
+    }
+    card.append(head);
+
+    if (!queue.length) {
+      const done = document.createElement('div');
+      done.className = 'sd-review-empty';
+      done.append(
+        text('div', '今日全书库待复习闪卡已全部完成', 'sd-review-empty-title'),
+        text('p', '阅读时划词或打开伴读抽屉即可随时创建费曼闪卡，到期后会自动汇总到这里。', 'sd-review-empty-desc')
+      );
+      card.append(done);
+      container.append(card);
+      return;
+    }
+
+    const idx = Math.max(0, Math.min(dashboardState.reviewIndex, queue.length - 1));
+    dashboardState.reviewIndex = idx;
+    const item = queue[idx];
+    const matchedBook = findBookInLibrary(item.bookId);
+
+    const metaBar = document.createElement('div');
+    metaBar.className = 'sd-fc-meta';
+    const bookChip = document.createElement('button');
+    bookChip.type = 'button';
+    bookChip.className = 'sd-fc-book-chip';
+    bookChip.dataset.sdFcJump = '';
+    bookChip.innerHTML = svg('jump');
+    bookChip.append(text('span', matchedBook?.title || item.bookTitle || item.bookId));
+    bookChip.title = item.anchorUri ? '跳转回原书对应段落' : '打开对应书籍';
+    bookChip.onclick = () => {
+      if (item.anchorUri && window.Reader?.navigateBookAnchor) {
+        void window.Reader.navigateBookAnchor(item.anchorUri);
+      } else if (matchedBook) {
+        void openBook(matchedBook.id);
+      } else {
+        feedback('未能定位对应书籍文件', true);
+      }
+    };
+
+    const typeLabels = { basic: '基础卡', feynman: '费曼卡', cloze: '填空卡' };
+    const rightMeta = document.createElement('div');
+    rightMeta.className = 'sd-fc-meta-right';
+    rightMeta.append(
+      text('span', typeLabels[item.cardType] || '闪卡', 'sd-fc-type'),
+      text('span', `${idx + 1} / ${queue.length}`, 'sd-fc-counter')
+    );
+    metaBar.append(bookChip, rightMeta);
+    card.append(metaBar);
+
+    const stage = document.createElement('div');
+    stage.className = 'sd-fc-stage' + (dashboardState.flipped ? ' is-flipped' : '');
+    stage.dataset.sdFcStage = '';
+    const front = document.createElement('div');
+    front.className = 'sd-fc-front';
+    front.append(text('div', '问题', 'sd-fc-label'), text('div', item.front || '', 'sd-fc-text'));
+    if (Array.isArray(item.tags) && item.tags.length) {
+      const tagsEl = document.createElement('div');
+      tagsEl.className = 'sd-fc-tags';
+      for (const t of item.tags.slice(0, 5)) tagsEl.append(text('span', '#' + t, 'sd-fc-tag'));
+      front.append(tagsEl);
+    }
+    stage.append(front);
+
+    if (dashboardState.flipped) {
+      const back = document.createElement('div');
+      back.className = 'sd-fc-back';
+      back.append(text('div', '答案', 'sd-fc-label'), text('div', item.back || '', 'sd-fc-text'));
+      if (item.sourceQuote) {
+        const quote = document.createElement('blockquote');
+        quote.className = 'sd-fc-quote';
+        quote.textContent = item.sourceQuote;
+        back.append(quote);
+      }
+      stage.append(back);
+    } else {
+      stage.onclick = () => {
+        dashboardState.flipped = true;
+        renderDashboard();
+      };
+    }
+    card.append(stage);
+
+    const actions = document.createElement('div');
+    actions.className = 'sd-fc-actions';
+    if (!dashboardState.flipped) {
+      const flipBtn = document.createElement('button');
+      flipBtn.type = 'button';
+      flipBtn.className = 'sd-fc-flip-btn';
+      flipBtn.dataset.sdFcFlip = '';
+      flipBtn.textContent = '显示答案';
+      flipBtn.onclick = () => {
+        dashboardState.flipped = true;
+        renderDashboard();
+      };
+      actions.append(flipBtn);
+    } else {
+      const ratings = [
+        { rating: 1, label: '1 重来', cls: 'is-again', hint: '10 分钟后' },
+        { rating: 2, label: '2 困难', cls: 'is-hard', hint: '缩短间隔' },
+        { rating: 3, label: '3 良好', cls: 'is-good', hint: '标准记忆' },
+        { rating: 4, label: '4 简单', cls: 'is-easy', hint: '延长间隔' },
+      ];
+      for (const r of ratings) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `sd-fc-rate-btn ${r.cls}`;
+        btn.dataset.sdFcRate = String(r.rating);
+        btn.disabled = dashboardState.reviewing;
+        btn.append(text('span', r.label, 'sd-fc-rate-main'), text('span', r.hint, 'sd-fc-rate-hint'));
+        btn.onclick = () => void reviewDashboardFlashcard(item, r.rating);
+        actions.append(btn);
+      }
+    }
+    card.append(actions);
+    container.append(card);
+  }
+
+  function renderDashboard() {
+    const box = host?.querySelector('.shelf-dashboard');
+    if (!box) return;
+    const isDash = smartView === 'dashboard';
+    box.hidden = !isDash;
+    if (!isDash) return;
+    box.replaceChildren();
+
+    const info = Reader.workspaceInfo();
+    if (!info.root) {
+      const empty = document.createElement('div');
+      empty.className = 'shelf-empty';
+      empty.append(
+        text('h2', '请先选择书库目录'),
+        text('p', '学习仪表盘会汇总当前书库的阅读时长、连续阅读天数、180 天热力图与跨书待复习闪卡。')
+      );
+      box.append(empty);
+      return;
+    }
+
+    if (dashboardState.loading && !dashboardState.summary) {
+      box.append(text('div', '正在汇总阅读统计与待复习闪卡…', 'sd-loading'));
+      return;
+    }
+
+    if (dashboardState.error) {
+      const errBar = document.createElement('div');
+      errBar.className = 'sd-error-banner';
+      errBar.append(text('span', '加载学习仪表盘失败：' + dashboardState.error));
+      errBar.append(button('重试', () => void loadDashboardData(true), 'refresh', 'shelf-sm shelf-ghost'));
+      box.append(errBar);
+    }
+
+    const s = dashboardState.summary || {
+      todayMinutes: 0, todayPagesRead: 0, weekMinutes: 0,
+      streak: 0, longestStreak: 0, totalHours: 0, topBooks: [],
+    };
+    const dueCount = dashboardState.dueCount || 0;
+    const dueBooksCount = (dashboardState.dueByBook || []).filter(b => (b.dueCount || 0) > 0).length;
+
+    // 1. 顶部 4 张 KPI 卡片
+    const kpiGrid = document.createElement('div');
+    kpiGrid.className = 'sd-kpi-grid';
+    const kpis = [
+      {
+        key: 'today',
+        icon: 'clock',
+        label: '今日阅读',
+        value: formatDurationLabel(s.todayMinutes),
+        sub: s.todayPagesRead > 0 ? `今日已翻 ${s.todayPagesRead} 页` : '保持专注精读',
+        tone: 'accent',
+      },
+      {
+        key: 'week',
+        icon: 'dashboard',
+        label: '本周阅读',
+        value: formatDurationLabel(s.weekMinutes),
+        sub: `累计阅读 ${s.totalHours || 0} 小时`,
+        tone: 'teal',
+      },
+      {
+        key: 'streak',
+        icon: 'flame',
+        label: '连续阅读',
+        value: `${s.streak || 0} 天`,
+        sub: `最长连续 ${s.longestStreak || 0} 天`,
+        tone: 'amber',
+      },
+      {
+        key: 'due',
+        icon: 'card',
+        label: '今日待复习闪卡',
+        value: `${dueCount} 张`,
+        sub: dueCount > 0 ? `覆盖 ${dueBooksCount || 1} 本书籍` : '今日复习已清零',
+        tone: dueCount > 0 ? 'rose' : 'green',
+      },
+    ];
+    for (const k of kpis) {
+      const item = document.createElement('div');
+      item.className = `sd-kpi-card tone-${k.tone}`;
+      item.dataset.sdKpi = k.key;
+      const top = document.createElement('div');
+      top.className = 'sd-kpi-head';
+      top.innerHTML = svg(k.icon);
+      top.append(text('span', k.label, 'sd-kpi-label'));
+      item.append(
+        top,
+        text('div', k.value, 'sd-kpi-value'),
+        text('div', k.sub, 'sd-kpi-sub')
+      );
+      kpiGrid.append(item);
+    }
+    box.append(kpiGrid);
+
+    // 2. 180 天热力图
+    renderHeatmapSection(box);
+
+    // 3. 下部两栏：Top 5 最常读书籍 + 跨书待复习集中抽查区
+    const lowerGrid = document.createElement('div');
+    lowerGrid.className = 'sd-lower-grid';
+    renderTopBooksSection(lowerGrid);
+    renderCrossReviewSection(lowerGrid);
+    box.append(lowerGrid);
+  }
+
   function renderNotesCenter() {
     const box = host?.querySelector('.shelf-notes-center');
     if (!box) return;
@@ -1421,6 +2029,7 @@ window.Bookshelf = (() => {
 
   function currentHeadingTitle() {
     if (smartView === 'notes') return '全部笔记与摘录';
+    if (smartView === 'dashboard') return '学习仪表盘';
     if (activeSeries) return activeSeries;
     if (activeShelf) return '书单 · ' + activeShelf;
     if (activeDir) return '目录 · ' + activeDir;
@@ -1672,8 +2281,23 @@ window.Bookshelf = (() => {
       if (continueEl) continueEl.hidden = true;
       if (seriesBar) seriesBar.hidden = true;
       if (grid) grid.hidden = true;
+      const dashBox = host.querySelector('.shelf-dashboard');
+      if (dashBox) dashBox.hidden = true;
       renderBatchBar([]);
       renderNotesCenter();
+      syncAdd();
+      return;
+    }
+
+    if (smartView === 'dashboard') {
+      if (controlsEl) controlsEl.hidden = true;
+      if (continueEl) continueEl.hidden = true;
+      if (seriesBar) seriesBar.hidden = true;
+      if (grid) grid.hidden = true;
+      const notesBox = host.querySelector('.shelf-notes-center');
+      if (notesBox) notesBox.hidden = true;
+      renderBatchBar([]);
+      renderDashboard();
       syncAdd();
       return;
     }
@@ -1682,6 +2306,8 @@ window.Bookshelf = (() => {
     if (grid) grid.hidden = false;
     const notesBox = host.querySelector('.shelf-notes-center');
     if (notesBox) notesBox.hidden = true;
+    const dashBox = host.querySelector('.shelf-dashboard');
+    if (dashBox) dashBox.hidden = true;
 
     renderContinue(activeBooks);
 
@@ -1862,6 +2488,7 @@ window.Bookshelf = (() => {
           '<div class="shelf-batch-bar" hidden></div>' +
           '<div class="shelf-grid"></div>' +
           '<div class="shelf-notes-center" hidden></div>' +
+          '<div class="shelf-dashboard" hidden></div>' +
         '</div>' +
       '</div>' +
       '<div class="shelf-feedback" role="status" aria-live="polite"></div>';
@@ -2002,7 +2629,11 @@ window.Bookshelf = (() => {
     }
     host.classList.remove('hidden');
     refresh();
-    if (Reader.workspaceInfo().root) add().catch(error => feedback(error.message, true));
+    if (Reader.workspaceInfo().root) {
+      add().catch(error => feedback(error.message, true));
+      if (smartView === 'dashboard') void loadDashboardData(true);
+      else void loadDashboardDueBadgeOnly();
+    }
   }
 
   function hide() {
@@ -2022,11 +2653,20 @@ window.Bookshelf = (() => {
     activeDir = '';
     activeSeries = '';
     if (smartView === 'notes') notesState.items = [];
+    dashboardState.root = null;
+    dashboardState.summary = null;
+    dashboardState.heatmap = [];
+    dashboardState.dueQueue = [];
+    dashboardState.dueCount = 0;
     clearFeedback();
     renderSidebar();
     if (!visible()) return;
     refresh();
-    if (Reader.workspaceInfo().root) await add();
+    if (Reader.workspaceInfo().root) {
+      await add();
+      if (smartView === 'dashboard') void loadDashboardData(true);
+      else void loadDashboardDueBadgeOnly();
+    }
   }
 
   function projectChanged() {
@@ -2039,10 +2679,21 @@ window.Bookshelf = (() => {
     if (visible() && Reader.workspaceInfo().root) add();
   }
 
+  function openDashboard() {
+    smartView = 'dashboard';
+    activeShelf = '';
+    activeDir = '';
+    activeSeries = '';
+    selectedIds.clear();
+    if (!visible()) App.showTool('bookshelf');
+    refresh();
+    void loadDashboardData(true);
+  }
+
   return {
     show, hide, refresh, projectChanged, onLibraryChanged, rescan: add,
     openBook, removeBook, restoreBook, importBooks, syncSidebarVisible,
-    extractSeriesName, buildNotesMarkdown,
+    extractSeriesName, buildNotesMarkdown, openDashboard, reloadDashboard: () => loadDashboardData(true),
     get visible() { return visible(); },
   };
 })();

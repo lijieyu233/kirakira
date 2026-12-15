@@ -18,6 +18,7 @@ const BrowserPanel = (() => {
   let currentTitle = '';
   let fullscreen=false,fullscreenWanted=false,htmlFullscreen=false;
   let defaultOpening=false;
+  let clippingToReader=false;
   const foldedFolders = new Set(); // 文件夹折叠状态（会话内记忆，renderSidebar 重建后恢复）
   let dragFavUrl = null; // 拖拽源（dragover 里 dataTransfer.getData 恒为空，只能靠它判断，见 renderSidebar）
   let dragFolderName = null; // 文件夹拖拽源（支持拖动调整收藏文件夹上下顺序）
@@ -2303,6 +2304,11 @@ const BrowserPanel = (() => {
       const isBiliVideo = /^https?:\/\/(?:(?:www\.|m\.)?bilibili\.com\/(?:video|bangumi\/play)\/|b23\.tv\/)/i.test(currentUrl || '');
       importBtn.hidden = !isBiliVideo;
     }
+    const clipBtn = document.getElementById('bw-clip-reader');
+    if (clipBtn) {
+      const isHttp = /^https?:\/\//i.test(currentUrl || '');
+      clipBtn.disabled = clippingToReader || !isHttp;
+    }
   }
   async function popout(rawUrl = '', opts = {}) {
     const target = normalizeInput(rawUrl || currentUrl);
@@ -2324,6 +2330,97 @@ const BrowserPanel = (() => {
     try{const b=B();if(!b?.openDefault)throw Error('默认浏览器接口不可用');const result=await b.openDefault();if(!result?.ok)throw Error(result?.error||'打开默认浏览器失败');return result;}
     catch(error){MI.toast(error.message,'err');return {ok:false,error:error.message};}
     finally{defaultOpening=false;renderDefaultButton();}
+  }
+
+  function resolveReaderLibraryRoot() {
+    const wsRoot = window.Reader?.workspaceInfo?.()?.root;
+    if (wsRoot) return wsRoot;
+    const activeRoot = window.App?.getBookshelfRoot?.();
+    if (activeRoot) return activeRoot;
+    const libs = window.App?.getBookshelfLibraries?.();
+    if (Array.isArray(libs) && libs.length > 0) {
+      const first = libs[0];
+      if (typeof first === 'string' && first) return first;
+      if (first && typeof first.path === 'string' && first.path) return first.path;
+    }
+    return '';
+  }
+
+  async function clipCurrentPageToReader() {
+    if (clippingToReader) return { ok: false, busy: true };
+    const urlToClip = String(currentUrl || '').trim();
+    if (!/^https?:\/\//i.test(urlToClip)) {
+      MI.toast('仅支持剪藏 http 或 https 网页与在线 PDF', 'err');
+      return { ok: false, error: '无效网页协议' };
+    }
+    const workspaceRoot = resolveReaderLibraryRoot();
+    if (!workspaceRoot) {
+      MI.toast('请先在阅读空间选择书库目录后再剪藏', 'err', {
+        actionLabel: '前往书架',
+        onAction: () => { void window.App?.enterBookshelfSpace?.(); },
+      });
+      return { ok: false, error: '未选择书库目录' };
+    }
+    const readerApi = window.myIDE?.reader;
+    if (!readerApi?.clipCurrentPage) {
+      MI.toast('当前环境不支持剪藏到阅读空间', 'err');
+      return { ok: false, error: '接口不可用' };
+    }
+    const clipBtn = document.getElementById('bw-clip-reader');
+    const labelSpan = clipBtn?.querySelector('span');
+    clippingToReader = true;
+    if (labelSpan) labelSpan.textContent = '剪藏中…';
+    renderDefaultButton();
+    try {
+      const res = await readerApi.clipCurrentPage({
+        workspaceRoot,
+        url: urlToClip,
+        title: currentTitle || '',
+      });
+      if (!res?.ok) throw Error(res?.error || '剪藏失败');
+      const shortName = res.kind === 'pdf'
+        ? (res.fileName || res.title || '在线 PDF')
+        : (res.title || res.fileName || '网页文章');
+      const toastMsg = res.kind === 'pdf'
+        ? `已保存 PDF「${shortName}」到 网页剪藏/`
+        : `已剪藏「${shortName}」到 网页剪藏/`;
+      MI.toast(toastMsg, 'ok', {
+        actionLabel: '立即阅读',
+        onAction: async () => {
+          try { await B()?.pauseMedia?.({ tabId: tabStore?.active?.id, pauseAllAudible: true }); } catch {}
+          try {
+            if (window.App?.openBookshelfLibrary && window.App?.getBookshelfRoot?.() !== workspaceRoot) {
+              await window.App.openBookshelfLibrary(workspaceRoot);
+            } else if (window.App?.enterBookshelfSpace) {
+              await window.App.enterBookshelfSpace();
+            }
+            if (window.Reader?.ensureWorkspace) {
+              await window.Reader.ensureWorkspace(workspaceRoot, true, window.Reader.getScanOptions?.());
+            } else if (window.Bookshelf?.rescan) {
+              await window.Bookshelf.rescan();
+            }
+            if (res.filePath) {
+              if (window.ReadingSpace?.openBook) {
+                await window.ReadingSpace.openBook(res.filePath);
+              } else if (window.Reader?.open) {
+                await window.Reader.open(res.filePath);
+              }
+              try { await window.Reader?.sync?.(); } catch {}
+            }
+          } catch (openErr) {
+            MI.toast('打开剪藏文档失败：' + (openErr?.message || openErr), 'err');
+          }
+        },
+      });
+      return res;
+    } catch (error) {
+      MI.toast('剪藏失败：' + (error?.message || error), 'err');
+      return { ok: false, error: error?.message || String(error) };
+    } finally {
+      clippingToReader = false;
+      if (labelSpan) labelSpan.textContent = '剪藏到阅读';
+      renderDefaultButton();
+    }
   }
 
   let proxyForm, proxyButton;
@@ -4650,6 +4747,10 @@ const BrowserPanel = (() => {
           MI.toast('已导入视频到学习空间', 'ok');
         }
       };
+    }
+    const clipReaderBtn = document.getElementById('bw-clip-reader');
+    if (clipReaderBtn) {
+      clipReaderBtn.onclick = () => void clipCurrentPageToReader();
     }
     document.getElementById('bw-open-default').onclick = openDefault;
     document.getElementById('bw-close').onclick = () => {

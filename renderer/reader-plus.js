@@ -204,7 +204,11 @@ window.ReaderPlus = (() => {
     return task;
   }
 
-  // ---------- 阅读时长轻量统计与剩余时间估算 ----------
+  // ---------- 阅读时长轻量统计、主进程 30 秒原子落盘与旧 localStorage 静默迁移 ----------
+  const pendingStatsMap = new Map();
+  const migratedRoots = new Set();
+  let lastStatsFlushAt = 0;
+
   function loadStats() {
     try {
       const raw = JSON.parse(localStorage.getItem(STATS_KEY) || 'null');
@@ -217,7 +221,115 @@ window.ReaderPlus = (() => {
     try { localStorage.setItem(STATS_KEY, JSON.stringify(st)); } catch {}
   }
 
-  function recordReadingTick(bookKey, deltaSec = 15) {
+  function resolveWorkspaceRootForStats(explicitRoot = '') {
+    if (explicitRoot) return explicitRoot;
+    return window.Reader?.workspaceInfo?.()?.root
+      || window.App?.getBookshelfRoot?.()
+      || '';
+  }
+
+  function resolveBookMetaForStats(bookKey, extra = {}) {
+    const rawKey = String(bookKey || '').trim();
+    const normKey = rawKey.replace(/\\/g, '/').toLowerCase();
+    let bookId = typeof extra.bookId === 'string' && extra.bookId.trim() ? extra.bookId.trim() : '';
+    let bookTitle = typeof extra.bookTitle === 'string' && extra.bookTitle.trim() ? extra.bookTitle.trim() : '';
+    try {
+      const lib = window.Reader?.library?.(true);
+      if (Array.isArray(lib) && (!bookId || !bookTitle)) {
+        const matched = lib.find((b) => {
+          if (!b) return false;
+          if (bookId && b.id === bookId) return true;
+          const bp = String(b.path || '').replace(/\\/g, '/').toLowerCase();
+          return bp && bp === normKey;
+        });
+        if (matched) {
+          if (!bookId && matched.id) bookId = matched.id;
+          if (!bookTitle && matched.title) bookTitle = matched.title;
+        }
+      }
+    } catch {}
+    if (!bookId) bookId = normKey.slice(-180) || 'unknown-book';
+    if (!bookTitle) {
+      const base = rawKey.split(/[\\/]/).pop() || bookId;
+      bookTitle = base.replace(/\.[^.]+$/, '') || bookId;
+    }
+    return { bookId, bookTitle };
+  }
+
+  async function flushReadingStats() {
+    const api = window.myIDE?.reader?.statsRecord;
+    if (!api || pendingStatsMap.size === 0) return { ok: true, flushed: 0 };
+    const batch = [];
+    for (const [k, item] of pendingStatsMap.entries()) {
+      if ((item.seconds || 0) > 0 || (item.pagesRead || 0) > 0) {
+        batch.push({ key: k, ...item });
+      }
+    }
+    if (!batch.length) return { ok: true, flushed: 0 };
+    pendingStatsMap.clear();
+    lastStatsFlushAt = Date.now();
+    let flushed = 0;
+    for (const item of batch) {
+      try {
+        const res = await api({
+          workspaceRoot: item.workspaceRoot,
+          bookId: item.bookId,
+          bookTitle: item.bookTitle,
+          seconds: Math.round(item.seconds || 0),
+          pagesRead: Math.floor(item.pagesRead || 0),
+        });
+        if (res?.ok) {
+          flushed++;
+        } else {
+          // 落盘失败时回滚至待提交缓冲
+          const prev = pendingStatsMap.get(item.key);
+          pendingStatsMap.set(item.key, {
+            ...item,
+            seconds: (prev?.seconds || 0) + (item.seconds || 0),
+            pagesRead: (prev?.pagesRead || 0) + (item.pagesRead || 0),
+          });
+        }
+      } catch {
+        const prev = pendingStatsMap.get(item.key);
+        pendingStatsMap.set(item.key, {
+          ...item,
+          seconds: (prev?.seconds || 0) + (item.seconds || 0),
+          pagesRead: (prev?.pagesRead || 0) + (item.pagesRead || 0),
+        });
+      }
+    }
+    return { ok: true, flushed };
+  }
+
+  async function migrateLegacyReadingStats(explicitRoot = '') {
+    const api = window.myIDE?.reader?.statsImportLegacy;
+    if (!api) return { ok: false, skipped: true };
+    const workspaceRoot = resolveWorkspaceRootForStats(explicitRoot);
+    const cacheKey = workspaceRoot || '__global__';
+    if (migratedRoots.has(cacheKey)) return { ok: true, alreadyMigrated: true };
+    migratedRoots.add(cacheKey);
+    const st = loadStats();
+    const rawBooks = st && st.books && typeof st.books === 'object' ? st.books : {};
+    const entries = Object.entries(rawBooks).filter(([, v]) => Number(v) > 0);
+    if (!entries.length) return { ok: true, importedBooks: 0, addedSeconds: 0 };
+    const legacyMap = {};
+    for (const [k, sec] of entries) {
+      const { bookId, bookTitle } = resolveBookMetaForStats(k);
+      const prev = legacyMap[bookId];
+      const nextSec = Math.round(Number(sec) || 0) + (prev ? prev.seconds : 0);
+      legacyMap[bookId] = { seconds: nextSec, bookTitle };
+    }
+    try {
+      const res = await api({ workspaceRoot, legacyMap });
+      if (!res?.ok) migratedRoots.delete(cacheKey);
+      return res || { ok: false };
+    } catch {
+      migratedRoots.delete(cacheKey);
+      return { ok: false };
+    }
+  }
+
+  function recordReadingTick(bookKey, deltaSec = 15, extra = {}) {
     if (!bookKey || !Number.isFinite(deltaSec) || deltaSec <= 0) return;
     const st = loadStats();
     const k = String(bookKey).replace(/\\/g, '/').toLowerCase();
@@ -225,6 +337,37 @@ window.ReaderPlus = (() => {
     st.books[k] = (Number(st.books[k]) || 0) + deltaSec;
     st.daily[today] = (Number(st.daily[today]) || 0) + deltaSec;
     saveStats(st);
+
+    const workspaceRoot = resolveWorkspaceRootForStats(extra.workspaceRoot);
+    const { bookId, bookTitle } = resolveBookMetaForStats(bookKey, extra);
+    const mapKey = `${workspaceRoot}::${bookId}`;
+    const prev = pendingStatsMap.get(mapKey) || { workspaceRoot, bookId, bookTitle, seconds: 0, pagesRead: 0 };
+    prev.bookTitle = bookTitle || prev.bookTitle;
+    prev.seconds += deltaSec;
+    if (Number.isFinite(extra.pagesRead) && extra.pagesRead > 0) {
+      prev.pagesRead += Math.floor(extra.pagesRead);
+    }
+    pendingStatsMap.set(mapKey, prev);
+
+    const now = Date.now();
+    if (prev.seconds >= 30 || (now - lastStatsFlushAt) >= 30000) {
+      void flushReadingStats();
+    }
+  }
+
+  function recordPageTurn(bookKey, pages = 1, extra = {}) {
+    if (!bookKey || !Number.isFinite(pages) || pages <= 0) return;
+    const workspaceRoot = resolveWorkspaceRootForStats(extra.workspaceRoot);
+    const { bookId, bookTitle } = resolveBookMetaForStats(bookKey, extra);
+    const mapKey = `${workspaceRoot}::${bookId}`;
+    const prev = pendingStatsMap.get(mapKey) || { workspaceRoot, bookId, bookTitle, seconds: 0, pagesRead: 0 };
+    prev.bookTitle = bookTitle || prev.bookTitle;
+    prev.pagesRead += Math.floor(pages);
+    pendingStatsMap.set(mapKey, prev);
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', () => { void flushReadingStats(); });
   }
 
   function estimateRemainingText(currentIndex, total, kind = 'text', bookKey = '') {
@@ -880,6 +1023,9 @@ window.ReaderPlus = (() => {
     getPdfCoverThumb,
     getCachedPdfCover,
     recordReadingTick,
+    recordPageTurn,
+    flushReadingStats,
+    migrateLegacyReadingStats,
     estimateRemainingText,
     buildObsidianMarkdown,
     exportNotesMarkdown,

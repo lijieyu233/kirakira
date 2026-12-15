@@ -177,6 +177,10 @@ window.ReadingSpace = (() => {
             '</button>' +
             '<div class="rs-tab-list" data-rs-tab-list></div>' +
             '<div class="rs-tabbar-right">' +
+              '<button type="button" class="rs-pip-toggle-btn" data-rs-pip-toggle aria-expanded="false" title="打开可拖拽悬浮视频小窗（支持 B 站 BV 号 / URL 与时间戳记笔记）">' +
+                '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><path d="M6.6 6.1L10.3 8 6.6 9.9z"/></svg>' +
+                '<span>视频小窗</span>' +
+              '</button>' +
               '<button type="button" class="rs-drawer-toggle-btn" data-rs-drawer-toggle aria-expanded="false" title="展开右侧伴读抽屉（伴读目录 / AI 伴读 / 闪卡）">' +
                 '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M10 2.5v11"/></svg>' +
                 '<span>伴读</span>' +
@@ -203,6 +207,28 @@ window.ReadingSpace = (() => {
             '</aside>' +
           '</div>' +
         '</div>' +
+      '</div>' +
+      '<div class="rs-pip-shell" data-rs-pip-shell hidden>' +
+        '<div class="rs-pip-header" data-rs-pip-drag title="按住拖动小窗位置">' +
+          '<div class="rs-pip-title-group">' +
+            '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><path d="M6.6 6.1L10.3 8 6.6 9.9z"/></svg>' +
+            '<span class="rs-pip-title" data-rs-pip-title>视频小窗</span>' +
+          '</div>' +
+          '<div class="rs-pip-actions">' +
+            '<button type="button" class="rs-pip-act-btn is-ts" data-rs-pip-timestamp title="记录当前视频时间戳到伴读笔记 index.md"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.4"/></svg><span>记时间戳</span></button>' +
+            '<button type="button" class="rs-pip-act-btn" data-rs-pip-urlbar-toggle title="切换视频地址栏" aria-label="切换视频地址栏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.6 9.4l2.8-2.8M5.2 10.8a2.5 2.5 0 0 1 0-3.5l1.3-1.3a2.5 2.5 0 0 1 3.5 0M10.8 5.2a2.5 2.5 0 0 1 0 3.5L9.5 10a2.5 2.5 0 0 1-3.5 0"/></svg></button>' +
+            '<button type="button" class="rs-pip-act-btn" data-rs-pip-min title="最小化 / 还原" aria-label="最小化"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 10.5h9"/></svg></button>' +
+            '<button type="button" class="rs-pip-act-btn is-close" data-rs-pip-close title="关闭并销毁视频小窗" aria-label="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="rs-pip-bar" data-rs-pip-bar>' +
+          '<input type="text" class="rs-pip-input" data-rs-pip-input placeholder="输入 B 站 BV 号或视频链接，回车打开…" spellcheck="false" autocomplete="off"/>' +
+          '<button type="button" class="rs-pip-go-btn" data-rs-pip-go>打开</button>' +
+        '</div>' +
+        '<div class="rs-pip-stage" data-rs-pip-stage>' +
+          '<div class="rs-pip-empty" data-rs-pip-empty>输入 B 站 BV 号或视频链接，即可边读边看并一键记时间戳入笔记</div>' +
+        '</div>' +
+        '<div class="rs-pip-resize" data-rs-pip-resize title="拖动调整小窗大小" aria-hidden="true"></div>' +
       '</div>';
 
     railEl = rootEl.querySelector('.rs-rail');
@@ -224,6 +250,7 @@ window.ReadingSpace = (() => {
     drawerResizerEl = rootEl.querySelector('.rs-drawer-resizer');
     drawerBodyEl = rootEl.querySelector('[data-rs-drawer-body]');
     drawerToggleBtn = rootEl.querySelector('[data-rs-drawer-toggle]');
+    initPipVideoUi();
 
     const closeLibMenu = () => {
       if (libMenuEl) libMenuEl.hidden = true;
@@ -2528,7 +2555,9 @@ window.ReadingSpace = (() => {
   function showShelf() {
     if (!ensureInit()) return;
     void flushCompanionSave();
+    void window.ReaderPlus?.flushReadingStats?.();
     window.Reader?.flush?.();
+    suspendPipForShelf();
     viewMode = 'shelf';
     railCollapsed = false;
     syncUi();
@@ -2604,6 +2633,7 @@ window.ReadingSpace = (() => {
   async function activateTab(tab, opts = {}) {
     if (!tab) return { ok: false };
     await flushCompanionSave();
+    void window.ReaderPlus?.flushReadingStats?.();
     if (currentBook === tab && viewMode === 'book' && bookStageSlot.firstElementChild) {
       if (tab.isPdf && Number.isSafeInteger(opts?.pageIndex) && opts.pageIndex >= 0) {
         window.Reader?.gotoPdfPage?.(tab.path, opts.pageIndex);
@@ -2718,11 +2748,16 @@ window.ReadingSpace = (() => {
     rootEl.classList.remove('hidden');
     if (showHome || !currentBook) viewMode = 'shelf';
     syncUi();
+    void window.ReaderPlus?.migrateLegacyReadingStats?.(
+      window.Reader?.workspaceInfo?.()?.root || window.App?.getBookshelfRoot?.() || ''
+    );
   }
 
   function leave() {
     if (!initialized) return;
+    void closePipVideo();
     void flushCompanionSave();
+    void window.ReaderPlus?.flushReadingStats?.();
     window.Reader?.flush?.();
     restoreAiPanel();
     active = false;
@@ -3139,6 +3174,7 @@ window.ReadingSpace = (() => {
     backdrop.append(dialog);
     document.body.append(backdrop);
     promptModalEl = backdrop;
+    syncPipOverlay();
 
     const listEl = dialog.querySelector('[data-pm-list]');
     const formTitleEl = dialog.querySelector('[data-pm-form-title]');
@@ -3351,6 +3387,7 @@ window.ReadingSpace = (() => {
       backdrop.remove();
       if (promptModalEl === backdrop) promptModalEl = null;
       document.removeEventListener('keydown', onEsc);
+      syncPipOverlay();
     };
     const onEsc = (e) => { if (e.key === 'Escape') close(); };
     document.addEventListener('keydown', onEsc);
@@ -3372,6 +3409,391 @@ window.ReadingSpace = (() => {
     renderPromptTemplateText,
     subscribe: (fn) => { promptSubscribers.add(fn); return () => promptSubscribers.delete(fn); },
   };
+
+  // =========================================================================
+  // P4：阅读态可拖拽悬浮视频小窗（原生 WebContentsView 实时边界同步 + 生命周期隔离）
+  // =========================================================================
+  const PIP_MIN_W = 300;
+  const PIP_MIN_H = 200;
+  const pipState = {
+    open: false,
+    minimized: false,
+    loaded: false,
+    suspendedByOverlay: false,
+    suspendedByShelf: false,
+    url: '',
+    title: '视频小窗',
+    x: 0,
+    y: 0,
+    width: 420,
+    height: 296,
+    positioned: false,
+    urlBarOpen: true,
+  };
+  let pipToggleBtn = null;
+  let pipShellEl = null;
+  let pipHeaderEl = null;
+  let pipTitleEl = null;
+  let pipBarEl = null;
+  let pipInputEl = null;
+  let pipStageEl = null;
+  let pipEmptyEl = null;
+  let pipResizeEl = null;
+  let pipResizeObserver = null;
+  let pipBoundsRaf = 0;
+
+  function clampPipGeometry(x, y, width, height) {
+    const vw = Math.max(480, window.innerWidth || 1280);
+    const vh = Math.max(360, window.innerHeight || 800);
+    const maxW = Math.max(PIP_MIN_W, Math.floor(vw * 0.85));
+    const maxH = Math.max(PIP_MIN_H, Math.floor(vh * 0.85));
+    const w = Math.max(PIP_MIN_W, Math.min(maxW, Math.round(width)));
+    const h = Math.max(PIP_MIN_H, Math.min(maxH, Math.round(height)));
+    const nx = Math.max(8, Math.min(Math.max(8, vw - w - 8), Math.round(x)));
+    const ny = Math.max(40, Math.min(Math.max(40, vh - (pipState.minimized ? 44 : h) - 8), Math.round(y)));
+    return { x: nx, y: ny, width: w, height: h };
+  }
+
+  function applyPipShellRect() {
+    if (!pipShellEl) return;
+    if (!pipState.positioned) {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const initGeom = clampPipGeometry(vw - pipState.width - 28, vh - pipState.height - 36, pipState.width, pipState.height);
+      pipState.x = initGeom.x;
+      pipState.y = initGeom.y;
+      pipState.width = initGeom.width;
+      pipState.height = initGeom.height;
+      pipState.positioned = true;
+    } else {
+      const clamped = clampPipGeometry(pipState.x, pipState.y, pipState.width, pipState.height);
+      pipState.x = clamped.x;
+      pipState.y = clamped.y;
+      pipState.width = clamped.width;
+      pipState.height = clamped.height;
+    }
+    pipShellEl.style.left = `${pipState.x}px`;
+    pipShellEl.style.top = `${pipState.y}px`;
+    pipShellEl.style.width = `${pipState.width}px`;
+    pipShellEl.style.height = pipState.minimized ? 'auto' : `${pipState.height}px`;
+    pipShellEl.classList.toggle('is-minimized', pipState.minimized);
+    pipShellEl.classList.toggle('has-video', pipState.loaded);
+    if (pipBarEl) pipBarEl.hidden = pipState.minimized || !pipState.urlBarOpen;
+    if (pipStageEl) pipStageEl.hidden = pipState.minimized;
+    if (pipResizeEl) pipResizeEl.hidden = pipState.minimized;
+    if (pipEmptyEl) pipEmptyEl.hidden = pipState.loaded;
+    if (pipTitleEl) pipTitleEl.textContent = pipState.title || '视频小窗';
+    if (pipToggleBtn) {
+      pipToggleBtn.classList.toggle('active', pipState.open);
+      pipToggleBtn.setAttribute('aria-expanded', String(pipState.open));
+    }
+  }
+
+  function getPipStageRect() {
+    if (!pipStageEl || pipStageEl.hidden || !pipShellEl || pipShellEl.hidden) return null;
+    const r = pipStageEl.getBoundingClientRect();
+    if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width < 40 || r.height < 30) return null;
+    return {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+    };
+  }
+
+  function hasBlockingOverlayForPip() {
+    if (promptModalEl && promptModalEl.isConnected) return true;
+    const mask = document.getElementById('modal-mask');
+    if (mask && !mask.classList.contains('hidden')) return true;
+    if (document.querySelector('.reader-settings[open]')) return true;
+    return false;
+  }
+
+  function syncPipBoundsNow() {
+    if (!pipState.open || !pipState.loaded) return;
+    const api = window.myIDE?.reader;
+    if (!api?.pipVideoSetBounds) return;
+    if (!active || viewMode !== 'book' || pipState.minimized || pipState.suspendedByOverlay || pipState.suspendedByShelf) {
+      return;
+    }
+    const rect = getPipStageRect();
+    if (!rect) return;
+    void api.pipVideoSetBounds(rect);
+  }
+
+  function schedulePipBoundsSync() {
+    if (pipBoundsRaf) return;
+    pipBoundsRaf = requestAnimationFrame(() => {
+      pipBoundsRaf = 0;
+      syncPipBoundsNow();
+    });
+  }
+
+  function syncPipOverlay() {
+    if (!pipState.open) return;
+    const blocked = hasBlockingOverlayForPip();
+    if (blocked === pipState.suspendedByOverlay) return;
+    pipState.suspendedByOverlay = blocked;
+    const api = window.myIDE?.reader;
+    if (!pipState.loaded || !api?.pipVideoSetVisible) return;
+    if (blocked) {
+      void api.pipVideoSetVisible({ visible: false, pause: false });
+    } else if (active && viewMode === 'book' && !pipState.minimized && !pipState.suspendedByShelf) {
+      const rect = getPipStageRect();
+      void api.pipVideoSetVisible({ visible: true, bounds: rect || undefined });
+    }
+  }
+
+  function suspendPipForShelf() {
+    if (!pipState.open) return;
+    pipState.suspendedByShelf = true;
+    if (pipShellEl) pipShellEl.hidden = true;
+    if (pipState.loaded && window.myIDE?.reader?.pipVideoSetVisible) {
+      void window.myIDE.reader.pipVideoSetVisible({ visible: false, pause: true });
+    }
+  }
+
+  async function openPipVideo(rawUrl = '') {
+    if (!ensureInit()) return { ok: false, error: '阅读空间未就绪' };
+    pipState.open = true;
+    pipState.minimized = false;
+    pipState.suspendedByShelf = false;
+    pipState.suspendedByOverlay = hasBlockingOverlayForPip();
+    if (pipShellEl) pipShellEl.hidden = false;
+    applyPipShellRect();
+
+    const target = String(rawUrl || '').trim();
+    if (!target) {
+      pipState.urlBarOpen = true;
+      applyPipShellRect();
+      setTimeout(() => { try { pipInputEl?.focus?.(); pipInputEl?.select?.(); } catch {} }, 30);
+      return { ok: true, openedPanel: true };
+    }
+
+    const api = window.myIDE?.reader;
+    if (!api?.pipVideoOpen) {
+      window.MI?.toast?.('当前环境不支持悬浮视频小窗', 'err');
+      return { ok: false, error: '接口不可用' };
+    }
+    if (pipInputEl) pipInputEl.value = target;
+    const rect = getPipStageRect();
+    const res = await api.pipVideoOpen({ url: target, bounds: rect || undefined });
+    if (!res?.ok) {
+      window.MI?.toast?.(res?.error || '打开视频失败', 'err');
+      return res || { ok: false };
+    }
+    pipState.url = res.url || target;
+    pipState.title = (res.title || '').trim() || '视频小窗';
+    pipState.urlBarOpen = false;
+    applyPipShellRect();
+    // 立即同步测量收起地址栏后的精确舞台矩形并更新原生 WebContentsView 边界，消除一帧偏移
+    const freshRect = getPipStageRect();
+    if (pipState.suspendedByOverlay) {
+      await api.pipVideoSetVisible?.({ visible: false, pause: false });
+    } else if (freshRect) {
+      await api.pipVideoSetBounds?.(freshRect);
+    }
+    pipState.loaded = true;
+    applyPipShellRect();
+    return { ...res, bounds: freshRect };
+  }
+
+  async function closePipVideo() {
+    pipState.open = false;
+    pipState.minimized = false;
+    pipState.loaded = false;
+    pipState.suspendedByOverlay = false;
+    pipState.suspendedByShelf = false;
+    pipState.url = '';
+    pipState.title = '视频小窗';
+    pipState.urlBarOpen = true;
+    if (pipShellEl) pipShellEl.hidden = true;
+    if (pipToggleBtn) {
+      pipToggleBtn.classList.remove('active');
+      pipToggleBtn.setAttribute('aria-expanded', 'false');
+    }
+    try {
+      await window.myIDE?.reader?.pipVideoClose?.();
+    } catch {}
+    return { ok: true };
+  }
+
+  function togglePipVideo() {
+    if (pipState.open && !pipState.suspendedByShelf) {
+      void closePipVideo();
+      return;
+    }
+    if (pipState.open && pipState.suspendedByShelf) {
+      pipState.suspendedByShelf = false;
+      if (pipShellEl) pipShellEl.hidden = false;
+      applyPipShellRect();
+      if (pipState.loaded && !pipState.minimized && !pipState.suspendedByOverlay) {
+        const rect = getPipStageRect();
+        void window.myIDE?.reader?.pipVideoSetVisible?.({ visible: true, bounds: rect || undefined });
+      }
+      return;
+    }
+    void openPipVideo();
+  }
+
+  async function recordPipTimestamp() {
+    if (!pipState.loaded) {
+      window.MI?.toast?.('请先在悬浮视频小窗中打开视频', 'err');
+      return { ok: false, error: '尚未加载视频' };
+    }
+    const api = window.myIDE?.reader;
+    if (!api?.pipVideoGetTime) return { ok: false, error: '接口不可用' };
+    const info = await api.pipVideoGetTime();
+    if (!info?.ok) {
+      window.MI?.toast?.(info?.error || '读取视频播放时间失败', 'err');
+      return info || { ok: false };
+    }
+    const ts = info.formattedTime || '00:00';
+    const videoUrl = info.url || pipState.url;
+    const videoTitle = (info.title || pipState.title || '视频').replace(/[\[\]]/g, '');
+    try { await window.Reader?.sync?.(); } catch {}
+    const ctx = window.Reader?.notesContext?.(currentBook);
+    if (!ctx?.root || !ctx?.book) {
+      window.MI?.toast?.('请先打开一本书后再记录视频时间戳', 'err');
+      return { ok: false, error: '无当前书籍上下文' };
+    }
+    const line = `- **[${ts}]** [${videoTitle}](${videoUrl})`;
+    try {
+      if (api.companionGetBinding) {
+        await api.companionGetBinding(ctx.root, ctx.book, {
+          ensure: true,
+          bookTitle: currentBook?.title || currentBook?.name || '',
+        });
+      }
+      const readRes = await api.companionReadFile(ctx.root, ctx.book, 'index.md');
+      const prev = readRes?.ok && typeof readRes.content === 'string' ? readRes.content : '';
+      const next = prev ? `${prev.replace(/\s*$/, '')}\n\n${line}\n` : `# ${currentBook?.title || '伴读笔记'}\n\n${line}\n`;
+      const writeRes = await api.companionWriteFile(ctx.root, ctx.book, 'index.md', next);
+      if (!writeRes?.ok) throw Error(writeRes?.error || '写入伴读笔记失败');
+      refreshCompanion('index.md');
+      window.MI?.toast?.(`已记入时间戳 [${ts}] 到伴读笔记 index.md`, 'ok');
+      return { ok: true, formattedTime: ts, line, url: videoUrl };
+    } catch (err) {
+      window.MI?.toast?.('记入时间戳失败：' + (err?.message || err), 'err');
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  function initPipVideoUi() {
+    pipToggleBtn = rootEl.querySelector('[data-rs-pip-toggle]');
+    pipShellEl = rootEl.querySelector('[data-rs-pip-shell]');
+    pipHeaderEl = rootEl.querySelector('[data-rs-pip-drag]');
+    pipTitleEl = rootEl.querySelector('[data-rs-pip-title]');
+    pipBarEl = rootEl.querySelector('[data-rs-pip-bar]');
+    pipInputEl = rootEl.querySelector('[data-rs-pip-input]');
+    pipStageEl = rootEl.querySelector('[data-rs-pip-stage]');
+    pipEmptyEl = rootEl.querySelector('[data-rs-pip-empty]');
+    pipResizeEl = rootEl.querySelector('[data-rs-pip-resize]');
+    if (!pipShellEl || !pipToggleBtn) return;
+
+    pipToggleBtn.onclick = () => togglePipVideo();
+    rootEl.querySelector('[data-rs-pip-close]').onclick = () => void closePipVideo();
+    rootEl.querySelector('[data-rs-pip-timestamp]').onclick = () => void recordPipTimestamp();
+    rootEl.querySelector('[data-rs-pip-urlbar-toggle]').onclick = () => {
+      if (pipState.minimized) pipState.minimized = false;
+      pipState.urlBarOpen = !pipState.urlBarOpen;
+      applyPipShellRect();
+      if (pipState.urlBarOpen) setTimeout(() => { try { pipInputEl?.focus?.(); pipInputEl?.select?.(); } catch {} }, 20);
+      schedulePipBoundsSync();
+    };
+    rootEl.querySelector('[data-rs-pip-min]').onclick = () => {
+      pipState.minimized = !pipState.minimized;
+      applyPipShellRect();
+      if (pipState.loaded && window.myIDE?.reader?.pipVideoSetVisible) {
+        if (pipState.minimized) {
+          void window.myIDE.reader.pipVideoSetVisible({ visible: false, pause: false });
+        } else if (!pipState.suspendedByOverlay && !pipState.suspendedByShelf) {
+          const rect = getPipStageRect();
+          void window.myIDE.reader.pipVideoSetVisible({ visible: true, bounds: rect || undefined });
+        }
+      }
+    };
+    const submitPipUrl = () => {
+      const val = (pipInputEl?.value || '').trim();
+      if (!val) {
+        window.MI?.toast?.('请输入 B 站 BV 号或视频链接', 'err');
+        return;
+      }
+      void openPipVideo(val);
+    };
+    rootEl.querySelector('[data-rs-pip-go]').onclick = submitPipUrl;
+    pipInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        submitPipUrl();
+      }
+    });
+
+    // 标题栏拖拽移动
+    pipHeaderEl.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest('button, input')) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origX = pipState.x;
+      const origY = pipState.y;
+      pipShellEl.classList.add('is-dragging');
+      const onMove = (ev) => {
+        const next = clampPipGeometry(origX + (ev.clientX - startX), origY + (ev.clientY - startY), pipState.width, pipState.height);
+        pipState.x = next.x;
+        pipState.y = next.y;
+        pipShellEl.style.left = `${pipState.x}px`;
+        pipShellEl.style.top = `${pipState.y}px`;
+        schedulePipBoundsSync();
+      };
+      const onUp = () => {
+        pipShellEl.classList.remove('is-dragging');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        syncPipBoundsNow();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    // 右下角缩放手柄
+    pipResizeEl.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origW = pipState.width;
+      const origH = pipState.height;
+      pipShellEl.classList.add('is-dragging');
+      const onMove = (ev) => {
+        const next = clampPipGeometry(pipState.x, pipState.y, origW + (ev.clientX - startX), origH + (ev.clientY - startY));
+        pipState.width = next.width;
+        pipState.height = next.height;
+        pipShellEl.style.width = `${pipState.width}px`;
+        pipShellEl.style.height = `${pipState.height}px`;
+        schedulePipBoundsSync();
+      };
+      const onUp = () => {
+        pipShellEl.classList.remove('is-dragging');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        syncPipBoundsNow();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    if (typeof ResizeObserver === 'function') {
+      pipResizeObserver = new ResizeObserver(() => schedulePipBoundsSync());
+      pipResizeObserver.observe(pipStageEl);
+    }
+    window.addEventListener('resize', () => {
+      if (!pipState.open) return;
+      applyPipShellRect();
+      schedulePipBoundsSync();
+    });
+  }
 
   return {
     isActive,
@@ -3400,6 +3822,12 @@ window.ReadingSpace = (() => {
     runPromptTemplateOnCurrentBook,
     openFlashcardCreator,
     openGlossaryCreator,
+    openPipVideo,
+    closePipVideo,
+    togglePipVideo,
+    recordPipTimestamp,
+    syncPipOverlay,
+    getPipState: () => ({ ...pipState, stageRect: getPipStageRect() }),
     setStudySubTab: (sub) => {
       if (sub === 'flashcards' || sub === 'glossary') {
         studySubTab = sub;
