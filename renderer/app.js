@@ -264,6 +264,10 @@ const App = (() => {
   let sideCollapsed = false; // 侧栏面板是否收起（project/outline 再点收起时置位）
   let aiOpen = false;        // AI 右侧面板是否展开（全局记忆，不按项目）
   let browserAiOpen = false; // 浏览器空间 AI 右侧面板独立开关（默认收起，不污染全局 aiOpen）
+  let readerAiOpen = false;  // 阅读空间 AI 伴读栏独立开关（默认收起，绝不污染开发/学习空间 aiOpen 或 rsb-collapsed）
+  const READER_AI_OPEN_KEY = 'myide-reader-ai-open';
+  const READER_AI_WIDTH_KEY = 'myide-reader-ai-width';
+  let devAiWidth = null;
   let browserReturn = null;
   let editorCollapsed = false;
 
@@ -518,7 +522,7 @@ const App = (() => {
     renderToolStrip(); saveToolState();
   }
 
-  // ---------- AI 右侧面板（独立停靠，不参与左侧互斥） ----------
+  // ---------- AI 右侧面板（独立停靠，不参与左侧互斥；阅读/浏览器空间与开发空间显隐完全隔离） ----------
   function setAiOpen(v) {
     const next = !!v;
     if (spaceMode === 'browser') {
@@ -530,6 +534,13 @@ const App = (() => {
       }
       return;
     }
+    if (spaceMode === 'bookshelf') {
+      readerAiOpen = next;
+      try { localStorage.setItem(READER_AI_OPEN_KEY, readerAiOpen ? '1' : '0'); } catch {}
+      renderToolStrip();
+      window.ReadingSpace?.syncAiButtonState?.(readerAiOpen);
+      return;
+    }
     aiOpen = next;
     try { localStorage.setItem('myide-ai-open', aiOpen ? '1' : '0'); } catch {}
     renderToolStrip();
@@ -538,6 +549,7 @@ const App = (() => {
     return document.body.classList.contains('rsb-collapsed');
   }
   function isAiVisible() {
+    if (spaceMode === 'bookshelf') return readerAiOpen;
     const open = spaceMode === 'browser' ? browserAiOpen : aiOpen;
     return open && !isRightSidebarCollapsed();
   }
@@ -547,6 +559,10 @@ const App = (() => {
     else showAi();
   }
   function showAi() {
+    if (spaceMode === 'bookshelf') {
+      if (!readerAiOpen) setAiOpen(true);
+      return;
+    }
     if (isAiVisible()) return;
     // 浏览器处于页内全屏（隐藏了左右栏）时显式开启 AI，先退出页内全屏以免退出时反关 AI。
     if (activeTool === 'browser' && window.BrowserPanel?.immersive) {
@@ -680,6 +696,7 @@ const App = (() => {
     }
     const aiEl = document.getElementById('ai-panel');
     if (aiEl) aiEl.classList.toggle('hidden', !aiVisible);
+    window.ReadingSpace?.syncAiButtonState?.(spaceMode === 'bookshelf' && aiVisible);
     syncEditorLayout();
     try { window.Pet?.syncLayout?.(); } catch {}
     if (window.AiPanel && lastAiVisibility !== aiVisible) {
@@ -741,6 +758,11 @@ const App = (() => {
   }
 
   function toggleRightSidebar(force) {
+    if (spaceMode === 'bookshelf') {
+      const wantOpen = typeof force === 'boolean' ? !force : !readerAiOpen;
+      setAiOpen(wantOpen);
+      return;
+    }
     const curAiOpen = spaceMode === 'browser' ? browserAiOpen : aiOpen;
     if (typeof force !== 'boolean' && !curAiOpen) {
       showAi();
@@ -2332,6 +2354,24 @@ const App = (() => {
     try { window.StudyPanel?.syncVisible?.(false, { force: true }); } catch {}
     if (window.BrowserPanel?.visible) BrowserPanel.hide();
     window.BrowserPanel?.setTabScope?.('dev');
+    // 保存进入阅读空间前开发/学习空间的 AI 栏宽度，避免被阅读空间拖拽覆盖
+    const aiEl = document.getElementById('ai-panel');
+    if (aiEl) {
+      const inlineW = parseFloat(aiEl.style.width);
+      if (Number.isFinite(inlineW) && inlineW > 0) devAiWidth = inlineW;
+      else {
+        try {
+          const savedDevW = parseFloat(localStorage.getItem('myide-ai-width:v2') ?? '');
+          if (Number.isFinite(savedDevW) && savedDevW > 0) devAiWidth = savedDevW;
+        } catch {}
+      }
+      try {
+        const savedReaderW = parseFloat(localStorage.getItem(READER_AI_WIDTH_KEY) ?? '');
+        aiEl.style.width = (Number.isFinite(savedReaderW) && savedReaderW >= 240 ? savedReaderW : LAYOUT.ai.def) + 'px';
+      } catch {
+        aiEl.style.width = LAYOUT.ai.def + 'px';
+      }
+    }
     activeTool = 'bookshelf';
     spaceMode = 'bookshelf';
     document.body.dataset.appSpace = 'bookshelf';
@@ -2365,6 +2405,7 @@ const App = (() => {
       try { void window.Reader?.sync?.(); } catch {}
       if (window.ReadingSpace) window.ReadingSpace.leave();
       else window.Bookshelf?.hide?.();
+      restoreDevAiWidth();
     } else if (prev === 'study') {
       try { void window.StudyPanel?.pauseIfNotPopout?.(); } catch {}
       try { void window.StudyPanel?.flushPersistence?.(); } catch {}
@@ -2431,6 +2472,19 @@ const App = (() => {
     return leaveBrowserSpace({ targetSpace: browserReturnSpace || browserSpaceSnap.prevSpace || 'dev' });
   }
 
+  function restoreDevAiWidth() {
+    const aiEl = document.getElementById('ai-panel');
+    if (!aiEl) return;
+    let targetW = devAiWidth;
+    if (!Number.isFinite(targetW) || targetW <= 0) {
+      try {
+        const saved = parseFloat(localStorage.getItem('myide-ai-width:v2') ?? '');
+        if (Number.isFinite(saved) && saved >= 0) targetW = saved;
+      } catch {}
+    }
+    aiEl.style.width = (Number.isFinite(targetW) && targetW >= 0 ? targetW : LAYOUT.ai.def) + 'px';
+  }
+
   async function leaveBookshelfSpace({ targetTool = null, forceDev = false } = {}) {
     if (spaceMode !== 'bookshelf') {
       if (targetTool) showTool(targetTool);
@@ -2439,6 +2493,7 @@ const App = (() => {
     try { await window.Reader?.sync?.(); } catch {}
     if (window.ReadingSpace) window.ReadingSpace.leave();
     else window.Bookshelf?.hide?.();
+    restoreDevAiWidth();
 
     const cameFromStudy = bookshelfReturnSnap.prevSpace === 'study';
     if (cameFromStudy && (forceDev || targetTool)) {
@@ -2789,6 +2844,18 @@ const App = (() => {
       main.style.setProperty('--editor-sidebar-right', String(total - left));
       return;
     }
+    // 阅读空间下 #reading-space 占据左侧主区，#sidebar/#tool-strip 隐藏，单独按 #main 与 #reading-space 计算可用宽度
+    if (spaceMode === 'bookshelf' && id === 'ai-panel') {
+      const mainEl = document.getElementById('main');
+      const mainStyle = mainEl ? getComputedStyle(mainEl) : null;
+      const mainPad = (parseFloat(mainStyle?.paddingLeft) || 0) + (parseFloat(mainStyle?.paddingRight) || 0);
+      const aiStyle = getComputedStyle(target);
+      const aiGap = (parseFloat(aiStyle.marginLeft) || 0) + (parseFloat(aiStyle.marginRight) || 0);
+      const mainW = mainEl?.clientWidth || window.innerWidth;
+      const maxW = Math.max(280, mainW - mainPad - aiGap - 340);
+      target.style.width = Math.max(260, Math.min(requested, maxW)) + 'px';
+      return;
+    }
     // 窗口缩小后 flex 会按比例收缩。开始拖动时以当前实际宽度为准，避免旧的宽度偏好让分隔线偏离鼠标。
     if (other && getComputedStyle(other).display !== 'none') other.style.width = other.getBoundingClientRect().width + 'px';
     const mainEl = document.getElementById('main');
@@ -2803,9 +2870,18 @@ const App = (() => {
   }
   function saveColumnWidths() {
     if (editorCollapsed) return;
+    if (spaceMode === 'bookshelf') {
+      const el = document.getElementById('ai-panel');
+      const width = parseFloat(el?.style.width);
+      if (el && getComputedStyle(el).display !== 'none' && Number.isFinite(width)) {
+        try { localStorage.setItem(READER_AI_WIDTH_KEY, String(width)); } catch {}
+      }
+      return;
+    }
     for (const [id, key] of [['sidebar', 'myide-sidebar-width:v2'], ['ai-panel', 'myide-ai-width:v2']]) {
       const el = document.getElementById(id), width = parseFloat(el?.style.width);
       if (el && getComputedStyle(el).display !== 'none' && Number.isFinite(width)) {
+        if (id === 'ai-panel') devAiWidth = width;
         try { localStorage.setItem(key, String(width)); } catch {}
       }
     }
@@ -3090,6 +3166,7 @@ const App = (() => {
     renderProjectBar();
     renderEmptyRecent(); // 启动即无项目时，空状态的「最近项目」列表也要有内容
     try { aiOpen = localStorage.getItem('myide-ai-open') === '1'; } catch {}
+    try { readerAiOpen = localStorage.getItem(READER_AI_OPEN_KEY) === '1'; } catch {}
     renderToolStrip();
     // 首次启动（从未打开过项目）内容区必须显示启动页：空状态的可见性由 renderView 统一维护
     if (window.Viewer && Viewer.renderActive) Viewer.renderActive();
@@ -3106,7 +3183,7 @@ const App = (() => {
     openBookshelfFolder, openBookshelfLibrary, removeBookshelfLibrary, enterBookshelfSpace, leaveBookshelfSpace, getBookshelfLibraries, getBookshelfRoot,
     enterBrowserSpace, leaveBrowserSpace, returnFromBrowserSpace, switchSpace,
     getSpaceMode: () => spaceMode, getStudyRoot: () => studyRoot, getStudyProjects, getLastDevRoot: () => lastDevSnapshot.root,
-    switchTool, showTool, hideSideTool, closeBrowser, getTool, isSidePanelVisible, getPageContext, setTool, backToEditor, setEditorCollapsed, setEditorFullscreen, toggleEditorFullscreen, isEditorFullscreen, syncEditorFullscreenButtons, updateStatusbar, getProjects, knownProjects, toggleSidebar, toggleRightSidebar, showAi, toggleAi, setAiOpen, renderToolStrip, showProjMenu, resetCtxMenu, openProject, LAYOUT, WORKBENCH_LAYOUTS, getWorkbenchLayout, setWorkbenchLayout, resizeColumn, saveColumnWidths,
+    switchTool, showTool, hideSideTool, closeBrowser, getTool, isSidePanelVisible, getPageContext, setTool, backToEditor, setEditorCollapsed, setEditorFullscreen, toggleEditorFullscreen, isEditorFullscreen, syncEditorFullscreenButtons, updateStatusbar, getProjects, knownProjects, toggleSidebar, toggleRightSidebar, showAi, toggleAi, setAiOpen, isAiVisible, getReaderAiOpen: () => readerAiOpen, renderToolStrip, showProjMenu, resetCtxMenu, openProject, LAYOUT, WORKBENCH_LAYOUTS, getWorkbenchLayout, setWorkbenchLayout, resizeColumn, saveColumnWidths,
     get root() { return root; },
     fitName, ftIcon, dirIcon,
     get gitRefreshDelay() { return gitRefreshDelay; },

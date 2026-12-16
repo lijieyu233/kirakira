@@ -3934,3 +3934,4 @@ window.DrawioEditor = (() => {
     isDiagram,
   };
 })();
+window.DrawioEditor = DrawioEditor;

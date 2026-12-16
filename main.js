@@ -774,7 +774,10 @@ for(const [op,method]of [
   ['companionReadFile',readerCompanion.readFile],
   ['companionWriteFile',readerCompanion.writeFile],
   ['companionCreateFile',readerCompanion.createFile],
+  ['companionCreateFolder',readerCompanion.createFolder],
+  ['companionRenameEntry',readerCompanion.renameEntry],
   ['companionDeleteFile',readerCompanion.deleteFile],
+  ['companionDeleteFolder',readerCompanion.deleteFolder],
   ['companionAppendExcerpt',readerCompanion.appendExcerpt],
 ])ipcMain.handle('reader:'+op,async(event,...args)=>{
  try{if(event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)throw Error('无效的阅读来源');return {ok:true,...await method(...args)};}

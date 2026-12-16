@@ -851,6 +851,7 @@ window.PdfReader = (() => {
         window.MI?.toast?.('请先将 PDF 放入书库工作区后再存入伴读笔记', 'err');
         return;
       }
+      await window.ReadingSpace?.flushCompanionSave?.();
       const r = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
         note: `【第 ${currentIndex + 1} 页译文】\n\n` + pdfBiLastText,
         chapterTitle: `第 ${currentIndex + 1} 页`,
@@ -1022,6 +1023,7 @@ window.PdfReader = (() => {
                 window.MI?.toast?.('已将译文存入本书笔记');
               },
               onSaveCompanion: rCtx && window.myIDE?.reader?.companionAppendExcerpt ? async (translated) => {
+                await window.ReadingSpace?.flushCompanionSave?.();
                 const res = await window.myIDE.reader.companionAppendExcerpt(rCtx.root, rCtx.book, {
                   quote: sel.text.slice(0, 2000),
                   note: '【译文】\n' + translated,
@@ -1049,6 +1051,7 @@ window.PdfReader = (() => {
             window.MI?.toast?.('请将 PDF 放入书库工作区后再写入伴读笔记', 'err');
             return;
           }
+          await window.ReadingSpace?.flushCompanionSave?.();
           const res = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
             quote: sel.text.slice(0, 4000),
             chapterTitle: `第 ${sel.pageIndex + 1} 页`,
@@ -1525,12 +1528,14 @@ window.PdfReader = (() => {
       };
       const ok = await persistPdfNotes([note, ...bookNotes]);
       if (ok && window.Reader?.getAutoSyncCompanion?.() && window.myIDE?.reader?.companionAppendExcerpt) {
-        window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
-          quote: sel.text.slice(0, 4000),
-          note: String(body || '').trim(),
-          chapterTitle: `第 ${sel.pageIndex + 1} 页`,
-          page: sel.pageIndex + 1,
-        }).then((r) => { if (r?.ok) window.ReadingSpace?.refreshCompanion?.('index.md'); }).catch(() => {});
+        Promise.resolve(window.ReadingSpace?.flushCompanionSave?.()).then(() =>
+          window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
+            quote: sel.text.slice(0, 4000),
+            note: String(body || '').trim(),
+            chapterTitle: `第 ${sel.pageIndex + 1} 页`,
+            page: sel.pageIndex + 1,
+          })
+        ).then((r) => { if (r?.ok) window.ReadingSpace?.refreshCompanion?.('index.md'); }).catch(() => {});
       }
       if (ok && openDrawer) {
         noteDrawer.hidden = false;
@@ -1836,6 +1841,7 @@ window.PdfReader = (() => {
             window.MI?.toast?.('请将 PDF 放入书库工作区后再写入伴读笔记', 'err');
             return;
           }
+          await window.ReadingSpace?.flushCompanionSave?.();
           const r = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
             quote: val.slice(0, 4000),
             note: '【离线 OCR 摘录】',

@@ -234,9 +234,73 @@ async function test(name, fn) {
       });
       assert(rRes.content.includes('重点结论'));
 
-      const lRes = await registered.impl.operate({ name: 'reader_companion_list', args: {} });
+      const lRes = await companion.listFiles(libRoot, mdBook.id);
       assert(lRes.files.some((f) => f.relPath === 'ai-summary.md'));
       dom.window.close();
+    });
+
+    // 10. 多级子目录、稳定排序（绝不因 mtimeMs 跳动）、重命名与换绑迁移/恢复默认目录
+    await test('多级子目录 CRUD、重命名、安全越界拦截与稳定排序（保存不跳动）', async () => {
+      const f1 = await companion.createFolder(libRoot, mdBook.id, '02-专题拆解');
+      assert.equal(f1.relPath, '02-专题拆解');
+      const f2 = await companion.createFolder(libRoot, mdBook.id, '01-章节笔记');
+      assert.equal(f2.relPath, '01-章节笔记');
+      const nestedMd = await companion.createFile(libRoot, mdBook.id, '01-章节笔记/第1章.md', 'md', '# 第1章\n初始内容');
+      assert.equal(nestedMd.relPath, '01-章节笔记/第1章.md');
+      assert(nestedMd.version, '创建文件返回 version');
+
+      await companion.createFile(libRoot, mdBook.id, 'beta.md', 'md', '# beta');
+      await companion.createFile(libRoot, mdBook.id, 'alpha.md', 'md', '# alpha');
+
+      const beforeWrite = await companion.listFiles(libRoot, mdBook.id);
+      assert(Array.isArray(beforeWrite.tree), 'listFiles 应返回完整目录树 tree');
+      assert.equal(beforeWrite.tree[0].relPath, 'index.md', 'tree 首项必须是 index.md');
+      assert.equal(beforeWrite.tree[1].type, 'dir');
+      assert.equal(beforeWrite.tree[1].name, '01-章节笔记', '文件夹排在文件前且按名称升序');
+      assert.equal(beforeWrite.tree[2].name, '02-专题拆解');
+      const rootOrderBefore = beforeWrite.tree.map((n) => `${n.type}:${n.name}`);
+
+      // 修改靠后的 beta.md，断言文件树顺序 100% 稳定不因 mtimeMs 跳到前面
+      await new Promise((r) => setTimeout(r, 25));
+      const wr = await companion.writeFile(libRoot, mdBook.id, 'beta.md', '# beta updated');
+      assert(wr.version, 'writeFile 应返回新 version');
+      const afterWrite = await companion.listFiles(libRoot, mdBook.id);
+      const rootOrderAfter = afterWrite.tree.map((n) => `${n.type}:${n.name}`);
+      assert.deepEqual(rootOrderAfter, rootOrderBefore, '保存文件后目录树顺序必须完全稳定不跳动');
+
+      // 重命名文件与文件夹 + 拦截 index.md 重命名与越界路径
+      const renFile = await companion.renameEntry(libRoot, mdBook.id, '01-章节笔记/第1章.md', '01-章节笔记/第一章-精读.md');
+      assert.equal(renFile.relPath, '01-章节笔记/第一章-精读.md');
+      const renDir = await companion.renameEntry(libRoot, mdBook.id, '02-专题拆解', '02-架构专题');
+      assert.equal(renDir.relPath, '02-架构专题');
+      await assert.rejects(() => companion.renameEntry(libRoot, mdBook.id, 'index.md', 'other.md'), /不可重命名/);
+      await assert.rejects(() => companion.renameEntry(libRoot, mdBook.id, '02-架构专题', '../escape'), /非法/);
+      await assert.rejects(() => companion.createFolder(libRoot, mdBook.id, '../evil-dir'), /非法/);
+      await assert.rejects(() => companion.renameEntry(libRoot, mdBook.id, '02-架构专题', '02-架构专题/sub'), /自身子目录/);
+
+      await companion.deleteFolder(libRoot, mdBook.id, '02-架构专题');
+      const afterDel = await companion.listFiles(libRoot, mdBook.id);
+      assert(!afterDel.folders.some((d) => d.relPath === '02-架构专题'));
+    });
+
+    await test('换绑目录支持迁移旧笔记（不覆盖目标同名文件）及恢复默认目录', async () => {
+      const idxBefore = (await companion.readFile(libRoot, mdBook.id, 'index.md')).content;
+      await companion.writeFile(libRoot, mdBook.id, 'index.md', idxBefore + '\n迁移前手写标记-MIGRATE-OK\n');
+      const migrateDst = path.join(temp, 'MigratedNotes');
+      fs.mkdirSync(migrateDst, { recursive: true });
+      fs.writeFileSync(path.join(migrateDst, 'alpha.md'), '目标目录已有同名文件不可覆盖');
+
+      const bound = await companion.setBinding(libRoot, mdBook.id, migrateDst, { migrateExisting: true });
+      assert.equal(bound.isCustom, true);
+      assert(bound.migratedCount >= 2, '应迁移原伴读目录已有笔记');
+      assert(bound.skippedCount >= 1, '目标已存在同名文件应跳过不覆盖');
+      assert.equal(fs.readFileSync(path.join(migrateDst, 'alpha.md'), 'utf8'), '目标目录已有同名文件不可覆盖');
+      assert(fs.existsSync(path.join(migrateDst, '01-章节笔记', '第一章-精读.md')), '子目录及嵌套文件也应完整迁移');
+      assert(fs.readFileSync(path.join(migrateDst, 'index.md'), 'utf8').includes('迁移前手写标记-MIGRATE-OK'), '原 index.md 内容完整迁移');
+
+      // 恢复默认目录
+      const reset = await companion.setBinding(libRoot, mdBook.id, '');
+      assert.equal(reset.isCustom, false, '传空串应恢复默认伴读目录');
     });
 
     console.log(`结果: ${passed} 通过, 0 失败`);

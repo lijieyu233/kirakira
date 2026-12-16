@@ -32,6 +32,21 @@ function sanitizeBookFolderName(title, bookId = '') {
   return clean;
 }
 
+function sanitizeFolderSegment(rawSeg) {
+  const raw = String(rawSeg || '').trim();
+  if (!raw || raw === '.' || raw === '..' || raw.includes('\0') || raw.includes('\\') || raw.includes('/')) {
+    throw Error('文件夹名称包含非法字符');
+  }
+  const clean = raw
+    .replace(/[<>:"|?*\x00-\x1f]/g, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 120)
+    .trim();
+  if (!clean || clean === '.' || clean === '..') throw Error('文件夹名称不能为空');
+  if (RESERVED_WIN_NAMES.test(clean)) throw Error('文件夹名称使用了系统保留名称');
+  return clean;
+}
+
 function sanitizeFileName(rawName, defaultExt = '.md') {
   const raw = String(rawName || '').trim();
   if (!raw || raw.includes('\0') || raw.includes('..') || raw.includes('\\') || raw.includes('/')) {
@@ -48,6 +63,62 @@ function sanitizeFileName(rawName, defaultExt = '.md') {
   if (!stem || RESERVED_WIN_NAMES.test(stem)) throw Error('文件名使用了系统保留名称');
   if (!ALLOWED_WRITE_EXT.test(clean)) throw Error('不支持的伴读文件扩展名');
   return clean;
+}
+
+function sanitizeRelativeFolderPath(rawPath) {
+  const raw = String(rawPath || '').trim();
+  if (!raw || raw.includes('\0') || path.isAbsolute(raw) || /^[a-zA-Z]:/.test(raw)) {
+    throw Error('文件夹路径必须为合法相对路径');
+  }
+  const normalized = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!normalized) throw Error('文件夹名称不能为空');
+  const rawSegs = normalized.split('/');
+  if (rawSegs.length > 4) throw Error('伴读子目录层级不能超过 4 层');
+  const cleanSegs = rawSegs.map((seg) => sanitizeFolderSegment(seg));
+  return cleanSegs.join('/');
+}
+
+function sanitizeRelativeFilePath(rawPath, defaultExt = '.md') {
+  const raw = String(rawPath || '').trim();
+  if (!raw || raw.includes('\0') || path.isAbsolute(raw) || /^[a-zA-Z]:/.test(raw) || /[\\/]$/.test(raw)) {
+    throw Error('文件路径必须为合法相对路径');
+  }
+  const normalized = raw.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized) throw Error('文件名不能为空');
+  const rawSegs = normalized.split('/');
+  if (rawSegs.length > 5) throw Error('伴读目录层级不能超过 4 层');
+  if (rawSegs.some((seg) => !seg || seg === '.' || seg === '..')) {
+    throw Error('路径包含非法片段，已拦截越界访问');
+  }
+  if (rawSegs.length === 1) {
+    return sanitizeFileName(rawSegs[0], defaultExt);
+  }
+  const dirSegs = rawSegs.slice(0, -1).map((seg) => sanitizeFolderSegment(seg));
+  const leafName = sanitizeFileName(rawSegs[rawSegs.length - 1], defaultExt);
+  return [...dirSegs, leafName].join('/');
+}
+
+async function ensureParentDirsSafe(realBase, relPath) {
+  const segs = String(relPath || '').split('/').filter(Boolean);
+  if (segs.length <= 1) return realBase;
+  let cursor = realBase;
+  for (let i = 0; i < segs.length - 1; i++) {
+    cursor = path.join(cursor, segs[i]);
+    try {
+      const st = await p.lstat(cursor);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw Error('路径中间段不是普通目录或包含符号链接');
+      }
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+      await p.mkdir(cursor);
+      const st = await p.lstat(cursor);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw Error('创建子目录失败');
+      }
+    }
+  }
+  return cursor;
 }
 
 function validateBookId(bookId) {
@@ -274,10 +345,63 @@ async function getBinding(root, bookId, opts = {}) {
   };
 }
 
-async function setBinding(root, bookId, targetDir) {
+async function migrateDirectoryContents(srcDir, dstDir) {
+  const realSrc = await p.realpath(srcDir);
+  const realDst = await p.realpath(dstDir);
+  const normSrc = normPath(realSrc);
+  const normDst = normPath(realDst);
+  if (normSrc === normDst) return { migratedCount: 0, skippedCount: 0 };
+
+  let migratedCount = 0;
+  let skippedCount = 0;
+  const copyWalk = async (curSrc, curDst, depth) => {
+    if (depth > 6) return;
+    let entries = [];
+    try { entries = await p.readdir(curSrc, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+      const from = path.join(curSrc, entry.name);
+      const to = path.join(curDst, entry.name);
+      if (normPath(from) === normDst) continue;
+      if (entry.isDirectory()) {
+        try {
+          const st = await p.lstat(to);
+          if (st.isSymbolicLink() || !st.isDirectory()) { skippedCount++; continue; }
+        } catch (e) {
+          if (e.code !== 'ENOENT') throw e;
+          await p.mkdir(to, { recursive: true });
+        }
+        await copyWalk(from, to, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          await p.lstat(to);
+          skippedCount++;
+          continue;
+        } catch (e) {
+          if (e.code !== 'ENOENT') throw e;
+        }
+        const st = await p.stat(from);
+        if (st.size > MAX_FILE_BYTES) { skippedCount++; continue; }
+        await p.copyFile(from, to, fs.constants.COPYFILE_EXCL);
+        migratedCount++;
+      }
+    }
+  };
+  await copyWalk(realSrc, realDst, 0);
+  return { migratedCount, skippedCount };
+}
+
+async function setBinding(root, bookId, targetDir, opts = {}) {
   validateBookId(bookId);
   const loc = await configLocation(root, true);
   findBookInLibrary(loc, bookId);
+  const prevBinding = await getBinding(root, bookId, { ensure: false });
+  let prevDirExists = false;
+  try {
+    const pst = await p.lstat(prevBinding.dir);
+    prevDirExists = !pst.isSymbolicLink() && pst.isDirectory();
+  } catch {}
+
   const { data, version } = readConfig(loc);
   const next = { ...data, bindings: { ...data.bindings } };
   if (!targetDir || !String(targetDir).trim()) {
@@ -290,7 +414,18 @@ async function setBinding(root, bookId, targetDir) {
     next.bindings[bookId] = resolved;
   }
   saveConfig(loc, next, version);
-  return getBinding(root, bookId, { ensure: true });
+
+  let migratedCount = 0;
+  let skippedCount = 0;
+  if (opts?.migrateExisting === true && prevDirExists) {
+    const nextPending = await getBinding(root, bookId, { ensure: false });
+    const nextDir = await ensureDirSafe(nextPending.dir);
+    const mig = await migrateDirectoryContents(prevBinding.dir, nextDir);
+    migratedCount = mig.migratedCount;
+    skippedCount = mig.skippedCount;
+  }
+  const bound = await getBinding(root, bookId, { ensure: true });
+  return { ...bound, migratedCount, skippedCount };
 }
 
 async function setDefaultRoot(root, dirPath) {
@@ -310,39 +445,64 @@ async function setDefaultRoot(root, dirPath) {
 async function listFiles(root, bookId) {
   const binding = await getBinding(root, bookId, { ensure: true });
   const files = [];
+  const folders = [];
+  const cmpName = (a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true });
+
   const walk = async (curDir, prefix, depth) => {
-    if (depth > 3 || files.length >= MAX_LIST_FILES) return;
+    if (depth > 4 || (files.length + folders.length) >= MAX_LIST_FILES) return [];
     let entries = [];
     try { entries = await p.readdir(curDir, { withFileTypes: true }); }
-    catch { return; }
+    catch { return []; }
+    const nodes = [];
     for (const entry of entries) {
-      if (files.length >= MAX_LIST_FILES) break;
+      if ((files.length + folders.length) >= MAX_LIST_FILES) break;
       if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
       const full = path.join(curDir, entry.name);
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        await walk(full, rel, depth + 1);
+        folders.push({ name: entry.name, relPath: rel, type: 'dir' });
+        const children = await walk(full, rel, depth + 1);
+        nodes.push({
+          type: 'dir',
+          name: entry.name,
+          relPath: rel,
+          children,
+        });
       } else if (entry.isFile()) {
         let st;
         try { st = await p.stat(full); } catch { continue; }
         const ext = path.extname(entry.name).toLowerCase();
-        files.push({
+        const item = {
+          type: 'file',
           name: entry.name,
           relPath: rel,
           ext,
           size: st.size,
           mtimeMs: st.mtimeMs,
           isIndex: rel.toLowerCase() === INDEX_FILENAME,
-        });
+        };
+        files.push(item);
+        nodes.push(item);
       }
     }
+    // 稳定排序：index.md 置顶 -> 文件夹按名称升序 -> 文件按名称升序（绝不按 mtimeMs 导致保存后乱跳）
+    nodes.sort((a, b) => {
+      const aIdx = a.type === 'file' && a.isIndex;
+      const bIdx = b.type === 'file' && b.isIndex;
+      if (aIdx !== bIdx) return aIdx ? -1 : 1;
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      return cmpName(a, b);
+    });
+    return nodes;
   };
-  await walk(binding.dir, '', 0);
+
+  const tree = await walk(binding.dir, '', 0);
   files.sort((a, b) => {
     if (a.isIndex !== b.isIndex) return a.isIndex ? -1 : 1;
-    return (b.mtimeMs - a.mtimeMs) || a.relPath.localeCompare(b.relPath, 'zh-CN');
+    return a.relPath.localeCompare(b.relPath, 'zh-CN', { numeric: true });
   });
-  return { ...binding, files };
+  folders.sort((a, b) => a.relPath.localeCompare(b.relPath, 'zh-CN', { numeric: true }));
+  return { ...binding, files, folders, tree };
 }
 
 async function readFile(root, bookId, relPath) {
@@ -363,7 +523,7 @@ async function readFile(root, bookId, relPath) {
   };
 }
 
-async function writeFile(root, bookId, relPath, content) {
+async function writeFile(root, bookId, relPath, content, writeOpts = null) {
   if (typeof content !== 'string') throw Error('文件内容必须是文本');
   const bytes = Buffer.from(content, 'utf8');
   if (bytes.length > MAX_FILE_BYTES) throw Error('文件内容超过 8MB 写入上限');
@@ -372,36 +532,44 @@ async function writeFile(root, bookId, relPath, content) {
   if (!ALLOWED_WRITE_EXT.test(target.relPath)) {
     throw Error('仅允许写入笔记或图表类文本文件（如 .md / .drawio / .txt / .json）');
   }
-  await p.mkdir(path.dirname(target.fullPath), { recursive: true });
-  const snap = FileWrite.readSnapshot(target.fullPath, fs, MAX_FILE_BYTES);
-  const opts = snap.absent ? { expectedAbsent: true } : { expectedVersion: snap.version, requireVersion: true };
-  FileWrite.atomicWrite(target.fullPath, bytes, opts);
+  await ensureParentDirsSafe(target.realBase, target.relPath);
+  let opts;
+  if (writeOpts && writeOpts.expectedVersion) {
+    opts = { expectedVersion: writeOpts.expectedVersion, requireVersion: true };
+  } else {
+    const snap = FileWrite.readSnapshot(target.fullPath, fs, MAX_FILE_BYTES);
+    opts = snap.absent ? { expectedAbsent: true } : { expectedVersion: snap.version, requireVersion: true };
+  }
+  const written = FileWrite.atomicWrite(target.fullPath, bytes, opts);
   const st = await p.stat(target.fullPath);
   return {
     relPath: target.relPath,
     name: path.basename(target.relPath),
     size: st.size,
     mtimeMs: st.mtimeMs,
+    version: written.version,
   };
 }
 
 async function createFile(root, bookId, rawName, template = 'md', customContent = null) {
   const binding = await getBinding(root, bookId, { ensure: true });
   const tplKind = template === 'drawio' || /\.drawio$/i.test(String(rawName || '')) ? 'drawio' : 'md';
-  const fileName = sanitizeFileName(rawName, tplKind === 'drawio' ? '.drawio' : '.md');
-  const target = await resolveInside(binding.dir, fileName, { allowMissingLeaf: true });
+  const cleanRel = sanitizeRelativeFilePath(rawName, tplKind === 'drawio' ? '.drawio' : '.md');
+  const fileName = path.basename(cleanRel);
+  const target = await resolveInside(binding.dir, cleanRel, { allowMissingLeaf: true });
   try {
     await p.lstat(target.fullPath);
-    throw Error('文件已存在：' + fileName);
+    throw Error('文件已存在：' + target.relPath);
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
   }
+  await ensureParentDirsSafe(target.realBase, target.relPath);
   const content = typeof customContent === 'string'
     ? customContent
     : (tplKind === 'drawio' ? buildDrawioTemplate(fileName, binding.bookTitle) : buildMarkdownTemplate(fileName, binding.bookTitle));
   const bytes = Buffer.from(content, 'utf8');
   if (bytes.length > MAX_FILE_BYTES) throw Error('文件内容超过 8MB 写入上限');
-  FileWrite.atomicWrite(target.fullPath, bytes, { expectedAbsent: true });
+  const written = FileWrite.atomicWrite(target.fullPath, bytes, { expectedAbsent: true });
   const st = await p.stat(target.fullPath);
   return {
     relPath: target.relPath,
@@ -410,6 +578,78 @@ async function createFile(root, bookId, rawName, template = 'md', customContent 
     content,
     size: st.size,
     mtimeMs: st.mtimeMs,
+    version: written.version,
+  };
+}
+
+async function createFolder(root, bookId, rawRelPath) {
+  const binding = await getBinding(root, bookId, { ensure: true });
+  const cleanRel = sanitizeRelativeFolderPath(rawRelPath);
+  const target = await resolveInside(binding.dir, cleanRel, { allowMissingLeaf: true });
+  try {
+    await p.lstat(target.fullPath);
+    throw Error('文件夹已存在：' + target.relPath);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  await ensureParentDirsSafe(target.realBase, target.relPath);
+  await p.mkdir(target.fullPath);
+  const st = await p.lstat(target.fullPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw Error('创建文件夹失败');
+  return {
+    relPath: target.relPath,
+    name: path.basename(target.relPath),
+    type: 'dir',
+  };
+}
+
+async function renameEntry(root, bookId, oldRelPath, newRelPath) {
+  const binding = await getBinding(root, bookId, { ensure: true });
+  const src = await resolveInside(binding.dir, oldRelPath, { allowMissingLeaf: false });
+  if (src.relPath.toLowerCase() === INDEX_FILENAME) {
+    throw Error('主笔记 index.md 不可重命名');
+  }
+  const st = await p.lstat(src.fullPath);
+  if (st.isSymbolicLink()) throw Error('不允许重命名符号链接');
+  const isDir = st.isDirectory();
+  if (!isDir && !st.isFile()) throw Error('仅支持重命名伴读目录内的普通文件或文件夹');
+
+  const cleanNew = isDir
+    ? sanitizeRelativeFolderPath(newRelPath)
+    : sanitizeRelativeFilePath(newRelPath, path.extname(src.relPath) || '.md');
+  if (!isDir && cleanNew.toLowerCase() === INDEX_FILENAME) {
+    throw Error('不能重命名为 index.md');
+  }
+  if (isDir && cleanNew.toLowerCase().startsWith(src.relPath.toLowerCase() + '/')) {
+    throw Error('不能将文件夹移动到自身子目录内');
+  }
+
+  const dst = await resolveInside(binding.dir, cleanNew, { allowMissingLeaf: true });
+  if (dst.relPath === src.relPath) {
+    return {
+      oldRelPath: src.relPath,
+      relPath: dst.relPath,
+      name: path.basename(dst.relPath),
+      type: isDir ? 'dir' : 'file',
+      ext: isDir ? '' : path.extname(dst.relPath).toLowerCase(),
+    };
+  }
+  if (normPath(dst.fullPath) !== normPath(src.fullPath)) {
+    try {
+      await p.lstat(dst.fullPath);
+      throw Error('目标已存在：' + dst.relPath);
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+  }
+  await ensureParentDirsSafe(dst.realBase, dst.relPath);
+  await p.rename(src.fullPath, dst.fullPath);
+  return {
+    oldRelPath: src.relPath,
+    relPath: dst.relPath,
+    name: path.basename(dst.relPath),
+    type: isDir ? 'dir' : 'file',
+    ext: isDir ? '' : path.extname(dst.relPath).toLowerCase(),
   };
 }
 
@@ -423,6 +663,15 @@ async function deleteFile(root, bookId, relPath) {
   if (st.isSymbolicLink() || !st.isFile()) throw Error('只能删除伴读目录中的普通文件');
   await p.unlink(target.fullPath);
   return { deleted: target.relPath };
+}
+
+async function deleteFolder(root, bookId, relPath) {
+  const binding = await getBinding(root, bookId, { ensure: true });
+  const target = await resolveInside(binding.dir, relPath, { allowMissingLeaf: false });
+  const st = await p.lstat(target.fullPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw Error('只能删除伴读目录中的普通文件夹');
+  await p.rm(target.fullPath, { recursive: true, force: false });
+  return { deleted: target.relPath, type: 'dir' };
 }
 
 function buildAnchorUrl(bookId, { ch, block, page } = {}) {
@@ -459,12 +708,13 @@ async function appendExcerpt(root, bookId, payload = {}) {
   const current = await readFile(root, bookId, INDEX_FILENAME);
   const sep = current.content.endsWith('\n') ? '' : '\n';
   const nextContent = current.content + sep + blockText;
-  await writeFile(root, bookId, INDEX_FILENAME, nextContent);
+  const saved = await writeFile(root, bookId, INDEX_FILENAME, nextContent, { expectedVersion: current.version });
   return {
     relPath: INDEX_FILENAME,
     anchorUrl,
     appended: blockText,
     content: nextContent,
+    version: saved.version,
   };
 }
 
@@ -498,6 +748,9 @@ module.exports = {
   INDEX_FILENAME,
   sanitizeBookFolderName,
   sanitizeFileName,
+  sanitizeFolderSegment,
+  sanitizeRelativeFilePath,
+  sanitizeRelativeFolderPath,
   buildAnchorUrl,
   getBinding,
   setBinding,
@@ -506,7 +759,10 @@ module.exports = {
   readFile,
   writeFile,
   createFile,
+  createFolder,
+  renameEntry,
   deleteFile,
+  deleteFolder,
   appendExcerpt,
   getExcludedDirsSync,
 };

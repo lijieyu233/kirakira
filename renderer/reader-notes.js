@@ -60,6 +60,7 @@ window.ReaderNotes=(()=>{
  }
  async function syncExcerptToCompanion(ctx,selection,noteBody=''){
   if(!ctx?.root||!ctx?.book||!window.myIDE?.reader?.companionAppendExcerpt)return null;
+  await window.ReadingSpace?.flushCompanionSave?.();
   const res=await window.myIDE.reader.companionAppendExcerpt(ctx.root,ctx.book,{
    quote:selection?.text||'',
    note:noteBody||'',

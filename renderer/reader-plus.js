@@ -689,6 +689,7 @@ window.ReaderPlus = (() => {
         } else {
           const ctx = window.Reader?.notesContext?.();
           if (!ctx || !window.myIDE?.reader?.companionAppendExcerpt) throw Error('请先将书籍放入书库工作区');
+          await window.ReadingSpace?.flushCompanionSave?.();
           const r = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, {
             quote: raw.slice(0, 2000),
             note: '【译文】\n' + lastResult,

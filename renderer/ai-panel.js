@@ -1158,7 +1158,36 @@ const AiPanel = (() => {
     const mode = window.App?.getSpaceMode?.();
     return (mode === 'study' || mode === 'bookshelf' || mode === 'browser' || mode === 'dev') ? mode : 'dev';
   };
-  const editorRoot = () => (currentSpaceMode() === 'bookshelf' ? (window.App?.getBookshelfRoot?.() || '') : (window.App?.root || ''));
+  const editorRoot = () => {
+    if (currentSpaceMode() === 'bookshelf') {
+      const libRoot = window.App?.getBookshelfRoot?.() || '';
+      if (libRoot) return libRoot;
+      const tab = window.ReadingSpace?.activeTab?.() || window.ReadingSpace?.currentBook?.() || null;
+      const bp = tab?.bookPath || tab?.path || '';
+      if (bp) {
+        const dir = String(bp).replace(/[\\/][^\\/]+$/, '');
+        if (dir && dir !== bp) return dir;
+      }
+      return '';
+    }
+    return window.App?.root || '';
+  };
+  const isReaderMode = () => currentSpaceMode() === 'bookshelf' || ['reader', 'bookshelf'].includes(currentPage().id);
+  function currentReaderBookId() {
+    const tab = window.ReadingSpace?.activeTab?.() || window.ReadingSpace?.currentBook?.() || null;
+    if (tab) {
+      const sourceBook = tab.isCompanionTab && tab.sourceBook ? tab.sourceBook : tab;
+      const ctx = window.Reader?.notesContext?.(sourceBook);
+      if (ctx?.book) return String(ctx.book);
+      if (sourceBook?.bookId) return String(sourceBook.bookId);
+      const p = sourceBook?.path || tab.path || '';
+      if (p) return 'file-' + String(p).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(-48);
+    }
+    const page = window.App?.getPageContext?.();
+    if (page?.reader?.bookId) return String(page.reader.bookId);
+    if (page?.reader?.path) return 'file-' + String(page.reader.path).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(-48);
+    return 'shelf';
+  }
   let conversationRoot = null, conversationPage = null;
   let lastSessionSpace = 'dev';
   let devSpaceAnchor = null; // { root: string, page: object | null }
@@ -1200,7 +1229,7 @@ const AiPanel = (() => {
       MI.toast(agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点右上角「+」新建桌面会话，或点「Remote Control」双向续聊' : agyDesktopBridgeStatus?.installed ? 'Sidecar 尚未激活，请重启一次 Antigravity 桌面端后再新建会话' : '请先点击左下角「桌面端只读」安装联动插件后再新建桌面会话','err');
       return true;
     }
-    if(getConfig().engine==='antigravity'){if(antigravityCanSend())return false;MI.toast(!sessionRoot()?'请先在左侧打开本地项目目录':dshSessionAccess?.error || antigravityState().error || (antigravityState().executionAllowed===false?'当前页面无法发送 Antigravity 消息':'Antigravity 尚未确认连接和发送能力'),'err');return true;}
+    if(getConfig().engine==='antigravity'){if(antigravityCanSend())return false;MI.toast(!sessionRoot()?(isReaderMode()?'请先打开一本书籍或选择书库目录':'请先在左侧打开本地项目目录'):dshSessionAccess?.error || antigravityState().error || (antigravityState().executionAllowed===false?'当前页面无法发送 Antigravity 消息':'Antigravity 尚未确认连接和发送能力'),'err');return true;}
     if (!codexIdle && codexObservedRunning()) return true;
     if (codexSelectedHistoryItem()?.archived) {
       MI.toast('请先取消归档再发送', 'err');
@@ -1233,10 +1262,10 @@ const AiPanel = (() => {
   function onPageChange() {
     const page = currentPage(), root = editorRoot(), editorChanged = pageEditorRoot !== root;
     pageEditorRoot = root;
-    const key = page.id + ':' + page.projectContext + ':' + workspaceRoot();
+    const key = page.id + ':' + page.projectContext + ':' + workspaceRoot() + (currentSpaceMode() === 'bookshelf' ? ':' + currentReaderBookId() : '');
     if (key === pageKey) return;
     pageKey = key; pageEpoch++;
-    if((isCodex()||(conversationRoot===null&&loadedSessionKey!==null))&&loadedSessionKey!==sessKey()){onProjectChange();return;}
+    if((isCodex()||currentSpaceMode()==='bookshelf'||(conversationRoot===null&&loadedSessionKey!==null))&&loadedSessionKey!==sessKey()){onProjectChange();return;}
     // 2026-11-01 用户反馈：「切换侧边栏模块会开启新对话，旧会话在后台，这是不允许的，
     // 只有切换项目才这样。」
     //
@@ -1276,7 +1305,7 @@ const AiPanel = (() => {
       const text = typeof m.content === 'string' ? m.content : m.content?.find?.(p=>p.type==='text')?.text || '';
       if (m._projectTool || (!Object.hasOwn(m,'_projectTool') && text.startsWith('（无法对应工具调用的历史结果，仅作参考）'))) return {...m,content:omitted};
       if (m.role === 'tool' && isProjectTool(m.name || names.get(m.tool_call_id))) return {...m,content:omitted};
-      if (m.role === 'user' && (m._hasProjectContext || (!Object.hasOwn(m,'_hasProjectContext') && m._text !== undefined && /^（(?:文件|目录) /.test(text))))
+      if (m.role === 'user' && !m._hasReaderContext && (m._hasProjectContext || (!Object.hasOwn(m,'_hasProjectContext') && m._text !== undefined && /^（(?:文件|目录) /.test(text))))
         return {...m,content:plainUserContent(m)};
       if (m.role === 'user' && text.startsWith('<tool_results>') &&
           isProjectTool(m._toolName || text.match(/<result tool="([^"]+)"/)?.[1])) return {...m,content:omitted};
@@ -3110,12 +3139,12 @@ const AiPanel = (() => {
     if (info) {
       const access = readOnly ? '只读' : sandboxUnavailable ? '无沙箱' : sandbox;
       const failure = state.errorCode === 'AGY_PROXY_UNREACHABLE' ? '本机代理不可达' : state.errorCode === 'AGY_INVALID_PROXY' ? '代理地址无效' : '未连接';
-      info.textContent = antigravityCliStopped ? 'CLI 已关闭' : antigravitySignedOut ? '未登录' : noWorkspace ? '未打开工程' : dshOptionsState === 'loading' ? '连接中…' : state.ok ? '已连接 · ' + access : failure;
+      info.textContent = antigravityCliStopped ? 'CLI 已关闭' : antigravitySignedOut ? '未登录' : noWorkspace ? (isReaderMode() ? '伴读模式' : '未打开工程') : dshOptionsState === 'loading' ? '连接中…' : state.ok ? '已连接 · ' + access : failure;
       const accessNote = state.readOnly ? '当前会话只读'
         : readOnly && !currentPage().projectContext ? '当前页面只读，回到项目页可使用此工程的可用功能'
         : readOnly ? '当前会话只读' : '';
       info.title = noWorkspace && !antigravityCliStopped && !antigravitySignedOut
-        ? 'Antigravity\n请先在左侧打开本地项目目录'
+        ? (isReaderMode() ? 'Antigravity\n打开一本书籍或书库目录后自动连接' : 'Antigravity\n请先在左侧打开本地项目目录')
         : ['Antigravity', state.error, state.permission?.label || '原生权限待确认', sandbox, antigravitySandboxReason(state), accessNote, dshSessionAccess?.error].filter(Boolean).join('\n');
     }
     syncConnectionStatusUI(antigravityCliStopped || antigravitySignedOut || noWorkspace ? 'idle' : dshOptionsState === 'loading' ? 'busy' : !state.ok ? 'err' : (readOnly || sandboxUnavailable) ? 'warn' : 'ok');
@@ -3135,7 +3164,7 @@ const AiPanel = (() => {
       antigravityConnectionInfo();
       refreshModelSel();
       setBusyUI(busy);
-      return { ok: false, errorCode: 'NO_WORKSPACE', error: '请先在左侧打开本地项目目录' };
+      return { ok: false, errorCode: 'NO_WORKSPACE', error: isReaderMode() ? '请先打开一本书籍或选择书库目录' : '请先在左侧打开本地项目目录' };
     }
     const ticket = ++dshOptionsTicket, key = antigravityStateKey(), cfg = {...getConfig(),...dshView()};
     const current = () => getConfig().engine === 'antigravity' && ticket === dshOptionsTicket && key === antigravityStateKey();
@@ -3210,7 +3239,7 @@ const AiPanel = (() => {
   async function refreshAntigravityCatalog({manual = false,background = false} = {}) {
     if (getConfig().engine !== 'antigravity' || antigravityCliStopped || antigravitySignedOut || antigravityAccountBusy) return;
     if (!sessionRoot()) {
-      if (manual) MI.toast('请先在左侧打开本地项目目录', 'err');
+      if (manual) MI.toast(isReaderMode() ? '请先打开一本书籍或选择书库目录' : '请先在左侧打开本地项目目录', 'err');
       return;
     }
     const cfg = {...getConfig(),...dshView()}, scope = sessKey(), launcher = cfg.antigravityPath || '';
@@ -4338,7 +4367,7 @@ const AiPanel = (() => {
       const groupedHtml=(model?.options||[]).map(option=>Array.isArray(option.options)
         ?option.options.length?'<optgroup label="'+esc(option.name||option.group||'模型')+'" data-group="'+esc(option.group||'')+'">'+option.options.map(optionHtml).join('')+'</optgroup>':''
         :optionHtml(option)).join('');
-      sel.innerHTML=choices.length?groupedHtml:'<option value="">'+(dshOptionsState==='loading'?'正在连接 '+nativeLabel()+'…':cfg.engine==='antigravity'&&!sessionRoot()?'请先打开本地项目':cfg.engine==='antigravity'&&dshOptionsState==='ready'?'首次发送后提供模型':nativeLabel()+' 未连接')+'</option>';
+      sel.innerHTML=choices.length?groupedHtml:'<option value="">'+(dshOptionsState==='loading'?'正在连接 '+nativeLabel()+'…':cfg.engine==='antigravity'&&!sessionRoot()?(isReaderMode()?'打开书籍后连接':'请先打开本地项目'):cfg.engine==='antigravity'&&dshOptionsState==='ready'?'首次发送后提供模型':nativeLabel()+' 未连接')+'</option>';
       // 下架的是这条宿主会话的旧选择；全局缓存中另一个可用模型不能伪装成它已被替换。
       sel.value=['codex','codex-cli','antigravity'].includes(cfg.engine)?model?.currentValue||'':!dshModelUnavailable()&&choices.some(choice=>choice.value===cfg[nativeModelKey()])?cfg[nativeModelKey()]:model?.currentValue||'';
       const selectedGroup=sel.selectedOptions[0]?.parentElement;
@@ -5249,6 +5278,7 @@ const AiPanel = (() => {
                   block: ctx.anchor?.block || 0,
                   page: ctx.isPdf ? (ctx.index + 1) : undefined,
                 };
+                await window.ReadingSpace?.flushCompanionSave?.();
                 const r = await window.myIDE.reader.companionAppendExcerpt(ctx.root, ctx.book, payload);
                 if (!r?.ok) throw Error(r?.error || '写入失败');
                 appendBtn.classList.add('saved');
@@ -5664,7 +5694,7 @@ const AiPanel = (() => {
     } else if (nativeEngine(cfg.engine)) {
       card.innerHTML = '<div class="ai-card-ic">' + AI_IC + '</div>' +
         '<div class="ai-card-title">'+(cfg.engine==='dsh'?'DeepSeek Harness':nativeLabel(cfg.engine))+'</div>' +
-        '<div class="ai-card-sub">'+(cfg.engine==='antigravity'&&!sessionRoot()?'请先在左侧打开一个本地项目目录，即可开始任务。':'描述目标，或拖入文件与截图，开始一个任务。')+'</div>';
+        '<div class="ai-card-sub">'+(isReaderMode()?'划词提问、点上方伴读指令或直接输入，开始 AI 伴读。':cfg.engine==='antigravity'&&!sessionRoot()?'请先在左侧打开一个本地项目目录，即可开始任务。':'描述目标，或拖入文件与截图，开始一个任务。')+'</div>';
     } else if (!cfg.baseUrl) {
       card.innerHTML =
         '<div class="ai-card-ic">' + AI_IC + '</div>' +
@@ -7645,12 +7675,17 @@ const AiPanel = (() => {
     urow.dataset.mid = mid;
     lastUserAt = msgs.length;                  // 重新生成时回退到这里（保留这条用户消息）
     const clips = files.filter(f=>f.special === 'clip').map(f=>'（剪贴板内容：）\n' + f.content);
-    const contextFreeText = clips.concat(text).join('\n\n');
-    const hasProjectContext = files.some(f=>f.special !== 'clip');
+    const readerBlocks = files.filter(f=>f.special === 'reader').map(f=>'（阅读上下文：）\n' + f.content);
+    const hasReaderContext = readerBlocks.length > 0;
+    const contextFreeText = clips.concat(readerBlocks, text).join('\n\n');
+    const hasProjectContext = files.some(f=>f.special !== 'clip' && f.special !== 'reader');
     const userMessage = { role: 'user', content, _ui: mid, _text: text, _imgs: imgs,
       ...skills,
       ...(nativeEngine(cfg.engine)?{_dshAttachments:files.map(f=>({path:f.path,kind:f.special==='clip'?'clipboard':f.isDir?'directory':'file',content:f.content}))}:{}),
-      _hasProjectContext:hasProjectContext, ...(hasProjectContext ? {_contextFreeContent:userContent(contextFreeText, imgs)} : {}) };
+      _hasProjectContext:hasProjectContext,
+      ...(hasReaderContext ? { _hasReaderContext: true } : {}),
+      ...(hasProjectContext ? {_contextFreeContent:userContent(contextFreeText, imgs)} : {}) };
+    if (hasReaderContext) readerSelectionLock = null;
     msgs.push(userMessage);
     if (run.codexDraft) Object.assign(run.codexDraft, { message: userMessage, row: urow });
 
@@ -7916,7 +7951,7 @@ const AiPanel = (() => {
     sendBtn.innerHTML = '<svg class="ic' + (agyDesktopLive ? ' ai-run-ico' : '') + '" viewBox="0 0 16 16" aria-hidden="true">' + (agyDesktopLive ? '<circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="20 11"/>' : b || external ? '<rect x="4" y="4" width="8" height="8" rx="1"/>' : continuation ? '<path d="M5 3v10l8-5z" fill="currentColor" stroke="none"/>' : '<path d="M8 13V3M4 7l4-4 4 4"/>') + '</svg><span class="hidden" aria-hidden="true">' + (agyDesktopLive ? '⏳' : b || external ? '⏹' : '➤') + '</span>';
     const continuationTitle = continuation && (codexDesktopOwnsCurrentSession() || codexConflictForCurrentDraft()?.turnId === continuation)
       ? '加入待发，沿用原会话的设置和权限' : '继续上一次中断的任务';
-    sendBtn.title = isAgyDesktop() ? (agyDesktopLive ? 'Antigravity 桌面端正在运行（只读跟看，如需停止请点顶部 Remote Control 或在桌面端停止）' : agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点「+」新建桌面会话或点「Remote Control」' : agyDesktopBridgeStatus?.sidecarAlive ? '在 Antigravity 桌面端新建会话（Enter）' : '请先点击左下角「桌面端只读」安装联动插件') : getConfig().engine==='antigravity' ? (b || agyDetached) ? '停止 Antigravity 当前轮次，等待原生回执' : !sessionRoot() ? '请先在左侧打开本地项目目录' : antigravityCanSend() ? '发送到 Antigravity 原会话（Enter）' : dshSessionAccess?.unknown ? '原输入提交状态待核对，请点击上方「放弃未确认输入」后继续发送' : '当前会话不可发送，请检查连接和权限' : continuation ? continuationTitle : queueMode ? '发送到原 Codex 会话，沿用原会话权限（Enter）' : codexArchived ? '请先取消归档再发送' : b && isCodex(currentRun?.engine) ? '请求中断当前 Codex 轮次，不影响其他会话' : b ? currentRun?.inputTransport?.dshInputMode==='steer'?'停止本次补充；原外部 DSH 任务不会被中止':'请求停止生成并撤回本次运行尚未消费的补充消息；结果以 DSH 为准' : sharedTurn ? '停止 Codex 当前轮次' : external ? '停止 DSH 当前会话；Enter 排队，Ctrl+Enter 插入' : codexDesktopOwnsCurrentSession() ? '由 Codex 桌面端发送，沿用原会话设置和权限（Enter）' : '发送（Enter）';
+    sendBtn.title = isAgyDesktop() ? (agyDesktopLive ? 'Antigravity 桌面端正在运行（只读跟看，如需停止请点顶部 Remote Control 或在桌面端停止）' : agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点「+」新建桌面会话或点「Remote Control」' : agyDesktopBridgeStatus?.sidecarAlive ? '在 Antigravity 桌面端新建会话（Enter）' : '请先点击左下角「桌面端只读」安装联动插件') : getConfig().engine==='antigravity' ? (b || agyDetached) ? '停止 Antigravity 当前轮次，等待原生回执' : !sessionRoot() ? (isReaderMode() ? '请先打开一本书籍或选择书库目录' : '请先在左侧打开本地项目目录') : antigravityCanSend() ? '发送到 Antigravity 原会话（Enter）' : dshSessionAccess?.unknown ? '原输入提交状态待核对，请点击上方「放弃未确认输入」后继续发送' : '当前会话不可发送，请检查连接和权限' : continuation ? continuationTitle : queueMode ? '发送到原 Codex 会话，沿用原会话权限（Enter）' : codexArchived ? '请先取消归档再发送' : b && isCodex(currentRun?.engine) ? '请求中断当前 Codex 轮次，不影响其他会话' : b ? currentRun?.inputTransport?.dshInputMode==='steer'?'停止本次补充；原外部 DSH 任务不会被中止':'请求停止生成并撤回本次运行尚未消费的补充消息；结果以 DSH 为准' : sharedTurn ? '停止 Codex 当前轮次' : external ? '停止 DSH 当前会话；Enter 排队，Ctrl+Enter 插入' : codexDesktopOwnsCurrentSession() ? '由 Codex 桌面端发送，沿用原会话设置和权限（Enter）' : '发送（Enter）';
     sendBtn.setAttribute('aria-label', codexArchived ? sendBtn.title : b || external ? '停止生成' : continuation ? '继续' : '发送消息');
   }
 
@@ -7929,10 +7964,14 @@ const AiPanel = (() => {
   function sessKey() {
     if (backgroundView?.scope) return backgroundView.scope;
     const root = workspaceRoot();
-    if (nativeEngine()) {
-      return LS_SESS + ':' + root + ':' + getConfig().engine + (isCodex() && dshScope() === 'reader' ? ':reader' : '');
+    const engine = getConfig().engine || 'standard';
+    if (currentSpaceMode() === 'bookshelf') {
+      return LS_SESS + ':' + root + ':reader:' + currentReaderBookId() + ':' + engine;
     }
-    const readerOnly = !root && (currentSpaceMode() === 'bookshelf' || ['reader', 'bookshelf'].includes(currentPage().id));
+    if (nativeEngine()) {
+      return LS_SESS + ':' + root + ':' + engine + (isCodex() && dshScope() === 'reader' ? ':reader' : '');
+    }
+    const readerOnly = !root && ['reader', 'bookshelf'].includes(currentPage().id);
     return LS_SESS + ':' + (readerOnly ? 'reader' : root);
   }
   /**
@@ -11368,7 +11407,7 @@ const AiPanel = (() => {
     clearEmptyConversationRoot();
     const isInitialLoad = loadedSessionKey === null;
     let restoredAgyLast = null;
-    if (getConfig().engine === 'antigravity' && isInitialLoad && conversationRoot === null) {
+    if (getConfig().engine === 'antigravity' && isInitialLoad && conversationRoot === null && currentSpaceMode() !== 'bookshelf') {
       const lastAgy = loadLastAntigravitySession();
       if (lastAgy && loadSessions(LS_SESS + ':' + lastAgy.rootDir + ':antigravity').find(item => item.id === lastAgy.id)?.archived !== true) {
         restoredAgyLast = lastAgy;
@@ -11837,9 +11876,11 @@ const AiPanel = (() => {
     renderUsage();
   }
   function removeCtx(path) {
+    const removedReader = ctxFiles.some((f) => f.special === 'reader' && f.path === path);
     const wasAuto = ctxFiles.some((f) => f.auto && f.path === path);
     ctxFiles = ctxFiles.filter((f) => f.path !== path);
     if (wasAuto) followMuted.add(path); // 用户主动去掉的，别自动加回来
+    if (removedReader) readerSelectionLock = null;
     renderChips();
     renderFollow();
   }
@@ -12273,7 +12314,9 @@ const AiPanel = (() => {
       const rect = panel.getBoundingClientRect();
       right = rect.right;
       left = rect.left;
-      onRightEdge = ['ai-center', 'study-right'].includes(document.body.dataset.workbenchLayout);
+      onRightEdge = window.App?.getSpaceMode?.() === 'bookshelf'
+        ? false
+        : ['ai-center', 'study-right'].includes(document.body.dataset.workbenchLayout);
       // iframe 会截走鼠标移动与释放事件，覆盖层保证穿过预览区后仍能拖动和收尾。
       overlay = document.createElement('div');
       overlay.className = 'resize-drag-overlay';
@@ -12284,7 +12327,8 @@ const AiPanel = (() => {
     // 双击复位（拖歪了有个确定性的退路）
     grip.addEventListener('dblclick', () => {
       panel.style.width = AIL.def + 'px';
-      try { localStorage.setItem(LS_W, String(AIL.def)); } catch {}
+      const wKey = window.App?.getSpaceMode?.() === 'bookshelf' ? 'myide-reader-ai-width' : LS_W;
+      try { localStorage.setItem(wKey, String(AIL.def)); } catch {}
     });
     window.addEventListener('mousemove', (e) => {
       if (!dragging) return;
@@ -13388,18 +13432,19 @@ const AiPanel = (() => {
 
   let lastReaderSyncSig = '';
   let pendingReaderOutputTarget = null;
+  let readerSelectionLock = null; // 用户划词/点快捷模板注入的显式选区锁，防止后台异步翻页同步覆盖
 
-  // 判断阅读 AI 面板当前是否处于可见状态（伴读抽屉 AI 标签页或独立 AI 侧栏），关闭时零冗余同步开销
+  // 判断阅读 AI 面板当前是否处于可见状态（原生右侧栏独立显隐，关闭时零冗余同步开销）
   function isReaderSyncNeeded() {
     const panel = document.getElementById('ai-panel');
     if (!panel || panel.classList.contains('hidden')) return false;
-    if (panel.classList.contains('is-rs-docked')) {
-      return Boolean(window.ReadingSpace?.isActive?.() && window.ReadingSpace?.isDrawerOpen?.());
+    if (currentSpaceMode() === 'bookshelf') {
+      return typeof window.App?.isAiVisible === 'function' ? window.App.isAiVisible() : true;
     }
     return !document.body.classList.contains('rsb-collapsed');
   }
 
-  function buildReaderCtxEntry({ bookTitle = '', bookPath = '', chapterTitle = '', pageLabel = '', excerpt = '', anchorUri = '' } = {}) {
+  function buildReaderCtxEntry({ bookTitle = '', bookPath = '', chapterTitle = '', pageLabel = '', excerpt = '', anchorUri = '', explicitSelection = false } = {}) {
     const cleanTitle = String(bookTitle || '').trim();
     const cleanChapter = String(chapterTitle || '').trim();
     const cleanPage = String(pageLabel || '').trim();
@@ -13409,27 +13454,31 @@ const AiPanel = (() => {
     if (cleanChapter) parts.push('章节：' + cleanChapter);
     if (cleanPage) parts.push('位置：' + cleanPage);
     if (anchorUri) parts.push('原文锚点：' + anchorUri);
-    if (cleanExcerpt) parts.push('\n当前可见摘要：\n' + cleanExcerpt);
+    if (cleanExcerpt) parts.push((explicitSelection ? '\n用户选中摘录：\n' : '\n当前可见摘要：\n') + cleanExcerpt);
     if (!parts.length) return null;
     const shortTitle = cleanTitle.length > 14 ? cleanTitle.slice(0, 14) + '…' : cleanTitle;
     const shortLoc = cleanChapter
       ? (cleanChapter.length > 16 ? cleanChapter.slice(0, 16) + '…' : cleanChapter)
       : cleanPage;
-    const displayLabel = [shortTitle ? '《' + shortTitle + '》' : '当前书籍', shortLoc, (cleanChapter && cleanPage) ? cleanPage : ''].filter(Boolean).join(' · ');
+    const selTag = explicitSelection ? ' · 选区' : '';
+    const displayLabel = [shortTitle ? '《' + shortTitle + '》' : '当前书籍', shortLoc, (cleanChapter && cleanPage) ? cleanPage : ''].filter(Boolean).join(' · ') + selTag;
     const tooltip = [
       cleanTitle ? '书籍：《' + cleanTitle + '》' : '',
       cleanChapter ? '章节：' + cleanChapter : '',
       cleanPage ? '页/进度：' + cleanPage : '',
       anchorUri ? '锚点：' + anchorUri : '',
-      cleanExcerpt ? '摘要：' + cleanExcerpt.slice(0, 140) : '',
+      cleanExcerpt ? (explicitSelection ? '选中摘录：' : '摘要：') + cleanExcerpt.slice(0, 140) : '',
     ].filter(Boolean).join('\n');
     return {
       path: (bookPath ? bookPath + '#reader-context' : displayLabel),
       name: displayLabel,
       displayLabel,
+      bookPath: String(bookPath || ''),
       chapterTitle: cleanChapter,
       pageLabel: cleanPage,
       anchorUri: anchorUri || '',
+      excerpt: cleanExcerpt,
+      explicitSelection: !!explicitSelection,
       tooltip,
       content: parts.join('\n').slice(0, MAX_CTX),
       isDir: false,
@@ -13437,40 +13486,66 @@ const AiPanel = (() => {
     };
   }
 
-  // 翻页/切章/切换多书标签页时轻同步当前位置芯片（静默更新，不抢焦点不弹窗；关闭 AI 面板时零开销）
+  // 翻页/切章/切换多书标签页时轻同步当前位置芯片（静默更新，不抢焦点不弹窗；若用户已有显式划词选区锁且同一本书，绝不覆盖）
   function syncReaderContext(payload = {}) {
     if (!payload.force && !isReaderSyncNeeded()) return false;
-    const entry = buildReaderCtxEntry(payload);
+    const isExplicit = payload.explicitSelection === true;
+    const normBp = (p) => String(p || '').replace(/\\/g, '/').toLowerCase();
+    if (!isExplicit && readerSelectionLock) {
+      const sameBook = !payload.bookPath || !readerSelectionLock.bookPath || normBp(payload.bookPath) === normBp(readerSelectionLock.bookPath);
+      const chipStillPresent = ctxFiles.some((f) => f.special === 'reader' && f.explicitSelection);
+      if (sameBook && chipStillPresent) return false;
+      if (!sameBook) readerSelectionLock = null;
+    }
+    const entry = buildReaderCtxEntry({ ...payload, explicitSelection: isExplicit });
     if (!entry) return false;
-    const sig = [entry.path, entry.displayLabel, entry.anchorUri, entry.content.slice(0, 180)].join('|');
+    const sig = [entry.path, entry.displayLabel, entry.anchorUri, isExplicit ? '1' : '0', entry.content.slice(0, 180)].join('|');
     if (!payload.force && sig === lastReaderSyncSig && ctxFiles.some((f) => f.special === 'reader')) return false;
     lastReaderSyncSig = sig;
+    if (isExplicit) {
+      readerSelectionLock = {
+        lockedAt: Date.now(),
+        bookPath: String(payload.bookPath || ''),
+        excerpt: entry.excerpt,
+        anchorUri: entry.anchorUri,
+      };
+    }
     ctxFiles = ctxFiles.filter((f) => f.special !== 'reader');
     ctxFiles.push(entry);
     renderChips();
     return true;
   }
 
-  // 阅读器伴读联动：展开右侧 AI 面板，在不破坏阅读页独立会话隔离的前提下附带当前书名/章节/正文片段与可选图摘截图
+  // 阅读器伴读联动：展开原生右侧 AI 面板（独立 readerAiOpen，零 DOM 搬家），锁住用户显式划词选区并按书隔离会话
   function askWithReaderContext({ prompt, bookTitle = '', chapterTitle = '', pageLabel = '', anchorUri = '', excerpt = '', imageDataUrl = '', bookPath = '', autoSend = true, outputTarget = '', templateName = '' } = {}) {
     const v = String(prompt || '').trim();
     if (!v) return false;
-    if (window.ReadingSpace?.isActive?.() && window.ReadingSpace?.openCompanionDrawer) {
-      window.ReadingSpace.openCompanionDrawer('ai');
-    } else if (window.App && App.showAi) {
+    if (window.App && App.showAi) {
       App.showAi();
     }
-    if (currentSpaceMode() === 'bookshelf' && !isDsh() && getConfig().engine !== 'antigravity'
-      && ((conversationRoot !== null && pathKey(workspaceRoot()) !== pathKey(editorRoot()))
-        || (loadedSessionKey !== null && loadedSessionKey !== sessKey()))) {
-      onEditorProjectChange({ followEditor: true });
+    if (currentSpaceMode() === 'bookshelf') {
+      if ((conversationRoot !== null && pathKey(workspaceRoot()) !== pathKey(editorRoot()))
+        || (loadedSessionKey !== null && loadedSessionKey !== sessKey())) {
+        onEditorProjectChange({ followEditor: true });
+      }
+      window.ReadingSpace?.mountAiQuickBar?.();
     }
     if (outputTarget && outputTarget !== 'chat') {
       pendingReaderOutputTarget = { outputTarget, templateName, chapterTitle, bookTitle };
     } else {
       pendingReaderOutputTarget = null;
     }
-    syncReaderContext({ bookTitle, bookPath, chapterTitle, pageLabel, anchorUri, excerpt, force: true });
+    const hasExplicitExcerpt = Boolean(String(excerpt || '').trim());
+    syncReaderContext({
+      bookTitle,
+      bookPath,
+      chapterTitle,
+      pageLabel,
+      anchorUri,
+      excerpt,
+      force: true,
+      explicitSelection: hasExplicitExcerpt,
+    });
     if (imageDataUrl && /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(imageDataUrl)) {
       if (pendingImages.length < 4) {
         pendingImages.push(imageDataUrl);
@@ -13560,6 +13635,6 @@ const AiPanel = (() => {
   };
   const __testParked = () => ({ backgroundRuns: backgroundRuns.size, currentRun: currentRun ? currentRun.status : null });
 
-  return {aiAfterResult,aiState,aiInspect,aiControl,dshView,syncSessionSidebar,onProjectsChange:refreshHistInPlace, init, syncVisible, getConfig, setConfig, ENGINE_META, getVisibleEngines, setVisibleEngines, renderEngineSwitcher, PROVIDERS, providerOf, normalizeModelList, standardModelList, ask, askWithStudyContext, askWithReaderContext, syncReaderContext, isReaderSyncNeeded, followActive, unfollowActive, pathsMoved, loadPerms, savePerms, sessionPerm, fromEditor, loadProjectRules, showCtxBreakdown, runNeedsConfirm, writeNeedsConfirm, dangerousCmd, pathAllowed, permWrite, permRun, syncPermBtn, beforeProjectChange, onEditorProjectChange, onProjectChange, onPageChange, parseAtFileRef, sliceFileLinesWithNumbers, getStandardMode: () => standardMode, setStandardMode: (m) => applyStandardMode(m), __testBeginRun, __testRun, __testFinish, __testInjectDshRun, __testParked };
+  return {aiAfterResult,aiState,aiInspect,aiControl,dshView,syncSessionSidebar,onProjectsChange:refreshHistInPlace, init, syncVisible, getConfig, setConfig, ENGINE_META, getVisibleEngines, setVisibleEngines, renderEngineSwitcher, PROVIDERS, providerOf, normalizeModelList, standardModelList, ask, askWithStudyContext, askWithReaderContext, syncReaderContext, isReaderSyncNeeded, getSessionKey: () => sessKey(), isReaderSelectionLocked: () => !!readerSelectionLock, isDshScopeMismatch: () => dshScopeMismatch(), getContextHistory: () => contextHistory(), followActive, unfollowActive, pathsMoved, loadPerms, savePerms, sessionPerm, fromEditor, loadProjectRules, showCtxBreakdown, runNeedsConfirm, writeNeedsConfirm, dangerousCmd, pathAllowed, permWrite, permRun, syncPermBtn, beforeProjectChange, onEditorProjectChange, onProjectChange, onPageChange, parseAtFileRef, sliceFileLinesWithNumbers, getStandardMode: () => standardMode, setStandardMode: (m) => applyStandardMode(m), __testBeginRun, __testRun, __testFinish, __testInjectDshRun, __testParked };
 })();
 window.AiPanel = AiPanel;
