@@ -27,6 +27,13 @@ const AGY_RUNNER_QUICK_ID = 'qdev_agy_runner';
 const AGY_RUNNER_NAME = 'AGY 限额跑批';
 const AGY_RUNNER_DEFAULT_PORT = 18799;
 
+const OSU_MANAGER_LAUNCH_ID = 'osu-manager01';
+const OSU_MANAGER_QUICK_ID = 'qdev_osu_manager';
+const OSU_MANAGER_DESKTOP_QUICK_ID = 'qdev_osu_manager_desktop';
+const OSU_MANAGER_NAME = 'osu!Manager';
+const OSU_MANAGER_DESKTOP_NAME = 'osu!Manager (独立窗)';
+const OSU_MANAGER_DEFAULT_PORT = 18765;
+
 function isFile(filePath, fsImpl = fs) {
   try {
     return !!filePath && fsImpl.statSync(filePath).isFile();
@@ -164,6 +171,71 @@ function detectAgyRunner(options = {}) {
         url: origin + '/healthz',
         expectReadyState: true,
         timeoutSeconds: 15,
+      },
+    };
+  }
+  return null;
+}
+
+function detectOsuManager(options = {}) {
+  const fsImpl = options.fs || fs;
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const homedir = options.homedir !== undefined ? options.homedir : os.homedir();
+  const explicitDir = String(options.osuManagerDirOverride || env.KIRAKIRA_OSU_MANAGER_DIR || '').trim();
+  const port = Number(options.osuManagerPort || env.KIRAKIRA_OSU_MANAGER_PORT || OSU_MANAGER_DEFAULT_PORT) || OSU_MANAGER_DEFAULT_PORT;
+
+  const candidates = [];
+  if (explicitDir) {
+    candidates.push(explicitDir);
+  } else if (Array.isArray(options.osuManagerRepoDirs)) {
+    candidates.push(...options.osuManagerRepoDirs);
+  } else if (Array.isArray(options.repoDirs)) {
+    // 测试传入 repoDirs 隔离环境时，不落回本机真实同级目录
+    candidates.push(...options.repoDirs);
+  } else {
+    candidates.push(path.resolve(__dirname, '..', '..', '..', '..', '..', 'game', 'osu', 'osu-manager'));
+  }
+
+  let venvPython = '';
+  if (platform === 'win32') {
+    const localAppData = options.localAppData !== undefined
+      ? options.localAppData
+      : (env.LOCALAPPDATA || (homedir ? path.join(homedir, 'AppData', 'Local') : ''));
+    if (localAppData) {
+      const candidatePy = path.join(localAppData, 'osu-manager', 'venv-backend', 'Scripts', 'python.exe');
+      if (isFile(candidatePy, fsImpl)) venvPython = candidatePy;
+    }
+  }
+
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const root = path.normalize(dir);
+    const serverScript = path.join(root, 'backend', 'server.py');
+    if (!isFile(serverScript, fsImpl)) continue;
+    const origin = 'http://127.0.0.1:' + port;
+    // 优先使用放在 %LOCALAPPDATA%\osu-manager\venv-backend 的独立后端虚拟环境（避免项目目录内建 .venv）；
+    // 缺失时回退 uv 按需拉起，保持新环境零配置可用。
+    const command = venvPython
+      ? `${quoteCommand(venvPython)} -m backend.server --host 127.0.0.1 --port ${port}`
+      : `uv run --no-project --python 3.12 --with fastapi --with uvicorn --with pythonnet --with pillow python -m backend.server --host 127.0.0.1 --port ${port}`;
+    const vbsPath = path.join(root, '启动 osu-manager.vbs');
+    const desktopTarget = isFile(vbsPath, fsImpl) ? vbsPath : '';
+    return {
+      root,
+      serverScript,
+      port,
+      pythonPath: venvPython,
+      command,
+      openUrl: origin,
+      openInInternalBrowser: true,
+      desktopTarget,
+      readiness: {
+        mode: 'http',
+        url: origin + '/api/health',
+        // /api/health 返回 {"ok": true}（无 state 字段），用 expectJsonOk 而非 expectReadyState 避免误判超时
+        expectJsonOk: true,
+        timeoutSeconds: 20,
       },
     };
   }
@@ -318,6 +390,24 @@ function buildLaunchPresets(options = {}) {
       readiness: { ...agyRunner.readiness },
     });
   }
+  const osuManager = detectOsuManager(options);
+  if (osuManager) {
+    entries.push({
+      id: OSU_MANAGER_LAUNCH_ID,
+      name: OSU_MANAGER_NAME,
+      category: LIVE2D_STUDIO_CATEGORY,
+      cwd: osuManager.root,
+      command: osuManager.command,
+      port: osuManager.port,
+      apiOrigin: '',
+      openUrl: osuManager.openUrl,
+      openInInternalBrowser: true,
+      kind: '',
+      python: 'python',
+      script: '',
+      readiness: { ...osuManager.readiness },
+    });
+  }
   return entries;
 }
 
@@ -331,8 +421,9 @@ function buildQuickLaunchConfig(baseConfig, options = {}) {
   const target = detectLive2DStudio(options);
   const ditto = detectDitto1080p(options);
   const agyRunner = detectAgyRunner(options);
+  const osuManager = detectOsuManager(options);
   const hasLive2D = !!(target && target.exePath);
-  if (!hasLive2D && !ditto && !agyRunner) return base;
+  if (!hasLive2D && !ditto && !agyRunner && !osuManager) return base;
 
   let group = base.groups.find((g) => g.name === LIVE2D_STUDIO_CATEGORY || g.id === LIVE2D_STUDIO_GROUP_ID);
   if (!group) {
@@ -378,6 +469,33 @@ function buildQuickLaunchConfig(baseConfig, options = {}) {
       || (e.type === 'web' && String(e.target || '').replace(/\/+$/, '').toLowerCase() === card.target.toLowerCase()));
     if (!exists) base.entries.push(card);
   }
+  if (osuManager) {
+    const webCard = {
+      id: OSU_MANAGER_QUICK_ID,
+      name: OSU_MANAGER_NAME,
+      type: 'web',
+      target: osuManager.openUrl,
+      openInInternalBrowser: true,
+      groupId: group.id,
+    };
+    const webExists = base.entries.some((e) => e.id === webCard.id
+      || (e.type === 'web' && String(e.target || '').replace(/\/+$/, '').toLowerCase() === webCard.target.toLowerCase()));
+    if (!webExists) base.entries.push(webCard);
+
+    if (osuManager.desktopTarget) {
+      // 启动 osu-manager.vbs 内部已切换 CurrentDirectory 到脚本所在根目录，不附加 cwd 即可通过 quick-launch-service 校验并无黑框拉起独立窗
+      const desktopCard = {
+        id: OSU_MANAGER_DESKTOP_QUICK_ID,
+        name: OSU_MANAGER_DESKTOP_NAME,
+        type: 'app',
+        target: osuManager.desktopTarget,
+        groupId: group.id,
+      };
+      const desktopExists = base.entries.some((e) => e.id === desktopCard.id
+        || (e.type === 'app' && String(e.target || '').toLowerCase() === desktopCard.target.toLowerCase()));
+      if (!desktopExists) base.entries.push(desktopCard);
+    }
+  }
   return base;
 }
 
@@ -396,10 +514,17 @@ module.exports = {
   AGY_RUNNER_QUICK_ID,
   AGY_RUNNER_NAME,
   AGY_RUNNER_DEFAULT_PORT,
+  OSU_MANAGER_LAUNCH_ID,
+  OSU_MANAGER_QUICK_ID,
+  OSU_MANAGER_DESKTOP_QUICK_ID,
+  OSU_MANAGER_NAME,
+  OSU_MANAGER_DESKTOP_NAME,
+  OSU_MANAGER_DEFAULT_PORT,
   winPathToWslPath,
   detectLive2DStudio,
   detectDitto1080p,
   detectAgyRunner,
+  detectOsuManager,
   buildLaunchPresets,
   buildQuickLaunchConfig,
 };

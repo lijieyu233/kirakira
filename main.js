@@ -5999,7 +5999,7 @@ ipcMain.handle('quick-launch:pick', async (_event, type) => {
   try {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择快速启动目标', properties: [type === 'folder' ? 'openDirectory' : 'openFile'],
-      ...(type === 'app' ? { filters: [{ name: '应用与快捷方式', extensions: ['exe', 'com', 'lnk', 'bat', 'cmd'] }] } : {}),
+      ...(type === 'app' ? { filters: [{ name: '应用与快捷方式', extensions: ['exe', 'com', 'lnk', 'bat', 'cmd', 'vbs'] }] } : {}),
     });
     const target = result.canceled ? '' : result.filePaths[0];
     return { ok: true, target, name: target ? path.basename(target, type === 'folder' ? '' : path.extname(target)) : '' };
@@ -6012,7 +6012,7 @@ ipcMain.handle('quick-launch:import', async (_event, kind, groupId) => {
       title: kind === 'config' ? '选择快速启动配置' : '选择应用或快捷方式（可多选）',
       properties: kind === 'config' ? ['openFile'] : ['openFile', 'multiSelections'],
       ...(kind === 'apps' ? { defaultPath: app.getPath('desktop') } : {}),
-      filters: kind === 'config' ? [{ name: '快速启动配置', extensions: ['json'] }] : [{ name: '应用与快捷方式', extensions: ['lnk', 'exe', 'com', 'bat', 'cmd'] }],
+      filters: kind === 'config' ? [{ name: '快速启动配置', extensions: ['json'] }] : [{ name: '应用与快捷方式', extensions: ['lnk', 'exe', 'com', 'bat', 'cmd', 'vbs'] }],
     });
     if (chosen.canceled || !chosen.filePaths.length) return { ok: true, canceled: true };
     return await quickLaunch.previewImport(kind === 'config' ? { kind, file: chosen.filePaths[0] } : { kind, targets: chosen.filePaths, groupId });

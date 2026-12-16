@@ -18,7 +18,7 @@ function targetOf(type, value) {
     return url.href;
   }
   if (!path.isAbsolute(value)) throw fail('INVALID_TARGET', '本地目标必须是绝对路径');
-  if (type === 'app' && !['.exe', '.com', '.lnk', '.bat', '.cmd'].includes(path.extname(value).toLowerCase())) throw fail('INVALID_TARGET', '应用请选择 exe、com、bat、cmd 或 lnk 快捷方式');
+  if (type === 'app' && !['.exe', '.com', '.lnk', '.bat', '.cmd', '.vbs'].includes(path.extname(value).toLowerCase())) throw fail('INVALID_TARGET', '应用请选择 exe、com、bat、cmd、vbs 或 lnk 快捷方式');
   return path.normalize(value);
 }
 const resourceKey = e => e.type + ':' + (e.type === 'web' ? e.target : (process.platform === 'win32' ? e.target.toLowerCase() : e.target).replace(/[\\/]+$/, ''));
@@ -44,7 +44,9 @@ function validate(raw, { allowDuplicateTargets = false } = {}) {
   const entryIds = new Set();
   const entries = raw.entries.map(e => {
     if (!e || typeof e.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(e.id) || entryIds.has(e.id) || !ids.has(e.groupId)) throw fail('INVALID_CONFIG', '入口标识重复、无效或分组不存在');
+    if (e.openInInternalBrowser !== undefined && typeof e.openInInternalBrowser !== 'boolean') throw fail('INVALID_CONFIG', '内置浏览器选项须为布尔值');
     const item = { id: e.id, name: text(e.name, 100, '入口名称'), type: e.type, target: targetOf(e.type, e.target), groupId: e.groupId };
+    if (item.type === 'web' && e.openInInternalBrowser === true) item.openInInternalBrowser = true;
     Object.assign(item, optionsOf({ ...e, target: item.target }, raw.format));
     const key = targetKey(item);
     if (targets.has(key) && !allowDuplicateTargets) {

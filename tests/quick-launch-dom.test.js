@@ -259,6 +259,25 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       f.sel('[data-arg-add]').click(); f.sel('[data-app-arg]').value = '独特参数'; await f.submit(); assert.equal(f.sel('[data-app-arg]').value, '独特参数'); assert(!f.sel('.ql-dialog fieldset').disabled);
       f.api.save = f.service.save; await f.submit(); f.q('ql-search').value = '独特参数'; f.q('ql-search').dispatchEvent(new f.w.Event('input')); assert.equal(f.w.document.querySelectorAll('.ql-card').length, 1);
     });
+    await test('网页入口勾选内置浏览器后，左键直接切入内置浏览器标签而不走外部浏览器', async () => {
+      const f = await fixture();
+      const shownTools = [], tabs = [];
+      f.w.App.showTool = tool => shownTools.push(tool);
+      f.w.BrowserPanel = { newTab: (url, title) => tabs.push([url, title]) };
+      f.q('ql-add').click();
+      f.field('name').value = 'osu!Manager';
+      f.field('type').value = 'web'; f.field('type').dispatchEvent(new f.w.Event('change'));
+      assert(!f.sel('[data-web-options]').hidden);
+      f.field('target').value = 'http://127.0.0.1:18765';
+      f.sel('[name="openInInternalBrowser"]').checked = true;
+      await f.submit();
+      const entry = (await f.service.load()).config.entries[0];
+      assert.equal(entry.openInInternalBrowser, true);
+      f.click('open', entry.id);
+      assert.deepEqual(shownTools, ['browser']);
+      assert.deepEqual(tabs, [['http://127.0.0.1:18765/', 'osu!Manager']]);
+      assert.equal(f.calls.length, 0);
+    });
     console.log('\n快速启动DOM：' + passed + ' 通过 / 0 失败');
   } finally { for (const dom of fixtures) dom.window.close(); fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

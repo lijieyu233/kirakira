@@ -226,6 +226,22 @@ async function saveEntries(f, entries) { const r = await f.service.load(); const
       assert.equal((await f.service.open('entry', old.version)).errorCode, 'VERSION_CONFLICT'); assert.equal(calls.length, 0);
       assert((await f.service.open('entry', (await f.service.load()).version)).ok); assert.deepEqual(calls, ['https://example.com/new']);
     });
+    await test('支持 .vbs 应用入口与网页 openInInternalBrowser 标记校验和持久化回读', async () => {
+      const calls = [], f = fixture({ openPath: async target => { calls.push(['path', target]); return ''; } });
+      const vbs = path.join(f.dir, '启动 工具.vbs'); fs.writeFileSync(vbs, 'WScript.Quit 0');
+      const entries = [
+        item('app', vbs, 'vbs-app'),
+        { ...item('web', 'http://127.0.0.1:18765', 'internal-web'), openInInternalBrowser: true },
+      ];
+      const saved = await saveEntries(f, entries);
+      assert(saved.ok, saved.error);
+      const reloaded = await createService(f.file).load();
+      assert.equal(reloaded.config.entries[0].target, vbs);
+      assert.equal(reloaded.config.entries[1].openInInternalBrowser, true);
+      assert((await f.service.open('vbs-app')).ok);
+      assert.deepEqual(calls, [['path', vbs]]);
+      assert.throws(() => validate({ ...defaults(), entries: [{ ...item('web', 'http://127.0.0.1:18765'), openInInternalBrowser: 'yes' }] }));
+    });
     console.log('\n快速启动服务：' + passed + ' 通过 / 0 失败');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

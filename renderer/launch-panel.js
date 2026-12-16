@@ -27,6 +27,15 @@ const LaunchPanel = (() => {
   const blockedConfig = () => configBusy || configLoading || !!configError;
   const labels = { start: '启动', stop: '停止', restart: '重启', delete: '删除' };
   const resolvedOpenUrl = e => e.openUrl || (e.port ? 'http://127.0.0.1:' + e.port : '');
+  function openEntryUrl(entry, url) {
+    if (!url) return;
+    if (entry && entry.openInInternalBrowser === true && window.BrowserPanel && typeof window.BrowserPanel.newTab === 'function') {
+      window.App?.showTool?.('browser');
+      window.BrowserPanel.newTab(url, entry.name || '');
+      return;
+    }
+    if (L() && typeof L().openUrl === 'function') L().openUrl(url);
+  }
   const reason = error => String(error && error.message || error || '操作未确认');
   const fingerprint = e => JSON.stringify(e);
   const ownedRunning = s => s.ownership === 'owned' && (s.processAlive || s.alive && (s.by === 'proc' || s.by === 'pid'));
@@ -232,7 +241,7 @@ const LaunchPanel = (() => {
       const btn = ev.target && ev.target.closest ? ev.target.closest('.lm-extra-url-btn') : null;
       if (!btn || btn.disabled) return;
       const href = btn.dataset.url;
-      if (href && /^https?:\/\//i.test(href) && L() && typeof L().openUrl === 'function') L().openUrl(href);
+      if (href && /^https?:\/\//i.test(href)) openEntryUrl(byId(selectedId), href);
     });
     const openBtn = q('lm-open');
     if (openBtn) openBtn.after(extraUrlsBar);
@@ -1139,6 +1148,9 @@ const LaunchPanel = (() => {
     if (existing && Array.isArray(existing.extraUrls) && existing.extraUrls.length) {
       item.extraUrls = existing.extraUrls.map(u => ({ ...u }));
     }
+    if (existing && existing.openInInternalBrowser === true) {
+      item.openInInternalBrowser = true;
+    }
     if (!item.name || !item.command) { toast('名称与启动命令必填', 'err'); return; }
     if (item.readiness.mode !== 'none') {
       item.readiness.timeoutSeconds = Number(v('readyTimeout'));
@@ -1235,7 +1247,7 @@ const LaunchPanel = (() => {
           if (e && (kind === 'start' || kind === 'stop')) act(e, kind);
           if (e && kind === 'open') {
             const url = e.openUrl || (e.port ? 'http://127.0.0.1:' + e.port : '');
-            if (url) L().openUrl(url);
+            if (url) openEntryUrl(e, url);
           }
         }
       });
@@ -1262,7 +1274,7 @@ const LaunchPanel = (() => {
     on('lm-start', () => { const e = byId(selectedId); if (e) act(e, 'start'); });
     on('lm-stop', () => { const e = byId(selectedId); if (e) act(e, 'stop'); });
     on('lm-restart', () => { const e = byId(selectedId); if (e) act(e, 'restart'); });
-    on('lm-open', () => { const e = byId(selectedId); if (e && resolvedOpenUrl(e)) L().openUrl(resolvedOpenUrl(e)); });
+    on('lm-open', () => { const e = byId(selectedId); if (e && resolvedOpenUrl(e)) openEntryUrl(e, resolvedOpenUrl(e)); });
     on('lm-edit', () => { closeEntryMore(); const e = byId(selectedId); if (e) openDialog(e); });
     on('lm-del', () => { closeEntryMore(); if (selectedId) removeEntry(selectedId); });
 
