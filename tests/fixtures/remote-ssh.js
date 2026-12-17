@@ -1,10 +1,12 @@
 // 只监听回环地址；使用真实SSH协议，避免测试触碰用户服务器。
-const fs = require('fs'), path = require('path'), { generateKeyPairSync } = require('crypto');
+const fs = require('fs'), path = require('path'), net = require('net'), { generateKeyPairSync } = require('crypto');
 const { Server, utils } = require('ssh2');
 const { STATUS_CODE: S, flagsToString } = utils.sftp;
 async function start(root, options = {}) {
   const key = options.key || generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' });
-  const clients = new Set(), shells = [], modes = new Map(), control = { execReply: [], execLog: [], failWrite: false, delayWrite: 0, directoryEntries: new Map(), readDirBatchSize: 0, delayReadDir: 0, failReadDir: false, activeReads: 0, maxActiveReads: 0, readDirCalls: 0, closedDirs: 0, modes };
+  const expectedUser = options.username || 'fixture';
+  const expectedPass = options.password || 'fixture-secret';
+  const clients = new Set(), forwardServers = new Set(), shells = [], modes = new Map(), control = { execReply: [], execLog: [], tcpipLog: [], failTcpip: false, failForwardIn: false, totalClients: 0, failWrite: false, delayWrite: 0, directoryEntries: new Map(), readDirBatchSize: 0, delayReadDir: 0, failReadDir: false, activeReads: 0, maxActiveReads: 0, readDirCalls: 0, closedDirs: 0, modes };
   const resolve = p => { const dest = path.resolve(root, '.' + path.posix.resolve('/', p)); if (dest !== root && !dest.startsWith(root + path.sep)) throw Error('越界'); return dest; };
   // follow=true 时走 statSync：SFTP 的 STAT 是跟随链接的，LSTAT 不跟随 ——
   // 两者结果不同正是「判断符号链接指向目录还是文件」的依据（2026-11-04 远程文件面板）。
@@ -15,8 +17,83 @@ async function start(root, options = {}) {
     return { mode, uid: 0, gid: 0, size: s.size, atime: Math.floor(s.atimeMs / 1000), mtime: Math.floor(s.mtimeMs / 1000) };
   };
   const server = new Server({ hostKeys: [key] }, client => {
-    clients.add(client); client.on('error', () => {}); client.on('close', () => clients.delete(client));
-    client.on('authentication', ctx => { const publicKey = options.publicKey && utils.parseKey(options.publicKey); if (ctx.username === 'fixture' && (ctx.method === 'password' && ctx.password === 'fixture-secret' || ctx.method === 'publickey' && publicKey && ctx.key.data.equals(publicKey.getPublicSSH()) && (!ctx.signature || publicKey.verify(ctx.blob, ctx.signature, ctx.hashAlgo)))) ctx.accept(); else ctx.reject(); });
+    clients.add(client); control.totalClients++;
+    const clientForwards = new Map();
+    client.on('error', () => {});
+    client.on('close', () => {
+      clients.delete(client);
+      for (const entry of clientForwards.values()) {
+        forwardServers.delete(entry);
+        for (const sock of entry.sockets) try { sock.destroy(); } catch {}
+        try { entry.server.close(); } catch {}
+      }
+      clientForwards.clear();
+    });
+    client.on('authentication', ctx => { const publicKey = options.publicKey && utils.parseKey(options.publicKey); if (ctx.username === expectedUser && (ctx.method === 'password' && ctx.password === expectedPass || ctx.method === 'publickey' && publicKey && ctx.key.data.equals(publicKey.getPublicSSH()) && (!ctx.signature || publicKey.verify(ctx.blob, ctx.signature, ctx.hashAlgo)))) ctx.accept(); else ctx.reject(); });
+    client.on('tcpip', (accept, reject, info) => {
+      control.tcpipLog.push({ srcIP: info.srcIP, srcPort: info.srcPort, destIP: info.destIP, destPort: info.destPort });
+      if (control.failTcpip) return reject();
+      const upstream = net.connect({ host: info.destIP, port: info.destPort });
+      let opened = false;
+      upstream.once('connect', () => {
+        opened = true;
+        const stream = accept();
+        stream.on('error', () => { try { upstream.destroy(); } catch {} });
+        upstream.on('error', () => { try { stream.destroy(); } catch {} });
+        stream.on('close', () => { try { upstream.destroy(); } catch {} });
+        upstream.on('close', () => { try { stream.destroy(); } catch {} });
+        stream.pipe(upstream);
+        upstream.pipe(stream);
+      });
+      upstream.on('error', () => { if (!opened) reject(); });
+    });
+    client.on('request', (accept, reject, name, info) => {
+      if (name === 'tcpip-forward') {
+        if (control.failForwardIn) return reject?.();
+        const rawBind = info.bindAddr || '127.0.0.1';
+        const listenHost = rawBind === '0.0.0.0' || rawBind === '::' || !rawBind ? '127.0.0.1' : rawBind;
+        const sockets = new Set();
+        const fwdServer = net.createServer(sock => {
+          sockets.add(sock);
+          sock.on('close', () => sockets.delete(sock));
+          sock.on('error', () => { try { sock.destroy(); } catch {} });
+          sock.pause();
+          const addr = fwdServer.address();
+          const boundPort = addr ? addr.port : info.bindPort;
+          client.forwardOut(rawBind, boundPort, sock.remoteAddress || '127.0.0.1', sock.remotePort || 0, (err, stream) => {
+            if (err || sock.destroyed) { try { sock.destroy(); } catch {} try { stream?.close?.(); } catch {} return; }
+            stream.on('error', () => { try { sock.destroy(); } catch {} });
+            stream.on('close', () => { try { sock.destroy(); } catch {} });
+            sock.on('close', () => { try { stream.close?.(); stream.destroy?.(); } catch {} });
+            stream.pipe(sock);
+            sock.pipe(stream);
+            sock.resume();
+          });
+        });
+        fwdServer.on('error', () => reject?.());
+        fwdServer.listen(info.bindPort || 0, listenHost, () => {
+          const actualPort = fwdServer.address().port;
+          const entry = { server: fwdServer, sockets, bindAddr: rawBind, port: actualPort };
+          clientForwards.set(`${rawBind}:${actualPort}`, entry);
+          forwardServers.add(entry);
+          accept?.(actualPort);
+        });
+        return;
+      }
+      if (name === 'cancel-tcpip-forward') {
+        const entry = clientForwards.get(`${info.bindAddr || '127.0.0.1'}:${info.bindPort}`) || clientForwards.get(`${info.bindAddr}:${info.bindPort}`);
+        if (entry) {
+          clientForwards.delete(`${entry.bindAddr}:${entry.port}`);
+          forwardServers.delete(entry);
+          for (const sock of entry.sockets) try { sock.destroy(); } catch {}
+          entry.server.close(() => accept?.());
+        } else {
+          accept?.();
+        }
+        return;
+      }
+      reject?.();
+    });
     client.on('ready', () => client.on('session', accept => {
       const session = accept(); let pty; const windowChanges = [];
       session.on('pty', (accept, _reject, info) => { pty = info; accept(); });
@@ -146,6 +223,6 @@ async function start(root, options = {}) {
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(options.port || 0, '127.0.0.1', resolve); });
   let closed = false;
-  return { key, port: server.address().port, control, shells, close: async () => { if (closed) return; closed = true; clients.forEach(c => c.end()); await new Promise(r => server.close(r)); } };
+  return { key, port: server.address().port, control, clients, shells, close: async () => { if (closed) return; closed = true; for (const entry of forwardServers) { for (const sock of entry.sockets) try { sock.destroy(); } catch {} try { entry.server.close(); } catch {} } forwardServers.clear(); clients.forEach(c => c.end()); await new Promise(r => server.close(r)); } };
 }
 module.exports = { start };
