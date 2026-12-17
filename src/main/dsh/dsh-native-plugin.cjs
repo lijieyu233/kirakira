@@ -1,4 +1,4 @@
-const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{randomUUID,randomBytes}=require('node:crypto'),{pathToFileURL}=require('node:url');
 
 // 插件运行在用户原本的桌面 DSH 宿主中；不创建另一套 Agent、模型或工具环境。
 class MyIdeNativeBridge {
@@ -7,9 +7,38 @@ class MyIdeNativeBridge {
   constructor(ctx,config={}){
     const file=path.resolve(config.discoveryFile||path.join(process.env.DSH_HOME||path.join(os.homedir(),'.dsh'),'myide-native.json'));
     const nonce=randomUUID(),bindings=new Map(),feeds=new Map(),pending=new Map();
+    // DSH 0.3 移除了 connection.authenticatedUrl。此时由本插件自行签发本机凭据：
+    // web/CLI 与 Desktop 两种宿主都通过同一个 Cookie 准入，不再依赖宿主登录入口。
+    const legacyUrl=typeof ctx.connection.authenticatedUrl==='function';
+    const authCookie='dsh-myide-session',authToken=legacyUrl?'':randomBytes(32).toString('base64url');
+    let authPeer;
+    if(!legacyUrl){
+      const authentication=ctx.get('connection.authentication')||ctx.connection.authentication;
+      if(!authentication||typeof authentication.register!=='function'||typeof ctx.connection.createPeer!=='function')throw Error('MyIDE 连接器无法注册本机授权');
+      authentication.register({authenticate:request=>{
+        const headers=request?.headers,cookie=typeof headers?.get==='function'?headers.get('cookie'):headers?.cookie,raw=Array.isArray(cookie)?cookie.join('; '):cookie;
+        if(typeof raw!=='string')return undefined;
+        let value;for(const part of raw.split(';')){
+          const index=part.indexOf('=');if(index>0&&part.slice(0,index).trim()===authCookie){value=part.slice(index+1).trim();break;}
+        }
+        if(value!==authToken)return undefined;
+        if(!authPeer||authPeer.signal.aborted)authPeer=ctx.connection.createPeer({principal:{kind:'owner'},interactions:'answer'});
+        return authPeer;
+      }});
+      ctx.effect(()=>ctx.on('webserver/request',async(request,response,next)=>{
+        if(request?.socket?.destroyed||response?.destroyed||request?.signal?.aborted)return;
+        const url=new URL(request.url??'/','http://dsh.invalid');
+        if(url.pathname==='/'&&url.searchParams.get('myideToken')===authToken){
+          response.writeHead(303,{'Set-Cookie':authCookie+'='+authToken+'; Path=/; HttpOnly; SameSite=Lax','Location':'./','Cache-Control':'no-store'});
+          response.end();return;
+        }
+        await next();
+      }));
+    }
     ctx.effect(()=>{
       const port=ctx.webServer.port;if(!Number.isInteger(port)||port<1||port>65535)throw Error('MyIDE 连接器等待原生 DSH 端口');
-      const url=ctx.connection.authenticatedUrl('http://127.0.0.1:'+port);
+      const base='http://127.0.0.1:'+port;
+      const url=legacyUrl?ctx.connection.authenticatedUrl(base):base+'/?myideToken='+authToken;
       fs.mkdirSync(path.dirname(file),{recursive:true});
       fs.writeFileSync(file,JSON.stringify({version:1,revision:config.revision,pid:process.pid,profile:ctx.get('profileContext')?.name||'',url,nonce}),{mode:0o600});
       return ()=>{try{if(JSON.parse(fs.readFileSync(file,'utf8')).nonce===nonce)fs.unlinkSync(file);}catch{}};
@@ -17,7 +46,7 @@ class MyIdeNativeBridge {
     // 准入查询必须无副作用：旧 probe 竟用假 MCP 地址调用 attach，会拆掉真实连接。
     const checkSession=async request=>{
       if(!request||typeof request.sessionId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(request.sessionId)||typeof request.cwd!=='string')throw Error('MyIDE 会话身份无效');
-      const {items}=await ctx.sessionController.list({});
+      const {items}=await ctx.sessionController.list({},AbortSignal.timeout(15000));
       const item=items.find(item=>item.sessionId===request.sessionId);
       if(!item)throw Error('该会话已不在 DSH 的会话目录里');
       if(item.origin==='subagent'||item.projections?.values?.subagent)throw Error('不能接手子任务会话');
@@ -37,11 +66,15 @@ class MyIdeNativeBridge {
     const observers=new Set(),interactions=new Map();
     const liveRoot=id=>{
       const agent=ctx.agents.get(id);
-      return agent?.id===id&&ctx.agents.roots?.().includes(agent)?agent:undefined;
+      if(agent?.id!==id)return undefined;
+      if(typeof ctx.agents.roots==='function')return ctx.agents.roots().includes(agent)?agent:undefined;
+      return agent.session?.header?.origin==='subagent'?undefined:agent;
     };
     const projectionValues=id=>{
       const agent=ctx.agents.get(id),projections=ctx.get('sessionProjections');
-      return agent&&projections?.snapshot?projections.snapshot(agent.session,['userQuestions','inbox']).values:undefined;
+      if(!agent||!projections)return undefined;
+      if(typeof projections.getProjections==='function')return projections.getProjections(agent.session,['userQuestions','inbox']).values;
+      return typeof projections.snapshot==='function'?projections.snapshot(agent.session,['userQuestions','inbox']).values:undefined;
     };
     const questionView=(id,fallback)=>projectionValues(id)?.userQuestions??fallback;
     const validAnswers=(questions,answers)=>Array.isArray(questions)&&Array.isArray(answers)&&questions.length===answers.length&&new Set(answers.map(answer=>answer?.id)).size===answers.length&&answers.every(answer=>{

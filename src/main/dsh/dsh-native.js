@@ -204,7 +204,7 @@ function inputQueueView(state,asOfSeq=null){
 class NativeRpc extends EventEmitter {
   // existing：宿主会话目录里见过的 id 集合。session/resume 只肯接手这里面的会话，
   // 免得拼错的 id 被宿主 create 成一条没人认领的幽灵会话。
-  constructor(url,cookie,fetcher=fetch){super();this.url=url;this.cookie=cookie;this.fetch=fetcher;this.closed=false;this.sessions=new Map();this.answers=new Map();this.sequence=0;this.existing=new Set();}
+  constructor(url,cookie,fetcher=fetch){super();this.url=url;this.cookie=cookie;this.fetch=fetcher;this.closed=false;this.sessions=new Map();this.answers=new Map();this.sequence=0;this.existing=new Set();this.modelCatalogEndpoint=null;}
   async http(url,init,{preserveConnection=false}={}){
     try{const response=await this.fetch(url,init);if(!preserveConnection&&[401,403].includes(response.status))this.close();return response;}
     catch(error){if(!preserveConnection&&(!init.signal?.aborted||init.signal.reason?.name==='TimeoutError'))this.close();throw error;}
@@ -231,8 +231,14 @@ class NativeRpc extends EventEmitter {
     return body?.result||{ok:false,error:{message:'连接器无响应'}};
   }
   notifyUpdate(id,update){this.emit('notification',{method:'session/update',params:{sessionId:id,update}});}
+  // DSH 0.3 把目录从 session/modelCatalog 迁到 models/catalog；保留旧入口回退，兼容尚未升级的本机宿主。
+  async modelCatalog(){
+    if(this.modelCatalogEndpoint)return this.call(this.modelCatalogEndpoint,{});
+    try{const catalog=await this.call('session/modelCatalog',{});this.modelCatalogEndpoint='session/modelCatalog';return catalog;}
+    catch(error){try{const catalog=await this.call('models/catalog',{});this.modelCatalogEndpoint='models/catalog';return catalog;}catch{throw error;}}
+  }
   async refreshOptions(id){
-    const catalog=await this.call('session/modelCatalog'),projection=await this.call('session/projections',{request:{sessionId:id}}),selected=projection?.values?.modelSelection?.next||projection?.values?.modelSelection?.lastUsed||catalog.default;
+    const catalog=await this.modelCatalog(),projection=await this.call('session/projections',{request:{sessionId:id}}),selected=projection?.values?.modelSelection?.next||projection?.values?.modelSelection?.lastUsed||catalog.default;
     // 失效历史选择只读保留：既不能把缺失模型误报为推理强度错误，也不能在查看目录时改写它。
     const normalized=modelInfo(catalog,selected)?selectionWithReasoning(catalog,selected):{...selected};
     if(normalized.reasoningEffort!==selected.reasoningEffort)await this.call('session/selectModel',{request:{sessionId:id,...normalized}});
@@ -256,7 +262,7 @@ class NativeRpc extends EventEmitter {
   }
   async request(method,params){
     if(this.closed)throw Error('原生 DSH 连接已断开');
-    if(method==='session/catalog')return {configOptions:configOptions(await this.call('session/modelCatalog'))};
+    if(method==='session/catalog')return {configOptions:configOptions(await this.modelCatalog())};
     // 宿主自己的会话目录：一次给出 title / running / cwd / updatedAt，
     // 是「在 MyIDE 里看到 DSH 正在跑的会话」唯一可靠来源（2026-11-01 用户要求三项同步）。
     // 注意 session/list 的 args 要写成 {_request:{}}，而 session/rename 要写成 {request:{...}}
