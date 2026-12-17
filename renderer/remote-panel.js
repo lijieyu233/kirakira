@@ -269,8 +269,8 @@ window.RemotePanel = (() => {
     };
     f.elements.name.focus();
   }
-  function credentials(profile, titlePrefix = '连接 ') {
-    if (profile.hasSecret || profile.auth === 'agent') return Promise.resolve({});
+  function credentials(profile, titlePrefix = '连接 ', forcePrompt = false) {
+    if ((!forcePrompt && profile.hasSecret) || profile.auth === 'agent') return Promise.resolve({});
     return new Promise(resolve => {
       const box = document.createElement('div'); box.className = 'remote-form'; box.dataset.selfEsc = '1';
       box.innerHTML = `<div class="m-head">${esc(titlePrefix)}${esc(profile.name)}<button type="button" class="x" aria-label="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><form class="m-body"><label>${profile.auth === 'password' ? '密码' : '私钥口令（可留空）'}<input type="password" name="secret" autocomplete="off"></label><div class="m-foot"><button type="button" class="tb-btn">取消</button><button type="submit" class="tb-btn m-ok">连接</button></div></form>`;
@@ -311,7 +311,21 @@ window.RemotePanel = (() => {
     try {
       const supplied = await resolveChainCredentials(profile); if (supplied === null) return;
       notify('正在连接 ' + profile.name + '…');
-      const result = await call('connect', profile.id, supplied);
+      let result;
+      try {
+        result = await call('connect', profile.id, supplied);
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        if (/无法解密/.test(msg) && !profile.jumpProfileId && profile.auth !== 'agent') {
+          notify('已保存的凭据无法在当前环境解密，请重新输入', true);
+          const retryCred = await credentials(profile, '重新输入凭据：', true);
+          if (retryCred === null) return;
+          notify('正在连接 ' + profile.name + '…');
+          result = await call('connect', profile.id, retryCred);
+        } else {
+          throw err;
+        }
+      }
       sessions.set(result.id, result);
       if (oldSessionId) await restoreSessionAfterReconnect(result, oldSessionId);
       else { await activateSession(result.id); await newTerminal(); }
@@ -1496,34 +1510,33 @@ window.RemotePanel = (() => {
    */
   const tableColumns = cat => ({
     docker: [
-      { id: 'name', label: '名称', width: '12.88rem', grow: true, sortable: true },
-      { id: 'status', label: '状态', width: '5.98rem', align: 'left' },
-      { id: 'cpu', label: 'CPU', width: '4.60rem', align: 'right', sortable: true },
-      { id: 'mem', label: '内存', width: '5.98rem', align: 'right', sortable: true },
-      { id: 'ports', label: '端口', width: '7.36rem' },
-      { id: 'uptime', label: '运行时长', width: '5.98rem', align: 'right' },
-      // 「重启」整列几乎都是 —（多数容器没配重启策略），白占 3.68rem，收窄
-      { id: 'restarts', label: '重启', width: '3.00rem', align: 'right' },
-      { id: 'image', label: '镜像', width: '13.80rem', grow: true, fade: true },
+      { id: 'name', label: '名称', width: '10.5rem', grow: true, sortable: true },
+      { id: 'status', label: '状态', width: '4.8rem', align: 'left' },
+      { id: 'cpu', label: 'CPU', width: '4.2rem', align: 'right', sortable: true },
+      { id: 'mem', label: '内存', width: '5.2rem', align: 'right', sortable: true },
+      { id: 'ports', label: '端口', width: '6.2rem' },
+      { id: 'uptime', label: '运行时长', width: '5.2rem', align: 'right' },
+      { id: 'restarts', label: '重启', width: '2.8rem', align: 'right' },
+      { id: 'image', label: '镜像', width: '10.5rem', grow: true, fade: true },
     ],
     svc: [
-      { id: 'name', label: '服务', width: '14.72rem', grow: true, sortable: true },
-      { id: 'status', label: '状态', width: '5.52rem' },
-      { id: 'mem', label: '内存', width: '5.98rem', align: 'right', sortable: true },
+      { id: 'name', label: '服务', width: '13rem', grow: true, sortable: true },
+      { id: 'status', label: '状态', width: '4.8rem' },
+      { id: 'mem', label: '内存', width: '5.2rem', align: 'right', sortable: true },
       // 与 Docker / 进程统一叫「运行时长」（原「已运行」）
-      { id: 'uptime', label: '运行时长', width: '7.82rem', align: 'right' },
-      { id: 'enabled', label: '自启', width: '4.14rem', align: 'center' },
-      { id: 'desc', label: '描述', width: '12.88rem', grow: true, fade: true },
+      { id: 'uptime', label: '运行时长', width: '6.5rem', align: 'right' },
+      { id: 'enabled', label: '自启', width: '3.4rem', align: 'center' },
+      { id: 'desc', label: '描述', width: '12.5rem', grow: true, fade: true },
     ],
     proc: [
-      { id: 'name', label: '进程', width: '11.04rem', grow: true, sortable: true },
-      { id: 'pid', label: 'PID', width: '5.06rem', align: 'right' },
-      { id: 'cpu', label: 'CPU', width: '4.60rem', align: 'right', sortable: true },
+      { id: 'name', label: '进程', width: '10rem', grow: true, sortable: true },
+      { id: 'pid', label: 'PID', width: '4.6rem', align: 'right' },
+      { id: 'cpu', label: 'CPU', width: '4.2rem', align: 'right', sortable: true },
       // 「内存」= 绝对大小，「占比」= 百分比；三个分类的「内存」含义一致
-      { id: 'rss', label: '内存', width: '5.52rem', align: 'right', sortable: true },
-      { id: 'mem', label: '占比', width: '4.60rem', align: 'right', sortable: true },
-      { id: 'etime', label: '运行时长', width: '7.36rem', align: 'right' },
-      { id: 'args', label: '命令行', width: '14.72rem', grow: true, fade: true, mono: true },
+      { id: 'rss', label: '内存', width: '5.2rem', align: 'right', sortable: true },
+      { id: 'mem', label: '占比', width: '4.2rem', align: 'right', sortable: true },
+      { id: 'etime', label: '运行时长', width: '6.2rem', align: 'right' },
+      { id: 'args', label: '命令行', width: '12.5rem', grow: true, fade: true, mono: true },
     ],
     port: [
       { id: 'port', label: '端口', width: '5.52rem', align: 'right', sortable: true },
@@ -1534,18 +1547,18 @@ window.RemotePanel = (() => {
       { id: 'owner', label: '所属容器', width: '9.20rem', grow: true, fade: true },
     ],
     disk: [
-      { id: 'name', label: '挂载点 / 项目', width: '11.50rem', grow: true, sortable: true },
-      { id: 'percent', label: '占比', width: '5.52rem', align: 'right', sortable: true },
-      { id: 'used', label: '已用', width: '5.98rem', align: 'right' },
-      { id: 'avail', label: '可用', width: '5.98rem', align: 'right' },
-      { id: 'total', label: '总量', width: '5.98rem', align: 'right' },
-      { id: 'fs', label: '设备 / 说明', width: '12.88rem', grow: true, fade: true },
+      { id: 'name', label: '挂载点 / 项目', width: '11rem', grow: true, sortable: true },
+      { id: 'percent', label: '占比', width: '4.8rem', align: 'right', sortable: true },
+      { id: 'used', label: '已用', width: '5.2rem', align: 'right' },
+      { id: 'avail', label: '可用', width: '5.2rem', align: 'right' },
+      { id: 'total', label: '总量', width: '5.2rem', align: 'right' },
+      { id: 'fs', label: '设备 / 说明', width: '11rem', grow: true, fade: true },
     ],
     cron: [
-      { id: 'name', label: '任务 / 定时器', width: '13.80rem', grow: true, sortable: true },
-      { id: 'type', label: '类型', width: '5.52rem', align: 'center' },
-      { id: 'schedule', label: '计划 / 下次触发', width: '13.80rem', grow: true },
-      { id: 'target', label: '触发目标 / 命令', width: '15.64rem', grow: true, mono: true, fade: true },
+      { id: 'name', label: '任务 / 定时器', width: '12rem', grow: true, sortable: true },
+      { id: 'type', label: '类型', width: '4.4rem', align: 'center' },
+      { id: 'schedule', label: '计划 / 下次触发', width: '12rem', grow: true },
+      { id: 'target', label: '触发目标 / 命令', width: '12rem', grow: true, mono: true, fade: true },
     ],
     logs: [
       { id: 'name', label: '日志 / 诊断项', width: '15.64rem', grow: true, sortable: true },
@@ -1558,9 +1571,9 @@ window.RemotePanel = (() => {
     ],
   }[cat] || []);
 
-  /** 列的统一 flex 值：grow 列吃掉剩余宽度，其余固定宽度。
+  /** 列的统一 flex 值：grow 列吃掉剩余宽度，但不允许收缩到低于基准宽度。
    *  表头与单元格必须都走这个函数，否则会各算各的、彻底错位。 */
-  const colFlex = c => (c.grow ? '1 1 ' + c.width : '0 0 ' + c.width);
+  const colFlex = c => (c.grow ? '1 0 ' + c.width : '0 0 ' + c.width);
 
   /**
    * 排序可选项（给下拉用）。
@@ -2144,9 +2157,11 @@ window.RemotePanel = (() => {
     // 工具行（2026-10-28）：搜索 / 只看异常 / 排序 / 计数
     const opts = sortOptions(opsCat);
     const optSig = opts.map(([v, label]) => v + ':' + label).join('|');
-    const countText = rows.length === rawRows.length
-      ? '共 ' + rawRows.length
-      : '筛出 ' + rows.length + ' / 共 ' + rawRows.length;
+    const realRawCount = rawRows.filter(r => !r.isMaint && !r.isQuick).length;
+    const realShownCount = rows.filter(r => !r.isMaint && !r.isQuick).length;
+    const countText = realShownCount === realRawCount
+      ? '共 ' + realRawCount
+      : '筛出 ' + realShownCount + ' / 共 ' + realRawCount;
     const toolbar = '<div class="remote-ops-tools">'
       + '<input class="remote-ops-search" type="search" placeholder="搜索名称 / 镜像 / 命令行 / 端口…"'
       + ' value="' + esc(st.q) + '" data-ops-search="' + esc(opsCat) + '" aria-label="搜索">'
@@ -2218,7 +2233,7 @@ window.RemotePanel = (() => {
       // 两处都显示就是「健康 ... 健康」的重复（2026-10-28 截图发现）
       const nameCol = cols.find(c => c.id === 'name');
       const nameCell = '<span class="remote-ops-td remote-ops-td-name" style="flex:'
-        + (nameCol ? colFlex(nameCol) : '1 1 12em') + '">'
+        + (nameCol ? colFlex(nameCol) : '1 0 10.5rem') + '">'
         + '<i class="remote-ops-dot ' + r.state + '"></i>'
         + '<span class="remote-ops-name" title="' + esc(r.name) + '">' + esc(r.name) + '</span>'
         + '</span>';
@@ -3306,7 +3321,7 @@ window.RemotePanel = (() => {
     q('remote-files').innerHTML = ['local', 'remote'].map(side => {
       const isRemote = side === 'remote';
       const extraTools = isRemote
-        ? `<button class="vt-btn" data-action="chmod" title="修改选中项目的八进制权限">权限 (chmod)</button><button class="vt-btn" data-action="search" title="按文件名或内容搜索远程目录">搜索远程文件</button>`
+        ? `<button class="vt-btn" data-action="chmod" title="修改选中项目的八进制权限 (chmod)">权限</button><button class="vt-btn" data-action="search" title="按文件名或内容搜索远程目录">搜索</button>`
         : '';
       const searchHtml = isRemote
         ? `<div class="remote-search-bar hidden" data-search-bar><select class="remote-search-mode" data-search-mode aria-label="检索方式"><option value="name">文件名</option><option value="content">内容</option></select><input class="remote-search-input" type="search" data-search-query placeholder="输入文件名关键字（如 *.conf）…" autocomplete="off" spellcheck="false" aria-label="远程搜索关键词"><button type="button" class="vt-btn" data-search-run>检索</button><button type="button" class="vt-btn" data-search-close title="关闭搜索">关闭</button></div><div class="remote-search-results hidden" data-search-results></div>`

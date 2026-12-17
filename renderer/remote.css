@@ -553,8 +553,8 @@
 
 /* ---------- 表格化列表（2026-10-28）---------- */
 .remote-ops-thead { display: flex; align-items: center; gap: .6em; padding: .42em .9em .42em .9em;
-  /* 与行同宽：靠 min-width: max-content 按列宽撑开，父级横向滚动 */
-  min-width: max-content;
+  /* 与行同宽：靠 min-width: max-content 按列宽撑开，宽屏铺满 100%，窄屏横向滚动 */
+  min-width: max-content; width: 100%;
   font-size: .78rem; line-height: 1.4; color: var(--text-dim); border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
   position: sticky; top: 0; z-index: 2; }
@@ -563,17 +563,18 @@
 .remote-ops-th.is-sortable:hover { color: var(--text-bright); }
 .remote-ops-th.is-active { color: var(--accent); font-weight: 600; }
 #remote-main .remote-ops-sort-ic { display: inline-block; width: .9em; height: .9em; vertical-align: -.15em; margin-left: .2em; }
-.remote-ops-th-acts { flex: 0 0 15.5rem; text-align: right; }
+.remote-ops-th-acts { flex: 0 0 12.5rem; text-align: right; }
 .remote-ops-arrow { font-style: normal; opacity: .7; }
 
 .remote-ops-row { display: flex; align-items: center; gap: .6em; padding: .42em .9em;
+  min-width: max-content; width: 100%;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent); }
 .remote-ops-td { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; flex-shrink: 0; font-size: .86rem; color: var(--text); }
 .remote-ops-td-name { display: flex; align-items: center; gap: .4em; min-width: 0; overflow: hidden; }
 .remote-ops-td.is-num { font-variant-numeric: tabular-nums; color: var(--text-dim); }
 .remote-ops-td.is-mono { font-family: var(--font-mono); font-size: .78em; color: var(--text-dim); }
-.remote-ops-td-acts { flex: 0 0 15.5rem; box-sizing: border-box; }
+.remote-ops-td-acts { flex: 0 0 12.5rem; box-sizing: border-box; display: flex; align-items: center; justify-content: flex-end; overflow: visible; }
 .remote-ops-td[data-level=ok] { color: var(--green); }
 .remote-ops-td[data-level=warn] { color: var(--yellow); }
 .remote-ops-td[data-level=bad] { color: var(--red); font-weight: 600; }
@@ -607,7 +608,7 @@
 
 /* ---------- 列表分组头（服务 / 进程按状态分组）---------- */
 .remote-ops-group {
-  display: flex; align-items: center; gap: .45em; width: 100%;
+  display: flex; align-items: center; gap: .45em; width: 100%; min-width: max-content; box-sizing: border-box;
   padding: .42em .6em; margin: .15em 0;
   border: 0; border-radius: var(--ui-radius, 6px); background: color-mix(in srgb, var(--text) 5%, transparent);
   color: var(--text-dim); font: inherit; font-size: .82em; cursor: pointer; text-align: left;
@@ -650,8 +651,8 @@
 #remote-main .remote-col-btn.is-active { color:var(--accent); font-weight:600; }
 .remote-col-name { flex:1 1 auto; min-width:0; justify-content:flex-start; }
 .remote-col-label.remote-file-mode { text-align:left; }
-.remote-file-mode { flex:0 0 5.6em; font-family:var(--font-mono); font-size:.78em; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.remote-file-mtime,.remote-col-mtime { flex:0 0 9.4em; font-variant-numeric:tabular-nums; font-size:.78em; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; justify-content:flex-end; }
+.remote-file-mode { flex:0 0 5.3em; font-family:var(--font-mono); font-size:.78em; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.remote-file-mtime,.remote-col-mtime { flex:0 0 8.6em; font-variant-numeric:tabular-nums; font-size:.78em; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; justify-content:flex-end; }
 .remote-file-size,.remote-col-size { flex:0 0 4.8em; text-align:right; justify-content:flex-end; }
 .remote-file .remote-file-mode,.remote-file .remote-file-mtime { flex-shrink:0; }
 @container (max-width:64em) {
@@ -680,13 +681,14 @@
 
 #remote-transfer-concurrency { font-size:.8em; padding:.18em .45em; min-height:1.85em; }
 
+.modal-panel.remote-chmod-dlg, .remote-chmod-dlg { width:min(440px,92vw); }
 .remote-chmod-target { margin-bottom:.9em; padding:.45em .65em; border-radius:var(--ui-radius,6px); background:color-mix(in srgb,var(--text) 4%,transparent); font-family:var(--font-mono); font-size:.86em; color:var(--text-bright); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .remote-chmod-top { display:flex; align-items:flex-end; gap:1em; margin-bottom:.9em; }
 .remote-chmod-top label { flex:1; margin-bottom:0; }
 .remote-chmod-preview-wrap { display:flex; flex-direction:column; gap:.35em; align-items:flex-end; font-size:.86em; color:var(--text-dim); }
 .remote-chmod-rwx { padding:.42em .75em; border-radius:var(--ui-radius,6px); background:var(--bg-input); border:1px solid var(--border-pane,var(--border)); color:var(--text-bright); font-family:var(--font-mono); font-size:1em; }
 .remote-chmod-grid { display:flex; flex-direction:column; gap:.45em; margin-bottom:.8em; }
-.remote-chmod-row { display:flex; align-items:center; gap:.85em; padding:.38em .6em; border-radius:var(--ui-radius,6px); background:color-mix(in srgb,var(--text) 3%,transparent); }
+.remote-chmod-row { display:flex; align-items:center; gap:1em; padding:.45em .75em; border-radius:var(--ui-radius,6px); background:color-mix(in srgb,var(--text) 3%,transparent); }
 .remote-chmod-role { flex:1; font-size:.9em; color:var(--text); }
 .remote-chmod-bit { display:inline-flex; align-items:center; gap:.35em; margin-bottom:0!important; cursor:pointer; color:var(--text-bright)!important; font-family:var(--font-mono); }
 .remote-chmod-bit input { accent-color:var(--accent); }
@@ -792,7 +794,7 @@
 
 #remote-snippets-drawer {
   position:absolute; top:0; right:0; bottom:0; z-index:25;
-  width:min(360px,92%); display:flex; flex-direction:column;
+  width:min(310px,86%); display:flex; flex-direction:column;
   background:var(--bg-panel);
   border-left:1px solid var(--ui-line,var(--border-mid));
   box-shadow:-8px 0 28px color-mix(in srgb,var(--bg-title) 48%,transparent);

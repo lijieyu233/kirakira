@@ -176,11 +176,25 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
 
     async function connectSingleHop(hopProfile, hopCredentials, hopClient, sock, isLast) {
       let secret = {};
-      if (hopProfile.secret) {
-        if (!crypto?.isEncryptionAvailable()) throw Error('无法解密保存的凭据');
-        secret = JSON.parse(crypto.decryptString(Buffer.from(hopProfile.secret, 'base64')));
+      const credsObj = hopCredentials || {};
+      const hasOverride = hopProfile.auth === 'key'
+        ? Object.prototype.hasOwnProperty.call(credsObj, 'passphrase')
+        : Object.prototype.hasOwnProperty.call(credsObj, 'password');
+      if (hopProfile.secret && !hasOverride) {
+        if (!crypto?.isEncryptionAvailable()) {
+          const err = Error('已保存的凭据无法在当前环境中解密，请重新输入密码或口令');
+          err.code = 'SECRET_DECRYPT_FAILED';
+          throw err;
+        }
+        try {
+          secret = JSON.parse(crypto.decryptString(Buffer.from(hopProfile.secret, 'base64')));
+        } catch {
+          const err = Error('已保存的凭据无法在当前环境中解密，请重新输入密码或口令');
+          err.code = 'SECRET_DECRYPT_FAILED';
+          throw err;
+        }
       }
-      const supplied = { ...secret, ...(hopCredentials || {}) };
+      const supplied = { ...secret, ...credsObj };
       const privateKey = hopProfile.auth === 'key' ? await local.read(localPath(hopProfile.privateKey)) : undefined;
       const agent = hopProfile.auth === 'agent' ? resolveAgentSocket(supplied) : undefined;
       if (s.state !== 'connecting') throw Error('连接已取消');

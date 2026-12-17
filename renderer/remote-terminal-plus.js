@@ -976,7 +976,7 @@
       }).join('');
       banner.innerHTML =
         `<span class="remote-bc-msg"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 1.8 13.4h12.4z"/><path d="M8 6.4v3.4"/><circle class="fill" cx="8" cy="11.6" r=".7"/></svg>`
-        + `<span>⚠ 广播模式开启中：输入将同时发送到 <strong>${count}</strong> 个激活终端</span></span>`
+        + `<span>广播模式开启中：输入将同时发送到 <strong>${count}</strong> 个激活终端</span></span>`
         + (pills ? `<span class="remote-bc-pills">${pills}</span>` : '')
         + `<button type="button" class="vt-btn remote-bc-stop" data-bc-act="off">关闭广播</button>`;
       host.requestFit();

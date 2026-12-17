@@ -537,7 +537,9 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'myide-remote-p3-test-'));
     check('UI 广播按钮默认关闭且警示横幅隐藏', bcBtn.getAttribute('aria-pressed') === 'false' && bcBanner.hidden);
     bcBtn.click();
     check('开启广播显示醒目警示横幅及激活终端数',
-      !bcBanner.hidden && /⚠ 广播模式开启中：输入将同时发送到 2 个激活终端/.test(bcBanner.textContent)
+      !bcBanner.hidden && !!bcBanner.querySelector('svg.ic')
+      && !/⚠/.test(bcBanner.textContent)
+      && /广播模式开启中：输入将同时发送到 2 个激活终端/.test(bcBanner.textContent)
       && /关闭广播/.test(bcBanner.textContent));
 
     sentInputs.length = 0;
