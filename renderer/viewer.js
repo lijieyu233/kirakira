@@ -788,33 +788,65 @@ const Viewer = (() => {
     const stable=()=>previewSequence===request.sequence&&DocumentPaths.key(App.root)===DocumentPaths.key(root)&&currentTab()===source&&!Modal.stack.length&&!pathBusy(path)
       &&(!source||source.id===snapshot.id&&source.path===snapshot.path&&(source.pathGeneration||0)===snapshot.generation&&source.editRevision===snapshot.revision&&source.content===snapshot.content&&source.mode===snapshot.mode);
     request.isCurrent=stable;
+    const baseName=path.split(/[\\/]/).pop()||path;
     const note=message=>{if(previewSequence===request.sequence&&DocumentPaths.key(App.root)===DocumentPaths.key(root)){previewFeedback=message;renderTabActions();}};
-    const fail=error=>{note('预览未打开：'+path+'；'+error+'。原标签已保留，可重试');return {ok:false,error};};
+    const fail=error=>{note({text:'预览未打开：'+error+'（'+baseName+'）',title:'预览未打开：'+path+'；'+error+'。原标签已保留，可重试'});return {ok:false,error};};
+    const disposePreviewNode=node=>{if(!node)return;for(const media of node.querySelectorAll('video,audio')){try{media.pause();if(media.hasAttribute('src')||media.src){media.removeAttribute('src');media.load();}}catch{}}try{node.previewDispose?.();}catch{}};
     let stage=null,prepared=null;
     request.promise=(async()=>{
       try{
         note('正在读取预览：'+path+'；原标签保持可用');
         if(!stable())return {stale:true};
+        const ext=extOf(baseName);
+        const isRemote=String(path||'').startsWith('remote://');
+        const binaryPreview=IMG_EXTS.has(ext)||MEDIA_EXTS.has(ext)||OFFICE_EXTS.has(ext);
         const observed=await window.myIDE.fs.fileVersion(path);if(!stable())return {stale:true};
         if(observed.errorCode==='TOO_LARGE'&&/\.html?$/i.test(path)){
           // 超大HTML没有可编辑文本快照，不能借临时槽替换旧文档；保留为独立只读页面。
           request.settled=true;if(pendingPreview===request)pendingPreview=null;
           await openFileRaw(path,{...options,intent:'regular'});return {ok:true};
         }
-        if(observed.error||!observed.version||observed.absent||observed.version.absent)return fail(observed.error||'文件不存在');
-        const candidate={id:++nextTabId,editRevision:0,savedRevision:0,path,name:path.split(/[\\/]/).pop(),dirty:false,content:null,mode:null,error:null,tooLarge:false,binary:false,encoding:'utf8',retention:'preview'};
+        let observedStat=null;
+        if(observed.errorCode==='TOO_LARGE'&&binaryPreview){
+          const stat=await window.myIDE.fs.fileSize?.(path);if(!stable())return {stale:true};
+          if(!stat||stat.ok===false||!Number.isFinite(stat.size))return fail(stat?.error||'文件不存在或无法读取大小');
+          observedStat={size:stat.size,mtimeMs:stat.mtimeMs};
+        }else if(observed.error||!observed.version||observed.absent||observed.version.absent){
+          return fail(observed.error||'文件不存在');
+        }
+        const candidate={id:++nextTabId,editRevision:0,savedRevision:0,path,name:baseName,dirty:false,content:null,mode:null,error:null,tooLarge:false,binary:false,encoding:'utf8',retention:'preview'};
         await loadTab(candidate,true);if(!stable())return {stale:true};
         if(candidate.error||candidate.mode==='error'||candidate.mode==null)return fail(candidate.error||'文件格式或大小不支持预览');
-        const binaryPreview=IMG_EXTS.has(extOf(candidate.name))||MEDIA_EXTS.has(extOf(candidate.name))||OFFICE_EXTS.has(extOf(candidate.name));
         if(binaryPreview){
-          const read=await window.myIDE.fs.readBuffer(path);if(!stable())return {stale:true};
-          if(read.error||read.tooLarge||!read.buffer)return fail(read.error||'二进制预览超过50MB或无法读取');
-          // XLSX解析库会把任意字节当成CSV；扩展名为新Office格式时先要求真实ZIP容器。
-          const bytes=new Uint8Array(read.buffer);
-          if(OFFICE_EXTS.has(extOf(candidate.name))&&(bytes[0]!==0x50||bytes[1]!==0x4b||bytes[2]!==3||bytes[3]!==4))return fail('Office文件容器无效');
+          const isOffice=OFFICE_EXTS.has(ext);
+          const isPdf=ext==='pdf';
+          const isMedia=MEDIA_EXTS.has(ext);
+          const skipReadBuffer=!isRemote&&(isMedia||(observedStat&&!isOffice));
+          let buffer=null;
+          if(!skipReadBuffer){
+            const read=await window.myIDE.fs.readBuffer(path);if(!stable())return {stale:true};
+            if(read.error)return fail(read.error);
+            if(read.tooLarge){
+              if(!isRemote&&!isOffice&&(isPdf||IMG_EXTS.has(ext))){
+                buffer=null;
+              }else{
+                const mb=Number.isFinite(read.size)&&read.size>0?(read.size/1048576).toFixed(1)+' MB':'';
+                return fail(mb?'文件过大（'+mb+'），超出 50MB 预览上限':'二进制预览超过50MB或无法读取');
+              }
+            }else if(!read.buffer){
+              return fail('二进制预览超过50MB或无法读取');
+            }else{
+              buffer=read.buffer;
+            }
+          }
+          if(buffer){
+            // XLSX解析库会把任意字节当成CSV；扩展名为新Office格式时先要求真实ZIP容器。
+            const bytes=new Uint8Array(buffer);
+            if(isOffice&&(bytes[0]!==0x50||bytes[1]!==0x4b||bytes[2]!==3||bytes[3]!==4))return fail('Office文件容器无效');
+            if(isPdf&&String.fromCharCode(...bytes.slice(0,5))!=='%PDF-')return fail('PDF文件头无效');
+          }
           const fn=MI.renderFor(candidate);if(!fn)return fail('没有可用的预览器');
-          if(extOf(candidate.name)==='pdf'&&String.fromCharCode(...new Uint8Array(read.buffer).slice(0,5))!=='%PDF-')return fail('PDF文件头无效');
-          prepared=fn({...candidate,buffer:read.buffer});if(!(prepared instanceof HTMLElement))return fail('预览器没有返回有效视图');
+          prepared=fn({...candidate,buffer});if(!(prepared instanceof HTMLElement))return fail('预览器没有返回有效视图');
           // Office布局依赖真实宽度；候选放在不可交互的离屏容器，成功后搬同一个节点。
           stage=document.createElement('div');stage.className='preview-staging';stage.setAttribute('inert','');stage.setAttribute('aria-hidden','true');stage.style.width=Math.max(320,viewer.clientWidth)+'px';stage.appendChild(prepared);document.body.appendChild(stage);
           let ready=prepared.previewReady;
@@ -823,30 +855,46 @@ const Viewer = (() => {
             const target=media||img,done=()=>resolve({ok:true}),bad=()=>resolve({ok:false,error:'图片或媒体无法解码'});
             if(img?.complete&&img.naturalWidth>0||media?.readyState>=1)return done();
             target.addEventListener(media?'loadedmetadata':'load',done,{once:true});target.addEventListener('error',bad,{once:true});
-            if(img?.complete&&img.naturalWidth===0)return bad();if(media){media.preload='metadata';media.load();}
+            if(img?.complete&&img.naturalWidth===0||media?.error)return bad();if(media){media.preload='metadata';media.load();}
           });
           if(ready){let timer;const result=await Promise.race([ready,new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,error:'预览加载超时'}),30000);})]);clearTimeout(timer);if(!stable())return {stale:true};if(!result?.ok)return fail(result?.error||'预览解析失败');}
-          candidate.diskVersion=observed.version;candidate.preparedPreview=prepared;
+          candidate.diskVersion=observed.version||observedStat;candidate.preparedPreview=prepared;
         }else if(!sameFileVersion(candidate.diskVersion,observed.version))return fail('读取期间文件已变化');
-        const latest=await window.myIDE.fs.fileVersion(path);if(!stable())return {stale:true};
-        if(latest.error||!sameFileVersion(observed.version,latest.version))return fail(latest.error||'预览加载期间文件已变化');
+        if(observedStat){
+          const latestStat=await window.myIDE.fs.fileSize?.(path);if(!stable())return {stale:true};
+          if(!latestStat||latestStat.ok===false||!Number.isFinite(latestStat.size)||latestStat.size!==observedStat.size||latestStat.mtimeMs!==observedStat.mtimeMs)return fail(latestStat?.error||'预览加载期间文件已变化');
+        }else{
+          const latest=await window.myIDE.fs.fileVersion(path);if(!stable())return {stale:true};
+          if(latest.error||!sameFileVersion(observed.version,latest.version))return fail(latest.error||'预览加载期间文件已变化');
+        }
         if(tabs.some(tab=>DocumentPaths.key(tab.path)===DocumentPaths.key(path)))return {stale:true};
         const old=tabs.find(tab=>tab.retention==='preview');let replace=false;
         const replaceable=()=>old&&tabs.includes(old)&&old.retention==='preview'&&!request.keep&&!old.dirty&&!old.pinned&&!old.error&&old.mode!=null&&!old.formatBusy&&!old.saveError&&!closePending.has(old.id)&&!pathBusy(old.path)&&!saveQueues.has(DocumentPaths.key(old.path));
+        const oldBinary=old&&(IMG_EXTS.has(extOf(old.name))||MEDIA_EXTS.has(extOf(old.name))||OFFICE_EXTS.has(extOf(old.name)));
         if(old&&!request.keep){
           replace=replaceable();
-          if(replace){const disk=await window.myIDE.fs.fileVersion(old.path);if(!stable())return {stale:true};replace=replaceable()&&!disk.error&&sameFileVersion(disk.version,old.diskVersion);}
+          if(replace&&!oldBinary){const disk=await window.myIDE.fs.fileVersion(old.path);if(!stable())return {stale:true};replace=replaceable()&&!disk.error&&sameFileVersion(disk.version,old.diskVersion);}
         }
         if(!stable())return {stale:true};
         if(request.keep)candidate.retention='regular';
         else if(old&&!replace)old.retention='regular';
-        if(replace)tabs.splice(tabs.indexOf(old),1,candidate);else tabs.push(candidate);
+        if(replace){
+          releaseBookShells(old);
+          if(old.preparedPreview){disposePreviewNode(old.preparedPreview);old.preparedPreview=null;}
+          const oldPane=paneLayout?.visible?paneFor(old):null;
+          if(oldPane&&oldPane!==activePane&&oldPane.tabId===old.id){
+            renderPane(oldPane,null);
+          }else if(old===currentTab()){
+            for(const media of viewer.querySelectorAll('video,audio')){try{media.pause();if(media.hasAttribute('src')||media.src){media.removeAttribute('src');media.load();}}catch{}}
+          }
+          tabs.splice(tabs.indexOf(old),1,candidate);
+        }else tabs.push(candidate);
         if(options.focusRequest)navigationFocus.set(candidate.id,options.focusRequest);
         prepared=null;stage?.remove();stage=null;previewFeedback='';
         const tool=App.getTool();if(tool==='browser'||tool==='clipboard'||tool==='quick-launch'||tool==='bookshelf'||tool==='remote')App.backToEditor();
         activate(tabs.indexOf(candidate),{history:false});recordRecent(path);if(options.reveal!==false)window.Tree?.reveal(path);return {ok:true};
       }catch(e){return fail(String(e.message||e));}
-      finally{request.settled=true;if(previewSequence===request.sequence&&!stable())note('预览已取消：'+path+'；当前文档或弹窗已变化，原标签已保留');if(prepared){for(const media of prepared.querySelectorAll('video,audio')){media.pause();media.removeAttribute('src');media.load();}prepared.previewDispose?.();}stage?.remove();if(pendingPreview===request)pendingPreview=null;}
+      finally{request.settled=true;if(previewSequence===request.sequence&&!stable())note('预览已取消：'+path+'；当前文档或弹窗已变化，原标签已保留');if(prepared)disposePreviewNode(prepared);stage?.remove();if(pendingPreview===request)pendingPreview=null;}
     })();pendingPreview=request;return request.promise;
   }
 
@@ -1530,7 +1578,7 @@ const Viewer = (() => {
       if (pfx) { pfx.hidden = true; pfx.replaceChildren(); }
       document.querySelectorAll('.editor-pane-head .rs-split-prefix').forEach((n) => n.remove());
     }
-    if(previewFeedback){const status=document.createElement('span');status.id='preview-tab-status';status.setAttribute('role','status');status.textContent=previewFeedback;status.title=previewFeedback;fileActions.appendChild(status);}
+    if(previewFeedback){const status=document.createElement('span');status.id='preview-tab-status';status.setAttribute('role','status');const text=typeof previewFeedback==='string'?previewFeedback:(previewFeedback.text||'');const title=typeof previewFeedback==='string'?previewFeedback:(previewFeedback.title||text);status.textContent=text;status.title=title;fileActions.appendChild(status);}
     window.App?.syncFramelessChrome?.();
     const tab = currentTab();
     if (!tab || tab.dir) return;

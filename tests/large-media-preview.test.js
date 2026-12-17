@@ -1,0 +1,481 @@
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert/strict');
+const { JSDOM } = require('jsdom');
+
+const root = path.resolve(__dirname, '..');
+const P = 'C:/proj';
+let passed = 0;
+
+function tick(ms = 0) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function createFixture() {
+  const html = fs.readFileSync(path.join(root, 'renderer/index.html'), 'utf8');
+  const dom = new JSDOM(html, {
+    url: 'https://myide.test',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  const w = dom.window;
+  await new Promise((r) => setImmediate(r));
+
+  Object.defineProperty(w.navigator, 'platform', { value: 'Win32' });
+  w.HTMLElement.prototype.scrollIntoView = () => {};
+  w.HTMLCanvasElement.prototype.getContext = () => ({ measureText: (s) => ({ width: s.length * 6 }) });
+  w.requestAnimationFrame = (fn) => setTimeout(() => fn(Date.now()), 0);
+  w.cancelAnimationFrame = (id) => clearTimeout(id);
+
+  // 记录媒体加载/暂停/销毁行为，并驱动 JSDOM 下 img/video/audio 事件
+  const mediaOps = [];
+  const brokenUrls = new Set();
+  const pendingImageTimers = new WeakMap();
+
+  w.HTMLMediaElement.prototype.pause = function () {
+    mediaOps.push({ type: 'pause', tag: this.tagName.toLowerCase(), src: this.getAttribute('src') });
+  };
+  w.HTMLMediaElement.prototype.load = function () {
+    const src = this.getAttribute('src');
+    mediaOps.push({ type: 'load', tag: this.tagName.toLowerCase(), src });
+    if (!src) return;
+    setTimeout(() => {
+      if (!this.getAttribute('src')) return;
+      const ev = brokenUrls.has(src) ? 'error' : 'loadedmetadata';
+      this.dispatchEvent(new w.Event(ev));
+    }, 0);
+  };
+
+  const imgProtoDesc = Object.getOwnPropertyDescriptor(w.HTMLImageElement.prototype, 'src');
+  Object.defineProperty(w.HTMLImageElement.prototype, 'src', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return imgProtoDesc.get.call(this);
+    },
+    set(val) {
+      imgProtoDesc.set.call(this, val);
+      const prev = pendingImageTimers.get(this);
+      if (prev) clearTimeout(prev);
+      if (!val) return;
+      const t = setTimeout(() => {
+        const cur = this.getAttribute('src');
+        if (!cur) return;
+        const broken = brokenUrls.has(cur);
+        Object.defineProperty(this, 'complete', { configurable: true, value: true });
+        Object.defineProperty(this, 'naturalWidth', { configurable: true, value: broken ? 0 : 1280 });
+        Object.defineProperty(this, 'naturalHeight', { configurable: true, value: broken ? 0 : 720 });
+        this.dispatchEvent(new w.Event(broken ? 'error' : 'load'));
+      }, 0);
+      pendingImageTimers.set(this, t);
+    },
+  });
+
+  const files = new Map();
+  const addTextFile = (p, content, revision = 1) => {
+    files.set(p, { kind: 'text', content, revision, size: Buffer.byteLength(content), mtimeMs: 1700000000000 + revision });
+  };
+  const addBinaryFile = (p, { size, mtimeMs = 1700000000100, buffer = null, revision = 1 } = {}) => {
+    files.set(p, { kind: 'binary', size, mtimeMs, buffer, revision });
+  };
+
+  addTextFile(P + '/notes.txt', 'hello notes\n');
+  addTextFile(P + '/README.md', '# title\n');
+
+  const apiCalls = { fileVersion: [], fileSize: [], readBuffer: [] };
+  const bridge = {
+    readFile: async (p) => {
+      const entry = files.get(p);
+      if (!entry) return { error: '文件不存在', errorCode: 'ENOENT' };
+      return {
+        content: entry.content,
+        encoding: 'utf8',
+        size: entry.size,
+        version: { schema: 1, target: p, stamp: String(entry.revision), hash: String(entry.content) },
+      };
+    },
+    fileVersion: async (p) => {
+      apiCalls.fileVersion.push(p);
+      const entry = files.get(p);
+      if (!entry) return { absent: true, version: { schema: 1, target: p, absent: true } };
+      if (entry.size > 8 * 1024 * 1024) {
+        return { error: '目标超过8MB，不能在此安全覆盖', errorCode: 'TOO_LARGE' };
+      }
+      return {
+        absent: false,
+        version: {
+          schema: 1,
+          target: p,
+          stamp: String(entry.revision),
+          hash: entry.kind === 'binary' ? `bin:${entry.size}:${entry.mtimeMs}` : String(entry.content),
+        },
+      };
+    },
+    fileSize: async (p) => {
+      apiCalls.fileSize.push(p);
+      const entry = files.get(p);
+      if (!entry) return { ok: false, error: 'ENOENT: 文件不存在', errorCode: 'ENOENT' };
+      return { ok: true, size: entry.size, mtimeMs: entry.mtimeMs };
+    },
+    readBuffer: async (p) => {
+      apiCalls.readBuffer.push(p);
+      const entry = files.get(p);
+      if (!entry) return { error: '文件不存在' };
+      if (entry.size > 50 * 1024 * 1024) return { tooLarge: true, size: entry.size };
+      if (entry.buffer) return { buffer: entry.buffer };
+      return { buffer: new Uint8Array([0x50, 0x4b, 3, 4, 0, 0, 0, 0]).buffer };
+    },
+    onChanged() {},
+    writeFile: async () => { throw new Error('不得写盘'); },
+  };
+
+  w.App = {
+    root: P,
+    getTool: () => null,
+    ftIcon: () => '<svg></svg>',
+    dirIcon: () => '',
+    updateStatusbar() {},
+    refreshOutline() {},
+    backToEditor() {},
+  };
+  w.Tree = { reveal() {} };
+  w.Modal = { stack: [] };
+  w.Session = { save() {} };
+  w.Shortcuts = { bindings: () => [], onChanged() {}, invalidateContext() {} };
+  w.myIDE = { fs: bridge };
+
+  for (const f of [
+    'vendor/marked.min.js',
+    'text-lines.js',
+    'document-paths.js',
+    'tab-descriptions.js',
+    'closed-tabs.js',
+    'navigation-history.js',
+    'preview-location.js',
+    'plugin-loader.js',
+    'viewer.js',
+  ]) {
+    w.eval(fs.readFileSync(path.join(root, 'renderer', f), 'utf8'));
+  }
+
+  w.Viewer.setPreviewEnabled(true);
+  await w.Viewer.openFile(P + '/notes.txt');
+
+  return {
+    w,
+    files,
+    bridge,
+    apiCalls,
+    mediaOps,
+    brokenUrls,
+    addTextFile,
+    addBinaryFile,
+    browse: (p) => w.Viewer.openFile(p, { intent: 'browse' }),
+    close: () => w.close(),
+  };
+}
+
+async function test(name, fn) {
+  const f = await createFixture();
+  try {
+    await fn(f);
+    passed++;
+    console.log('ok ' + name);
+  } finally {
+    f.close();
+  }
+}
+
+(async () => {
+  await test('toLocalFileUrl 正确按段编码 # % ? 空格与中文，并应用到本地图片/视频/音频 src', async (f) => {
+    const { w } = f;
+    assert.equal(
+      w.MI.toLocalFileUrl('C:\\Users\\测试 目录\\video #1 100% ?demo.mp4'),
+      'file:///C:/Users/%E6%B5%8B%E8%AF%95%20%E7%9B%AE%E5%BD%95/video%20%231%20100%25%20%3Fdemo.mp4'
+    );
+    assert.equal(
+      w.MI.toLocalFileUrl('D:/media/folder name/100% #a?b.png'),
+      'file:///D:/media/folder%20name/100%25%20%23a%3Fb.png'
+    );
+    assert.equal(
+      w.MI.toLocalFileUrl('/tmp/my audio #1 %20?.mp3'),
+      'file:///tmp/my%20audio%20%231%20%2520%3F.mp3'
+    );
+    assert.equal(
+      w.MI.toLocalFileUrl('\\\\fileserver\\share\\clip #1 100%.mkv'),
+      'file://fileserver/share/clip%20%231%20100%25.mkv'
+    );
+
+    const imgPath = P + '/图 #1 100% ?pic.png';
+    const imgNode = w.MI.renderFor({ name: '图 #1 100% ?pic.png' })({ path: imgPath, buffer: null });
+    assert.equal(
+      imgNode.querySelector('img').getAttribute('src'),
+      'file:///C:/proj/%E5%9B%BE%20%231%20100%25%20%3Fpic.png'
+    );
+    assert.equal(typeof imgNode.previewDispose, 'function');
+
+    const vidPath = P + '/视频 #2 50% ?clip.mp4';
+    const vidNode = w.MI.renderFor({ name: '视频 #2 50% ?clip.mp4' })({ path: vidPath, buffer: null });
+    const v = vidNode.querySelector('video');
+    assert.equal(
+      v.getAttribute('src'),
+      'file:///C:/proj/%E8%A7%86%E9%A2%91%20%232%2050%25%20%3Fclip.mp4'
+    );
+    vidNode.previewDispose();
+    assert.equal(v.getAttribute('src'), null);
+
+    const audPath = P + '/音频 #3 100% ?song.mp3';
+    const audNode = w.MI.renderFor({ name: '音频 #3 100% ?song.mp3' })({ path: audPath, buffer: null });
+    const a = audNode.querySelector('audio');
+    assert.equal(
+      a.getAttribute('src'),
+      'file:///C:/proj/%E9%9F%B3%E9%A2%91%20%233%20100%25%20%3Fsong.mp3'
+    );
+    audNode.previewDispose();
+    assert.equal(a.getAttribute('src'), null);
+  });
+
+  await test('>8MB 与 >50MB 本地 .mp4/.mp3 单击零 readBuffer 流式预览，<=8MB 音频保留 diskVersion', async (f) => {
+    const { w, addBinaryFile, apiCalls, browse } = f;
+    const mp4Small = P + '/small.mp4';
+    const mp4Medium = P + '/16.5mb #100% ?clip.mp4';
+    const mp4Huge = P + '/151.8mb movie.mp4';
+    const mp3Huge = P + '/80mb audio.mp3';
+
+    addBinaryFile(mp4Small, { size: 2 * 1024 * 1024, mtimeMs: 1001 });
+    addBinaryFile(mp4Medium, { size: Math.round(16.5 * 1024 * 1024), mtimeMs: 1002 });
+    addBinaryFile(mp4Huge, { size: Math.round(151.8 * 1024 * 1024), mtimeMs: 1003 });
+    addBinaryFile(mp3Huge, { size: 80 * 1024 * 1024, mtimeMs: 1004 });
+
+    f.bridge.readBuffer = async (p) => {
+      throw new Error('本地音视频不得调用 readBuffer: ' + p);
+    };
+
+    const r1 = await browse(mp4Small);
+    assert(r1.ok);
+    assert.equal(w.Viewer.activeTab.path, mp4Small);
+    assert.equal(w.Viewer.activeTab.retention, 'preview');
+    assert.equal(w.Viewer.activeTab.diskVersion.schema, 1);
+
+    const r2 = await browse(mp4Medium);
+    assert(r2.ok);
+    assert.equal(w.Viewer.activeTab.path, mp4Medium);
+    assert.equal(
+      w.document.querySelector('#viewer video').getAttribute('src'),
+      'file:///C:/proj/16.5mb%20%23100%25%20%3Fclip.mp4'
+    );
+
+    const r3 = await browse(mp4Huge);
+    assert(r3.ok);
+    assert.equal(w.Viewer.activeTab.path, mp4Huge);
+    assert.equal(w.Viewer.activeTab.diskVersion.size, Math.round(151.8 * 1024 * 1024));
+    assert.equal(w.Viewer.activeTab.diskVersion.mtimeMs, 1003);
+
+    const r4 = await browse(mp3Huge);
+    assert(r4.ok);
+    assert.equal(w.Viewer.activeTab.path, mp3Huge);
+    assert.ok(w.document.querySelector('#viewer audio'));
+    assert.equal(apiCalls.readBuffer.length, 0);
+  });
+
+  await test('>8MB / >50MB 本地 .pdf 跳过 readBuffer 传 buffer:null，<=8MB 保留 PDF 头校验', async (f) => {
+    const { w, addBinaryFile, apiCalls, browse } = f;
+    const mounted = [];
+    w.PdfReader = {
+      mount({ path: pdfPath, buffer }) {
+        mounted.push({ path: pdfPath, buffer });
+        const el = w.document.createElement('div');
+        el.className = 'pdf-reader-shell';
+        el.dataset.pdfPath = pdfPath;
+        el.previewDispose = () => { el.dataset.disposed = '1'; };
+        return el;
+      },
+    };
+
+    const bigPdf = P + '/90mb handbook.pdf';
+    addBinaryFile(bigPdf, { size: 90 * 1024 * 1024, mtimeMs: 2001 });
+    assert((await browse(bigPdf)).ok);
+    assert.equal(apiCalls.readBuffer.length, 0);
+    assert.equal(mounted.at(-1).path, bigPdf);
+    assert.equal(mounted.at(-1).buffer, null);
+
+    // <=8MB 若 readBuffer 意外返回 tooLarge 也回退 buffer: null
+    const edgePdf = P + '/edge.pdf';
+    addBinaryFile(edgePdf, { size: 4 * 1024 * 1024, mtimeMs: 2002 });
+    const origReadBuffer = f.bridge.readBuffer;
+    f.bridge.readBuffer = async () => ({ tooLarge: true, size: 60 * 1024 * 1024 });
+    assert((await browse(edgePdf)).ok);
+    assert.equal(mounted.at(-1).path, edgePdf);
+    assert.equal(mounted.at(-1).buffer, null);
+
+    // <=8MB 损坏 PDF 头仍校验拒绝
+    const badPdf = P + '/corrupt.pdf';
+    addBinaryFile(badPdf, { size: 1024, buffer: new Uint8Array([1, 2, 3, 4, 5]).buffer });
+    f.bridge.readBuffer = origReadBuffer;
+    const badRes = await browse(badPdf);
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.error, 'PDF文件头无效');
+  });
+
+  await test('>8MB 本地图片跳过 readBuffer 直接 file:/// 渲染，<=8MB 保持 readBuffer 校验', async (f) => {
+    const { w, addBinaryFile, apiCalls, browse } = f;
+    const bigPng = P + '/24mb 4k #hdr?.png';
+    addBinaryFile(bigPng, { size: 24 * 1024 * 1024, mtimeMs: 3001 });
+    assert((await browse(bigPng)).ok);
+    assert.equal(apiCalls.readBuffer.length, 0);
+    const img = w.document.querySelector('#viewer img');
+    assert.ok(img);
+    assert.equal(img.getAttribute('src'), 'file:///C:/proj/24mb%204k%20%23hdr%3F.png');
+
+    // <=8MB 图片仍走 readBuffer，读取失败能阻断（兼容 bad.png 用例）
+    const smallBadPng = P + '/bad-small.png';
+    addBinaryFile(smallBadPng, { size: 2048 });
+    const origReadBuffer = f.bridge.readBuffer;
+    f.bridge.readBuffer = async () => ({ error: 'binary denied' });
+    const denyRes = await browse(smallBadPng);
+    assert.equal(denyRes.ok, false);
+    assert.equal(denyRes.error, 'binary denied');
+    f.bridge.readBuffer = origReadBuffer;
+  });
+
+  await test('8-50MB Office 放行 8MB fileVersion 卡点，超过 50MB 给出明确提示且原因前置', async (f) => {
+    const { w, addBinaryFile, apiCalls, browse } = f;
+    w.MI.registerRenderer(['docx', 'pptx'], ({ path: p, buffer }) => {
+      assert.ok(buffer instanceof ArrayBuffer);
+      const d = w.document.createElement('div');
+      d.className = 'office-view';
+      d.dataset.officePath = p;
+      d.previewReady = Promise.resolve({ ok: true });
+      return d;
+    });
+
+    const mediumDocx = P + '/14mb spec.docx';
+    addBinaryFile(mediumDocx, {
+      size: 14 * 1024 * 1024,
+      mtimeMs: 4001,
+      buffer: new Uint8Array([0x50, 0x4b, 3, 4, 1, 2, 3, 4]).buffer,
+    });
+    assert((await browse(mediumDocx)).ok);
+    assert.deepEqual(apiCalls.readBuffer, [mediumDocx]);
+    assert.equal(w.Viewer.activeTab.path, mediumDocx);
+
+    const hugePptx = P + '/very/long/nested/directory/presentation-deck-final.pptx';
+    addBinaryFile(hugePptx, { size: 65 * 1024 * 1024, mtimeMs: 4002 });
+    const failRes = await browse(hugePptx);
+    assert.equal(failRes.ok, false);
+    assert.match(failRes.error, /50MB/);
+    const status = w.document.querySelector('#preview-tab-status');
+    assert.ok(status);
+    assert.equal(status.textContent, `预览未打开：${failRes.error}（presentation-deck-final.pptx）`);
+    assert.equal(status.title, `预览未打开：${hugePptx}；${failRes.error}。原标签已保留，可重试`);
+  });
+
+  await test('连续预览多个 >8MB 视频/PDF/大图复用单一 preview 标签，跳过 old 二进制 fileVersion 并释放旧视频资源', async (f) => {
+    const { w, addBinaryFile, apiCalls, mediaOps, browse } = f;
+    w.PdfReader = {
+      mount({ path: pdfPath }) {
+        const el = w.document.createElement('div');
+        el.className = 'pdf-reader-shell';
+        el.dataset.pdfPath = pdfPath;
+        el.previewDispose = () => { el.dataset.disposed = '1'; };
+        return el;
+      },
+    };
+
+    const v1 = P + '/movie-1.mp4';
+    const v2 = P + '/movie-2.mp4';
+    const bigPdf = P + '/book.pdf';
+    const bigImg = P + '/poster.png';
+    addBinaryFile(v1, { size: 20 * 1024 * 1024, mtimeMs: 5001 });
+    addBinaryFile(v2, { size: 151.8 * 1024 * 1024, mtimeMs: 5002 });
+    addBinaryFile(bigPdf, { size: 70 * 1024 * 1024, mtimeMs: 5003 });
+    addBinaryFile(bigImg, { size: 18 * 1024 * 1024, mtimeMs: 5004 });
+
+    assert((await browse(v1)).ok);
+    const tabsAfterV1 = w.Viewer.openTabs.length;
+    const v1El = w.document.querySelector('#viewer video');
+    assert.ok(v1El);
+
+    apiCalls.fileVersion.length = 0;
+    mediaOps.length = 0;
+    assert((await browse(v2)).ok);
+    assert.equal(w.Viewer.openTabs.length, tabsAfterV1);
+    assert.equal(w.Viewer.openTabs.filter((t) => t.retention === 'preview').length, 1);
+    assert.equal(w.Viewer.activeTab.path, v2);
+    // 跳过对旧二进制 preview 标签的 fileVersion(old.path) 校验
+    assert(!apiCalls.fileVersion.includes(v1));
+    // 旧视频已 pause + 移除 src + load
+    assert.equal(v1El.getAttribute('src'), null);
+    assert(mediaOps.some((op) => op.type === 'pause' && op.tag === 'video'));
+
+    const v2El = w.document.querySelector('#viewer video');
+    assert((await browse(bigPdf)).ok);
+    assert.equal(w.Viewer.openTabs.length, tabsAfterV1);
+    assert.equal(w.Viewer.activeTab.path, bigPdf);
+    assert.equal(v2El.getAttribute('src'), null);
+
+    const pdfShell = w.document.querySelector('#viewer .pdf-reader-shell');
+    assert((await browse(bigImg)).ok);
+    assert.equal(w.Viewer.openTabs.length, tabsAfterV1);
+    assert.equal(w.Viewer.activeTab.path, bigImg);
+    assert.equal(pdfShell.dataset.disposed, '1');
+  });
+
+  await test('>8MB 预览期间文件 size/mtime 变动被 fileSize 捕获拒绝，并销毁未提交的媒体节点', async (f) => {
+    const { w, addBinaryFile, browse } = f;
+    const vChanging = P + '/growing.mp4';
+    addBinaryFile(vChanging, { size: 30 * 1024 * 1024, mtimeMs: 6001 });
+    let statCount = 0;
+    const origFileSize = f.bridge.fileSize;
+    f.bridge.fileSize = async (p) => {
+      if (p === vChanging && ++statCount === 2) {
+        return { ok: true, size: 31 * 1024 * 1024, mtimeMs: 6002 };
+      }
+      return origFileSize(p);
+    };
+
+    const res = await browse(vChanging);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, '预览加载期间文件已变化');
+    assert.equal(w.Viewer.activeTab.path, P + '/notes.txt');
+    const status = w.document.querySelector('#preview-tab-status');
+    assert.equal(status.textContent, '预览未打开：预览加载期间文件已变化（growing.mp4）');
+    assert.ok(!w.document.querySelector('.preview-staging'));
+  });
+
+  await test('报错状态原因前置：长绝对路径不会把错误原因挤出 #preview-tab-status 可见区', async (f) => {
+    const { w, addBinaryFile, brokenUrls, browse } = f;
+    const longPath = P + '/a/very/deep/nested/folder/structure/that/exceeds/twenty/two/em/clip #1.mp4';
+    addBinaryFile(longPath, { size: 25 * 1024 * 1024, mtimeMs: 7001 });
+    brokenUrls.add(w.MI.toLocalFileUrl(longPath));
+
+    const res = await browse(longPath);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, '图片或媒体无法解码');
+    const status = w.document.querySelector('#preview-tab-status');
+    assert.equal(status.textContent, '预览未打开：图片或媒体无法解码（clip #1.mp4）');
+    assert.equal(status.title, `预览未打开：${longPath}；图片或媒体无法解码。原标签已保留，可重试`);
+    assert(status.textContent.startsWith('预览未打开：图片或媒体无法解码'));
+  });
+
+  await test('remote:// 媒体文件仍正常走 readBuffer', async (f) => {
+    const { w, apiCalls, browse } = f;
+    const remoteMp4 = 'remote://srv1/media/clip.mp4';
+    f.files.set(remoteMp4, { kind: 'binary', size: 1024 * 1024, mtimeMs: 8001, revision: 1 });
+    w.MI.registerRenderer(['mp4'], ({ path: p, buffer }) => {
+      assert.ok(p.startsWith('remote://'));
+      assert.ok(buffer instanceof ArrayBuffer);
+      const d = w.document.createElement('div');
+      d.previewReady = Promise.resolve({ ok: true });
+      return d;
+    });
+    const res = await browse(remoteMp4);
+    assert(res.ok);
+    assert.deepEqual(apiCalls.readBuffer, [remoteMp4]);
+  });
+
+  console.log(`大体积媒体与路径预览：${passed} 通过 / 0 失败`);
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

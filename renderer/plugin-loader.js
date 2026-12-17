@@ -2377,10 +2377,27 @@ function loadRemoteBlobUrl(path, buffer) {
   });
 }
 
+function toLocalFileUrl(p) {
+  const raw = String(p || '');
+  if (!raw) return '';
+  if (/^file:\/\//i.test(raw)) return raw;
+  const norm = raw.replace(/\\/g, '/');
+  if (norm.startsWith('//')) {
+    const parts = norm.slice(2).split('/').map((seg, i) => (i === 0 ? seg : encodeURIComponent(seg)));
+    return 'file://' + parts.join('/');
+  }
+  const stripped = norm.replace(/^\/+/, '');
+  const encoded = stripped.split('/').map((seg, i) => (i === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg))).join('/');
+  return 'file:///' + encoded;
+}
+MI.toLocalFileUrl = toLocalFileUrl;
+
 // 图片（解码交给 Chromium，零依赖；支持本地 file:// 与远程 remote:// Blob URL；工具条缩放/适应/全屏见 MI.buildImageViewer）
 MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], ({ path, buffer }) => {
   if (!String(path || '').startsWith('remote://')) {
-    return MI.buildImageViewer('file:///' + String(path).split('\\').join('/'), '图片预览');
+    const viewerNode = MI.buildImageViewer(toLocalFileUrl(path), '图片预览');
+    viewerNode.previewDispose = () => { try { viewerNode.__zoomer?.destroy?.(); } catch {} };
+    return viewerNode;
   }
   const host = document.createElement('div');
   host.className = 'img-view';
@@ -2426,7 +2443,16 @@ MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer
   const v = document.createElement('video');
   v.controls = true;
   if (!String(path || '').startsWith('remote://')) {
-    v.src = 'file:///' + String(path).split('\\').join('/');
+    v.src = toLocalFileUrl(path);
+    wrap.previewDispose = () => {
+      try {
+        v.pause();
+        if (v.hasAttribute('src') || v.src) {
+          v.removeAttribute('src');
+          v.load();
+        }
+      } catch {}
+    };
     wrap.appendChild(v);
     return wrap;
   }
@@ -2457,7 +2483,16 @@ MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path, buffer
   const a = document.createElement('audio');
   a.controls = true;
   if (!String(path || '').startsWith('remote://')) {
-    a.src = 'file:///' + String(path).split('\\').join('/');
+    a.src = toLocalFileUrl(path);
+    wrap.previewDispose = () => {
+      try {
+        a.pause();
+        if (a.hasAttribute('src') || a.src) {
+          a.removeAttribute('src');
+          a.load();
+        }
+      } catch {}
+    };
     wrap.appendChild(a);
     return wrap;
   }
