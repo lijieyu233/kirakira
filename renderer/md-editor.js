@@ -99,15 +99,20 @@ window.MdEditor = (() => {
     '& .cm-content::selection': { backgroundColor: 'transparent' },
     '& .cm-line::selection': { backgroundColor: 'transparent' },
     '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
-    '.cm-panels': { backgroundColor: 'var(--panel-strong)', color: 'var(--text)', borderColor: 'var(--border)' },
-    '.cm-panel.cm-search input, .cm-panel.cm-search button': {
-      background: 'var(--bg-input)', color: 'var(--text)', border: '1px solid var(--btn-border)', borderRadius: '3px',
+    '&.cm-editor .cm-line .cm-searchMatch': { position: 'relative', backgroundColor: 'transparent', borderRadius: '3px' },
+    '&.cm-editor .cm-line .cm-searchMatch::before': {
+      content: '""', position: 'absolute', inset: '-1px 0', zIndex: '-1', borderRadius: '3px',
+      backgroundColor: 'color-mix(in srgb, var(--accent) 18%, transparent)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent)',
+      pointerEvents: 'none',
     },
-    '.cm-panel.cm-search button:hover': { background: 'var(--btn-hover)' },
-    '.cm-searchMatch': { position: 'relative' },
-    '.cm-searchMatch::before': { content: '""', position: 'absolute', inset: '0', zIndex: '-3', backgroundColor: 'var(--bg-selected)' },
-    '.cm-searchMatch-selected': { position: 'relative', color: 'var(--on-accent)' },
-    '.cm-searchMatch-selected::before': { content: '""', position: 'absolute', inset: '0', zIndex: '-3', backgroundColor: 'var(--accent)' },
+    '&.cm-editor .cm-line .cm-searchMatch-selected': { position: 'relative', backgroundColor: 'transparent' },
+    '&.cm-editor .cm-line .cm-searchMatch-selected::before': {
+      content: '""', position: 'absolute', inset: '-1px 0', zIndex: '-1', borderRadius: '3px',
+      backgroundColor: 'color-mix(in srgb, var(--accent) 24%, var(--bg, transparent))',
+      boxShadow: 'inset 0 0 0 1.5px var(--accent), 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent)',
+      pointerEvents: 'none',
+    },
   });
 
   // Live Preview 渲染态样式 —— 与 .md-view 预览逐项同源对齐
@@ -2879,7 +2884,7 @@ window.MdEditor = (() => {
         icons: false,
       }),
       Language.codeFolding(), // foldState（折叠命令依赖）
-      Search.search({ top: true }), // Ctrl+F / Ctrl+H 搜索面板置顶
+      window.CmSearchPanel ? CmSearchPanel.extension() : Search.search({ top: true }), // Ctrl+F / Ctrl+H 悬浮查找与替换面板
       EditorView.updateListener.of((u) => {
         // 搜索或键盘把主选区移入单元格时也要交接焦点，避免后续输入改到隐藏源码。
         if(u.selectionSet && u.view.hasFocus){
@@ -3072,7 +3077,12 @@ window.MdEditor = (() => {
         const s = view.state.selection.main;
         return { from: s.from, to: s.to, head: s.head };
       },
-      find() { try { Search.openSearchPanel(view); } catch {} },
+      find(showReplace) {
+        try {
+          if (window.CmSearchPanel) CmSearchPanel.open(view, showReplace);
+          else Search.openSearchPanel(view);
+        } catch {}
+      },
       destroy() {
         window.removeEventListener('myide-md-table-mode-change', onTableModeChange);
         try { view.destroy(); } catch {}
