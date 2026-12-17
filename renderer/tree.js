@@ -860,7 +860,7 @@ const Tree = (() => {
       if (rowEl.dataset.expanded !== expStr) {
         rowEl.dataset.expanded = expStr;
         if (rowEl.__ic) {
-          rowEl.__ic.innerHTML = (window.App && App.dirIcon) ? App.dirIcon(expanded.has(item.path)) : (expanded.has(item.path) ? '▼' : '▶');
+          rowEl.__ic.innerHTML = dirSvgIcon(expanded.has(item.path));
         }
       }
     }
@@ -892,7 +892,7 @@ const Tree = (() => {
     if (item.type === 'dir') {
       const isExp = expanded.has(item.path);
       rowEl.dataset.expanded = String(isExp);
-      ic.innerHTML = (window.App && App.dirIcon) ? App.dirIcon(isExp) : (isExp ? '▼' : '▶');
+      ic.innerHTML = dirSvgIcon(isExp);
     } else {
       applyFileIcon(ic, item.path, item.name);
     }
@@ -2110,17 +2110,63 @@ const Tree = (() => {
     if (!DocumentPaths.contains(rootPath, tab.path)) return null;
     return { path: tab.path, name: tab.path.split(/[\\/]/).pop(), type: 'file' };
   }
+  const TREE_FT_SVG = {
+    md: '<path d="M4.4 2.2h4.2l3 3v8.6H4.4z"/><path d="M8.6 2.2v3h3"/><path d="M6.2 8.4h3.6M6.2 10.6h3.6"/>',
+    json: '<path d="M6.4 2.6c-1.3 0-1.7.7-1.7 1.6v1.7c0 .9-.5 1.4-1.4 1.6.9.2 1.4.7 1.4 1.6v1.7c0 .9.4 1.6 1.7 1.6"/><path d="M9.6 2.6c1.3 0 1.7.7 1.7 1.6v1.7c0 .9.5 1.4 1.4 1.6-.9.2-1.4.7-1.4 1.6v1.7c0 .9-.4 1.6-1.7 1.6"/>',
+    code: '<path d="M6 5.4L2.6 8 6 10.6M10 5.4L13.4 8 10 10.6"/>',
+    css: '<path d="M6.6 3.2L4.8 12.8M11.2 3.2L9.4 12.8M3.4 6.4h9.2M3 9.6h9.2"/>',
+    html: '<path d="M4.6 4.4L2 8l2.6 3.6M11.4 4.4L14 8l-2.6 3.6M9.4 3.2L6.6 12.8"/>',
+    img: '<rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4"/><circle cx="5.8" cy="6.4" r="1.1"/><path d="M3 11.6l3.2-3 2.4 2.2 1.8-1.6 2.4 2.4"/>',
+    video: '<rect x="2.2" y="3.6" width="8.6" height="8.8" rx="1.4"/><path d="M10.8 7.1l3-1.7v5.2l-3-1.7"/>',
+    audio: '<path d="M6.2 11.4V4.8l5.6-1.2v6.4"/><circle cx="4.6" cy="11.8" r="1.7"/><circle cx="10.2" cy="10.4" r="1.7"/>',
+    data: '<rect x="2.4" y="3" width="11.2" height="10" rx="1.3"/><path d="M2.4 6.4h11.2M6.6 6.4V13"/>',
+    zip: '<rect x="4.4" y="2.2" width="7.2" height="11.6" rx="1.2"/><path d="M8 3.6v2.2M8 7.2v2.2"/>',
+    apk: '<path d="M5.4 4.6l-1.2-1.8M10.6 4.6l1.2-1.8M4.2 8.2a3.8 3.8 0 0 1 7.6 0v3.4a1.2 1.2 0 0 1-1.2 1.2H5.4a1.2 1.2 0 0 1-1.2-1.2zM4.2 8.2h7.6"/><circle cx="6.5" cy="6.5" r=".55" fill="currentColor" stroke="none"/><circle cx="9.5" cy="6.5" r=".55" fill="currentColor" stroke="none"/>',
+    exe: '<rect x="2.4" y="3" width="11.2" height="10" rx="1.5"/><path d="M2.4 6h11.2M6.6 8.3l2.6 1.5-2.6 1.5z"/>',
+    doc: '<path d="M4.2 2.2h4.6l3 3v8.6H4.2z"/><path d="M8.8 2.2v3h3M5.8 7.8h4.4M5.8 9.9h4.4M5.8 11.9h2.8"/>',
+    pdf: '<path d="M4.2 2.2h4.6l3 3v8.6H4.2z"/><path d="M8.8 2.2v3h3M5.8 10.6c1-2.4 2.1-3.8 2.4-3.8.5 0 .6 2.6 2 3.4-.9-.1-2.8.1-4.4.4z"/>',
+    ppt: '<rect x="2.4" y="3.2" width="11.2" height="8" rx="1.3"/><path d="M8 11.2v2.4M5.6 13.6h4.8M6.2 7.2h3.6"/>',
+    db: '<ellipse cx="8" cy="4.4" rx="4.4" ry="1.8"/><path d="M3.6 4.4v7.2c0 1 2 1.8 4.4 1.8s4.4-.8 4.4-1.8V4.4M3.6 8c0 1 2 1.8 4.4 1.8s4.4-.8 4.4-1.8"/>',
+    book: '<path d="M3.6 3.2h7.6a1.2 1.2 0 0 1 1.2 1.2v8.4H4.8a1.2 1.2 0 0 0-1.2 1.2z"/><path d="M3.6 11.6h8.8M6 5.8h4"/>',
+    file: '<path d="M4.4 2.3h4.2l3 3v8.4H4.4z"/><path d="M8.6 2.3v3h3"/>',
+  };
+  const TREE_FT_EXT_MAP = (() => {
+    const map = Object.create(null);
+    for (const [kind, exts] of [
+      ['md', ['md', 'markdown']],
+      ['json', ['json', 'yaml', 'yml', 'toml', 'xml', 'ini', 'env']],
+      ['html', ['html', 'htm', 'vue', 'svelte']],
+      ['css', ['css', 'scss', 'less']],
+      ['code', ['js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'py', 'java', 'kt', 'swift', 'dart', 'c', 'cpp', 'h', 'go', 'rs', 'php', 'rb', 'lua', 'sh', 'bat', 'cmd', 'ps1']],
+      ['img', ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp']],
+      ['video', ['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov', 'avi', 'wmv', 'flv']],
+      ['audio', ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma']],
+      ['data', ['csv', 'xlsx', 'xls']],
+      ['zip', ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz']],
+      ['apk', ['apk', 'aab']],
+      ['exe', ['exe', 'msi', 'lnk', 'url', 'appref-ms']],
+      ['doc', ['docx', 'doc', 'rtf', 'odt']],
+      ['pdf', ['pdf']],
+      ['ppt', ['pptx', 'ppt']],
+      ['db', ['db', 'sqlite', 'sqlite3', 'sql']],
+      ['book', ['epub', 'cbz', 'cbr', 'mobi', 'azw3']],
+    ]) for (const ext of exts) map[ext] = kind;
+    return map;
+  })();
+  /** Return inline SVG chevron icon for folder rows, delegating to App.dirIcon when available. */
+  function dirSvgIcon(open) {
+    if (typeof window.App?.dirIcon === 'function') return window.App.dirIcon(open);
+    return '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="'
+      + (open ? 'M4.6 6.4L8 9.8l3.4-3.4' : 'M6.4 4.6L9.8 8l-3.4 3.4') + '"/></svg>';
+  }
+  /** Return unified 18-class file-type SVG for tree rows, delegating to App.ftIcon when available. */
   function fileIcon(name) {
-    const ext = name.split('.').pop().toLowerCase();
-    if (['md', 'markdown'].includes(ext)) return '📝';
-    if (['html', 'htm'].includes(ext)) return '🌐';
-    if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico'].includes(ext)) return '🖼';
-    if (['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov', 'avi', 'wmv', 'flv'].includes(ext)) return '🎬';
-    if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma'].includes(ext)) return '🎵';
-    if (['js', 'ts', 'json', 'css', 'py', 'java', 'c', 'cpp', 'go', 'rs'].includes(ext)) return '📄';
-    if (['csv', 'xlsx', 'xls'].includes(ext)) return '📊';
-    if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return '🗜';
-    return '📄';
+    if (typeof window.App?.ftIcon === 'function') return window.App.ftIcon(name);
+    const base = String(name || '').split(/[\\/]/).pop();
+    const dot = base.lastIndexOf('.');
+    const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : '';
+    const k = TREE_FT_EXT_MAP[ext] || 'file';
+    return '<svg class="ic ft-ic ft-ic-' + k + '" viewBox="0 0 16 16" aria-hidden="true">' + TREE_FT_SVG[k] + '</svg>';
   }
 
   // ---------- 外部文件变化实时同步（主进程 fs.watch → 失效缓存 + 防抖重渲染）----------

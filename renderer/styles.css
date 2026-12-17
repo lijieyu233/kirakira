@@ -2742,7 +2742,17 @@ body.theme-light-family .svg-fs-card {
 }
 .media-view video, .media-view audio { max-width: 100%; max-height: 100%; outline: none; }
 .media-view.audio { flex-direction: column; gap: 12px; }
-.media-view.audio::before { content: '🎵'; font-size: 42px; }
+.media-view.audio::before {
+  content: '';
+  display: block;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--accent) 82%, var(--text-dim));
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.2 11.4V4.8l5.6-1.2v6.4'/%3E%3Ccircle cx='4.6' cy='11.8' r='1.7'/%3E%3Ccircle cx='10.2' cy='10.4' r='1.7'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.2 11.4V4.8l5.6-1.2v6.4'/%3E%3Ccircle cx='4.6' cy='11.8' r='1.7'/%3E%3Ccircle cx='10.2' cy='10.4' r='1.7'/%3E%3C/svg%3E") center / contain no-repeat;
+  opacity: .88;
+}
 
 /* ---------- Office 文档预览（docx / xlsx / pptx） ---------- */
 .office-view { flex: 1; overflow: auto; background: var(--bg); user-select: text; }
@@ -13019,3 +13029,42 @@ html.software-render body.theme-light-family.chrome-autohide-left #tool-strip {
   background: color-mix(in srgb, var(--accent) 18%, var(--bg-panel));
   color: var(--accent); font-weight: 600;
 }
+
+/* ---------- 统一文件类型图标语义配色（18 类，深/浅双主题高对比度） ---------- */
+.ft-ic-md { color: #82a4ff; }
+.ft-ic-json { color: #e2af4b; }
+.ft-ic-code { color: #ecc97f; }
+.ft-ic-css { color: #68b6f7; }
+.ft-ic-html { color: #f07c86; }
+.ft-ic-img { color: #9bcb7c; }
+.ft-ic-video { color: #eb93b7; }
+.ft-ic-audio { color: #e2b43b; }
+.ft-ic-data { color: #5fc2ce; }
+.ft-ic-zip { color: #cf84e6; }
+.ft-ic-apk { color: #7fd09e; }
+.ft-ic-exe { color: #6cb8f7; }
+.ft-ic-doc { color: #6aa8e8; }
+.ft-ic-pdf { color: #f27882; }
+.ft-ic-ppt { color: #e0a168; }
+.ft-ic-db { color: #e8c16f; }
+.ft-ic-book { color: #be9ef7; }
+.ft-ic-file { color: #9aa4b2; }
+
+body.theme-light-family .ft-ic-md { color: #2f54c9; }
+body.theme-light-family .ft-ic-json { color: #935500; }
+body.theme-light-family .ft-ic-code { color: #855800; }
+body.theme-light-family .ft-ic-css { color: #0369a1; }
+body.theme-light-family .ft-ic-html { color: #c41c38; }
+body.theme-light-family .ft-ic-img { color: #226e26; }
+body.theme-light-family .ft-ic-video { color: #af1e66; }
+body.theme-light-family .ft-ic-audio { color: #8c4f08; }
+body.theme-light-family .ft-ic-data { color: #0c6e89; }
+body.theme-light-family .ft-ic-zip { color: #7b21c9; }
+body.theme-light-family .ft-ic-apk { color: #147236; }
+body.theme-light-family .ft-ic-exe { color: #1d4ed8; }
+body.theme-light-family .ft-ic-doc { color: #1a55a8; }
+body.theme-light-family .ft-ic-pdf { color: #c61a29; }
+body.theme-light-family .ft-ic-ppt { color: #b83c09; }
+body.theme-light-family .ft-ic-db { color: #8b5200; }
+body.theme-light-family .ft-ic-book { color: #6b25d4; }
+body.theme-light-family .ft-ic-file { color: #4b5563; }

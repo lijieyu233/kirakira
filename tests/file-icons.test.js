@@ -56,9 +56,10 @@ test('main/preload expose fs:fileIcon and Tree hydrates native exe icons while A
     for (const file of ['Phantom_v8a.apk', 'Phantom_win.exe', '心理平台改动.docx', 'memory.db', 'spec.pdf', 'slides.pptx', 'novel.epub']) {
       assert.notEqual(w.App.ftIcon(file), generic, `${file} should use dedicated semantic SVG icon instead of generic file icon`);
     }
-    assert.match(w.App.ftIcon('Phantom_v8a.apk'), /#7ec699/);
-    assert.match(w.App.ftIcon('心理平台改动.docx'), /#5b9bd5/);
-    assert.match(w.App.ftIcon('memory.db'), /#e5c07b/);
+    assert.match(w.App.ftIcon('Phantom_v8a.apk'), /\bft-ic-apk\b/);
+    assert.match(w.App.ftIcon('心理平台改动.docx'), /\bft-ic-doc\b/);
+    assert.match(w.App.ftIcon('memory.db'), /\bft-ic-db\b/);
+    assert.doesNotMatch(w.App.ftIcon('memory.db'), /style=/);
 
     await w.Tree.setRoot('C:/Downloads');
     await new Promise(r => setTimeout(r, 30));
