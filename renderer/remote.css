@@ -569,3 +569,161 @@
 }
 /* 滚动容器内的列表不再自己出滚动条或被截断（外层 .remote-ops-scroll 统一管横纵滚动与粘性表头） */
 .remote-ops-scroll .remote-ops-list { overflow: visible; max-height: none; }
+
+/* ---------- 四期：侧栏搜索与分组折叠 ---------- */
+#remote-side-filter-wrap { padding: 6px 8px 2px; flex: 0 0 auto; }
+.remote-side-filter-box { position: relative; display: flex; align-items: center; }
+.remote-side-filter-box > svg.ic { position: absolute; left: 8px; width: 12px; height: 12px; color: var(--text-dim); pointer-events: none; }
+#remote-profile-search {
+  width: 100%; height: 24px; padding: 0 24px 0 25px; border-radius: calc(var(--ui-radius, 6px) - 1px);
+  border: 1px solid transparent; background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text-bright); font: inherit; font-size: 12px; outline: none;
+}
+#remote-profile-search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+#remote-profile-search:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+#remote-profile-search:focus { background: var(--bg); box-shadow: inset 0 0 0 1px var(--accent); }
+#remote-profile-search-clear { position: absolute; right: 2px; width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: var(--text-dim); display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; cursor: pointer; }
+#remote-profile-search-clear:hover { color: var(--text-bright); background: var(--bg-hover); }
+#panel-remote #remote-profile-search-clear svg.ic { width: 11px; height: 11px; }
+
+.remote-group { margin-bottom: 4px; }
+.remote-group-head {
+  display: flex; align-items: center; gap: 5px; width: 100%; padding: 4px 6px; margin-bottom: 2px;
+  border: 0; border-radius: calc(var(--ui-radius, 6px) - 1px); background: transparent;
+  color: var(--text-dim); font: inherit; font-size: 11.5px; font-weight: 600; text-align: left; cursor: pointer;
+}
+.remote-group-head:hover { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
+.remote-group-caret { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; flex: 0 0 auto; }
+#panel-remote .remote-group-caret svg.ic { width: 11px; height: 11px; transition: transform .14s ease; }
+.remote-group-head.is-collapsed .remote-group-caret svg.ic { transform: rotate(-90deg); }
+.remote-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-group-live {
+  display: inline-flex; align-items: center; gap: 3px; padding: 0 5px; border-radius: 99px;
+  font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums;
+  color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+.remote-group-live::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.remote-group-count { font-style: normal; font-size: 11px; font-weight: 500; opacity: .7; font-variant-numeric: tabular-nums; }
+.remote-group-items[hidden] { display: none; }
+
+/* ---------- 四期：配置弹窗扩展（分组 / Agent / 跳板机 / 预设隧道） ---------- */
+.modal-panel.remote-form { width: min(40em, 92vw); }
+.remote-form .m-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.remote-form-row.remote-form-split label:last-child:not(:first-child) { flex: 1; }
+.remote-form-hint {
+  margin-bottom: 1em; padding: .55em .75em; border-radius: var(--ui-radius, 6px);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text-dim); font-size: .84em; line-height: 1.5;
+}
+.remote-form-tunnels {
+  margin-bottom: 1em; padding: .7em .8em; border-radius: var(--ui-radius, 6px);
+  border: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 60%, transparent));
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+.remote-form-tunnels-head { display: flex; align-items: center; justify-content: space-between; gap: .6em; margin-bottom: .5em; font-size: .92em; color: var(--text-bright); font-weight: 500; }
+.remote-form-tunnels-head .tb-btn { min-height: 1.9em; padding: .2em .6em; font-size: .86em; }
+.remote-form-tunnels-list { display: flex; flex-direction: column; gap: .35em; }
+.remote-form-tunnel-empty { color: var(--text-dim); font-size: .84em; padding: .2em 0; }
+.remote-form-tunnel-row {
+  display: flex; align-items: center; gap: .55em; padding: .38em .5em;
+  border-radius: calc(var(--ui-radius, 6px) - 1px);
+  background: var(--bg); border: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 50%, transparent));
+}
+.remote-form-tunnel-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .1em; }
+.remote-form-tunnel-main strong { font-size: .88em; color: var(--text-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-form-tunnel-main small { font-size: .78em; font-family: var(--font-mono); color: var(--text-dim); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-form-tunnel-row .remote-form-tunnel-auto { display: inline-flex; align-items: center; gap: .3em; margin: 0; font-size: .8em; color: var(--text-dim); white-space: nowrap; cursor: pointer; }
+.remote-form-tunnel-row .vt-btn { width: 22px; height: 22px; padding: 0; border: 0; background: transparent; color: var(--text-dim); display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; cursor: pointer; }
+.remote-form-tunnel-row .vt-btn:hover { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
+.remote-form-tunnel-row .vt-btn svg.ic { width: 12px; height: 12px; }
+.remote-tunnel-mode {
+  flex: 0 0 auto; padding: .12em .42em; border-radius: 4px; font-size: .74em; font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent);
+}
+.remote-tunnel-mode[data-mode="R"] { background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow); }
+.remote-tunnel-mode[data-mode="D"] { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green); }
+.remote-tunnel-composer { margin-top: .6em; padding-top: .6em; border-top: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 50%, transparent)); }
+.remote-tunnel-composer[hidden] { display: none; }
+.remote-tunnel-composer label { margin-bottom: .6em; font-size: .86em; }
+.remote-tunnel-composer-foot { display: flex; align-items: center; gap: .5em; }
+.remote-tunnel-composer-foot .remote-check { margin: 0; }
+
+/* ---------- 四期：~/.ssh/config 导入预览弹窗 ---------- */
+.modal-panel.remote-import-modal { width: min(46em, 92vw); }
+.remote-import-meta { display: flex; justify-content: space-between; gap: .8em; margin-bottom: .75em; font-size: .84em; color: var(--text-dim); }
+.remote-import-meta > span:first-child { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-import-warn { margin-bottom: .75em; padding: .45em .65em; border-radius: var(--ui-radius, 6px); font-size: .82em; color: var(--yellow); background: color-mix(in srgb, var(--yellow) 12%, transparent); }
+.remote-import-bar { display: flex; align-items: center; gap: .45em; margin-bottom: .6em; }
+.remote-import-bar .tb-btn { min-height: 1.9em; padding: .2em .65em; font-size: .84em; }
+.remote-import-count { font-size: .82em; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.remote-import-list { display: flex; flex-direction: column; gap: .45em; max-height: 44vh; overflow: auto; }
+.remote-imp-row {
+  display: flex; align-items: flex-start; gap: .65em; padding: .6em .75em;
+  border-radius: var(--ui-radius, 6px); border: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 55%, transparent));
+  background: var(--bg);
+}
+.remote-imp-row.is-conflict { border-color: color-mix(in srgb, var(--yellow) 38%, transparent); }
+.remote-imp-row input[type="checkbox"] { margin-top: .25em; flex: 0 0 auto; }
+.remote-imp-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .22em; }
+.remote-imp-title { display: flex; align-items: baseline; gap: .5em; }
+.remote-imp-title strong { color: var(--text-bright); font-size: .95em; }
+.remote-imp-title small { color: var(--text-dim); font-size: .8em; }
+.remote-imp-endpoint { font-family: var(--font-mono); font-size: .82em; color: var(--text-dim); }
+.remote-imp-tags { display: flex; flex-wrap: wrap; gap: .35em; margin-top: .1em; }
+.remote-imp-tag { padding: .1em .45em; border-radius: 4px; font-size: .76em; background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text-dim); }
+.remote-imp-tag.ok { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.remote-imp-tag.warn { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 14%, transparent); }
+.remote-imp-row select { flex: 0 0 auto; width: auto; min-height: 2em; font-size: .82em; }
+
+/* ---------- 四期：顶栏「隧道」按钮与气泡弹层 ---------- */
+.remote-tunnels-badge {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 1.45em; height: 1.45em;
+  padding: 0 .38em; border-radius: 99px; font-size: .78em; font-weight: 600; font-variant-numeric: tabular-nums;
+  background: var(--accent); color: var(--on-accent); line-height: 1;
+}
+.remote-tunnels-badge.hidden { display: none; }
+.remote-tunnels-popover {
+  position: absolute; z-index: 80; width: min(30em, 92vw); max-height: 70vh;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg-panel); border: 1px solid var(--ui-line, var(--border-mid));
+  border-radius: var(--island-radius, 10px);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--bg-title) 55%, transparent);
+}
+.remote-tp-head {
+  display: flex; align-items: center; gap: .55em; padding: .68em .9em;
+  border-bottom: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 55%, transparent));
+}
+.remote-tp-head strong { color: var(--text-bright); font-size: .95em; }
+.remote-tp-summary { flex: 1; font-size: .8em; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+#remote-main .remote-tp-head .tb-btn { min-height: 1.85em; padding: .2em .6em; font-size: .84em; }
+.remote-tp-create {
+  padding: .75em .9em; border-bottom: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 55%, transparent));
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+.remote-tp-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .55em; margin-bottom: .5em; }
+.remote-tp-grid label { display: flex; flex-direction: column; gap: .25em; font-size: .8em; color: var(--text-dim); }
+.remote-tp-create-foot { display: flex; justify-content: flex-end; gap: .45em; margin-top: .3em; }
+#remote-main .remote-tp-create-foot .tb-btn { min-height: 1.9em; padding: .2em .7em; font-size: .84em; }
+.remote-tp-list { overflow: auto; padding: .55em .75em; display: flex; flex-direction: column; gap: .45em; }
+.remote-tp-item {
+  padding: .55em .7em; border-radius: var(--ui-radius, 6px);
+  border: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 50%, transparent));
+  background: var(--bg);
+}
+.remote-tp-row1 { display: flex; align-items: center; gap: .45em; min-width: 0; }
+.remote-tp-row1 strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9em; color: var(--text-bright); }
+.remote-tp-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: var(--text-dim); }
+.remote-tp-dot[data-state="active"] { background: var(--green); }
+.remote-tp-dot[data-state="starting"] { background: var(--yellow); }
+.remote-tp-dot[data-state="error"] { background: var(--red); }
+.remote-tp-state { font-size: .76em; color: var(--text-dim); flex: 0 0 auto; }
+.remote-tp-item[data-state="active"] .remote-tp-state { color: var(--green); }
+.remote-tp-item[data-state="error"] .remote-tp-state { color: var(--red); }
+.remote-tp-mapping { margin: .28em 0; font-family: var(--font-mono); font-size: .8em; color: var(--text-dim); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-tp-row2 { display: flex; align-items: center; justify-content: space-between; gap: .5em; }
+.remote-tp-meta { font-size: .76em; color: var(--text-dim); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-tp-err { color: var(--red); }
+.remote-tp-acts { display: inline-flex; align-items: center; gap: .28em; flex: 0 0 auto; }
+#remote-main .remote-tp-acts .vt-btn { min-height: 1.75em; padding: .15em .55em; font-size: .8em; }
+#remote-main .remote-tp-acts .remote-tp-del { padding: .15em .35em; border-color: transparent; }
+#remote-main .remote-tp-acts .remote-tp-del:hover:not(:disabled) { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); border-color: transparent; }

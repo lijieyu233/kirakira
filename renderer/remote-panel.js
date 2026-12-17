@@ -4,7 +4,8 @@ window.RemotePanel = (() => {
   const icons = { folder: '<svg class="ic" viewBox="0 0 16 16"><path d="M2 4h4l1.5 2H14v7H2z"/></svg>', file: '<svg class="ic" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4zM9 2v3h3"/></svg>', server: '<svg class="ic" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="5" rx="1"/><rect x="2" y="9" width="12" height="5" rx="1"/><path d="M4.5 4.5h.5M4.5 11.5h.5M8 4.5h3M8 11.5h3"/></svg>', up: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></svg>', upload: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 11V2M4 6l4-4 4 4M3 10v4h10v-4"/></svg>', download: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 2v9M4 7l4 4 4-4M3 10v4h10v-4"/></svg>', computer: '<svg class="ic" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="9" rx="1"/><path d="M5 14h6M8 11v3"/></svg>' };
   const labels = { connecting: '连接中', connected: '已连接', disconnected: '已断开', queued: '等待传输', running: '传输中', completed: '已完成', cancelled: '已取消', failed: '失败' };
   let profiles = [], version = '', selected = null, sid = null, activeTerm = null, visible = false, initialized = false, mode = 'terminal', connecting = false, loading = 0;
-  const sessions = new Map(), terminals = new Map(), jobs = new Map();
+  let profileQuery = '', tunnelPopover = null, tunnelCreateOpen = false, tunnelDraftType = 'L';
+  const sessions = new Map(), terminals = new Map(), jobs = new Map(), collapsedProfileGroups = {}, tunnelsBySession = new Map();
   let fitFrame = 0, appearanceDirty = false;
   // sizes：路径 → 字节。由「算大小」按钮填充（2026-10-29），刷新目录不丢。
   const panes = { local: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null }, remote: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null } };
@@ -29,6 +30,10 @@ window.RemotePanel = (() => {
     }
     const disconnectBtn = q('remote-disconnect');
     if (disconnectBtn) disconnectBtn.disabled = !sid || current()?.state === 'disconnected';
+    const tunnelsBtn = q('remote-tunnels-btn');
+    if (tunnelsBtn) tunnelsBtn.disabled = !isConn;
+    if (!isConn && tunnelPopover) closeTunnelPopover();
+    renderTunnelBadge();
     const newTermBtn = q('remote-new-terminal');
     if (newTermBtn) {
       newTermBtn.disabled = !isConn;
@@ -45,11 +50,62 @@ window.RemotePanel = (() => {
     if (!activeTerm) renderEmptyTerminal();
   }
   function renderProfiles() {
-    q('remote-profile-count').textContent = profiles.length;
-    q('remote-profiles').innerHTML = profiles.length ? profiles.map(p => {
+    const countEl = q('remote-profile-count');
+    if (countEl) countEl.textContent = profiles.length;
+    const hostEl = q('remote-profiles');
+    if (!hostEl) { controls(); return; }
+
+    const query = profileQuery.trim().toLowerCase();
+    const filtered = query
+      ? profiles.filter(p => {
+          const groupLabel = (p.group || '').trim() || '默认分组';
+          return [p.name, p.host, p.username, groupLabel].some(v => String(v || '').toLowerCase().includes(query));
+        })
+      : profiles;
+
+    if (!profiles.length) {
+      hostEl.innerHTML = '<div class="remote-side-empty">' + icons.server + '<strong>还没有保存的连接</strong><span>点击＋添加第一台服务器，或从 ~/.ssh/config 导入</span></div>';
+      controls();
+      return;
+    }
+
+    if (!filtered.length) {
+      hostEl.innerHTML = '<div class="remote-side-empty">' + icons.server + '<strong>没有匹配的服务器</strong><span>请更换名称、主机、用户名或分组关键词</span></div>';
+      controls();
+      return;
+    }
+
+    const groups = new Map();
+    for (const p of filtered) {
+      const key = (p.group || '').trim();
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(p);
+    }
+    const groupKeys = [...groups.keys()].sort((a, b) => {
+      if (!a && b) return -1;
+      if (a && !b) return 1;
+      return a.localeCompare(b, 'zh-CN', { numeric: true });
+    });
+
+    const profileCard = p => {
       const live = [...sessions.values()].filter(s => s.profileId === p.id && s.state !== 'disconnected');
       return `<button class="remote-profile${p.id === selected ? ' selected' : ''}" data-profile="${esc(p.id)}"><span class="remote-profile-icon">${icons.server}</span><span class="remote-profile-info"><strong>${esc(p.name)}</strong><span class="remote-profile-endpoint">${esc(p.username)}@${esc(p.host)}:${p.port}</span><small data-state="${live.at(-1)?.state || 'disconnected'}">${live.length ? labels[live.at(-1).state] + (live.length > 1 ? ' · ' + live.length + '个会话' : '') : '未连接'}</small></span></button>`;
-    }).join('') : '<div class="remote-side-empty">' + icons.server + '<strong>还没有保存的连接</strong><span>点击＋添加第一台服务器</span></div>';
+    };
+
+    hostEl.innerHTML = groupKeys.map(key => {
+      const items = groups.get(key);
+      const collapsed = !query && !!collapsedProfileGroups[key];
+      const liveCount = items.reduce((sum, p) => sum + [...sessions.values()].filter(s => s.profileId === p.id && s.state !== 'disconnected').length, 0);
+      return `<div class="remote-group" data-group="${esc(key)}">`
+        + `<button type="button" class="remote-group-head${collapsed ? ' is-collapsed' : ''}" data-remote-group="${esc(key)}" aria-expanded="${collapsed ? 'false' : 'true'}">`
+        + `<span class="remote-group-caret" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></span>`
+        + `<span class="remote-group-name">${esc(key || '默认分组')}</span>`
+        + (liveCount ? `<span class="remote-group-live" title="${liveCount} 个活动会话">${liveCount}</span>` : '')
+        + `<em class="remote-group-count">${items.length}</em>`
+        + `</button>`
+        + (collapsed ? '' : `<div class="remote-group-items">${items.map(profileCard).join('')}</div>`)
+        + `</div>`;
+    }).join('');
     controls();
   }
   function renderSessions() {
@@ -64,19 +120,135 @@ window.RemotePanel = (() => {
     profiles = value.profiles; version = value.version; if (!profiles.some(p => p.id === selected)) selected = profiles[0]?.id || null;
     renderSessions();
   }
+  function formatTunnelSummary(rule) {
+    const bind = rule.bindHost || '127.0.0.1';
+    if (rule.type === 'D') return `SOCKS5 ${bind}:${rule.boundPort ?? rule.localPort}`;
+    if (rule.type === 'R') return `远程 ${bind}:${rule.boundPort ?? rule.targetPort} → ${rule.targetHost || '127.0.0.1'}:${rule.localPort}`;
+    return `${bind}:${rule.boundPort ?? rule.localPort} → ${rule.targetHost || '127.0.0.1'}:${rule.targetPort}`;
+  }
   function form(profile) {
-    const p = profile || { name: '', host: '', port: 22, username: '', auth: 'password', privateKey: '', hasSecret: false };
+    const p = profile || { name: '', group: '', host: '', port: 22, username: '', auth: 'password', privateKey: '', jumpProfileId: '', tunnels: [], hasSecret: false };
+    const existingGroups = [...new Set(profiles.map(item => (item.group || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+    const jumpCandidates = profiles.filter(other => other.id !== p.id);
+    const presetTunnels = Array.isArray(p.tunnels) ? p.tunnels.map(t => ({ ...t })) : [];
+
     const box = document.createElement('div'); box.className = 'remote-form'; box.dataset.selfEsc = '1';
     box.innerHTML = `<div class="m-head">${profile ? '编辑服务器' : '新建服务器'}<button type="button" class="x" id="rem-form-close" aria-label="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><form class="m-body">
-      <label>名称<input name="name" required autocomplete="off"></label><div class="remote-form-row"><label>主机<input name="host" required autocomplete="off" placeholder="服务器IP或域名"></label><label>端口<input name="port" type="number" min="1" max="65535" required></label></div>
-      <label>用户名<input name="username" required autocomplete="off"></label><label>认证方式<select name="auth"><option value="password">密码</option><option value="key">私钥</option></select></label>
+      <div class="remote-form-row remote-form-split"><label>名称<input name="name" required autocomplete="off"></label><label>所属分组<input name="group" list="rem-group-list" placeholder="默认分组（可输入新分组）" autocomplete="off"><datalist id="rem-group-list">${existingGroups.map(g => `<option value="${esc(g)}"></option>`).join('')}</datalist></label></div>
+      <div class="remote-form-row"><label>主机<input name="host" required autocomplete="off" placeholder="服务器IP或域名"></label><label>端口<input name="port" type="number" min="1" max="65535" required></label></div>
+      <div class="remote-form-row remote-form-split"><label>用户名<input name="username" required autocomplete="off"></label><label>认证方式<select name="auth"><option value="password">密码</option><option value="key">私钥</option><option value="agent">SSH Agent</option></select></label></div>
       <label data-auth="password">密码<input name="password" type="password" autocomplete="new-password" placeholder="${p.hasSecret ? '留空沿用已保存密码' : '不记住时将在连接时输入'}"></label>
       <label data-auth="key">私钥路径<div class="remote-form-row"><input name="privateKey" placeholder="选择本地私钥文件"><button type="button" id="rem-key-pick" class="tb-btn">选择</button></div></label>
       <label data-auth="key">私钥口令<input name="passphrase" type="password" autocomplete="new-password" placeholder="未加密私钥可留空"></label>
-      <label class="remote-check"><input name="remember" type="checkbox">记住密码／私钥口令（使用系统加密）</label>
+      <div data-auth="agent" class="remote-form-hint">将使用系统 SSH Agent 自动签名（优先读取 SSH_AUTH_SOCK，Windows 自动连接 OpenSSH Agent）。</div>
+      <label class="remote-check" data-remember-wrap><input name="remember" type="checkbox">记住密码／私钥口令（使用系统加密）</label>
+      <label>前置跳板机<select name="jumpProfileId"><option value="">直连（不使用跳板机）</option>${jumpCandidates.map(other => `<option value="${esc(other.id)}">${esc(other.name)} (${esc(other.username)}@${esc(other.host)}:${other.port})</option>`).join('')}</select></label>
+      <div class="remote-form-tunnels">
+        <div class="remote-form-tunnels-head"><span>预设端口转发隧道</span><button type="button" id="rem-tunnel-add-btn" class="tb-btn">+ 添加规则</button></div>
+        <div id="rem-tunnels-list" class="remote-form-tunnels-list"></div>
+        <div id="rem-tunnel-composer" class="remote-tunnel-composer" hidden>
+          <div class="remote-form-row remote-form-split"><label>模式<select data-tf="type"><option value="L">本地转发 (L)</option><option value="R">远程转发 (R)</option><option value="D">动态 SOCKS5 (D)</option></select></label><label>名称（可选）<input data-tf="name" placeholder="自动命名" autocomplete="off"></label></div>
+          <div class="remote-form-row"><label data-tf-bind-label>本地监听地址<input data-tf="bindHost" value="127.0.0.1" autocomplete="off"></label><label data-tf-local-label>本地端口<input data-tf="localPort" type="number" min="1" max="65535" placeholder="8080"></label></div>
+          <div class="remote-form-row" data-tf-target-row><label data-tf-thost-label>目标主机<input data-tf="targetHost" value="127.0.0.1" autocomplete="off"></label><label data-tf-tport-label>目标端口<input data-tf="targetPort" type="number" min="1" max="65535" placeholder="80"></label></div>
+          <div class="remote-tunnel-composer-foot"><label class="remote-check"><input data-tf="autoStart" type="checkbox" checked>随连接自动开启</label><span class="spacer"></span><button type="button" id="rem-tunnel-cancel-btn" class="tb-btn">取消</button><button type="button" id="rem-tunnel-save-btn" class="tb-btn m-ok">确认添加</button></div>
+        </div>
+      </div>
       <div class="remote-form-error" role="status"></div><div class="m-foot">${profile ? '<button type="button" id="rem-forget-host" class="tb-btn">清除已记住指纹</button>' : ''}<span class="spacer"></span><button type="button" id="rem-form-cancel" class="tb-btn">取消</button><button type="submit" class="tb-btn m-ok">保存</button></div></form>`;
-    Modal.show(box); const f = box.querySelector('form'); for (const name of ['name', 'host', 'port', 'username', 'auth', 'privateKey']) f.elements[name].value = p[name]; f.elements.remember.checked = p.hasSecret;
-    const sync = () => box.querySelectorAll('[data-auth]').forEach(el => { el.hidden = el.dataset.auth !== f.elements.auth.value; }); sync(); f.elements.auth.onchange = sync;
+    Modal.show(box); const f = box.querySelector('form');
+    for (const name of ['name', 'group', 'host', 'port', 'username', 'auth', 'privateKey', 'jumpProfileId']) {
+      if (f.elements[name]) f.elements[name].value = p[name] ?? '';
+    }
+    f.elements.remember.checked = p.hasSecret;
+    const sync = () => {
+      const auth = f.elements.auth.value;
+      box.querySelectorAll('[data-auth]').forEach(el => { el.hidden = el.dataset.auth !== auth; });
+      const rememberWrap = box.querySelector('[data-remember-wrap]');
+      if (rememberWrap) rememberWrap.hidden = auth === 'agent';
+    };
+    sync(); f.elements.auth.onchange = sync;
+
+    const listEl = box.querySelector('#rem-tunnels-list');
+    const composerEl = box.querySelector('#rem-tunnel-composer');
+    const tf = key => composerEl.querySelector(`[data-tf="${key}"]`);
+    const syncComposerMode = () => {
+      const modeVal = tf('type').value;
+      const targetRow = composerEl.querySelector('[data-tf-target-row]');
+      if (targetRow) targetRow.hidden = modeVal === 'D';
+      const bindLabel = composerEl.querySelector('[data-tf-bind-label]');
+      const localLabel = composerEl.querySelector('[data-tf-local-label]');
+      const tHostLabel = composerEl.querySelector('[data-tf-thost-label]');
+      const tPortLabel = composerEl.querySelector('[data-tf-tport-label]');
+      if (modeVal === 'R') {
+        if (bindLabel?.firstChild) bindLabel.firstChild.textContent = '远程监听地址';
+        if (localLabel?.firstChild) localLabel.firstChild.textContent = '本地目标端口';
+        if (tHostLabel?.firstChild) tHostLabel.firstChild.textContent = '本地目标主机';
+        if (tPortLabel?.firstChild) tPortLabel.firstChild.textContent = '远程监听端口';
+      } else {
+        if (bindLabel?.firstChild) bindLabel.firstChild.textContent = '本地监听地址';
+        if (localLabel?.firstChild) localLabel.firstChild.textContent = '本地监听端口';
+        if (tHostLabel?.firstChild) tHostLabel.firstChild.textContent = '远程目标主机';
+        if (tPortLabel?.firstChild) tPortLabel.firstChild.textContent = '远程目标端口';
+      }
+    };
+    const renderPresetTunnels = () => {
+      listEl.innerHTML = presetTunnels.length
+        ? presetTunnels.map((t, idx) => `<div class="remote-form-tunnel-row" data-preset-idx="${idx}">`
+            + `<span class="remote-tunnel-mode" data-mode="${esc(t.type)}">${t.type === 'D' ? 'SOCKS5' : esc(t.type)}</span>`
+            + `<span class="remote-form-tunnel-main"><strong>${esc(t.name || formatTunnelSummary(t))}</strong><small>${esc(formatTunnelSummary(t))}</small></span>`
+            + `<label class="remote-form-tunnel-auto"><input type="checkbox" data-preset-auto="${idx}"${t.autoStart ? ' checked' : ''}>自启</label>`
+            + `<button type="button" class="vt-btn" data-preset-del="${idx}" title="删除规则" aria-label="删除规则"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
+            + `</div>`).join('')
+        : '<div class="remote-form-tunnel-empty">未配置预设隧道</div>';
+    };
+    renderPresetTunnels();
+    syncComposerMode();
+    tf('type').onchange = syncComposerMode;
+    box.querySelector('#rem-tunnel-add-btn').onclick = () => {
+      composerEl.hidden = !composerEl.hidden;
+      if (!composerEl.hidden) tf('localPort').focus();
+    };
+    box.querySelector('#rem-tunnel-cancel-btn').onclick = () => { composerEl.hidden = true; };
+    box.querySelector('#rem-tunnel-save-btn').onclick = () => {
+      const errEl = box.querySelector('.remote-form-error');
+      errEl.textContent = '';
+      const type = tf('type').value;
+      const bindHost = String(tf('bindHost').value || '127.0.0.1').trim() || '127.0.0.1';
+      const localPort = Number(tf('localPort').value);
+      const targetHost = type === 'D' ? '' : (String(tf('targetHost').value || '127.0.0.1').trim() || '127.0.0.1');
+      const targetPort = type === 'D' ? 0 : Number(tf('targetPort').value);
+      if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) { errEl.textContent = '请填写 1..65535 的本地端口'; return; }
+      if (type !== 'D' && (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535)) { errEl.textContent = '请填写 1..65535 的目标端口'; return; }
+      const rule = {
+        id: crypto.randomUUID(),
+        name: String(tf('name').value || '').trim(),
+        type,
+        bindHost,
+        localPort,
+        targetHost,
+        targetPort,
+        autoStart: !!tf('autoStart').checked,
+      };
+      if (!rule.name) rule.name = formatTunnelSummary(rule);
+      presetTunnels.push(rule);
+      tf('name').value = '';
+      tf('localPort').value = '';
+      tf('targetPort').value = '';
+      composerEl.hidden = true;
+      renderPresetTunnels();
+    };
+    listEl.addEventListener('change', event => {
+      const cb = event.target.closest('[data-preset-auto]');
+      if (!cb) return;
+      const idx = Number(cb.dataset.presetAuto);
+      if (presetTunnels[idx]) presetTunnels[idx].autoStart = cb.checked;
+    });
+    listEl.addEventListener('click', event => {
+      const del = event.target.closest('[data-preset-del]');
+      if (!del) return;
+      presetTunnels.splice(Number(del.dataset.presetDel), 1);
+      renderPresetTunnels();
+    });
+
     box.querySelector('#rem-key-pick').onclick = attempt(async () => { const chosen = await window.myIDE.fs.pickFile('选择SSH私钥', []); if (chosen) f.elements.privateKey.value = typeof chosen === 'string' ? chosen : chosen.path || chosen.filePaths?.[0] || ''; });
     let busy = false; const close = () => { if (!busy) closeModal(box); }; box.querySelector('#rem-form-cancel').onclick = close; box.querySelector('#rem-form-close').onclick = close;
     box.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } });
@@ -85,19 +257,20 @@ window.RemotePanel = (() => {
     });
     f.onsubmit = async event => {
       event.preventDefault(); if (busy) return; busy = true;
-      const values = Object.fromEntries(new FormData(f)); values.id = p.id; values.remember = f.elements.remember.checked;
+      const values = Object.fromEntries(new FormData(f)); values.id = p.id; values.remember = f.elements.remember.checked; values.tunnels = presetTunnels;
+      box.querySelector('.remote-form-error').textContent = '';
       box.querySelectorAll('button').forEach(b => { b.disabled = true; });
       try { const saved = await call('save', values, version); profiles = saved.profiles; version = saved.version; selected = saved.profiles.find(s => s.id === p.id)?.id || saved.profiles.at(-1)?.id; closeModal(box); renderSessions(); notify('服务器配置已保存。'); }
-      catch (error) { if (box.isConnected) notify(error.message, true); }
+      catch (error) { if (box.isConnected) { box.querySelector('.remote-form-error').textContent = error.message; notify(error.message, true); } }
       finally { busy = false; box.querySelectorAll('button').forEach(b => { b.disabled = false; }); }
     };
     f.elements.name.focus();
   }
-  function credentials(profile) {
-    if (profile.hasSecret) return Promise.resolve({});
+  function credentials(profile, titlePrefix = '连接 ') {
+    if (profile.hasSecret || profile.auth === 'agent') return Promise.resolve({});
     return new Promise(resolve => {
       const box = document.createElement('div'); box.className = 'remote-form'; box.dataset.selfEsc = '1';
-      box.innerHTML = `<div class="m-head">连接 ${esc(profile.name)}<button type="button" class="x" aria-label="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><form class="m-body"><label>${profile.auth === 'password' ? '密码' : '私钥口令（可留空）'}<input type="password" name="secret" autocomplete="off"></label><div class="m-foot"><button type="button" class="tb-btn">取消</button><button type="submit" class="tb-btn m-ok">连接</button></div></form>`;
+      box.innerHTML = `<div class="m-head">${esc(titlePrefix)}${esc(profile.name)}<button type="button" class="x" aria-label="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><form class="m-body"><label>${profile.auth === 'password' ? '密码' : '私钥口令（可留空）'}<input type="password" name="secret" autocomplete="off"></label><div class="m-foot"><button type="button" class="tb-btn">取消</button><button type="submit" class="tb-btn m-ok">连接</button></div></form>`;
       Modal.show(box); let settled = false;
       const finish = value => { if (settled) return; settled = true; closeModal(box); resolve(value); };
       box.onModalHide = () => { if (!settled) { settled = true; resolve(null); } };
@@ -105,14 +278,41 @@ window.RemotePanel = (() => {
       box.onkeydown = event => { if (event.key === 'Escape') { event.stopPropagation(); finish(null); } }; box.querySelector('input').focus();
     });
   }
+  async function resolveChainCredentials(targetProfile) {
+    const byId = new Map(profiles.map(p => [p.id, p]));
+    const visited = new Set([targetProfile.id]);
+    const jumps = [];
+    let cur = targetProfile;
+    while (cur?.jumpProfileId) {
+      if (visited.has(cur.jumpProfileId)) break;
+      const next = byId.get(cur.jumpProfileId);
+      if (!next) break;
+      visited.add(next.id);
+      jumps.push(next);
+      cur = next;
+    }
+    const jumpCredentials = {};
+    for (const hop of jumps.reverse()) {
+      const cred = await credentials(hop, '跳板机凭据：');
+      if (cred === null) return null;
+      if (Object.keys(cred).length) jumpCredentials[hop.id] = cred;
+    }
+    const targetCred = await credentials(targetProfile);
+    if (targetCred === null) return null;
+    return Object.keys(jumpCredentials).length ? { ...targetCred, jumpCredentials } : targetCred;
+  }
   async function connect() {
     if (connecting) return; const profile = profiles.find(p => p.id === selected); if (!profile) return;
     connecting = true; controls();
-    try { const supplied = await credentials(profile); if (supplied === null) return; notify('正在连接 ' + profile.name + '…'); const result = await call('connect', profile.id, supplied); sessions.set(result.id, result); await activateSession(result.id); notify('已连接 ' + profile.name); await newTerminal(); }
+    try { const supplied = await resolveChainCredentials(profile); if (supplied === null) return; notify('正在连接 ' + profile.name + '…'); const result = await call('connect', profile.id, supplied); sessions.set(result.id, result); await activateSession(result.id); notify('已连接 ' + profile.name); await newTerminal(); }
     finally { connecting = false; renderSessions(); }
   }
   async function activateSession(id) {
     sid = id || null; const s = current(); if (s) selected = s.profileId; renderSessions();
+    if (connected() && !tunnelsBySession.has(sid) && api().tunnelList) {
+      void call('tunnelList', sid).then(list => { tunnelsBySession.set(sid, list || []); renderTunnelBadge(); if (tunnelPopover) renderTunnelPopover(); }).catch(() => {});
+    }
+    if (tunnelPopover) renderTunnelPopover();
     panes.remote.serial++; panes.remote.selected.clear(); panes.remote.entries = []; panes.remote.path = s?.home || '';
     renderPane('remote'); if (connected()) await browse('remote', panes.remote.path);
     const existing = [...terminals.values()].find(t => t.sid === sid && !t.closed); activeTerm = existing?.id || null; renderTerminals(); if (existing) selectTerminal(existing.id);
@@ -2481,6 +2681,280 @@ window.RemotePanel = (() => {
       renderPane(side);
     }
   }
+  function copyTunnelAddr(text) {
+    if (!text) return;
+    try {
+      if (window.myIDE?.clip?.copy) void window.myIDE.clip.copy(text);
+      else if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text);
+      notify('已复制监听地址：' + text);
+    } catch {
+      notify('复制监听地址失败', true);
+    }
+  }
+  function renderTunnelBadge() {
+    const badge = q('remote-tunnels-badge');
+    if (!badge) return;
+    const list = connected() ? (tunnelsBySession.get(sid) || []) : [];
+    const activeCount = list.filter(t => t.state === 'active').length;
+    badge.textContent = String(activeCount);
+    badge.classList.toggle('hidden', activeCount === 0);
+  }
+  function closeTunnelPopover() {
+    if (!tunnelPopover) return;
+    tunnelPopover.remove();
+    tunnelPopover = null;
+    tunnelCreateOpen = false;
+    document.removeEventListener('pointerdown', onTunnelPopoverDown, true);
+    document.removeEventListener('keydown', onTunnelPopoverKey, true);
+    const btn = q('remote-tunnels-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+  function onTunnelPopoverDown(event) {
+    const btn = q('remote-tunnels-btn');
+    if (tunnelPopover && !tunnelPopover.contains(event.target) && (!btn || !btn.contains(event.target))) {
+      closeTunnelPopover();
+    }
+  }
+  function onTunnelPopoverKey(event) {
+    if (event.key === 'Escape' && tunnelPopover) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTunnelPopover();
+    }
+  }
+  function positionTunnelPopover() {
+    if (!tunnelPopover) return;
+    const btn = q('remote-tunnels-btn'), main = q('remote-main');
+    if (!btn || !main) return;
+    const br = btn.getBoundingClientRect(), mr = main.getBoundingClientRect();
+    if (br.width || br.height) {
+      tunnelPopover.style.top = Math.round(br.bottom - mr.top + 6) + 'px';
+      tunnelPopover.style.right = Math.max(8, Math.round(mr.right - br.right)) + 'px';
+      tunnelPopover.style.left = 'auto';
+    } else {
+      tunnelPopover.style.top = '3.8em';
+      tunnelPopover.style.right = '1.2em';
+      tunnelPopover.style.left = 'auto';
+    }
+  }
+  function renderTunnelPopover() {
+    if (!tunnelPopover) return;
+    const list = connected() ? (tunnelsBySession.get(sid) || []) : [];
+    const activeCount = list.filter(t => t.state === 'active').length;
+    const modeVal = tunnelDraftType;
+    const stateLabel = { active: '运行中', starting: '启动中', stopped: '已停止', error: '异常' };
+    tunnelPopover.innerHTML = `<div class="remote-tp-head"><strong>端口转发隧道</strong><span class="remote-tp-summary">${activeCount} 运行中 / 共 ${list.length} 条</span><button type="button" class="tb-btn" data-tp-new>${tunnelCreateOpen ? '收起' : '+ 新建'}</button></div>`
+      + (tunnelCreateOpen ? `<form class="remote-tp-create" id="remote-tp-form">
+          <div class="remote-tp-grid"><label>模式<select name="type"><option value="L"${modeVal === 'L' ? ' selected' : ''}>本地 (L)</option><option value="R"${modeVal === 'R' ? ' selected' : ''}>远程 (R)</option><option value="D"${modeVal === 'D' ? ' selected' : ''}>SOCKS5 (D)</option></select></label><label>名称<input name="name" placeholder="可选" autocomplete="off"></label></div>
+          <div class="remote-tp-grid"><label>${modeVal === 'R' ? '远程监听地址' : '本地监听地址'}<input name="bindHost" value="127.0.0.1" autocomplete="off"></label><label>${modeVal === 'R' ? '本地目标端口' : '本地端口'}<input name="localPort" type="number" min="1" max="65535" required placeholder="8080"></label></div>
+          ${modeVal === 'D' ? '' : `<div class="remote-tp-grid"><label>${modeVal === 'R' ? '本地目标主机' : '远程目标主机'}<input name="targetHost" value="127.0.0.1" autocomplete="off"></label><label>${modeVal === 'R' ? '远程监听端口' : '远程目标端口'}<input name="targetPort" type="number" min="1" max="65535" required placeholder="80"></label></div>`}
+          <div class="remote-tp-create-foot"><button type="button" class="tb-btn" data-tp-cancel>取消</button><button type="submit" class="tb-btn m-ok">创建并启动</button></div>
+        </form>` : '')
+      + `<div class="remote-tp-list">`
+      + (list.length ? list.map(t => {
+          const active = t.state === 'active';
+          const copyAddr = t.listenAddress || ((t.bindHost || '127.0.0.1') + ':' + (t.boundPort ?? (t.type === 'R' ? t.targetPort : t.localPort)));
+          return `<div class="remote-tp-item" data-tunnel-id="${esc(t.id)}" data-state="${esc(t.state)}">`
+            + `<div class="remote-tp-row1"><span class="remote-tp-dot" data-state="${esc(t.state)}"></span><span class="remote-tunnel-mode" data-mode="${esc(t.type)}">${t.type === 'D' ? 'SOCKS5' : esc(t.type)}</span><strong title="${esc(t.name)}">${esc(t.name)}</strong><span class="remote-tp-state">${stateLabel[t.state] || esc(t.state)}</span></div>`
+            + `<div class="remote-tp-mapping">${esc(formatTunnelSummary(t))}</div>`
+            + `<div class="remote-tp-row2"><span class="remote-tp-meta">${t.error ? `<span class="remote-tp-err">${esc(t.error)}</span>` : active ? `活跃连接 ${t.activeConnections || 0}` : '未启动'}</span>`
+            + `<span class="remote-tp-acts">`
+            + (copyAddr ? `<button type="button" class="vt-btn" data-tunnel-copy="${esc(copyAddr)}" title="复制监听地址 ${esc(copyAddr)}" aria-label="复制监听地址"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.4" y="2.6" width="8" height="9.4" rx="1.2"/><path d="M10.6 12.2v1.2H3.4a1 1 0 0 1-1-1V5.6h1.2"/></svg></button>` : '')
+            + `<button type="button" class="vt-btn" data-tunnel-toggle="${esc(t.id)}">${active ? '停止' : '启动'}</button>`
+            + `<button type="button" class="vt-btn remote-tp-del" data-tunnel-remove="${esc(t.id)}" title="删除隧道" aria-label="删除隧道"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
+            + `</span></div></div>`;
+        }).join('') : '<div class="remote-empty">当前会话暂无隧道规则，点击上方「+ 新建」添加。</div>')
+      + `</div>`;
+    positionTunnelPopover();
+  }
+  async function openTunnelPopover() {
+    if (!connected()) return;
+    if (tunnelPopover) { closeTunnelPopover(); return; }
+    const main = q('remote-main');
+    if (!main) return;
+    const pop = document.createElement('div');
+    pop.id = 'remote-tunnels-popover';
+    pop.className = 'remote-tunnels-popover';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '端口转发隧道');
+    main.append(pop);
+    tunnelPopover = pop;
+    q('remote-tunnels-btn')?.setAttribute('aria-expanded', 'true');
+    pop.addEventListener('change', event => {
+      const sel = event.target.closest('#remote-tp-form select[name="type"]');
+      if (sel) { tunnelDraftType = sel.value; renderTunnelPopover(); }
+    });
+    pop.addEventListener('submit', attempt(async event => {
+      if (event.target.id !== 'remote-tp-form') return;
+      event.preventDefault();
+      const fd = Object.fromEntries(new FormData(event.target));
+      const rule = {
+        name: String(fd.name || '').trim(),
+        type: fd.type,
+        bindHost: String(fd.bindHost || '127.0.0.1').trim() || '127.0.0.1',
+        localPort: Number(fd.localPort),
+        targetHost: fd.type === 'D' ? '' : (String(fd.targetHost || '127.0.0.1').trim() || '127.0.0.1'),
+        targetPort: fd.type === 'D' ? 0 : Number(fd.targetPort),
+        autoStart: false,
+      };
+      await call('tunnelAdd', sid, rule, { start: true });
+      tunnelCreateOpen = false;
+      const latest = await call('tunnelList', sid);
+      tunnelsBySession.set(sid, latest || []);
+      renderTunnelBadge();
+      renderTunnelPopover();
+    }));
+    pop.addEventListener('click', attempt(async event => {
+      if (event.target.closest('[data-tp-new]')) { tunnelCreateOpen = !tunnelCreateOpen; renderTunnelPopover(); return; }
+      if (event.target.closest('[data-tp-cancel]')) { tunnelCreateOpen = false; renderTunnelPopover(); return; }
+      const copyBtn = event.target.closest('[data-tunnel-copy]');
+      if (copyBtn) { copyTunnelAddr(copyBtn.dataset.tunnelCopy); return; }
+      const toggleBtn = event.target.closest('[data-tunnel-toggle]');
+      if (toggleBtn) {
+        const id = toggleBtn.dataset.tunnelToggle;
+        const item = (tunnelsBySession.get(sid) || []).find(t => t.id === id);
+        if (!item) return;
+        toggleBtn.disabled = true;
+        try {
+          await call(item.state === 'active' ? 'tunnelStop' : 'tunnelStart', sid, id);
+          const latest = await call('tunnelList', sid);
+          tunnelsBySession.set(sid, latest || []);
+          renderTunnelBadge();
+          renderTunnelPopover();
+        } finally { if (toggleBtn.isConnected) toggleBtn.disabled = false; }
+        return;
+      }
+      const delBtn = event.target.closest('[data-tunnel-remove]');
+      if (delBtn) {
+        const id = delBtn.dataset.tunnelRemove;
+        const latest = await call('tunnelRemove', sid, id);
+        tunnelsBySession.set(sid, latest || []);
+        renderTunnelBadge();
+        renderTunnelPopover();
+      }
+    }));
+    document.addEventListener('pointerdown', onTunnelPopoverDown, true);
+    document.addEventListener('keydown', onTunnelPopoverKey, true);
+    renderTunnelPopover();
+    if (api().tunnelList) {
+      try {
+        const latest = await call('tunnelList', sid);
+        if (tunnelPopover === pop) {
+          tunnelsBySession.set(sid, latest || []);
+          renderTunnelBadge();
+          renderTunnelPopover();
+        }
+      } catch {}
+    }
+  }
+  async function openSshImportModal() {
+    const preview = await call('sshConfigPreview');
+    const entries = Array.isArray(preview?.entries) ? preview.entries : [];
+    const box = document.createElement('div');
+    box.className = 'remote-form remote-import-modal';
+    box.dataset.selfEsc = '1';
+    const conflictText = c => c.type === 'both' ? '同名且同地址冲突' : c.type === 'name' ? '同名冲突' : '同地址冲突';
+    box.innerHTML = `<div class="m-head">导入 ~/.ssh/config<button type="button" class="x" data-imp-close aria-label="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>`
+      + `<div class="m-body">`
+      + `<div class="remote-import-meta"><span title="${esc(preview?.path || '')}">${esc(preview?.path || '~/.ssh/config')}</span><span>${entries.length ? `识别 ${entries.length} 台主机` : '未找到可导入主机'}</span></div>`
+      + (preview?.warnings?.length ? `<div class="remote-import-warn">${esc(preview.warnings.join('；'))}</div>` : '')
+      + (entries.length ? `<div class="remote-import-bar"><button type="button" class="tb-btn" data-imp-sel="all">全选</button><button type="button" class="tb-btn" data-imp-sel="none">全不选</button><button type="button" class="tb-btn" data-imp-sel="clean">仅选无冲突</button><span class="spacer"></span><span id="rem-imp-count" class="remote-import-count"></span></div>`
+        + `<div class="remote-import-list">${entries.map((e, idx) => {
+            const keyBadge = e.identityFile
+              ? `<span class="remote-imp-tag ${e.identityFileExists ? 'ok' : 'warn'}" title="${esc(e.identityFile)}">私钥: ${esc(e.identityFile.split(/[\\/]/).pop())}${e.identityFileExists ? '（存在）' : '（未找到）'}</span>`
+              : `<span class="remote-imp-tag">${e.auth === 'agent' ? 'SSH Agent' : '密码认证'}</span>`;
+            const jumpBadge = e.proxyJump
+              ? `<span class="remote-imp-tag ${e.proxyJumpInfo?.resolved ? 'ok' : 'warn'}">跳板机: ${esc(e.proxyJump)}${e.proxyJumpInfo?.resolved ? '' : '（未映射）'}</span>`
+              : '';
+            const conflictBadge = e.conflict
+              ? `<span class="remote-imp-tag warn">${conflictText(e.conflict)}</span>`
+              : '';
+            const actionSelect = e.conflict
+              ? `<select data-imp-action="${idx}" aria-label="冲突处理"><option value="skip" selected>跳过</option><option value="update">覆盖更新</option></select>`
+              : '';
+            return `<div class="remote-imp-row${e.conflict ? ' is-conflict' : ''}" data-imp-idx="${idx}">`
+              + `<input type="checkbox" data-imp-check="${idx}"${e.conflict ? '' : ' checked'}>`
+              + `<div class="remote-imp-info">`
+              + `<div class="remote-imp-title"><strong>${esc(e.name)}</strong>${e.aliases?.length > 1 ? `<small>别名 ${esc(e.aliases.slice(1).join(', '))}</small>` : ''}</div>`
+              + `<div class="remote-imp-endpoint">${esc(e.username || '(未指定用户)')}@${esc(e.host)}:${e.port}</div>`
+              + `<div class="remote-imp-tags">${keyBadge}${jumpBadge}${conflictBadge}</div>`
+              + `</div>`
+              + actionSelect
+              + `</div>`;
+          }).join('')}</div>`
+        : `<div class="remote-empty">${preview?.exists ? '文件中未解析出具体 Host 条目（通配符 * 已自动过滤）。' : '未找到 ~/.ssh/config 文件。'}</div>`)
+      + `<div class="remote-form-error" role="status"></div>`
+      + `</div>`
+      + `<div class="m-foot"><button type="button" class="tb-btn" data-imp-close>取消</button><button type="button" class="tb-btn m-ok" id="rem-imp-submit"${entries.length ? '' : ' disabled'}>导入所选</button></div>`;
+    Modal.show(box);
+    const close = () => closeModal(box);
+    box.querySelectorAll('[data-imp-close]').forEach(b => { b.onclick = close; });
+    box.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } });
+    const updateCount = () => {
+      const checks = [...box.querySelectorAll('[data-imp-check]')];
+      const n = checks.filter(c => c.checked).length;
+      const el = box.querySelector('#rem-imp-count');
+      if (el) el.textContent = `已选 ${n} / ${checks.length}`;
+      const sub = box.querySelector('#rem-imp-submit');
+      if (sub) sub.disabled = n === 0;
+    };
+    updateCount();
+    box.addEventListener('change', event => {
+      const act = event.target.closest('[data-imp-action]');
+      if (act) {
+        const cb = box.querySelector(`[data-imp-check="${act.dataset.impAction}"]`);
+        if (cb && act.value === 'update') cb.checked = true;
+      }
+      updateCount();
+    });
+    box.addEventListener('click', event => {
+      const selBtn = event.target.closest('[data-imp-sel]');
+      if (!selBtn) return;
+      const kind = selBtn.dataset.impSel;
+      box.querySelectorAll('[data-imp-check]').forEach(cb => {
+        const idx = Number(cb.dataset.impCheck);
+        const item = entries[idx];
+        if (kind === 'all') {
+          cb.checked = true;
+          const sel = box.querySelector(`[data-imp-action="${idx}"]`);
+          if (sel && sel.value === 'skip') sel.value = 'update';
+        } else if (kind === 'none') {
+          cb.checked = false;
+        } else {
+          cb.checked = !item?.conflict;
+        }
+      });
+      updateCount();
+    });
+    box.querySelector('#rem-imp-submit').onclick = async () => {
+      const errEl = box.querySelector('.remote-form-error');
+      errEl.textContent = '';
+      const selectedItems = [];
+      box.querySelectorAll('[data-imp-check]').forEach(cb => {
+        if (!cb.checked) return;
+        const idx = Number(cb.dataset.impCheck);
+        const entry = entries[idx];
+        if (!entry) return;
+        const actEl = box.querySelector(`[data-imp-action="${idx}"]`);
+        selectedItems.push({ ...entry, conflictAction: actEl ? actEl.value : 'import' });
+      });
+      if (!selectedItems.length) { errEl.textContent = '请至少选择一台服务器'; return; }
+      const submitBtn = box.querySelector('#rem-imp-submit');
+      submitBtn.disabled = true;
+      try {
+        const res = await call('sshConfigImport', selectedItems, version);
+        profiles = res.profiles;
+        version = res.version;
+        if (!profiles.some(p => p.id === selected)) selected = profiles[0]?.id || null;
+        close();
+        renderSessions();
+        notify(`已导入 ${res.created} 台、更新 ${res.updated} 台服务器`);
+      } catch (error) {
+        errEl.textContent = error.message;
+        submitBtn.disabled = false;
+      }
+    };
+  }
   function renderJobs() {
     q('remote-transfer-count').textContent = jobs.size;
     const active = [...jobs.values()].filter(j => ['running', 'queued'].includes(j.state)).length, completed = [...jobs.values()].filter(j => j.state === 'completed').length, failed = [...jobs.values()].filter(j => j.state === 'failed').length;
@@ -2489,7 +2963,8 @@ window.RemotePanel = (() => {
     q('remote-transfer-jobs').innerHTML = jobs.size ? [...jobs.values()].map(job => `<div class="remote-transfer" data-state="${esc(job.state)}"><span class="remote-transfer-icon">${icons[job.direction]}</span><div class="remote-transfer-body"><div class="remote-transfer-label"><strong>${job.direction === 'upload' ? '上传' : '下载'} · ${esc(job.from.split(/[\\/]/).pop())}</strong><span class="remote-job-state">${labels[job.state]}</span></div><div class="remote-transfer-dest" title="${esc(job.to)}">${esc(job.to)}</div><div class="remote-progress-row"><progress max="${Math.max(job.total || job.bytes, 1)}" value="${job.bytes}"></progress><span>${displaySize(job.bytes)} / ${displaySize(job.total || 0)}</span></div>${job.error ? '<div class="remote-form-error">' + esc(job.error) + '</div>' : ''}</div>${['running', 'queued'].includes(job.state) ? '<button class="vt-btn" data-cancel-job="' + esc(job.id) + '">取消</button>' : ['failed', 'cancelled'].includes(job.state) && !job.retried ? '<button class="vt-btn" data-retry-job="' + esc(job.id) + '">重试</button>' : ''}</div>`).join('') : '<div class="remote-empty">尚无传输。</div>';
   }
   function onEvent(event) {
-    if (event.type === 'session') { sessions.set(event.session.id, event.session); renderSessions(); if (event.session.id === sid && event.session.state === 'disconnected') { panes.remote.serial++; notify('连接已断开' + (event.session.error ? '：' + event.session.error : ''), !!event.session.error); } }
+    if (event.type === 'session') { sessions.set(event.session.id, event.session); if (event.session.state === 'disconnected') tunnelsBySession.delete(event.session.id); renderSessions(); if (event.session.id === sid && event.session.state === 'disconnected') { panes.remote.serial++; notify('连接已断开' + (event.session.error ? '：' + event.session.error : ''), !!event.session.error); } }
+    if (event.type === 'tunnels') { tunnelsBySession.set(event.sessionId, event.tunnels || []); if (event.sessionId === sid) { renderTunnelBadge(); if (tunnelPopover) renderTunnelPopover(); } }
     if(event.type==='terminal-open'){try{const t=mountTerminal(event.terminalId,event.sessionId,true);t.opened=true;}catch(error){notify(error.message,true);}}
     if (event.type === 'terminal-data') { const t = terminals.get(event.terminalId); if (t) t.term.write(event.data, () => { void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }); else void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }
     if (event.type === 'terminal-close') { const t = terminals.get(event.terminalId); if (t) { t.closed = true; t.term.writeln('\r\n[终端已关闭]'); renderTerminals(); } }
@@ -2499,6 +2974,16 @@ window.RemotePanel = (() => {
   function init() {
     if (initialized || !q('remote-main') || !window.myIDE?.remote) return; initialized = true; installFiles(); api().onEvent(onEvent);
     q('remote-add').onclick = () => form(); q('remote-edit').onclick = () => form(profiles.find(p => p.id === selected));
+    const importBtn = q('remote-import-ssh');
+    if (importBtn) importBtn.onclick = attempt(openSshImportModal);
+    const searchInput = q('remote-profile-search'), searchClear = q('remote-profile-search-clear');
+    if (searchInput) {
+      const syncSearchClear = () => { if (searchClear) searchClear.classList.toggle('hidden', !searchInput.value); };
+      searchInput.oninput = () => { profileQuery = searchInput.value; syncSearchClear(); renderProfiles(); };
+      if (searchClear) searchClear.onclick = () => { searchInput.value = ''; profileQuery = ''; syncSearchClear(); renderProfiles(); searchInput.focus(); };
+    }
+    const tunnelsBtn = q('remote-tunnels-btn');
+    if (tunnelsBtn) tunnelsBtn.onclick = attempt(openTunnelPopover);
     q('remote-delete').onclick = attempt(async () => { const p = profiles.find(p => p.id === selected); if (p && await Modal.confirm('删除服务器配置', '删除「' + esc(p.name) + '」的保存配置？')) { const result = await call('remove', p.id, version); profiles = result.profiles; version = result.version; selected = profiles[0]?.id; renderSessions(); } });
     q('remote-refresh').onclick = attempt(refresh); q('remote-connect').onclick = attempt(connect);
     q('remote-disconnect').onclick = attempt(async () => {
@@ -2518,7 +3003,20 @@ window.RemotePanel = (() => {
       else if (act === 'new-terminal') q('remote-new-terminal')?.click();
     });
     renderEmptyTerminal();
-    q('remote-profiles').onclick = attempt(async event => { const id = event.target.closest('[data-profile]')?.dataset.profile; if (!id) return; selected = id; const found = [...sessions.values()].find(s => s.profileId === id && s.state === 'connected'); await activateSession(found?.id || null); });
+    q('remote-profiles').onclick = attempt(async event => {
+      const grp = event.target.closest('[data-remote-group]');
+      if (grp) {
+        const key = grp.dataset.remoteGroup || '';
+        collapsedProfileGroups[key] = !collapsedProfileGroups[key];
+        renderProfiles();
+        return;
+      }
+      const id = event.target.closest('[data-profile]')?.dataset.profile;
+      if (!id) return;
+      selected = id;
+      const found = [...sessions.values()].find(s => s.profileId === id && s.state === 'connected');
+      await activateSession(found?.id || null);
+    });
     q('remote-sessions').onchange = attempt(event => activateSession(event.target.value));
     q('remote-terminal-tabs').onclick = attempt(async event => { const close = event.target.closest('[data-close-term]')?.dataset.closeTerm; if (close) { const t = terminals.get(close); if (!t) return; if (!t.closed && !await Modal.confirm('关闭终端', '关闭会结束这个SSH终端；终端前台任务可能随之结束。')) return; await call('closeTerminal', t.sid, t.id); t.term.dispose(); t.container.remove(); terminals.delete(close); if (activeTerm === close) { activeTerm = [...terminals.keys()].at(-1) || null; if (activeTerm) selectTerminal(activeTerm); } renderTerminals(); } else { const id = event.target.closest('[data-term]')?.dataset.term; if (id) selectTerminal(id); } });
     for (const tab of ['terminal', 'files', 'overview']) q('remote-tab-' + tab).onclick = () => {
@@ -2533,11 +3031,12 @@ window.RemotePanel = (() => {
     appearance.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
     if (window.ResizeObserver) new ResizeObserver(requestFit).observe(q('remote-terminal-panes'));
     void refresh().catch(error => notify(error.message, true));
-    void call('snapshot').then(value => { value.sessions.forEach(s => sessions.set(s.id, s)); value.jobs.forEach(j => jobs.set(j.id, j)); renderSessions(); renderJobs(); }).catch(error => notify(error.message, true));
+    void call('snapshot').then(value => { value.sessions.forEach(s => sessions.set(s.id, s)); value.jobs.forEach(j => jobs.set(j.id, j)); if (value.tunnels) for (const [k, v] of Object.entries(value.tunnels)) tunnelsBySession.set(k, v); renderSessions(); renderJobs(); }).catch(error => notify(error.message, true));
   }
   function syncVisible(value) {
     visible = value;
     if (value) { if (appearanceDirty) syncTerminalAppearance(); requestFit(); }
+    else closeTunnelPopover();
     // 面板整个被切走时也要停概览轮询：用户看不见它，没必要每 5 秒跑一次 SSH 采集。
     if (!value) stopOverviewTimer();
     else if (mode === 'overview' && connected()) startOverviewTimer();

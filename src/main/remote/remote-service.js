@@ -6,6 +6,8 @@ const { pipeline } = require('stream/promises');
 const { Client, utils } = require('ssh2');
 const Local = require('./remote-local');
 const Ops = require('./remote-ops');
+const SshConfig = require('./remote-ssh-config');
+const { normalizeTunnelRule, createTunnelManager } = require('./remote-tunnels');
 const posix = path.posix;
 const message = error => String(error?.message || error || '操作失败');
 const remotePath = value => { if (typeof value !== 'string' || !value.startsWith('/') || /[\0\r\n]/.test(value)) throw Error('远程路径必须是绝对路径'); return posix.normalize(value); };
@@ -45,16 +47,80 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     try { fs.writeFileSync(temporary, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 }); fs.renameSync(temporary, file); }
     finally { try { fs.unlinkSync(temporary); } catch {} }
   };
-  const publicProfile = ({ secret, ...profile }) => ({ ...profile, hasSecret: !!secret });
+  const normalizeTunnels = list => {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const item of list) {
+      try { out.push(normalizeTunnelRule(item)); } catch {}
+    }
+    return out;
+  };
+  const normalizeProfile = p => ({
+    ...p,
+    group: typeof p.group === 'string' ? p.group.trim() : '',
+    jumpProfileId: typeof p.jumpProfileId === 'string' ? p.jumpProfileId.trim() : '',
+    tunnels: normalizeTunnels(p.tunnels),
+  });
+  const resolveJumpChain = (profiles, targetId) => {
+    const byId = new Map(profiles.map(p => [p.id, normalizeProfile(p)]));
+    const target = byId.get(targetId);
+    if (!target) throw Error('服务器配置不存在');
+    const chain = [];
+    const visited = new Set();
+    let cursor = target;
+    while (cursor) {
+      if (visited.has(cursor.id)) {
+        const names = [...chain.map(p => p.name), cursor.name].reverse();
+        throw Error('跳板机链路存在循环引用：' + names.join(' → '));
+      }
+      visited.add(cursor.id);
+      chain.push(cursor);
+      if (chain.length > 10) throw Error('跳板机级联层数超过上限（最多10跳）');
+      if (!cursor.jumpProfileId) break;
+      const next = byId.get(cursor.jumpProfileId);
+      if (!next) throw Error('前置跳板机配置不存在（' + cursor.name + '）');
+      cursor = next;
+    }
+    return chain.reverse();
+  };
+  const resolveAgentSocket = (credentials = {}) => {
+    if (credentials && credentials.agent) return credentials.agent;
+    const envSock = process.env.SSH_AUTH_SOCK;
+    if (envSock && String(envSock).trim()) return String(envSock).trim();
+    if (process.platform === 'win32') return '\\\\.\\pipe\\openssh-ssh-agent';
+    throw Error('未检测到 SSH Agent（请设置 SSH_AUTH_SOCK 环境变量）');
+  };
+  const publicProfile = ({ secret, ...profile }) => ({ ...normalizeProfile(profile), hasSecret: !!secret });
   const version = config => createHash('sha256').update(JSON.stringify(config.profiles)).digest('hex');
   const load = () => { const config = read(); return { profiles: config.profiles.map(publicProfile), version: version(config) }; };
   function save(input, expectedVersion) {
     const config = read(); if (expectedVersion !== version(config)) throw Error('配置已变化，请刷新后重试');
     const old = config.profiles.find(p => p.id === input.id), id = old?.id || randomUUID();
-    const profile = { id, name: String(input.name || '').trim(), host: String(input.host || '').trim(), port: Number(input.port ?? 22), username: String(input.username || '').trim(), auth: input.auth, privateKey: String(input.privateKey || '').trim() };
-    if (!profile.name || !profile.host || /[\s\0]/.test(profile.host) || !profile.username || !Number.isInteger(profile.port) || profile.port < 1 || profile.port > 65535 || !['password', 'key'].includes(profile.auth)) throw Error('请填写名称、主机、有效端口、用户名及认证方式');
+    const tunnels = input.tunnels !== undefined
+      ? (Array.isArray(input.tunnels) ? input.tunnels.map(normalizeTunnelRule) : (() => { throw Error('隧道规则格式无效'); })())
+      : normalizeTunnels(old?.tunnels);
+    const group = input.group !== undefined ? String(input.group || '').trim() : (typeof old?.group === 'string' ? old.group.trim() : '');
+    const jumpProfileId = input.jumpProfileId !== undefined ? String(input.jumpProfileId || '').trim() : (typeof old?.jumpProfileId === 'string' ? old.jumpProfileId.trim() : '');
+    const profile = {
+      id,
+      name: String(input.name || '').trim(),
+      host: String(input.host || '').trim(),
+      port: Number(input.port ?? 22),
+      username: String(input.username || '').trim(),
+      auth: input.auth,
+      privateKey: String(input.privateKey || '').trim(),
+      group,
+      jumpProfileId,
+      tunnels,
+    };
+    if (!profile.name || !profile.host || /[\s\0]/.test(profile.host) || !profile.username || !Number.isInteger(profile.port) || profile.port < 1 || profile.port > 65535 || !['password', 'key', 'agent'].includes(profile.auth)) throw Error('请填写名称、主机、有效端口、用户名及认证方式');
     if (profile.auth === 'key') localPath(profile.privateKey);
-    if (input.remember) {
+    if (profile.jumpProfileId) {
+      if (profile.jumpProfileId === profile.id) throw Error('前置跳板机不能指向当前服务器自身');
+      const nextProfiles = old ? config.profiles.map(p => p.id === id ? profile : p) : [...config.profiles, profile];
+      resolveJumpChain(nextProfiles, profile.id);
+    }
+    if (input.remember && profile.auth !== 'agent') {
       if (input.password || input.passphrase) {
         if (!crypto?.isEncryptionAvailable()) throw Error('系统凭据加密不可用，请取消记住密码');
         profile.secret = crypto.encryptString(JSON.stringify({ password: input.password || '', passphrase: input.passphrase || '' })).toString('base64');
@@ -67,7 +133,7 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     if ([...sessions.values()].some(s => s.profile.id === id && s.state !== 'disconnected')) throw Error('请先断开该服务器');
     config.profiles = config.profiles.filter(p => p.id !== id); write(config); return load();
   }
-  const sessionView = s => ({ id: s.id, profileId: s.profile.id, name: s.profile.name, host:s.profile.host, port:s.profile.port, username:s.profile.username, state: s.state, error: s.error || '', home: s.home || '/' });
+  const sessionView = s => ({ id: s.id, profileId: s.profile.id, name: s.profile.name, host: s.profile.host, port: s.profile.port, username: s.profile.username, group: s.profile.group || '', jumpProfileId: s.profile.jumpProfileId || '', state: s.state, error: s.error || '', home: s.home || '/' });
   const reportSession = s => emit({ type: 'session', session: sessionView(s) });
   const session = id => { const s = sessions.get(id); if (!s || s.state !== 'connected') throw Error('SSH连接已断开，请重新连接'); return s; };
   const requestFor = (s, operation, args, timeout = 30000) => new Promise((resolve, reject) => {
@@ -78,35 +144,71 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
   const request = (s, operation, ...args) => requestFor(s, operation, args);
   async function connect(profileId, credentials = {}) {
     if (disposed) throw Error('远程服务已关闭');
-    const profile = read().profiles.find(p => p.id === profileId); if (!profile) throw Error('服务器配置不存在');
+    const chain = resolveJumpChain(read().profiles, profileId);
+    const targetProfile = chain[chain.length - 1];
     if ([...sessions.values()].filter(s => s.state !== 'disconnected').length >= 20) throw Error('最多同时连接20个会话');
-    let secret = {};
-    if (profile.secret) { if (!crypto?.isEncryptionAvailable()) throw Error('无法解密保存的凭据'); secret = JSON.parse(crypto.decryptString(Buffer.from(profile.secret, 'base64'))); }
-    const supplied = { ...secret, ...credentials }, privateKey = profile.auth === 'key' ? await local.read(localPath(profile.privateKey)) : undefined, client = clientFactory();
-    if ([...sessions.values()].filter(s => s.state !== 'disconnected').length >= 20) throw Error('最多同时连接20个会话');
-    const s = { id: randomUUID(), client, profile: publicProfile(profile), state: 'connecting', terminals: new Map(), opening: new Set() }; sessions.set(s.id, s); reportSession(s);
+    const s = { id: randomUUID(), client: null, upstreamClients: [], tunnels: null, profile: publicProfile(targetProfile), state: 'connecting', terminals: new Map(), opening: new Set() };
+    sessions.set(s.id, s); reportSession(s);
+
+    const destroyAllClients = () => {
+      try { s.client?.destroy?.(); } catch {}
+      for (const upstream of [...s.upstreamClients].reverse()) {
+        try { upstream.destroy?.(); } catch {}
+      }
+    };
+
     const end = error => {
       if (s.state === 'disconnected') return;
       s.state = 'disconnected'; s.error = error ? message(error) : ''; reportSession(s);
+      if (s.tunnels) {
+        const tm = s.tunnels;
+        s.tunnels = null;
+        void tm.dispose();
+        emit({ type: 'tunnels', sessionId: s.id, tunnels: [] });
+      }
       for (const terminal of s.terminals.values()) { terminal.channel.destroy(); emit({ type: 'terminal-close', sessionId: s.id, terminalId: terminal.id }); }
       for (const job of jobs.values()) if (job.sessionId === s.id && ['running', 'queued'].includes(job.state)) cancel(job.id);
     };
-    client.on('connect', () => client.setNoDelay?.(true));
-    client.on('error', error => { end(error); client.destroy(); }); client.on('close', () => end());
-    try {
+
+    async function connectSingleHop(hopProfile, hopCredentials, hopClient, sock, isLast) {
+      let secret = {};
+      if (hopProfile.secret) {
+        if (!crypto?.isEncryptionAvailable()) throw Error('无法解密保存的凭据');
+        secret = JSON.parse(crypto.decryptString(Buffer.from(hopProfile.secret, 'base64')));
+      }
+      const supplied = { ...secret, ...(hopCredentials || {}) };
+      const privateKey = hopProfile.auth === 'key' ? await local.read(localPath(hopProfile.privateKey)) : undefined;
+      const agent = hopProfile.auth === 'agent' ? resolveAgentSocket(supplied) : undefined;
+      if (s.state !== 'connecting') throw Error('连接已取消');
+
+      hopClient.on('connect', () => hopClient.setNoDelay?.(true));
       await new Promise((resolve, reject) => {
-        const fail = error => { cleanup(); reject(error); }, cleanup = () => { client.off('error', fail); client.off('close', closed); }, closed = () => fail(Error(s.error || '连接已关闭'));
-        client.once('error', fail); client.once('close', closed);
-        client.once('ready', () => { cleanup(); resolve(); });
-        client.connect({ host: profile.host, port: profile.port, username: profile.username, readyTimeout: 30000, keepaliveInterval: 15000, keepaliveCountMax: 3,
-          ...(profile.auth === 'key' ? { privateKey, passphrase: supplied.passphrase } : { password: supplied.password || '' }),
+        const fail = error => { cleanup(); reject(error); };
+        const closed = () => fail(Error(s.error || '连接已关闭'));
+        const cleanup = () => { hopClient.off('error', fail); hopClient.off('close', closed); };
+        hopClient.once('error', fail);
+        hopClient.once('close', closed);
+        hopClient.once('ready', () => { cleanup(); resolve(); });
+        hopClient.connect({
+          host: hopProfile.host,
+          port: hopProfile.port,
+          username: hopProfile.username,
+          readyTimeout: 30000,
+          keepaliveInterval: 15000,
+          keepaliveCountMax: 3,
+          ...(sock ? { sock } : {}),
+          ...(hopProfile.auth === 'key'
+            ? { privateKey, passphrase: supplied.passphrase }
+            : hopProfile.auth === 'agent'
+              ? { agent }
+              : { password: supplied.password || '' }),
           hostVerifier: (key, callback) => {
             const fingerprint = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
-            const endpoint = profile.host.toLowerCase() + ':' + profile.port; let config;
+            const endpoint = hopProfile.host.toLowerCase() + ':' + hopProfile.port; let config;
             try { config = read(); } catch { return callback(false); }
             const known = config.hosts[endpoint];
             if (known === fingerprint) return callback(true);
-            Promise.resolve(verifyHost({ host: profile.host, port: profile.port, fingerprint, previous: known || '', keyType: utils.parseKey(key)?.type || '' })).then(accepted => {
+            Promise.resolve(verifyHost({ host: hopProfile.host, port: hopProfile.port, fingerprint, previous: known || '', keyType: utils.parseKey(key)?.type || '' })).then(accepted => {
               if (!accepted || known || s.state !== 'connecting') return callback(false);
               // 提示期间别的连接可能已经记住了指纹；迟到确认不能覆盖新的记录。
               const latest = read(); if (latest.hosts[endpoint] && latest.hosts[endpoint] !== fingerprint) return callback(false);
@@ -115,12 +217,170 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
           },
         });
       });
-      s.sftp = await new Promise((resolve, reject) => client.sftp((error, stream) => error ? reject(error) : resolve(stream)));
-      s.home = await request(s, 'realpath', '.'); s.state = 'connected'; reportSession(s); return sessionView(s);
-    } catch (error) { end(error); client.destroy(); throw error; }
+
+      hopClient.on('error', error => {
+        end(isLast ? error : Error('跳板机连接异常（' + hopProfile.name + '）：' + message(error)));
+        destroyAllClients();
+      });
+      hopClient.on('close', () => {
+        end();
+        destroyAllClients();
+      });
+    }
+
+    try {
+      let currentSock = null;
+      for (let i = 0; i < chain.length; i++) {
+        const hop = chain[i];
+        const isLast = i === chain.length - 1;
+        const hopCreds = isLast ? credentials : (credentials.jumpCredentials?.[hop.id] || {});
+        const hopClient = clientFactory();
+        if (isLast) s.client = hopClient;
+        else s.upstreamClients.push(hopClient);
+
+        await connectSingleHop(hop, hopCreds, hopClient, currentSock, isLast);
+        if (s.state !== 'connecting') throw Error('连接已取消');
+
+        if (!isLast) {
+          const nextHop = chain[i + 1];
+          currentSock = await new Promise((resolve, reject) => {
+            hopClient.forwardOut('127.0.0.1', 0, nextHop.host, nextHop.port, (err, stream) => {
+              if (err) reject(Error('跳板机转发失败（' + hop.name + ' → ' + nextHop.name + '）：' + message(err)));
+              else resolve(stream);
+            });
+          });
+        }
+      }
+
+      s.sftp = await new Promise((resolve, reject) => s.client.sftp((error, stream) => error ? reject(error) : resolve(stream)));
+      s.home = await request(s, 'realpath', '.');
+      s.tunnels = createTunnelManager({
+        sessionId: s.id,
+        client: s.client,
+        rules: targetProfile.tunnels,
+        emit: tunnels => emit({ type: 'tunnels', sessionId: s.id, tunnels }),
+      });
+      await s.tunnels.startAuto();
+      s.state = 'connected';
+      reportSession(s);
+      emit({ type: 'tunnels', sessionId: s.id, tunnels: s.tunnels.list() });
+      return sessionView(s);
+    } catch (error) {
+      end(error);
+      destroyAllClients();
+      throw error;
+    }
   }
-  function disconnect(id) { const s = sessions.get(id); if (s) { for (const t of s.terminals.values()) t.channel.close(); s.client.end(); s.state = 'disconnected'; reportSession(s); for (const job of jobs.values()) if (job.sessionId === id) cancel(job.id); } }
+  function disconnect(id) {
+    const s = sessions.get(id);
+    if (!s) return;
+    const tm = s.tunnels;
+    s.tunnels = null;
+    const disposePromise = tm ? tm.dispose() : undefined;
+    if (tm) emit({ type: 'tunnels', sessionId: s.id, tunnels: [] });
+    const wasConnecting = s.state === 'connecting';
+    for (const t of s.terminals.values()) t.channel.close();
+    try { s.client?.end?.(); if (wasConnecting) s.client?.destroy?.(); } catch {}
+    for (const upstream of [...(s.upstreamClients || [])].reverse()) {
+      try { upstream.end?.(); } catch {}
+      try { upstream.destroy?.(); } catch {}
+    }
+    s.state = 'disconnected';
+    reportSession(s);
+    for (const job of jobs.values()) if (job.sessionId === id) cancel(job.id);
+    return disposePromise;
+  }
   async function forgetHost(profileId) { const config = read(), profile = config.profiles.find(p => p.id === profileId); if (!profile) throw Error('配置不存在'); delete config.hosts[profile.host.toLowerCase() + ':' + profile.port]; write(config); }
+  function sshConfigPreview(configPath) { return SshConfig.previewSshConfig({ configPath, profiles: read().profiles }); }
+  function sshConfigImport(items, expectedVersion) {
+    const config = read();
+    if (expectedVersion !== version(config)) throw Error('配置已变化，请刷新后重试');
+    if (!Array.isArray(items) || !items.length) throw Error('请选择至少一台要导入的服务器');
+    let profiles = config.profiles.map(p => ({ ...p }));
+    let created = 0, updated = 0, skipped = 0;
+    const aliasToId = new Map();
+    for (const existing of profiles) {
+      if (existing.name) aliasToId.set(existing.name.toLowerCase(), existing.id);
+    }
+    const importedLinks = [];
+    for (const raw of items) {
+      const action = raw.conflictAction || (raw.conflict ? 'skip' : 'import');
+      if (action === 'skip') { skipped++; continue; }
+      const name = String(raw.name || '').trim();
+      const host = String(raw.host || '').trim();
+      const port = Number(raw.port ?? 22);
+      const username = String(raw.username || '').trim();
+      const auth = ['password', 'key', 'agent'].includes(raw.auth) ? raw.auth : 'password';
+      const privateKey = auth === 'key' ? String(raw.privateKey || raw.identityFile || '').trim() : '';
+      const group = typeof raw.group === 'string' ? raw.group.trim() : '';
+      if (!name || !host || /[\s\0]/.test(host) || !username || !Number.isInteger(port) || port < 1 || port > 65535) {
+        throw Error('导入项配置不完整（' + (name || host || '未命名') + '）：需要名称、主机、端口与用户名');
+      }
+      if (auth === 'key') localPath(privateKey);
+      let old = null;
+      if (action === 'update') {
+        const targetId = raw.conflict?.existingId || raw.existingId;
+        old = (targetId && profiles.find(p => p.id === targetId))
+          || profiles.find(p => p.name.toLowerCase() === name.toLowerCase())
+          || profiles.find(p => p.host.toLowerCase() === host.toLowerCase() && Number(p.port || 22) === port && p.username === username)
+          || null;
+      }
+      const id = old?.id || randomUUID();
+      const next = {
+        id, name, host, port, username, auth, privateKey,
+        group: group || (typeof old?.group === 'string' ? old.group.trim() : ''),
+        jumpProfileId: typeof old?.jumpProfileId === 'string' ? old.jumpProfileId.trim() : '',
+        tunnels: Array.isArray(raw.tunnels) ? raw.tunnels.map(normalizeTunnelRule) : normalizeTunnels(old?.tunnels),
+      };
+      if (old?.secret && old.host === next.host && old.port === next.port && old.username === next.username && old.auth === next.auth) {
+        next.secret = old.secret;
+      }
+      if (old) { profiles = profiles.map(p => p.id === id ? next : p); updated++; }
+      else { profiles.push(next); created++; }
+      aliasToId.set(name.toLowerCase(), id);
+      if (Array.isArray(raw.aliases)) {
+        for (const a of raw.aliases) if (a) aliasToId.set(String(a).toLowerCase(), id);
+      }
+      if (raw.proxyJump) importedLinks.push({ id, proxyJump: String(raw.proxyJump) });
+    }
+    for (const link of importedLinks) {
+      const hops = link.proxyJump.split(',').map(SshConfig.parseJumpHop).filter(Boolean);
+      if (!hops.length) continue;
+      const resolveHopId = hop => {
+        const key = hop.host.toLowerCase();
+        if (aliasToId.has(key)) return aliasToId.get(key);
+        const byHost = profiles.find(p => p.host.toLowerCase() === key && (!hop.port || Number(p.port || 22) === Number(hop.port)));
+        return byHost ? byHost.id : '';
+      };
+      const immediateId = resolveHopId(hops[hops.length - 1]);
+      if (immediateId && immediateId !== link.id) {
+        const idx = profiles.findIndex(p => p.id === link.id);
+        if (idx >= 0) profiles[idx] = { ...profiles[idx], jumpProfileId: immediateId };
+      }
+      for (let i = hops.length - 1; i > 0; i--) {
+        const curId = resolveHopId(hops[i]), prevId = resolveHopId(hops[i - 1]);
+        if (curId && prevId && curId !== prevId) {
+          const idx = profiles.findIndex(p => p.id === curId);
+          if (idx >= 0 && !profiles[idx].jumpProfileId) profiles[idx] = { ...profiles[idx], jumpProfileId: prevId };
+        }
+      }
+    }
+    for (const link of importedLinks) {
+      try { resolveJumpChain(profiles, link.id); }
+      catch {
+        const idx = profiles.findIndex(p => p.id === link.id);
+        if (idx >= 0) profiles[idx] = { ...profiles[idx], jumpProfileId: '' };
+      }
+    }
+    config.profiles = profiles;
+    write(config);
+    return { ...load(), created, updated, skipped };
+  }
+  const tunnelList = id => session(id).tunnels.list();
+  const tunnelAdd = (id, rule, options) => session(id).tunnels.add(rule, options);
+  const tunnelStart = (id, tunnelId) => session(id).tunnels.start(tunnelId);
+  const tunnelStop = (id, tunnelId) => session(id).tunnels.stop(tunnelId);
+  const tunnelRemove = (id, tunnelId) => session(id).tunnels.remove(tunnelId);
   async function openTerminal(id, terminalId = randomUUID(), cols = 80, rows = 24, beforePublish = () => {}) {
     const s = session(id); if (s.terminals.size + s.opening.size >= 16) throw Error('每个会话最多16个终端');
     if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1 || cols > 1000 || rows > 500) throw Error('终端尺寸无效');
@@ -749,7 +1009,17 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     return out;
   }
 
-  function dispose() { disposed = true; for (const job of jobs.values()) cancel(job.id); for (const s of sessions.values()) { s.client.destroy(); } }
+  function dispose() {
+    disposed = true;
+    for (const job of jobs.values()) cancel(job.id);
+    for (const s of sessions.values()) {
+      try { s.tunnels?.dispose(); } catch {}
+      try { s.client?.destroy?.(); } catch {}
+      for (const upstream of s.upstreamClients || []) {
+        try { upstream.destroy?.(); } catch {}
+      }
+    }
+  }
 
   // ── 远程文件直连读写（供 fs:* 的 remote:// 路由使用）────────────────────
   // 不落本地盘：viewer 把 remote://<sid>/<path> 当作普通 path 打开，
@@ -829,14 +1099,18 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     return { size: stat.size, mtime: stat.mtime * 1000 };
   }
 
-  return { terminalInfo, readTerminal, sshSnapshot, load, save, remove, connect, disconnect, forgetHost, openTerminal, input, resize, ack, closeTerminal, list, mkdir, createFile, rename, move, removeFile, enqueue, cancel, retry, clearFinished, dispose, readTextFile, statTextFile, writeTextFile,
+  return { terminalInfo, readTerminal, sshSnapshot, load, save, remove, connect, disconnect, forgetHost, sshConfigPreview, sshConfigImport, tunnelList, tunnelAdd, tunnelStart, tunnelStop, tunnelRemove, openTerminal, input, resize, ack, closeTerminal, list, mkdir, createFile, rename, move, removeFile, enqueue, cancel, retry, clearFinished, dispose, readTextFile, statTextFile, writeTextFile,
     // 概览：跑固定只读脚本并解析。调用方只传会话 id，不能传命令。
     overview: async id => parseOverview(splitOverview(await runOverview(id))),
     // 运维动作：白名单校验后执行。调用方只能传「动作名 + 参数」，传不进命令。
     op: (id, action, args) => runOp(id, action, args),
     opIsRead: action => Ops.isRead(action),
     opActions: () => Object.keys(Ops.ACTIONS),
-    snapshot: () => ({ sessions: [...sessions.values()].map(sessionView), jobs: [...jobs.values()].map(jobView) }),
+    snapshot: () => ({
+      sessions: [...sessions.values()].map(sessionView),
+      jobs: [...jobs.values()].map(jobView),
+      tunnels: Object.fromEntries([...sessions.values()].filter(s => s.state === 'connected' && s.tunnels).map(s => [s.id, s.tunnels.list()])),
+    }),
     localList: target => local.list(localPath(target || os.homedir())),
     // 计算目录下每一项的大小（2026-10-29 文件页「算大小」）。
     // 远程走 du，本地没有 du，这里在主进程递归统计 —— 放在主进程而不是渲染进程，
