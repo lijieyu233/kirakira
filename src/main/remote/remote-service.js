@@ -2,10 +2,10 @@ const fs = require('fs'), path = require('path'), os = require('os');
 const { randomUUID, createHash } = require('crypto');
 const { StringDecoder } = require('string_decoder');
 const { Transform } = require('stream');
-const { pipeline } = require('stream/promises');
 const { Client, utils } = require('ssh2');
 const Local = require('./remote-local');
 const Ops = require('./remote-ops');
+const { createSftpExt } = require('./remote-sftp-ext');
 const posix = path.posix;
 const message = error => String(error?.message || error || '操作失败');
 const remotePath = value => { if (typeof value !== 'string' || !value.startsWith('/') || /[\0\r\n]/.test(value)) throw Error('远程路径必须是绝对路径'); return posix.normalize(value); };
@@ -34,8 +34,8 @@ async function walkSize(dir, budget) {
   return total;
 }
 
-function createService({ file, crypto, verifyHost, emit = () => {}, clientFactory = () => new Client(), local = Local } = {}) {
-  const sessions = new Map(), jobs = new Map(), terminalHistory = new Map(); let working = false, disposed = false;
+function createService({ file, crypto, verifyHost, emit = () => {}, clientFactory = () => new Client(), local = Local, transferConcurrency = 2 } = {}) {
+  const sessions = new Map(), jobs = new Map(), terminalHistory = new Map(); let disposed = false;
   const read = () => {
     try { const value = JSON.parse(fs.readFileSync(file, 'utf8')); if (!Array.isArray(value.profiles) || !value.hosts || typeof value.hosts !== 'object') throw Error('结构无效'); return value; }
     catch (error) { if (error.code === 'ENOENT') return { profiles: [], hosts: {} }; throw Error('远程配置读取失败：' + message(error)); }
@@ -233,65 +233,40 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
   async function rename(id, target, name) { target = remotePath(target); if (target === '/') throw Error('不能重命名根目录'); const s = session(id), dest = posix.join(posix.dirname(target), nameOf(name)); if (await statMaybe(s, dest)) throw Error('目标已存在'); await request(s, 'rename', target, dest); }
   async function move(id,target,destination){const s=session(id);target=remotePath(target);destination=remotePath(destination);if(target==='/'||target===destination||destination.startsWith(target+'/'))throw Error('不能移动根目录或移入自身');if(await statMaybe(s,destination))throw Error('目标已存在');await request(s,'rename',target,destination);return {path:destination};}
   async function removeFile(id, target) { const s = session(id); target = remotePath(target); if (target === '/') throw Error('不能删除根目录'); const stat = await request(s, 'lstat', target); await request(s, stat.isDirectory() ? 'rmdir' : 'unlink', target); }
-  const jobView = ({ stream, cancelSource, retrying, ...job }) => job;
-  const reportJob = job => { emit({ type: 'transfer', job: jobView(job) }); };
   async function statMaybe(s, target) { try { const stat = await request(s, 'stat', target); return { size: stat.size, mtime: stat.mtime, directory: stat.isDirectory() }; } catch (error) { if (error.code === 2) return null; throw error; } }
-  async function enqueue(id, direction, sources, targetDirectory, overwrite = false) {
-    const s = session(id); if (!['upload', 'download'].includes(direction) || !Array.isArray(sources) || !sources.length || sources.length > 200) throw Error('请选择1至200个文件');
-    if (jobs.size + sources.length > 200) throw Error('队列最多保留200项，请清理已完成的传输');
-    const plans = [];
-    for (const source of sources) {
-      const from = direction === 'upload' ? localPath(source) : remotePath(source);
-      const to = direction === 'upload' ? posix.join(remotePath(targetDirectory), nameOf(path.basename(from))) : path.join(localPath(targetDirectory), nameOf(posix.basename(from)));
-      const meta = direction === 'upload' ? await local.stat(from) : await request(s, 'lstat', from);
-      if (meta.directory || meta.link || meta.isDirectory?.() || meta.isSymbolicLink?.()) throw Error('第一版按文件传输，请进入目录选择文件；不跟随符号链接');
-      const existing = direction === 'upload' ? await statMaybe(s, to) : await local.statMaybe(to);
-      if (existing?.directory) throw Error('目标是目录：' + to);
-      if (existing?.link) throw Error('目标是符号链接：' + to);
-      plans.push({ from, to, existing, total: meta.size });
-    }
-    const conflicts = plans.filter(p => p.existing).map(p => p.to);
-    if (conflicts.length && !overwrite) return { conflicts, jobs: [] };
-    if (jobs.size + sources.length > 200) throw Error('队列最多保留200项，请清理已完成的传输');
-    const created = plans.map(plan => { const job = { id: randomUUID(), sessionId: id, profileId: s.profile.id, direction, ...plan, bytes: 0, state: 'queued', error: '', createdAt: Date.now() }; jobs.set(job.id, job); reportJob(job); return jobView(job); });
-    void pump(); return { conflicts: [], jobs: created };
-  }
-  function cancel(id) { const job = jobs.get(id); if (!job || !['queued', 'running'].includes(job.state)) return; if (job.committing) return { reason: '文件正在发布，请等待服务器确认结果' }; job.state = 'cancelled'; job.stream?.destroy(Error('传输已取消')); job.cancelSource?.(); reportJob(job); }
-  async function transfer(job) {
-    const s = session(job.sessionId), temporary = job.to + '.myide-' + job.id + '.part'; job.state = 'running'; reportJob(job);
-    let source, sink, nodeRead, head = Buffer.alloc(0), verifiedHead = job.direction !== 'upload', lastReport = 0;
-    try {
-      source = job.direction === 'upload' ? (nodeRead = local.stream(job.from)).readable : s.sftp.createReadStream(job.from);
-      sink = job.direction === 'upload' ? s.sftp.createWriteStream(temporary, { flags: 'wx', mode: 0o600 }) : fs.createWriteStream(temporary, { flags: 'wx', mode: 0o600 });
-      const meter = new Transform({ transform(chunk, _encoding, callback) {
-        if (job.state === 'cancelled') return callback(Error('传输已取消'));
-        job.bytes += chunk.length;
-        if (!verifiedHead) { head = Buffer.concat([head, chunk]); if (head.length < 20) return callback(); verifiedHead = true; if (head.subarray(0, 20).toString().startsWith('%TSD-Header')) return callback(Error('受信读取仍返回绿盾密文，请先解密，未覆盖远程文件')); this.push(head); head = Buffer.alloc(0); }
-        else this.push(chunk);
-        if (Date.now() - lastReport > 100) { lastReport = Date.now(); reportJob(job); } callback();
-      }, flush(callback) { if (head.length) { if (head.toString().startsWith('%TSD-Header')) return callback(Error('文件是绿盾密文，未上传')); this.push(head); } callback(); } });
-      job.stream = meter; job.cancelSource = () => { source.destroy(); sink.destroy(); nodeRead?.cancel(); };
-      await Promise.all([pipeline(source, meter, sink), ...(nodeRead ? [nodeRead.done] : [])]);
-      if (job.state === 'cancelled') throw Error('传输已取消');
-      if (job.bytes !== job.total) throw Error('源文件大小在传输期间变化，未发布目标文件，请刷新后重试');
-      const now = job.direction === 'upload' ? await statMaybe(s, job.to) : await local.statMaybe(job.to);
-      if (!!now !== !!job.existing || now && (now.size !== job.existing.size || now.mtime !== job.existing.mtime)) throw Error('目标文件在传输期间变化，未覆盖，请刷新后重试');
-      if (job.direction === 'upload') {
-        const written = await request(s, 'stat', temporary); if (written.size !== job.bytes) throw Error('上传字节数核验失败');
-        if (job.state === 'cancelled') throw Error('传输已取消'); job.committing = true; reportJob(job);
-        if (job.existing) await request(s, 'ext_openssh_rename', temporary, job.to); else await request(s, 'rename', temporary, job.to);
-      } else {
-        if (job.state === 'cancelled') throw Error('传输已取消'); job.committing = true; reportJob(job);
-        if (job.existing) await fs.promises.rename(temporary, job.to);
-        else { await fs.promises.link(temporary, job.to); await fs.promises.unlink(temporary); }
-      }
-      job.state = 'completed'; job.total = job.bytes;
-    } catch (error) { nodeRead?.cancel(); source?.destroy(); sink?.destroy(); if (job.state !== 'cancelled') { job.state = 'failed'; job.error = message(error); } }
-    finally { try { if (job.direction === 'upload') await request(s, 'unlink', temporary); else await fs.promises.unlink(temporary); } catch {} delete job.stream; delete job.cancelSource; delete job.committing; reportJob(job); }
-  }
-  async function pump() { if (working || disposed) return; working = true; try { for (let job; (job = [...jobs.values()].find(j => j.state === 'queued'));) { try { await transfer(job); } catch (error) { job.state = 'failed'; job.error = message(error); reportJob(job); } } } finally { working = false; } }
-  async function retry(id, sid) { const job = jobs.get(id), s = session(sid); if (!job || job.stream || job.retrying || job.retried || !['failed', 'cancelled'].includes(job.state) || job.profileId !== s.profile.id) throw Error('请等待清理完成，并选择原服务器连接后重试失败项'); job.retrying = true; try { const result = await enqueue(sid, job.direction, [job.from], job.direction === 'upload' ? posix.dirname(job.to) : path.dirname(job.to), !!job.existing); if (result.jobs.length) { job.retried = true; reportJob(job); } return result; } finally { delete job.retrying; } }
-  function clearFinished() { for (const [id, job] of jobs) if (!job.stream && !job.retrying && !['queued', 'running'].includes(job.state)) jobs.delete(id); return [...jobs.values()].map(jobView); }
+  const reportJob = job => { emit({ type: 'transfer', job: sftpExt.jobView(job) }); };
+  const sftpExt = createSftpExt({
+    session,
+    request,
+    readDirectory,
+    statMaybe,
+    execOnce: (...args) => execOnce(...args),
+    local,
+    jobs,
+    reportJob,
+    isDisposed: () => disposed,
+    remotePath,
+    localPath,
+    nameOf,
+    message,
+    transferConcurrency,
+  });
+  const {
+    jobView,
+    enqueue,
+    enqueueRecursive,
+    setTransferConcurrency,
+    getTransferConcurrency,
+    cancel,
+    retry,
+    clearFinished,
+    removeSummary,
+    removeRecursive,
+    localRemoveSummary,
+    localRemoveRecursive,
+    chmod,
+    searchRemote,
+  } = sftpExt;
   // ── 服务器概览采集 ────────────────────────────────────────────────────
   // 一次 SSH exec 跑一段**固定**的只读脚本，把结果解析成结构化数据。
   //
@@ -878,7 +853,7 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     return { size: stat.size, mtime: stat.mtime * 1000 };
   }
 
-  return { terminalInfo, readTerminal, sshSnapshot, load, save, remove, connect, disconnect, forgetHost, openTerminal, input, resize, ack, closeTerminal, list, mkdir, createFile, rename, move, removeFile, enqueue, cancel, retry, clearFinished, dispose, readTextFile, statTextFile, writeTextFile,
+  return { terminalInfo, readTerminal, sshSnapshot, load, save, remove, connect, disconnect, forgetHost, openTerminal, input, resize, ack, closeTerminal, list, mkdir, createFile, rename, move, removeFile, enqueue, enqueueRecursive, setTransferConcurrency, getTransferConcurrency, cancel, retry, clearFinished, removeSummary, removeRecursive, localRemoveSummary, localRemoveRecursive, chmod, searchRemote, dispose, readTextFile, statTextFile, writeTextFile,
     // 概览：跑固定只读脚本并解析。调用方只传会话 id，不能传命令。
     overview: async id => parseOverview(splitOverview(await runOverview(id))),
     // 运维动作：白名单校验后执行。调用方只能传「动作名 + 参数」，传不进命令。

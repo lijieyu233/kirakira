@@ -4,11 +4,16 @@ const { Server, utils } = require('ssh2');
 const { STATUS_CODE: S, flagsToString } = utils.sftp;
 async function start(root, options = {}) {
   const key = options.key || generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' });
-  const clients = new Set(), shells = [], control = { execReply: [], execLog: [], failWrite: false, delayWrite: 0, directoryEntries: new Map(), readDirBatchSize: 0, delayReadDir: 0, failReadDir: false, activeReads: 0, maxActiveReads: 0, readDirCalls: 0, closedDirs: 0 };
+  const clients = new Set(), shells = [], modes = new Map(), control = { execReply: [], execLog: [], failWrite: false, delayWrite: 0, directoryEntries: new Map(), readDirBatchSize: 0, delayReadDir: 0, failReadDir: false, activeReads: 0, maxActiveReads: 0, readDirCalls: 0, closedDirs: 0, modes };
   const resolve = p => { const dest = path.resolve(root, '.' + path.posix.resolve('/', p)); if (dest !== root && !dest.startsWith(root + path.sep)) throw Error('越界'); return dest; };
   // follow=true 时走 statSync：SFTP 的 STAT 是跟随链接的，LSTAT 不跟随 ——
   // 两者结果不同正是「判断符号链接指向目录还是文件」的依据（2026-11-04 远程文件面板）。
-  const attrs = (p, follow) => { const s = typeof p === 'number' ? fs.fstatSync(p) : (follow ? fs.statSync(p) : fs.lstatSync(p)); return { mode: s.mode, uid: 0, gid: 0, size: s.size, atime: Math.floor(s.atimeMs / 1000), mtime: Math.floor(s.mtimeMs / 1000) }; };
+  const attrs = (p, follow) => {
+    const s = typeof p === 'number' ? fs.fstatSync(p) : (follow ? fs.statSync(p) : fs.lstatSync(p));
+    const override = typeof p === 'string' ? modes.get(p) : undefined;
+    const mode = override !== undefined ? ((s.mode & ~0o7777) | (override & 0o7777)) : s.mode;
+    return { mode, uid: 0, gid: 0, size: s.size, atime: Math.floor(s.atimeMs / 1000), mtime: Math.floor(s.mtimeMs / 1000) };
+  };
   const server = new Server({ hostKeys: [key] }, client => {
     clients.add(client); client.on('error', () => {}); client.on('close', () => clients.delete(client));
     client.on('authentication', ctx => { const publicKey = options.publicKey && utils.parseKey(options.publicKey); if (ctx.username === 'fixture' && (ctx.method === 'password' && ctx.password === 'fixture-secret' || ctx.method === 'publickey' && publicKey && ctx.key.data.equals(publicKey.getPublicSSH()) && (!ctx.signature || publicKey.verify(ctx.blob, ctx.signature, ctx.hashAlgo)))) ctx.accept(); else ctx.reject(); });
@@ -123,9 +128,18 @@ async function start(root, options = {}) {
         });
         wrap('CLOSE', (id, h) => { const entry = get(h); if (entry.fd !== undefined) fs.closeSync(entry.fd); else control.closedDirs++; handles.delete(h.toString('hex')); sftp.status(id, S.OK); });
         wrap('MKDIR', (id, p) => { fs.mkdirSync(resolve(p)); sftp.status(id, S.OK); });
-        wrap('RMDIR', (id, p) => { fs.rmdirSync(resolve(p)); sftp.status(id, S.OK); });
-        wrap('REMOVE', (id, p) => { fs.unlinkSync(resolve(p)); sftp.status(id, S.OK); });
-        wrap('RENAME', (id, from, to) => { if (fs.existsSync(resolve(to))) throw Error('目标已存在'); fs.renameSync(resolve(from), resolve(to)); sftp.status(id, S.OK); });
+        wrap('RMDIR', (id, p) => { const target = resolve(p); fs.rmdirSync(target); modes.delete(target); sftp.status(id, S.OK); });
+        wrap('REMOVE', (id, p) => { const target = resolve(p); fs.unlinkSync(target); modes.delete(target); sftp.status(id, S.OK); });
+        wrap('RENAME', (id, from, to) => { const src = resolve(from), dst = resolve(to); if (fs.existsSync(dst)) throw Error('目标已存在'); fs.renameSync(src, dst); if (modes.has(src)) { modes.set(dst, modes.get(src)); modes.delete(src); } sftp.status(id, S.OK); });
+        wrap('SETSTAT', (id, p, a) => {
+          const target = resolve(p);
+          fs.lstatSync(target);
+          if (a && a.mode !== undefined) {
+            modes.set(target, a.mode & 0o7777);
+            try { fs.chmodSync(target, a.mode & 0o777); } catch {}
+          }
+          sftp.status(id, S.OK);
+        });
         sftp.on('error', () => {}); sftp.on('close', () => { for (const h of handles.values()) if (h.fd !== undefined) try { fs.closeSync(h.fd); } catch {} handles.clear(); });
       });
     }));

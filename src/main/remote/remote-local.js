@@ -5,6 +5,7 @@ function readerMain() {
   async function view(p, name) { const s = await fs.lstat(p); return { name, path: p, directory: s.isDirectory(), link: s.isSymbolicLink(), size: s.size, mtime: s.mtimeMs }; }
   async function run(op, p) {
     if (op === 'read') { if ((await fs.stat(p)).size > 1024 * 1024) throw Error('私钥文件超过1MiB'); return (await fs.readFile(p)).toString('base64'); }
+    if (op === 'head') { const h = await fs.open(p, 'r'); try { const buf = Buffer.alloc(32); const { bytesRead } = await h.read(buf, 0, 32, 0); return buf.subarray(0, bytesRead).toString('base64'); } finally { await h.close(); } }
     if (op === 'stat' || op === 'statMaybe') {
       try { return await view(p, path.basename(p)); } catch (e) { if (op === 'statMaybe' && e.code === 'ENOENT') return null; throw e; }
     }
@@ -74,7 +75,7 @@ function createClient({ spawnNode = spawn, idleMs = 30000, timeoutMs = 30000 } =
       catch (e) { fail(child, Error('受信Node读取失败：' + e.message)); }
     });
   }
-  return { read: async target => Buffer.from(await request('read', target), 'base64'), list: target => request('list', target), stat: target => request('stat', target), statMaybe: target => request('statMaybe', target), stream,
+  return { read: async target => Buffer.from(await request('read', target), 'base64'), head: async target => Buffer.from(await request('head', target), 'base64'), list: target => request('list', target), stat: target => request('stat', target), statMaybe: target => request('statMaybe', target), stream,
     dispose() { disposed = true; if (worker) fail(worker, Error('本地读取服务已关闭')); } };
 }
 function stream(target) {

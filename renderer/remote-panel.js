@@ -7,7 +7,7 @@ window.RemotePanel = (() => {
   const sessions = new Map(), terminals = new Map(), jobs = new Map();
   let fitFrame = 0, appearanceDirty = false;
   // sizes：路径 → 字节。由「算大小」按钮填充（2026-10-29），刷新目录不丢。
-  const panes = { local: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null }, remote: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null } };
+  const panes = { local: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null, sort: { key: 'name', dir: 'asc' } }, remote: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null, sort: { key: 'name', dir: 'asc' } } };
   const notify = (text, error = false) => {
     const status = q('remote-notice');
     status.textContent = error ? '' : text;
@@ -41,7 +41,10 @@ window.RemotePanel = (() => {
     const editBtn = q('remote-edit'); if (editBtn) editBtn.disabled = !selected;
     const delBtn = q('remote-delete'); if (delBtn) delBtn.disabled = !selected;
     const filesEl = q('remote-files');
-    if (filesEl) for (const button of filesEl.querySelectorAll('[data-side="remote"] button, [data-action="download"], [data-action="upload"]')) button.disabled = !isConn;
+    if (filesEl) {
+      for (const button of filesEl.querySelectorAll('[data-side="remote"] button, [data-action="download"], [data-action="upload"]')) button.disabled = !isConn;
+      for (const ctrl of filesEl.querySelectorAll('[data-side="remote"] .remote-search-input, [data-side="remote"] .remote-search-mode')) ctrl.disabled = !isConn;
+    }
     if (!activeTerm) renderEmptyTerminal();
   }
   function renderProfiles() {
@@ -114,8 +117,10 @@ window.RemotePanel = (() => {
   async function activateSession(id) {
     sid = id || null; const s = current(); if (s) selected = s.profileId; renderSessions();
     panes.remote.serial++; panes.remote.selected.clear(); panes.remote.entries = []; panes.remote.path = s?.home || '';
+    clearRemoteSearch();
     renderPane('remote'); if (connected()) await browse('remote', panes.remote.path);
     const existing = [...terminals.values()].find(t => t.sid === sid && !t.closed); activeTerm = existing?.id || null; renderTerminals(); if (existing) selectTerminal(existing.id);
+    window.RemoteEditorTabs?.syncSession?.({ sid, sessions });
   }
   function fit(t) {
     if (!t || !visible || mode !== 'terminal' || activeTerm !== t.id || !t.container.clientWidth) return;
@@ -253,8 +258,10 @@ window.RemotePanel = (() => {
   function renderMode() {
     q('remote-files').classList.toggle('hidden', mode !== 'files');
     q('remote-terminal-area').classList.toggle('hidden', mode !== 'terminal');
+    q('remote-editor-area')?.classList.toggle('hidden', mode !== 'editor');
     q('remote-overview')?.classList.toggle('hidden', mode !== 'overview');
-    for (const tab of ['terminal', 'files', 'overview']) q('remote-tab-' + tab)?.classList.toggle('active', mode === tab);
+    for (const tab of ['terminal', 'files', 'editor', 'overview']) q('remote-tab-' + tab)?.classList.toggle('active', mode === tab);
+    if (mode === 'editor') window.RemoteEditorTabs?.focusActive?.();
     // 概览的定时刷新只在概览页可见时跑：切走就停，避免白占 SSH 通道。
     if (mode === 'overview' && visible && connected()) { void loadOverview(); startOverviewTimer(); }
     else stopOverviewTimer();
@@ -291,6 +298,8 @@ window.RemotePanel = (() => {
     refresh: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6a5 5 0 1 0 0 4M13 2v4H9"/></svg>',
     newFile: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.2 1.8H4.2a1 1 0 0 0-1 1v10.4a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.4z"/><path d="M9.2 1.8v3.6h3.6M8 8.6v3.2M6.4 10.2h3.2"/></svg>',
     newDir: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2h4l1.4 1.9h7v7.1H1.8z"/><path d="M8 8.4v3M6.5 9.9h3"/></svg>',
+    chmod: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.2"/><path d="M5.2 7.2V5a2.8 2.8 0 0 1 5.6 0v2.2"/></svg>',
+    search: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4L14 14"/></svg>',
   };
 
   function openFileMenu(side, event) {
@@ -328,7 +337,7 @@ window.RemotePanel = (() => {
     } else if (entry?.directory) {
       add(fileMenuIcons.edit, '打开目录', () => { pane.selected.clear(); pane.selected.add(entry.path); void browse(side, entry.path); });
     }
-    if (isFile) {
+    if (pane.selected.size) {
       sep();
       if (isRemote) {
         add(fileMenuIcons.download, '下载到本地…' + cnt, () => transferSelected(side, 'download'));
@@ -348,6 +357,9 @@ window.RemotePanel = (() => {
     }
     sep();
     add(fileMenuIcons.rename, '重命名…', () => root.querySelector('[data-action="rename"]').click(), { disabled: pane.selected.size !== 1 });
+    if (isRemote) {
+      add(fileMenuIcons.chmod, '权限 (chmod)…' + cnt, () => { void openChmodModal([...pane.selected]).catch(error => notify(error.message, true)); }, { disabled: !pane.selected.size });
+    }
     add(fileMenuIcons.remove, '删除' + cnt, () => root.querySelector('[data-action="remove"]').click(), { danger: true, disabled: !pane.selected.size });
     sep();
     // 新建：右键空白处 = 建在当前目录；右键某个目录 = 建在那个目录里。
@@ -356,6 +368,9 @@ window.RemotePanel = (() => {
     sep();
     add(fileMenuIcons.newFile, '新建文件…', () => void createEntry(side, targetDir, false));
     add(fileMenuIcons.newDir, '新建目录…', () => void createEntry(side, targetDir, true));
+    if (isRemote) {
+      add(fileMenuIcons.search, '搜索远程文件…', () => openRemoteSearch(targetDir));
+    }
     sep();
     add(fileMenuIcons.refresh, '刷新', () => { void browse(side, pane.path).catch(() => {}); });
 
@@ -591,14 +606,18 @@ window.RemotePanel = (() => {
   // 标签页显示的是一串哈希名和 %APPDATA% 路径，根本看不出自己在编辑哪台服务器上的
   // 哪个文件，而且还得关心里存不存在。现在标签就是 /app/frp/frps.toml，
   // 读写由 fs:* 的 remote:// 路由直连 SFTP，磁盘上什么都不留。
-  async function editEntry(side, entry) {
+  async function editEntry(side, entry, line) {
     if (!entry || entry.directory) return;
     if (side === 'local') {
       const r = await Viewer.openFile(entry.path).catch(error => ({ ok: false, error: error.message }));
       if (r?.ok === false) MI.toast('打开失败：' + (r.error || '未知原因'), 'err');
       return;
     }
-    // 远程文件弹出独立的编辑框：不跳标签页、不收起远程面板。
+    if (window.RemoteEditorTabs?.openFile) {
+      await window.RemoteEditorTabs.openFile({ sid, session: current(), entry, line });
+      return;
+    }
+    // 远程文件弹出独立的编辑框（兼容旧契约及无多标签组件场景）。
     await openRemoteEditor(entry);
   }
 
@@ -2499,6 +2518,39 @@ window.RemotePanel = (() => {
   // 7 GB 的 /data 会显示成 7162.7 MB，/proc 那种更是夸张到 134217712.1 MB。
   function displaySize(value) { return fmtBytes(value); }
   const fileNames = new Intl.Collator(undefined, { numeric: true });
+  function fmtMode(mode) {
+    if (!Number.isFinite(mode)) return '—';
+    const perm = mode & 0o7777;
+    const bits = [0o400, 0o200, 0o100, 0o040, 0o020, 0o010, 0o004, 0o002, 0o001];
+    const chars = 'rwxrwxrwx';
+    const out = bits.map((b, i) => (perm & b ? chars[i] : '-'));
+    if (perm & 0o4000) out[2] = out[2] === 'x' ? 's' : 'S';
+    if (perm & 0o2000) out[5] = out[5] === 'x' ? 's' : 'S';
+    if (perm & 0o1000) out[8] = out[8] === 'x' ? 't' : 'T';
+    return out.join('');
+  }
+  function mtimeMs(e) {
+    const v = Number(e?.mtime);
+    if (!Number.isFinite(v) || v <= 0) return 0;
+    return v < 1e12 ? v * 1000 : v;
+  }
+  function fmtMtime(mtime) {
+    const ms = mtimeMs({ mtime });
+    if (!ms) return '—';
+    const d = new Date(ms);
+    const pad = n => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function fmtEta(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return '';
+    if (seconds === 0) return '即将完成';
+    if (seconds < 60) return '剩余 ' + Math.round(seconds) + ' 秒';
+    const m = Math.floor(seconds / 60), s = Math.round(seconds % 60);
+    if (m < 60) return '剩余 ' + m + ' 分' + (s ? ' ' + s + ' 秒' : '');
+    const h = Math.floor(m / 60), rm = m % 60;
+    return '剩余 ' + h + ' 小时' + (rm ? ' ' + rm + ' 分' : '');
+  }
   function fileRow(pane, e, top) {
     // 目录大小：算过的显示真实数值，没算过显示「—」，并且**每一行自带**「算大小」按钮
     // （2026-10-29 用户：「应该有单独计算按钮」—— 原来只有工具栏的批量按钮，
@@ -2520,12 +2572,17 @@ window.RemotePanel = (() => {
       : e.directory
         ? (measured != null ? displaySize(measured) + '（已计算）' : '未计算大小，点右侧「算大小」')
         : '';
+    const modeText = fmtMode(e.mode);
+    const modeOctal = Number.isFinite(e.mode) ? '0' + (e.mode & 0o7777).toString(8).padStart(3, '0') : '';
+    const mtimeText = fmtMtime(e.mtime);
+    const ms = mtimeMs(e);
+    const mtimeTitle = ms ? new Date(ms).toLocaleString() : '';
     const calc = e.directory && !e.link
       ? `<button type="button" class="remote-file-calc" data-calc="${esc(e.path)}" title="算大小：递归统计这个目录的占用，目录越大越慢">算大小</button>`
       : '';
     // 行本身是 div 而不是 button：里面要放行内按钮，button 套 button 会被 HTML
     // 解析器直接拆开（外层提前闭合），整行结构就散了。
-    return `<div class="remote-file${pane.selected.has(e.path) ? ' selected' : ''}" role="option" aria-selected="${pane.selected.has(e.path) ? 'true' : 'false'}" tabindex="-1" data-path="${esc(e.path)}" draggable="true" title="${esc(e.path)}"${top === undefined ? '' : ' style="top:' + top + 'px"'}><span class="remote-file-icon">${icons[e.directory ? 'folder' : 'file']}</span><span class="remote-file-name">${esc(e.name)}${e.link ? ' ↗' : ''}</span>${calc}<small class="remote-file-size"${sizeTitle ? ' title="' + esc(sizeTitle) + '"' : ''}>${esc(sizeText)}</small></div>`;
+    return `<div class="remote-file${pane.selected.has(e.path) ? ' selected' : ''}" role="option" aria-selected="${pane.selected.has(e.path) ? 'true' : 'false'}" tabindex="-1" data-path="${esc(e.path)}" draggable="true" title="${esc(e.path)}"${top === undefined ? '' : ' style="top:' + top + 'px"'}><span class="remote-file-icon">${icons[e.directory ? 'folder' : 'file']}</span><span class="remote-file-name">${esc(e.name)}${e.link ? ' ↗' : ''}</span>${calc}<span class="remote-file-mode"${modeOctal ? ' title="' + esc(modeOctal) + '"' : ''}>${esc(modeText)}</span><span class="remote-file-mtime"${mtimeTitle ? ' title="' + esc(mtimeTitle) + '"' : ''}>${esc(mtimeText)}</span><small class="remote-file-size"${sizeTitle ? ' title="' + esc(sizeTitle) + '"' : ''}>${esc(sizeText)}</small></div>`;
   }
   // 只重画一行：算完单个大小不能整表重绘 —— renderPane 会把 scrollTop 归零，
   // 用户在大目录里点第 300 行会瞬间跳回顶部。
@@ -2557,11 +2614,39 @@ window.RemotePanel = (() => {
     const pane = panes[side]; if (pane.frame) return;
     pane.frame = requestAnimationFrame(() => { pane.frame = 0; paintFiles(side); });
   }
+  function sortFileEntries(pane) {
+    const sort = pane.sort || { key: 'name', dir: 'asc' };
+    const sign = sort.dir === 'desc' ? -1 : 1;
+    return [...pane.entries].sort((a, b) => {
+      const dirDiff = Number(b.directory) - Number(a.directory);
+      if (dirDiff) return dirDiff;
+      if (sort.key === 'size') {
+        const sa = a.link ? -1 : a.directory ? (pane.sizes.get(a.path) ?? -1) : (Number(a.size) || 0);
+        const sb = b.link ? -1 : b.directory ? (pane.sizes.get(b.path) ?? -1) : (Number(b.size) || 0);
+        if (sa !== sb) return (sa - sb) * sign;
+      } else if (sort.key === 'mtime') {
+        const ma = mtimeMs(a), mb = mtimeMs(b);
+        if (ma !== mb) return (ma - mb) * sign;
+      } else {
+        const cmp = fileNames.compare(a.name, b.name);
+        if (cmp) return cmp * sign;
+      }
+      return fileNames.compare(a.name, b.name);
+    });
+  }
   function renderPane(side) {
     const pane = panes[side], root = q('remote-' + side + '-pane'); if (!root) return;
     root.querySelector('input').value = pane.path;
-    pane.ordered = [...pane.entries].sort((a, b) => Number(b.directory) - Number(a.directory) || fileNames.compare(a.name, b.name));
+    const sort = pane.sort || { key: 'name', dir: 'asc' };
+    pane.ordered = sortFileEntries(pane);
     pane.byPath = new Map(pane.entries.map(e => [e.path, e])); pane.virtual = pane.entries.length > 200; pane.paintKey = null;
+    for (const colBtn of root.querySelectorAll('.remote-col-btn[data-sort]')) {
+      const on = colBtn.dataset.sort === sort.key;
+      colBtn.classList.toggle('is-active', on);
+      colBtn.setAttribute('aria-sort', on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+      const ind = colBtn.querySelector('.remote-sort-ind');
+      if (ind) ind.textContent = on ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : '';
+    }
     const list = root.querySelector('.remote-file-list'); list.scrollTop = 0; list.tabIndex = pane.virtual ? 0 : -1;
     if (pane.virtual) { list.innerHTML = '<div class="remote-file-window"></div>'; pane.window = list.firstElementChild; paintFiles(side); }
     else { pane.window = null; list.innerHTML = pane.ordered.length ? pane.ordered.map(e => fileRow(pane, e)).join('') : '<div class="remote-empty">' + (side === 'remote' && !connected() ? '连接服务器后浏览远程文件。' : '此目录没有文件。') + '</div>'; }
@@ -2573,20 +2658,54 @@ window.RemotePanel = (() => {
     try {
       const result = side === 'local' ? await call('localList', target) : await call('list', requestedSession, target);
       if (serial !== pane.serial || side === 'remote' && requestedSession !== sid) return;
-      pane.path = result.path; pane.entries = result.entries; pane.selected.clear(); pane.anchor = null; renderPane(side);
+      pane.path = result.path; pane.entries = result.entries; pane.selected.clear(); pane.anchor = null;
+      if (side === 'remote') pane.searchDir = result.path;
+      renderPane(side);
     } catch (error) { if (serial !== pane.serial) return; root.querySelector('.remote-file-status').textContent = ''; throw error; }
   }
   const parent = (side, target) => { if (side === 'remote') return target.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/'; const value = target.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, ''); return /^[A-Za-z]:$/.test(value) ? value + '\\' : value || target; };
   const joined = (side, dir, name) => dir.replace(/[\\/]+$/, '') + (side === 'remote' ? '/' : '\\') + name;
+  function askTransferConflict(conflicts) {
+    return new Promise(resolve => {
+      const box = document.createElement('div');
+      box.className = 'remote-form remote-conflict-dlg';
+      box.dataset.selfEsc = '1';
+      const shown = conflicts.slice(0, 8);
+      const extra = conflicts.length - shown.length;
+      box.innerHTML = `<div class="m-head">目标文件已存在<button type="button" class="x" data-cf="cancel" aria-label="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>`
+        + `<div class="m-body"><p class="remote-conflict-msg">以下 ${conflicts.length} 个目标文件已存在，请选择处理方式：</p>`
+        + `<div class="remote-conflict-list">${shown.map(p => `<div class="remote-conflict-item" title="${esc(p)}">${esc(p)}</div>`).join('')}${extra > 0 ? `<div class="remote-conflict-more">及另外 ${extra} 个文件</div>` : ''}</div>`
+        + `<div class="m-foot"><button type="button" class="tb-btn" data-cf="cancel">取消</button><span class="spacer"></span><button type="button" class="tb-btn" data-cf="skip">跳过冲突</button><button type="button" class="tb-btn m-ok" data-cf="overwrite">覆盖全部</button></div></div>`;
+      Modal.show(box);
+      let settled = false;
+      const finish = value => { if (settled) return; settled = true; closeModal(box); resolve(value); };
+      box.onModalHide = () => { if (!settled) { settled = true; resolve(null); } };
+      box.addEventListener('click', ev => {
+        const btn = ev.target.closest('[data-cf]');
+        if (btn) finish(btn.dataset.cf === 'cancel' ? null : btn.dataset.cf);
+      });
+      box.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.stopPropagation(); finish(null); } });
+    });
+  }
   async function enqueue(direction, sources) {
     if (!connected()) throw Error('请先连接服务器'); if (!sources.length) throw Error('请先选择文件');
     const target = panes[direction === 'upload' ? 'remote' : 'local'].path, requestedSession = sid;
     let result = await call('enqueue', requestedSession, direction, sources, target, false);
     if (result.conflicts?.length) {
-      if (!await Modal.confirm('覆盖目标文件', esc(result.conflicts.join('\n')) + '\n\n目标文件已存在，确认覆盖？')) return;
-      result = await call('enqueue', requestedSession, direction, sources, target, true);
+      const strategy = await askTransferConflict(result.conflicts);
+      if (!strategy) return;
+      result = await call('enqueue', requestedSession, direction, sources, target, { conflictStrategy: strategy });
     }
-    for (const job of result.jobs) jobs.set(job.id, job); renderJobs(); q('remote-transfers').open = true;
+    if (result.filtered?.length) notify('已自动过滤 ' + result.filtered.length + ' 个绿盾密文文件', true);
+    if (result.skipped?.length) notify('已跳过 ' + result.skipped.length + ' 个冲突文件' + (result.jobs.length ? '，其余 ' + result.jobs.length + ' 项加入队列' : ''), false);
+    if (result.jobs.length) {
+      for (const job of result.jobs) jobs.set(job.id, job);
+      renderJobs();
+      q('remote-transfers').open = true;
+    } else if (result.directories?.length) {
+      notify('已创建 ' + result.directories.length + ' 个目录', false);
+      void browse(direction === 'upload' ? 'remote' : 'local', target).catch(() => {});
+    }
   }
   /**
    * 算**一项**的大小，返回字节数；算不出来返回 null。
@@ -2689,16 +2808,247 @@ window.RemotePanel = (() => {
     }
   }
 
+  async function renameSelected(side) {
+    const pane = panes[side];
+    if (pane.selected.size !== 1) throw Error('请选择一个项目');
+    const target = [...pane.selected][0];
+    const name = await Modal.prompt('重命名', '新名称', pane.byPath.get(target)?.name);
+    if (!name) return;
+    if (side === 'local') await call('localRename', target, name);
+    else await call('rename', sid, target, name);
+    await browse(side, pane.path);
+  }
+
+  async function removeSelected(side) {
+    const pane = panes[side];
+    if (!pane.selected.size) throw Error('请选择要删除的项目');
+    const paths = [...pane.selected];
+    const summary = side === 'local'
+      ? await call('localRemoveSummary', paths)
+      : await call('removeSummary', sid, paths);
+    const targets = paths.map(p => ({ name: p, title: p, isDir: !!pane.byPath.get(p)?.directory }));
+    const parts = [];
+    if (summary?.directories) parts.push(summary.directories + ' 个目录');
+    if (summary?.files) parts.push(summary.files + ' 个文件');
+    if (summary?.links) parts.push(summary.links + ' 个符号链接');
+    const countText = parts.length ? parts.join('、') : paths.length + ' 项';
+    const sizeText = summary?.bytes ? '（共约 ' + displaySize(summary.bytes) + '）' : '';
+    const truncText = summary?.truncated ? '（目录较大，统计已截断）' : '';
+    const detail = summary?.directories > 0
+      ? `即将递归删除 ${countText}${sizeText}${truncText}，目录内的所有子项也将一并永久移除。`
+      : `即将永久删除 ${countText}${sizeText}。`;
+    const ok = await Modal.confirm('确认删除', esc(detail), {
+      targets,
+      warn: summary?.directories > 0 ? '非空目录将被递归永久删除，不可撤销' : '删除后不可撤销',
+      okText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+    if (side === 'local') await call('localRemoveRecursive', paths);
+    else await call('removeRecursive', sid, paths);
+    await browse(side, pane.path);
+  }
+
+  async function openChmodModal(targets) {
+    if (!connected()) throw Error('请先连接服务器');
+    if (!targets || !targets.length) throw Error('请选择要修改权限的项目');
+    const first = panes.remote.byPath?.get(targets[0]);
+    const initial = Number.isFinite(first?.mode) ? (first.mode & 0o7777) : 0o644;
+    const initialStr = initial > 0o777
+      ? initial.toString(8).padStart(4, '0')
+      : '0' + initial.toString(8).padStart(3, '0');
+
+    const box = document.createElement('div');
+    box.className = 'remote-form remote-chmod-dlg';
+    box.dataset.selfEsc = '1';
+    const targetLabel = targets.length === 1 ? targets[0] : `已选 ${targets.length} 个项目`;
+    const rows = [
+      { label: '所有者 (User)', bits: [['r', 0o400], ['w', 0o200], ['x', 0o100]] },
+      { label: '所属组 (Group)', bits: [['r', 0o040], ['w', 0o020], ['x', 0o010]] },
+      { label: '其他人 (Other)', bits: [['r', 0o004], ['w', 0o002], ['x', 0o001]] },
+    ];
+    box.innerHTML = `<div class="m-head">权限设置 (chmod)<button type="button" class="x" data-ch="close" aria-label="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>`
+      + `<form class="m-body">`
+      + `<div class="remote-chmod-target" title="${esc(targets.join('\n'))}">${esc(targetLabel)}</div>`
+      + `<div class="remote-chmod-top"><label>八进制权限<input type="text" name="octal" class="remote-chmod-octal" maxlength="4" value="${esc(initialStr)}" autocomplete="off" spellcheck="false"></label><div class="remote-chmod-preview-wrap"><span>字符表示</span><code class="remote-chmod-rwx">${esc(fmtMode(initial))}</code></div></div>`
+      + `<div class="remote-chmod-grid">${rows.map(r => `<div class="remote-chmod-row"><span class="remote-chmod-role">${esc(r.label)}</span>${r.bits.map(([k, bit]) => `<label class="remote-chmod-bit"><input type="checkbox" data-bit="${bit}"${(initial & bit) ? ' checked' : ''}><span>${k}</span></label>`).join('')}</div>`).join('')}</div>`
+      + `<div class="remote-form-error" role="status"></div>`
+      + `<div class="m-foot"><span class="spacer"></span><button type="button" class="tb-btn" data-ch="close">取消</button><button type="submit" class="tb-btn m-ok">应用权限</button></div>`
+      + `</form>`;
+    Modal.show(box);
+
+    const octalInput = box.querySelector('input[name="octal"]');
+    const rwxEl = box.querySelector('.remote-chmod-rwx');
+    const errEl = box.querySelector('.remote-form-error');
+    const checkboxes = [...box.querySelectorAll('input[data-bit]')];
+    let specialBits = initial & 0o7000;
+    let busy = false;
+
+    const syncFromCheckboxes = () => {
+      let perm9 = 0;
+      for (const cb of checkboxes) if (cb.checked) perm9 |= Number(cb.dataset.bit);
+      const total = specialBits | perm9;
+      octalInput.value = specialBits
+        ? total.toString(8).padStart(4, '0')
+        : '0' + perm9.toString(8).padStart(3, '0');
+      rwxEl.textContent = fmtMode(total);
+      errEl.textContent = '';
+    };
+    const syncFromOctal = () => {
+      const val = octalInput.value.trim();
+      if (!/^[0-7]{3,4}$/.test(val)) {
+        errEl.textContent = '请输入 3~4 位八进制权限（如 644 或 0755）';
+        rwxEl.textContent = '—';
+        return null;
+      }
+      const n = parseInt(val, 8);
+      specialBits = n & 0o7000;
+      for (const cb of checkboxes) cb.checked = (n & Number(cb.dataset.bit)) !== 0;
+      rwxEl.textContent = fmtMode(n);
+      errEl.textContent = '';
+      return val;
+    };
+
+    for (const cb of checkboxes) cb.onchange = syncFromCheckboxes;
+    octalInput.oninput = syncFromOctal;
+
+    const close = () => { if (!busy) closeModal(box); };
+    box.addEventListener('click', ev => { if (ev.target.closest('[data-ch="close"]')) close(); });
+    box.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } });
+    box.querySelector('form').onsubmit = async ev => {
+      ev.preventDefault();
+      if (busy) return;
+      const valid = syncFromOctal();
+      if (!valid) return;
+      busy = true;
+      box.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      try {
+        for (const t of targets) await call('chmod', sid, t, valid);
+        closeModal(box);
+        await browse('remote', panes.remote.path);
+        notify('已将 ' + targets.length + ' 项权限设为 ' + valid);
+      } catch (error) {
+        if (box.isConnected) errEl.textContent = error.message;
+      } finally {
+        busy = false;
+        if (box.isConnected) box.querySelectorAll('button').forEach(b => { b.disabled = false; });
+      }
+    };
+    octalInput.focus();
+    octalInput.select();
+  }
+
+  function clearRemoteSearch() {
+    const root = q('remote-remote-pane');
+    if (!root) return;
+    const resBox = root.querySelector('[data-search-results]');
+    if (resBox) {
+      resBox.innerHTML = '';
+      resBox.classList.add('hidden');
+    }
+  }
+
+  function openRemoteSearch(dir) {
+    if (!connected()) { notify('请先连接服务器', true); return; }
+    const root = q('remote-remote-pane');
+    const bar = root?.querySelector('[data-search-bar]');
+    if (!bar) return;
+    panes.remote.searchDir = dir || panes.remote.path || '/';
+    bar.classList.remove('hidden');
+    const input = bar.querySelector('[data-search-query]');
+    if (input) {
+      input.title = '搜索目录：' + panes.remote.searchDir;
+      input.focus();
+      input.select();
+    }
+  }
+
+  async function runRemoteSearch() {
+    if (!connected()) throw Error('请先连接服务器');
+    const root = q('remote-remote-pane');
+    const bar = root?.querySelector('[data-search-bar]');
+    const resBox = root?.querySelector('[data-search-results]');
+    if (!bar || !resBox) return;
+    const searchMode = bar.querySelector('[data-search-mode]')?.value || 'name';
+    const query = String(bar.querySelector('[data-search-query]')?.value || '').trim();
+    if (!query) throw Error('请输入搜索关键词');
+    const targetDir = panes.remote.searchDir || panes.remote.path || '/';
+    resBox.classList.remove('hidden');
+    resBox.innerHTML = `<div class="remote-search-head"><span>正在搜索 ${esc(targetDir)}…</span></div>`;
+    const result = await call('searchRemote', sid, targetDir, { mode: searchMode, query });
+    const items = result?.items || [];
+    const head = `<div class="remote-search-head"><span>在 ${esc(result.dir)} 中找到 ${items.length} 条结果${result.truncated ? '（已达上限，仅显示前 200 条）' : ''}</span><button type="button" class="vt-btn" data-search-clear>清空</button></div>`;
+    const rows = items.length
+      ? items.map(it => {
+          const ic = icons[it.directory ? 'folder' : 'file'];
+          const lineTag = it.line ? `:${it.line}` : '';
+          const snippet = it.text ? `<div class="remote-search-snippet">${esc(it.text)}</div>` : '';
+          return `<div class="remote-search-item">`
+            + `<button type="button" class="remote-search-open" data-search-open="${esc(it.path)}" data-search-dir="${it.directory ? '1' : '0'}" data-search-line="${it.line || ''}" title="${esc(it.path)}">`
+            + `<span class="remote-file-icon">${ic}</span>`
+            + `<span class="remote-search-main"><strong>${esc(it.name)}${esc(lineTag)}</strong><small>${esc(it.path)}</small>${snippet}</span>`
+            + `</button>`
+            + `<button type="button" class="vt-btn remote-search-loc" data-search-locate="${esc(it.path)}" data-search-dir="${it.directory ? '1' : '0'}" title="在文件列表定位">定位</button>`
+            + `</div>`;
+        }).join('')
+      : '<div class="remote-search-empty">未找到匹配结果</div>';
+    resBox.innerHTML = head + `<div class="remote-search-list">${rows}</div>`;
+    controls();
+  }
+
   function installFiles() {
-    q('remote-files').innerHTML = ['local', 'remote'].map(side => `<section id="remote-${side}-pane" class="remote-file-pane" data-side="${side}"><div class="remote-file-heading"><span class="remote-pane-icon">${icons[side === 'local' ? 'computer' : 'server']}</span><div><strong>${side === 'local' ? '本地文件' : '远程文件'}</strong><small>${side === 'local' ? '你的电脑' : '当前服务器'}</small></div><span class="spacer"></span><button class="vt-btn remote-transfer-action" data-action="${side === 'local' ? 'upload' : 'download'}">${icons[side === 'local' ? 'upload' : 'download']}${side === 'local' ? '上传' : '下载'}</button></div><form class="remote-path-bar"><button type="button" class="vt-btn" data-action="up" title="上级目录" aria-label="上级目录">${icons.up}</button><input aria-label="${side === 'local' ? '本地路径' : '远程路径'}" autocomplete="off" spellcheck="false"><button type="submit" class="vt-btn">前往</button><button type="button" class="vt-btn" data-action="refresh">刷新</button></form><div class="remote-file-tools"><button class="vt-btn" data-action="mkdir">新建目录</button><button class="vt-btn" data-action="rename">重命名</button><button class="vt-btn" data-action="remove">删除</button><button class="vt-btn" data-action="measure" title="计算本目录下每一项的大小（远程目录要递归跑 du，稍慢）；只想算某一项就点那一行右侧的「算大小」">算全部大小</button></div><div class="remote-file-columns"><span>名称</span><span>大小</span></div><div class="remote-file-list" role="listbox" aria-label="${side === 'local' ? '本地文件' : '远程文件'}"></div><div class="remote-file-status" role="status"></div></section>`).join('');
+    q('remote-files').innerHTML = ['local', 'remote'].map(side => {
+      const isRemote = side === 'remote';
+      const extraTools = isRemote
+        ? `<button class="vt-btn" data-action="chmod" title="修改选中项目的八进制权限">权限 (chmod)</button><button class="vt-btn" data-action="search" title="按文件名或内容搜索远程目录">搜索远程文件</button>`
+        : '';
+      const searchHtml = isRemote
+        ? `<div class="remote-search-bar hidden" data-search-bar><select class="remote-search-mode" data-search-mode aria-label="检索方式"><option value="name">文件名</option><option value="content">内容</option></select><input class="remote-search-input" type="search" data-search-query placeholder="输入文件名关键字（如 *.conf）…" autocomplete="off" spellcheck="false" aria-label="远程搜索关键词"><button type="button" class="vt-btn" data-search-run>检索</button><button type="button" class="vt-btn" data-search-close title="关闭搜索">关闭</button></div><div class="remote-search-results hidden" data-search-results></div>`
+        : '';
+      return `<section id="remote-${side}-pane" class="remote-file-pane" data-side="${side}"><div class="remote-file-heading"><span class="remote-pane-icon">${icons[side === 'local' ? 'computer' : 'server']}</span><div><strong>${side === 'local' ? '本地文件' : '远程文件'}</strong><small>${side === 'local' ? '你的电脑' : '当前服务器'}</small></div><span class="spacer"></span><button class="vt-btn remote-transfer-action" data-action="${side === 'local' ? 'upload' : 'download'}">${icons[side === 'local' ? 'upload' : 'download']}${side === 'local' ? '上传' : '下载'}</button></div><form class="remote-path-bar"><button type="button" class="vt-btn" data-action="up" title="上级目录" aria-label="上级目录">${icons.up}</button><input aria-label="${side === 'local' ? '本地路径' : '远程路径'}" autocomplete="off" spellcheck="false"><button type="submit" class="vt-btn">前往</button><button type="button" class="vt-btn" data-action="refresh">刷新</button></form><div class="remote-file-tools"><button class="vt-btn" data-action="mkdir">新建目录</button><button class="vt-btn" data-action="rename">重命名</button><button class="vt-btn" data-action="remove">删除</button>${extraTools}<button class="vt-btn" data-action="measure" title="计算本目录下每一项的大小（远程目录要递归跑 du，稍慢）；只想算某一项就点那一行右侧的「算大小」">算全部大小</button></div>${searchHtml}<div class="remote-file-columns"><button type="button" class="remote-col-btn remote-col-name" data-sort="name">名称<span class="remote-sort-ind"></span></button><span class="remote-col-label remote-file-mode">权限</span><button type="button" class="remote-col-btn remote-col-mtime" data-sort="mtime">修改时间<span class="remote-sort-ind"></span></button><button type="button" class="remote-col-btn remote-col-size" data-sort="size">大小<span class="remote-sort-ind"></span></button></div><div class="remote-file-list" role="listbox" aria-label="${side === 'local' ? '本地文件' : '远程文件'}"></div><div class="remote-file-status" role="status"></div></section>`;
+    }).join('');
     for (const side of ['local', 'remote']) {
       const root = q('remote-' + side + '-pane'), pane = panes[side];
       const list = root.querySelector('.remote-file-list'); list.onscroll = () => requestFilePaint(side);
       if (window.ResizeObserver) new ResizeObserver(() => requestFilePaint(side)).observe(list);
       root.onkeydown = attempt(async event => {
+        if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+        if (event.key === 'F5') {
+          event.preventDefault(); event.stopPropagation();
+          if (side === 'local' || connected()) await browse(side, pane.path);
+          return;
+        }
+        if (event.key === 'Backspace') {
+          event.preventDefault(); event.stopPropagation();
+          if (side === 'local' || connected()) await browse(side, parent(side, pane.path));
+          return;
+        }
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
+          event.preventDefault(); event.stopPropagation();
+          pane.selected.clear();
+          for (const e of pane.ordered || pane.entries) pane.selected.add(e.path);
+          pane.anchor = (pane.ordered || pane.entries)[0]?.path || null;
+          paintSelection(side);
+          return;
+        }
+        if (event.key === 'F2') {
+          event.preventDefault(); event.stopPropagation();
+          if (side === 'local' || connected()) await renameSelected(side);
+          return;
+        }
+        if (event.key === 'Delete') {
+          event.preventDefault(); event.stopPropagation();
+          if (side === 'local' || connected()) await removeSelected(side);
+          return;
+        }
         if (event.target !== list && !event.target.closest('[data-path]')) return;
         const path = event.target.closest('[data-path]')?.dataset.path || [...pane.selected].at(-1), index = pane.ordered.findIndex(e => e.path === path);
-        if (event.key === 'Enter') { const entry = pane.byPath.get(path); if (entry?.directory) { event.preventDefault(); event.stopPropagation(); await browse(side, entry.path); } return; }
+        if (event.key === 'Enter') {
+          const entry = pane.byPath.get(path);
+          if (entry?.directory) { event.preventDefault(); event.stopPropagation(); await browse(side, entry.path); }
+          else if (entry) { event.preventDefault(); event.stopPropagation(); await editEntry(side, entry); }
+          return;
+        }
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? pane.ordered.length - 1 : event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : -1;
         if (next < 0 || next >= pane.ordered.length || !['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
         event.preventDefault(); event.stopPropagation(); const entry = pane.ordered[next];
@@ -2706,6 +3056,21 @@ window.RemotePanel = (() => {
         const row = [...list.querySelectorAll('[data-path]')].find(r => r.dataset.path === entry.path); row?.focus({ preventScroll: pane.virtual }); row?.click();
       });
       root.querySelector('form').onsubmit = attempt(async event => { event.preventDefault(); await browse(side, root.querySelector('input').value); });
+      if (side === 'remote') {
+        const searchModeEl = root.querySelector('[data-search-mode]');
+        const searchInputEl = root.querySelector('[data-search-query]');
+        if (searchModeEl && searchInputEl) {
+          searchModeEl.onchange = () => {
+            searchInputEl.placeholder = searchModeEl.value === 'content'
+              ? '输入文件内容关键字（grep -rnI）…'
+              : '输入文件名关键字（如 *.conf）…';
+          };
+          searchInputEl.onkeydown = attempt(async ev => {
+            if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); await runRemoteSearch(); }
+            else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); root.querySelector('[data-search-bar]')?.classList.add('hidden'); clearRemoteSearch(); }
+          });
+        }
+      }
       // 右键：就地操作某个文件（编辑 / 上传下载 / 重命名 / 删除 / 复制路径）。
       // 先把它选中再弹菜单 —— 否则会出现「右键 A、删掉 B」这种最糟糕的误操作。
       root.addEventListener('contextmenu', event => {
@@ -2718,7 +3083,7 @@ window.RemotePanel = (() => {
         }
         openFileMenu(side, event);
       });
-      // 双击：目录进入，文件打开（远程先暂存到本地再交给编辑器）。
+      // 双击：目录进入，文件打开（远程进入多标签编辑工作区）。
       root.addEventListener('dblclick', attempt(async event => {
         const row = event.target.closest('[data-path]'); if (!row) return;
         const entry = pane.byPath.get(row.dataset.path); if (!entry) return;
@@ -2729,6 +3094,43 @@ window.RemotePanel = (() => {
         await editEntry(side, entry);
       }));
       root.onclick = attempt(async event => {
+        const sortBtn = event.target.closest('[data-sort]');
+        if (sortBtn) {
+          const key = sortBtn.dataset.sort;
+          const prev = pane.sort || { key: 'name', dir: 'asc' };
+          const nextDir = prev.key === key ? (prev.dir === 'asc' ? 'desc' : 'asc') : (key === 'name' ? 'asc' : 'desc');
+          pane.sort = { key, dir: nextDir };
+          renderPane(side);
+          return;
+        }
+        if (event.target.closest('[data-search-run]')) { await runRemoteSearch(); return; }
+        if (event.target.closest('[data-search-close]')) { root.querySelector('[data-search-bar]')?.classList.add('hidden'); clearRemoteSearch(); return; }
+        if (event.target.closest('[data-search-clear]')) { clearRemoteSearch(); return; }
+        const locateBtn = event.target.closest('[data-search-locate]');
+        if (locateBtn) {
+          const targetPath = locateBtn.dataset.searchLocate;
+          const isDir = locateBtn.dataset.searchDir === '1';
+          if (isDir) await browse('remote', targetPath);
+          else {
+            await browse('remote', parent('remote', targetPath));
+            panes.remote.selected.clear();
+            panes.remote.selected.add(targetPath);
+            panes.remote.anchor = targetPath;
+            paintSelection('remote');
+            const targetRow = [...root.querySelectorAll('[data-path]')].find(r => r.dataset.path === targetPath);
+            targetRow?.scrollIntoView?.({ block: 'nearest' });
+          }
+          return;
+        }
+        const openBtn = event.target.closest('[data-search-open]');
+        if (openBtn) {
+          const targetPath = openBtn.dataset.searchOpen;
+          const isDir = openBtn.dataset.searchDir === '1';
+          const line = openBtn.dataset.searchLine ? Number(openBtn.dataset.searchLine) : undefined;
+          if (isDir) await browse('remote', targetPath);
+          else await editEntry('remote', { name: targetPath.split('/').pop(), path: targetPath, directory: false }, line);
+          return;
+        }
         // 行内「算大小」按钮在行内部：必须比行点击先判，否则点它只会把行选中。
         const calc = event.target.closest('[data-calc]');
         if (calc) {
@@ -2743,13 +3145,14 @@ window.RemotePanel = (() => {
           // 锚点是上一次普通/Ctrl 点击的行。
           const path = row.dataset.path;
           if (event.shiftKey && pane.anchor && pane.anchor !== path) {
-            const list = pane.ordered || pane.entries;
-            const a = list.findIndex(e => e.path === pane.anchor), b = list.findIndex(e => e.path === path);
+            const ordered = pane.ordered || pane.entries;
+            const a = ordered.findIndex(e => e.path === pane.anchor), b = ordered.findIndex(e => e.path === path);
             if (a >= 0 && b >= 0) {
               if (!event.ctrlKey && !event.metaKey) pane.selected.clear();
               const [lo, hi] = a <= b ? [a, b] : [b, a];
-              for (let i = lo; i <= hi; i++) pane.selected.add(list[i].path);
+              for (let i = lo; i <= hi; i++) pane.selected.add(ordered[i].path);
               paintSelection(side);
+              row.focus({ preventScroll: true });
               return;
             }
           }
@@ -2757,16 +3160,18 @@ window.RemotePanel = (() => {
           if (pane.selected.has(path)) pane.selected.delete(path); else pane.selected.add(path);
           pane.anchor = path;
           paintSelection(side);
+          row.focus({ preventScroll: true });
           return;
         }
         const action = event.target.closest('[data-action]')?.dataset.action; if (!action) return;
         if (action === 'up' || action === 'refresh') return browse(side, action === 'up' ? parent(side, pane.path) : pane.path);
         if (action === 'upload' || action === 'download') return enqueue(action, [...pane.selected]);
-        if (action === 'mkdir') { const name = await Modal.prompt('新建目录', '目录名称', ''); if (!name) return; if (/[\\/\0\r\n]/.test(name) || name === '.' || name === '..') throw Error('请输入目录名称，不能包含路径分隔符'); if (side === 'local') await call('localMkdir', joined(side, pane.path, name)); else await call('mkdir', sid, joined(side, pane.path, name)); }
-        if (action === 'rename') { if (pane.selected.size !== 1) throw Error('请选择一个项目'); const target = [...pane.selected][0], name = await Modal.prompt('重命名', '新名称', pane.byPath.get(target)?.name); if (!name) return; if (side === 'local') await call('localRename', target, name); else await call('rename', sid, target, name); }
-        if (action === 'remove') { if (!pane.selected.size) throw Error('请选择要删除的项目'); const paths = [...pane.selected]; if (!await Modal.confirm('删除文件', esc(paths.join('\n')) + '\n\n删除不可撤销；目录仅允许删除空目录。')) return; for (const target of paths) { if (side === 'local') await call('localRemove', target); else await call('removeFile', sid, target); } }
+        if (action === 'mkdir') { const name = await Modal.prompt('新建目录', '目录名称', ''); if (!name) return; if (/[\\/\0\r\n]/.test(name) || name === '.' || name === '..') throw Error('请输入目录名称，不能包含路径分隔符'); if (side === 'local') await call('localMkdir', joined(side, pane.path, name)); else await call('mkdir', sid, joined(side, pane.path, name)); await browse(side, pane.path); return; }
+        if (action === 'rename') { await renameSelected(side); return; }
+        if (action === 'remove') { await removeSelected(side); return; }
+        if (action === 'chmod') { await openChmodModal([...pane.selected]); return; }
+        if (action === 'search') { openRemoteSearch(pane.path); return; }
         if (action === 'measure') { await measurePane(side, pane); return; }
-        await browse(side, pane.path);
       });
       root.ondragstart = event => { const row = event.target.closest('[data-path]'); if (!row) return; const paths = pane.selected.has(row.dataset.path) ? [...pane.selected] : [row.dataset.path]; event.dataTransfer.setData('application/x-myide-' + side, JSON.stringify({ paths, sid })); event.dataTransfer.effectAllowed = 'copy'; };
       root.ondragover = event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; };
@@ -2783,24 +3188,63 @@ window.RemotePanel = (() => {
     const active = [...jobs.values()].filter(j => ['running', 'queued'].includes(j.state)).length, completed = [...jobs.values()].filter(j => j.state === 'completed').length, failed = [...jobs.values()].filter(j => j.state === 'failed').length;
     q('remote-transfer-summary').textContent = active ? `${active} 项正在传输` : jobs.size ? `${completed} 项已完成` + (failed ? ` · ${failed} 项失败` : '') : '尚无传输';
     if (!jobs.size) q('remote-transfers').open = false;
-    q('remote-transfer-jobs').innerHTML = jobs.size ? [...jobs.values()].map(job => `<div class="remote-transfer" data-state="${esc(job.state)}"><span class="remote-transfer-icon">${icons[job.direction]}</span><div class="remote-transfer-body"><div class="remote-transfer-label"><strong>${job.direction === 'upload' ? '上传' : '下载'} · ${esc(job.from.split(/[\\/]/).pop())}</strong><span class="remote-job-state">${labels[job.state]}</span></div><div class="remote-transfer-dest" title="${esc(job.to)}">${esc(job.to)}</div><div class="remote-progress-row"><progress max="${Math.max(job.total || job.bytes, 1)}" value="${job.bytes}"></progress><span>${displaySize(job.bytes)} / ${displaySize(job.total || 0)}</span></div>${job.error ? '<div class="remote-form-error">' + esc(job.error) + '</div>' : ''}</div>${['running', 'queued'].includes(job.state) ? '<button class="vt-btn" data-cancel-job="' + esc(job.id) + '">取消</button>' : ['failed', 'cancelled'].includes(job.state) && !job.retried ? '<button class="vt-btn" data-retry-job="' + esc(job.id) + '">重试</button>' : ''}</div>`).join('') : '<div class="remote-empty">尚无传输。</div>';
+    q('remote-transfer-jobs').innerHTML = jobs.size ? [...jobs.values()].map(job => {
+      const speedText = job.speed > 0 && (job.state === 'running' || job.state === 'completed') ? ' · ' + fmtRate(job.speed) : '';
+      const etaText = job.state === 'running' && job.eta != null ? ' · ' + fmtEta(job.eta) : '';
+      return `<div class="remote-transfer" data-state="${esc(job.state)}"><span class="remote-transfer-icon">${icons[job.direction]}</span><div class="remote-transfer-body"><div class="remote-transfer-label"><strong>${job.direction === 'upload' ? '上传' : '下载'} · ${esc(job.from.split(/[\\/]/).pop())}</strong><span class="remote-job-state">${labels[job.state]}</span></div><div class="remote-transfer-dest" title="${esc(job.to)}">${esc(job.to)}</div><div class="remote-progress-row"><progress max="${Math.max(job.total || job.bytes, 1)}" value="${job.bytes}"></progress><span>${displaySize(job.bytes)} / ${displaySize(job.total || 0)}${esc(speedText + etaText)}</span></div>${job.error ? '<div class="remote-form-error">' + esc(job.error) + '</div>' : ''}</div>${['running', 'queued'].includes(job.state) ? '<button class="vt-btn" data-cancel-job="' + esc(job.id) + '">取消</button>' : ['failed', 'cancelled'].includes(job.state) && !job.retried ? '<button class="vt-btn" data-retry-job="' + esc(job.id) + '">重试</button>' : ''}</div>`;
+    }).join('') : '<div class="remote-empty">尚无传输。</div>';
+  }
+  const browseRefreshTimers = { local: null, remote: null };
+  function scheduleBrowseRefresh(side) {
+    if (browseRefreshTimers[side]) return;
+    browseRefreshTimers[side] = setTimeout(() => {
+      browseRefreshTimers[side] = null;
+      const target = panes[side].path;
+      if (target && (side === 'local' || connected())) void browse(side, target).catch(() => {});
+    }, 80);
   }
   function onEvent(event) {
-    if (event.type === 'session') { sessions.set(event.session.id, event.session); renderSessions(); if (event.session.id === sid && event.session.state === 'disconnected') { panes.remote.serial++; notify('连接已断开' + (event.session.error ? '：' + event.session.error : ''), !!event.session.error); } }
+    if (event.type === 'session') {
+      sessions.set(event.session.id, event.session);
+      renderSessions();
+      window.RemoteEditorTabs?.syncSession?.({ sid, sessions });
+      if (event.session.id === sid && event.session.state === 'disconnected') {
+        panes.remote.serial++;
+        notify('连接已断开' + (event.session.error ? '：' + event.session.error : ''), !!event.session.error);
+      }
+    }
     if(event.type==='terminal-open'){try{const t=mountTerminal(event.terminalId,event.sessionId,true);t.opened=true;}catch(error){notify(error.message,true);}}
     if (event.type === 'terminal-data') { const t = terminals.get(event.terminalId); if (t) t.term.write(event.data, () => { void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }); else void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }
     if (event.type === 'terminal-close') { const t = terminals.get(event.terminalId); if (t) { t.closed = true; t.term.writeln('\r\n[终端已关闭]'); renderTerminals(); } }
     if (event.type === 'terminal-error') notify(event.error, true);
-    if (event.type === 'transfer') { jobs.set(event.job.id, event.job); renderJobs(); if (event.job.state === 'completed' && event.job.sessionId === sid) void browse(event.job.direction === 'upload' ? 'remote' : 'local', panes[event.job.direction === 'upload' ? 'remote' : 'local'].path).catch(() => {}); }
+    if (event.type === 'transfer') {
+      jobs.set(event.job.id, event.job);
+      renderJobs();
+      if (event.job.state === 'completed' && event.job.sessionId === sid) {
+        scheduleBrowseRefresh(event.job.direction === 'upload' ? 'remote' : 'local');
+      }
+    }
   }
   function init() {
     if (initialized || !q('remote-main') || !window.myIDE?.remote) return; initialized = true; installFiles(); api().onEvent(onEvent);
+    window.RemoteEditorTabs?.init?.({
+      onActivateEditor: () => { mode = 'editor'; renderMode(); },
+      onOpenFiles: () => { mode = 'files'; renderMode(); if (!panes.local.path) void browse('local', '').catch(error => notify(error.message, true)); },
+      onNotify: notify,
+      onSaved: tab => {
+        if (connected() && panes.remote.path && tab?.path && parent('remote', tab.path) === panes.remote.path) {
+          scheduleBrowseRefresh('remote');
+        }
+      },
+      getSessionContext: () => ({ sid, sessions }),
+    });
     q('remote-add').onclick = () => form(); q('remote-edit').onclick = () => form(profiles.find(p => p.id === selected));
     q('remote-delete').onclick = attempt(async () => { const p = profiles.find(p => p.id === selected); if (p && await Modal.confirm('删除服务器配置', '删除「' + esc(p.name) + '」的保存配置？')) { const result = await call('remove', p.id, version); profiles = result.profiles; version = result.version; selected = profiles[0]?.id; renderSessions(); } });
     q('remote-refresh').onclick = attempt(refresh); q('remote-connect').onclick = attempt(connect);
     q('remote-disconnect').onclick = attempt(async () => {
       await call('disconnect', sid);
       notify('已断开SSH连接。'); controls();
+      window.RemoteEditorTabs?.syncSession?.({ sid, sessions });
       // 断开后必须停掉概览轮询并清空：否则定时器还在拿旧 sid 调用，每隔 5 秒
       // 报一次「连接已断开」，而且页面还留着上一次的数字（看着像服务器还活着）。
       stopOverviewTimer(); renderOverview(null);
@@ -2818,10 +3262,25 @@ window.RemotePanel = (() => {
     q('remote-profiles').onclick = attempt(async event => { const id = event.target.closest('[data-profile]')?.dataset.profile; if (!id) return; selected = id; const found = [...sessions.values()].find(s => s.profileId === id && s.state === 'connected'); await activateSession(found?.id || null); });
     q('remote-sessions').onchange = attempt(event => activateSession(event.target.value));
     q('remote-terminal-tabs').onclick = attempt(async event => { const close = event.target.closest('[data-close-term]')?.dataset.closeTerm; if (close) { const t = terminals.get(close); if (!t) return; if (!t.closed && !await Modal.confirm('关闭终端', '关闭会结束这个SSH终端；终端前台任务可能随之结束。')) return; await call('closeTerminal', t.sid, t.id); t.term.dispose(); t.container.remove(); terminals.delete(close); if (activeTerm === close) { activeTerm = [...terminals.keys()].at(-1) || null; if (activeTerm) selectTerminal(activeTerm); } renderTerminals(); } else { const id = event.target.closest('[data-term]')?.dataset.term; if (id) selectTerminal(id); } });
-    for (const tab of ['terminal', 'files', 'overview']) q('remote-tab-' + tab).onclick = () => {
-      mode = tab; renderMode(); requestFit();
-      if (tab === 'files' && !panes.local.path) void browse('local', '').catch(error => notify(error.message, true));
-    };
+    for (const tab of ['terminal', 'files', 'editor', 'overview']) {
+      const btn = q('remote-tab-' + tab);
+      if (!btn) continue;
+      btn.onclick = () => {
+        mode = tab; renderMode(); requestFit();
+        if (tab === 'files' && !panes.local.path) void browse('local', '').catch(error => notify(error.message, true));
+      };
+    }
+    const concSel = q('remote-transfer-concurrency');
+    if (concSel) {
+      concSel.onclick = ev => ev.stopPropagation();
+      if (typeof api().getTransferConcurrency === 'function') {
+        void call('getTransferConcurrency').then(n => { if (Number(n) >= 2 && Number(n) <= 3) concSel.value = String(n); }).catch(() => {});
+      }
+      concSel.onchange = attempt(async () => {
+        await call('setTransferConcurrency', Number(concSel.value));
+        notify('传输并发已调整为 ' + concSel.value + ' 路');
+      });
+    }
     q('remote-transfer-jobs').onclick = attempt(async event => { const cancel = event.target.closest('[data-cancel-job]')?.dataset.cancelJob, retry = event.target.closest('[data-retry-job]')?.dataset.retryJob; const button = event.target.closest('button'); if (button) button.disabled = true; try { if (cancel) { const result = await call('cancel', cancel); if (result?.reason) notify(result.reason); } if (retry) await call('retry', retry, sid); } finally { if (button?.isConnected) button.disabled = false; } });
     q('remote-clear-transfers').onclick = attempt(async event => { event.preventDefault(); const result = await call('clearFinished'); jobs.clear(); result.forEach(j => jobs.set(j.id, j)); renderJobs(); });
     // 主题和自定义调色都更新 body；xterm 的 Canvas 配色也必须同步。
@@ -2830,7 +3289,7 @@ window.RemotePanel = (() => {
     appearance.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
     if (window.ResizeObserver) new ResizeObserver(requestFit).observe(q('remote-terminal-panes'));
     void refresh().catch(error => notify(error.message, true));
-    void call('snapshot').then(value => { value.sessions.forEach(s => sessions.set(s.id, s)); value.jobs.forEach(j => jobs.set(j.id, j)); renderSessions(); renderJobs(); }).catch(error => notify(error.message, true));
+    void call('snapshot').then(value => { value.sessions.forEach(s => sessions.set(s.id, s)); value.jobs.forEach(j => jobs.set(j.id, j)); renderSessions(); renderJobs(); window.RemoteEditorTabs?.syncSession?.({ sid, sessions }); }).catch(error => notify(error.message, true));
   }
   function syncVisible(value) {
     visible = value;
