@@ -3297,7 +3297,7 @@ const Viewer = (() => {
     const tab=currentTab();
     if(!tab){MI.toast('没有打开的文件','err');return;}
     if(tab.mode==null){MI.toast('文档正在加载，请稍后查找','err');return;}
-    if(cmApi && cmApi.__tab===tab && cmApi.view.dom.isConnected && !tab.ta){cmApi.find();return;}
+    if(cmApi && cmApi.__tab===tab && cmApi.view.dom.isConnected && !tab.ta){cmApi.find(!!showReplace);return;}
     const ta=tab.ta;
     if(!ta || !ta.isConnected || ta.readOnly || !['split','edit'].includes(tab.mode)){MI.toast('请在编辑视图中查找','err');return;}
     if(findState?.ta===ta && findState.bar.isConnected){findState.bar.querySelector('#find-replace-row').style.display=showReplace?'':'none';findState.input.focus();findState.input.select();return;}
