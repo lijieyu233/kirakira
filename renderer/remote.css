@@ -255,6 +255,61 @@
 }
 .remote-ov-net strong { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 
+/* 趋势折线图与 GPU 卡片（2026-12） */
+.remote-ov-trends {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8em;
+  margin-top: .85em; padding-top: .75em;
+  border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+}
+@container (max-width: 46em) { .remote-ov-trends { grid-template-columns: 1fr; } }
+.remote-ov-trend {
+  min-width: 0; padding: .48em .65em; border-radius: var(--ui-radius, 6px);
+  border: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 70%, transparent);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+.remote-ov-trend-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: .5em;
+  font-size: .78em; margin-bottom: .35em;
+}
+.remote-ov-trend-head span { color: var(--text-dim); }
+.remote-ov-trend-head strong { color: var(--text-bright); font-weight: 600; font-variant-numeric: tabular-nums; }
+.remote-ov-spark { display: block; width: 100%; height: 24px; overflow: visible; }
+.remote-ov-spark polyline {
+  fill: none; stroke: var(--accent); stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke;
+}
+.remote-ov-spark.is-cpu polyline { stroke: var(--accent); }
+.remote-ov-spark.is-mem polyline { stroke: var(--green); }
+.remote-ov-spark.is-net polyline { stroke: var(--yellow); }
+
+.remote-ov-gpu {
+  display: flex; flex-direction: column; gap: .45em;
+  margin-top: .75em; padding-top: .7em;
+  border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+}
+.remote-ov-gpu-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .55em .9em;
+  padding: .42em .65em; border-radius: var(--ui-radius, 6px);
+  border: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 70%, transparent);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  font-size: .8em;
+}
+.remote-ov-gpu-row[data-level="warn"] {
+  border-color: color-mix(in srgb, var(--yellow) 40%, transparent);
+  background: color-mix(in srgb, var(--yellow) 7%, transparent);
+}
+.remote-ov-gpu-row[data-level="critical"] {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  background: color-mix(in srgb, var(--red) 9%, transparent);
+}
+.remote-ov-gpu-name {
+  flex: 1 1 12em; min-width: 0; font-weight: 600; color: var(--text-bright);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.remote-ov-gpu-stat { color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.remote-ov-gpu-stat strong { color: var(--text); font-weight: 600; }
+.remote-ov-gpu-row .remote-ops-act { margin-left: auto; font-size: .92em; padding: .22em .65em; }
+
 /* 键值对（系统信息） */
 .remote-ov-kv { display: grid; grid-template-columns: auto 1fr; gap: .5em .9em; margin: 0; font-size: .85em; }
 .remote-ov-kv > div { display: contents; }
@@ -355,9 +410,7 @@
 .remote-ops-dot.off { background: color-mix(in srgb, var(--text-dim) 60%, transparent); }
 .remote-ops-dot.warn { background: var(--yellow); }
 
-.remote-ops-acts { display: flex; gap: .28em; flex: 0 0 auto; }
-/* 「更多」下拉（2026-10-28）：把每行 5 个按钮压到 3 个以内，降低视觉噪音 */
-.remote-ops-acts { position: relative; }
+.remote-ops-acts { display: flex; gap: .28em; flex: 0 0 auto; justify-content: flex-end; position: relative; }
 .remote-ops-more { display: inline-flex; align-items: center; justify-content: center; min-width: 2em; padding: .4em .45em; }
 .remote-ops-menu {
   position: fixed; left: 0; top: 0; z-index: 60;
@@ -496,7 +549,7 @@
 .remote-ops-th.is-sortable:hover { color: var(--text-bright); }
 .remote-ops-th.is-active { color: var(--accent); font-weight: 600; }
 #remote-main .remote-ops-sort-ic { display: inline-block; width: .9em; height: .9em; vertical-align: -.15em; margin-left: .2em; }
-.remote-ops-th-acts { flex: 0 0 9.66rem; text-align: right; }
+.remote-ops-th-acts { flex: 0 0 15.5rem; text-align: right; }
 .remote-ops-arrow { font-style: normal; opacity: .7; }
 
 .remote-ops-row { display: flex; align-items: center; gap: .6em; padding: .42em .9em;
@@ -506,7 +559,7 @@
 .remote-ops-td-name { display: flex; align-items: center; gap: .4em; min-width: 0; overflow: hidden; }
 .remote-ops-td.is-num { font-variant-numeric: tabular-nums; color: var(--text-dim); }
 .remote-ops-td.is-mono { font-family: var(--font-mono); font-size: .78em; color: var(--text-dim); }
-.remote-ops-td-acts { flex: 0 0 9.66rem; box-sizing: border-box; }
+.remote-ops-td-acts { flex: 0 0 15.5rem; box-sizing: border-box; }
 .remote-ops-td[data-level=ok] { color: var(--green); }
 .remote-ops-td[data-level=warn] { color: var(--yellow); }
 .remote-ops-td[data-level=bad] { color: var(--red); font-weight: 600; }

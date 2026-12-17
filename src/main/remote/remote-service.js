@@ -315,7 +315,7 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     'echo "' + OVERVIEW_MARK + 'cpu"',
     '(grep -c ^processor /proc/cpuinfo; head -n 3 /proc/loadavg) 2>/dev/null || true',
     'echo "' + OVERVIEW_MARK + 'mem"',
-    '(head -n 5 /proc/meminfo) 2>/dev/null || true',
+    '(grep -E "^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree):" /proc/meminfo 2>/dev/null || head -n 20 /proc/meminfo 2>/dev/null) || true',
     'echo "' + OVERVIEW_MARK + 'uptime"',
     '(cut -d\\  -f1 /proc/uptime) 2>/dev/null || true',
     'echo "' + OVERVIEW_MARK + 'stat"',
@@ -330,7 +330,7 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     // 带上 pid，点开时能查这个进程的完整信息。
     '( (ss -tulpnH 2>/dev/null || netstat -tulpn 2>/dev/null) | head -n 80 ) || true',
     'echo "' + OVERVIEW_MARK + 'services"',
-    '(systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -n 60) || true',
+    '((systemctl list-units --type=service --state=failed --no-pager --no-legend 2>/dev/null; systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null; systemctl list-units --type=service --state=dead,exited --no-pager --no-legend 2>/dev/null) | awk \'!seen[$1]++\' | head -n 80) || true',
     'echo "' + OVERVIEW_MARK + 'docker"',
     // -a：已停止的容器也要能看到，否则「启动」这个动作永远没有入口（2026-10-28）。
     // 端口映射与运行时长：列表里「这个容器对外是谁」比镜像名更有判断价值。
@@ -384,6 +384,12 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     // 概览里不再需要 du 数据（磁盘分类已移除）。
     'echo "' + OVERVIEW_MARK + 'du"',
     '(true) || true',
+    'echo "' + OVERVIEW_MARK + 'gpu"',
+    '(command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 8) || true',
+    'echo "' + OVERVIEW_MARK + 'timers"',
+    '(systemctl list-timers --all --no-pager --no-legend 2>/dev/null | head -n 40) || true',
+    'echo "' + OVERVIEW_MARK + 'cron"',
+    '(crontab -l 2>/dev/null | grep -Ev "^[[:space:]]*(#|$)" | head -n 30) || true',
     'echo "' + OVERVIEW_MARK + 'end"',
   ].join('\n');
 
@@ -469,9 +475,13 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
       const cols = line.trim().split(/\s+/);
       if (cols.length < 6) return null;
       const [fs, blocks, used, avail, pct, mount] = cols;
-      const total = Number(blocks) * 1024, usedB = Number(used) * 1024;
+      const total = Number(blocks) * 1024, usedB = Number(used) * 1024, availB = Number(avail) * 1024;
       if (!Number.isFinite(total) || total <= 0) return null;
-      return { fs, mount, total, used: usedB, percent: Number(String(pct).replace('%', '')) || Math.round(usedB / total * 100) };
+      return {
+        fs, mount, total, used: usedB,
+        avail: Number.isFinite(availB) && availB >= 0 ? availB : Math.max(0, total - usedB),
+        percent: Number(String(pct).replace('%', '')) || Math.round(usedB / total * 100),
+      };
     }).filter(Boolean);
     const listen = String(parts.listen || '').split('\n').map(line => {
       const cols = line.trim().split(/\s+/);
@@ -646,6 +656,45 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
       };
     }).filter(Boolean);
 
+    const gpu = String(parts.gpu || '').split('\n').map(line => {
+      const cols = line.split(',').map(x => x.trim());
+      if (cols.length < 6 || !/^\d+$/.test(cols[0])) return null;
+      const util = Number(cols[2]), memUsedMiB = Number(cols[3]), memTotalMiB = Number(cols[4]), temp = Number(cols[5]);
+      if (!Number.isFinite(memTotalMiB) || memTotalMiB <= 0) return null;
+      return {
+        index: Number(cols[0]),
+        name: cols[1] || ('GPU ' + cols[0]),
+        util: Number.isFinite(util) ? Math.max(0, Math.min(100, util)) : 0,
+        memUsed: Number.isFinite(memUsedMiB) ? Math.max(0, memUsedMiB) * 1024 * 1024 : 0,
+        memTotal: memTotalMiB * 1024 * 1024,
+        temp: Number.isFinite(temp) ? temp : null,
+      };
+    }).filter(Boolean);
+
+    const timers = String(parts.timers || '').split('\n').map(line => {
+      const cols = line.trim().split(/\s+/);
+      const ti = cols.findIndex(c => c.endsWith('.timer'));
+      if (ti < 0) return null;
+      const unit = cols[ti];
+      const activates = cols[ti + 1] && cols[ti + 1] !== '-' ? cols[ti + 1] : '';
+      const prefix = cols.slice(0, ti);
+      const leftIdx = prefix.indexOf('left');
+      const schedule = leftIdx >= 0
+        ? prefix.slice(0, leftIdx + 1).join(' ')
+        : (prefix.join(' ') || '—');
+      return { unit, activates, schedule };
+    }).filter(Boolean);
+
+    const cron = String(parts.cron || '').split('\n').map(line => {
+      const s = line.trim();
+      if (!s || s.startsWith('#') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(s)) return null;
+      const mMacro = /^(@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly))\s+(.+)$/.exec(s);
+      if (mMacro) return { schedule: mMacro[1], command: mMacro[2].trim(), source: 'crontab' };
+      const cols = s.split(/\s+/);
+      if (cols.length < 6) return null;
+      return { schedule: cols.slice(0, 5).join(' '), command: cols.slice(5).join(' '), source: 'crontab' };
+    }).filter(Boolean);
+
     return {
       os: { name: os.PRETTY_NAME || os.NAME || '', id: os.ID || '', version: os.VERSION_ID || '' },
       kernel: { release: kernelLines[0] || '', arch: kernelLines[1] || '', hostname: kernelLines[2] || '', serverTime: Number(kernelLines[3]) || null },
@@ -658,7 +707,7 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
         const nums = String(parts.net || '').trim().split(/\s+/).map(Number).filter(Number.isFinite);
         return nums.length >= 2 ? { rx: nums[0], tx: nums[1] } : null;
       })(),
-      disks, listen, services, docker, du, procs,
+      disks, listen, services, docker, du, procs, gpu, timers, cron,
       dockerSupported: String(parts.docker || '').trim().length > 0,
     };
   }

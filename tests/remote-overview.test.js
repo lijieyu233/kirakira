@@ -52,14 +52,11 @@ check('只画两张卡：资源监控 + 服务器对象',
   host.querySelectorAll('.remote-ov-card').length === 2);
 check('单列布局（不再有右侧列）',
   !!host.querySelector('.remote-ov-grid.single') && !host.querySelector('.remote-ov-col.side'));
-// 2026-10-29：磁盘 / 目录两个分类都移除了（用户：「感觉还是看不出来什么东西，删掉吧」）。
-// 分区容量在顶部资源监控的磁盘条里已有数字，不必在列表里重复一遍。
-// 分类数 7 → 6（目录合并进磁盘）→ 5（磁盘整体移除）。
-check('服务器对象卡内含五个分类',
-  ['Docker', '服务', '进程', '端口', '系统']
+check('服务器对象卡内含八个分类',
+  ['Docker', '服务', '进程', '端口', '磁盘', '定时任务', '日志', '系统']
     .every(name => new RegExp(name).test(host.querySelector('.remote-ops-segs')?.textContent || '')));
-check('不再有「目录」「磁盘」分类',
-  !/目录|磁盘/.test(host.querySelector('.remote-ops-segs')?.textContent || ''),
+check('不再有「目录」分类（已合并进磁盘）',
+  !/目录/.test(host.querySelector('.remote-ops-segs')?.textContent || ''),
   host.querySelector('.remote-ops-segs')?.textContent);
 check('三格摘要条（CPU/内存/磁盘）都有宽度',
   [...host.querySelectorAll('.remote-ov-mini-bar>i')].map(e => e.style.width).join(',') === '50%,40%,52%');
@@ -98,13 +95,19 @@ check('网格是两列（1.15fr / .85fr）', /1\.15fr/.test(cssNow) && /[.\d]85f
 // 前置：前面几条测试会用「无 Docker」「空字段」等变体重渲染同一个 host，
 // 所以这里必须先用完整样本再渲染一次，否则读到的是残局（Docker 行就没了）。
 panel.renderOverview(sample);
-// 2026-10-29：磁盘分类已整体移除（用户「感觉还是看不出来什么东西，删掉吧」）。
-// 原来这条断言验证磁盘页的分区行与表头；分类没了，改为验证「访问 disk 分类
-// 不会白屏」—— 兼容层会把它转到 docker，列表里仍应有行。
-check('访问已移除的 disk 分类不会白屏（兼容层转 docker）', (() => {
+check('disk 分类列挂载分区、支持浏览/目录占比/大文件及维护项，du 兼容转跳 disk', (() => {
   panel.renderOverview(sample, 'disk');
-  const rows = host.querySelectorAll('#remote-ops-list .remote-ops-row').length;
-  panel.renderOverview(sample); return rows >= 1;
+  const diskText = host.querySelector('#remote-ops-list')?.textContent || '';
+  const hasPart = diskText.includes('/') && diskText.includes('/dev/sda1') && !!host.querySelector('[data-ov-browse="/"]');
+  const hasActs = !!host.querySelector('[data-ops-run="disk.usage"]') && !!host.querySelector('[data-ops-run="disk.bigFiles"]');
+  const hasMaint = !!host.querySelector('[data-ops-run="disk.cleanApt"][data-ops-probe="disk.aptCache"]')
+    && !!host.querySelector('[data-ops-run="disk.vacuumJournal"][data-ops-probe="disk.journalSize"]')
+    && !!host.querySelector('[data-ops-run="docker.pruneImages"][data-ops-probe="docker.df"]');
+  panel.renderOverview(sample, 'du');
+  const duRedirectOk = /磁盘/.test(host.querySelector('.remote-ops-segs .active')?.textContent || '')
+    && host.querySelectorAll('#remote-ops-list .remote-ops-row').length >= 1;
+  panel.renderOverview(sample, 'docker');
+  return hasPart && hasActs && hasMaint && duRedirectOk;
 })());
 check('Docker 对象有运维按钮（日志/重启等）',
   host.querySelectorAll('[data-ops-run^="docker."]').length >= 1);
@@ -490,5 +493,199 @@ check('点击切分类复用顶部监控卡与分段栏且正确切换激活态'
   host.querySelector('.remote-ov-card') === monitorCardEl
   && host.querySelector('.remote-ops-seg[data-ops-cat="svc"]') === segBtnEl
   && segBtnEl.classList.contains('active'));
+
+// ㉑ 一期新增能力全覆盖（Swap / 60点趋势图 / GPU / Docker 暂停态 / disk / cron / logs / showOpsOutput / CSS / 死代码清理）
+// 先把前面点告警带时勾选的 docker onlyBad 关掉，保证后续 Docker 列表完整
+panel.renderOverview(sample, 'docker');
+const dockerBadToggle = host.querySelector('[data-ops-onlybad="docker"]');
+if (dockerBadToggle?.checked) dockerBadToggle.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+
+// 1) Swap 展示 + 60 点趋势折线图 + GPU 卡片及原地刷新
+const p1Sample = {
+  ...sample,
+  cpu: { cores: 4, load: [0.5, 0.4, 0.3], usage: { idle: 100, total: 200 } },
+  net: { rx: 102400, tx: 51200 },
+  gpu: [{ index: 0, name: 'NVIDIA RTX 4090', util: 78, memUsed: 12 * 1024 ** 3, memTotal: 24 * 1024 ** 3, temp: 65 }],
+  docker: [
+    { name: 'web', image: 'nginx:1.25', status: 'Up 3 days (healthy)', runningFor: '3 days ago', cpu: 1.2, memBytes: 64 * 1024 ** 2 },
+    { name: 'worker', image: 'python:3.12', status: 'Up 2 hours (Paused)', runningFor: '2 hours ago', cpu: 0, memBytes: 128 * 1024 ** 2 },
+  ],
+  disks: [
+    { fs: '/dev/sda1', mount: '/', total: 100 * 1024 ** 3, used: 52 * 1024 ** 3, avail: 43 * 1024 ** 3, percent: 52 },
+    { fs: '/dev/sdb1', mount: '/data', total: 200 * 1024 ** 3, used: 184 * 1024 ** 3, avail: 16 * 1024 ** 3, percent: 92 },
+  ],
+  timers: [
+    { unit: 'logrotate.timer', activates: 'logrotate.service', schedule: 'Thu 4min left' },
+    { unit: 'plain.timer', activates: '', schedule: 'n/a' },
+  ],
+  cron: [
+    { schedule: '0 2 * * *', command: '/usr/local/bin/backup.sh', source: 'crontab' },
+  ],
+};
+panel.renderOverview(null);
+panel.renderOverview(p1Sample, 'docker');
+const monCardBefore = host.querySelector('.remote-ov-card');
+check('内存摘要格显示 Swap 已用/总量',
+  /Swap\s+102\s*MB\s*\/\s*2(\.0)?\s*GB/i.test(host.querySelectorAll('.remote-ov-mini')[1]?.textContent || ''),
+  host.querySelectorAll('.remote-ov-mini')[1]?.textContent);
+check('资源监控绘制三张趋势折线图（CPU/内存/网卡速率）',
+  host.querySelectorAll('.remote-ov-trends .remote-ov-trend').length === 3
+  && !!host.querySelector('[data-ov-spark="cpu"]')?.getAttribute('points')
+  && !!host.querySelector('[data-ov-spark="mem"]')?.getAttribute('points')
+  && !!host.querySelector('[data-ov-spark="net"]')?.getAttribute('points'));
+check('GPU 探测卡片显示算力/显存/温度及 gpu.status 详情按钮',
+  host.querySelectorAll('.remote-ov-gpu .remote-ov-gpu-row').length === 1
+  && /RTX 4090/.test(host.querySelector('.remote-ov-gpu').textContent)
+  && /78%/.test(host.querySelector('.remote-ov-gpu').textContent)
+  && /65°C/.test(host.querySelector('.remote-ov-gpu').textContent)
+  && !!host.querySelector('.remote-ov-gpu [data-ops-run="gpu.status"]'));
+
+// 连续采 62 个新样点验证原地更新与上限 60 点不溢出
+const pts0 = host.querySelector('[data-ov-spark="cpu"]').getAttribute('points');
+for (let k = 1; k <= 62; k++) {
+  panel.renderOverview({
+    ...p1Sample,
+    cpu: { cores: 4, load: [0.5, 0.4, 0.3], usage: { idle: 100 + k * 10, total: 200 + k * 40 } },
+    net: { rx: 102400 + k * 4096, tx: 51200 + k * 2048 },
+    gpu: k === 62 ? [] : p1Sample.gpu,
+  }, 'docker');
+}
+const ptsAfter = host.querySelector('[data-ov-spark="cpu"]').getAttribute('points');
+check('趋势图随新采样原地更新折线 points（不重建监控卡）且最多保留 60 点',
+  host.querySelector('.remote-ov-card') === monCardBefore
+  && ptsAfter !== pts0
+  && ptsAfter.trim().split(/\s+/).length === 60);
+check('无 GPU 时原地移除 .remote-ov-gpu 卡片',
+  host.querySelectorAll('.remote-ov-gpu').length === 0);
+
+// 2) Docker 暂停态与恢复按钮
+panel.renderOverview(p1Sample, 'docker');
+const workerRow = [...host.querySelectorAll('#remote-ops-list .remote-ops-row')]
+  .find(el => el.dataset.rowKey === 'worker');
+const workerStatusCell = workerRow?.querySelector('[data-col="status"]');
+check('Docker 暂停态识别为「已暂停」(level=warn) 并给恢复/停止按钮',
+  workerStatusCell?.textContent === '已暂停'
+  && workerStatusCell?.dataset.level === 'warn'
+  && !!workerRow?.querySelector('[data-ops-run="docker.unpause"]')
+  && !!workerRow?.querySelector('[data-ops-run="docker.stop"]')
+  && !workerRow?.querySelector('[data-ops-run="docker.pause"]')
+  && !workerRow?.querySelector('[data-ops-run="docker.remove"]'));
+const webRow = [...host.querySelectorAll('#remote-ops-list .remote-ops-row')]
+  .find(el => el.dataset.rowKey === 'web');
+check('运行中 Docker 保留暂停按钮（docker.pause）',
+  !!webRow?.querySelector('[data-ops-run="docker.pause"]'));
+
+// 3) disk 分类：avail 显示、dockerSupported=false 隐藏镜像清理、按 percent 排序与告警跳转
+panel.renderOverview(p1Sample, 'disk');
+const diskHeadText = [...host.querySelectorAll('.remote-ops-th')].map(e => e.textContent).join('|');
+check('disk 表头包含可用/已用/总量/占比/设备列',
+  ['挂载点', '占比', '已用', '可用', '总量', '设备'].every(t => diskHeadText.includes(t)), diskHeadText);
+check('disk 分区显示可用空间（43.0 GB / 16.0 GB）',
+  /43(\.0)? GB/.test(host.querySelector('#remote-ops-list').textContent)
+  && /16(\.0)? GB/.test(host.querySelector('#remote-ops-list').textContent));
+const journalBtn = host.querySelector('[data-ops-run="disk.vacuumJournal"]');
+check('disk Systemd 日志清理传参 size=200M 且挂探测',
+  journalBtn?.dataset.opsArgs === '{"size":"200M"}' && journalBtn?.dataset.opsProbe === 'disk.journalSize');
+const pctTh = host.querySelector('[data-ops-sortcol="disk:percent"]');
+pctTh.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+check('disk 点击「占比」列头高亮并按占比降序（/data 92% 排在 / 52% 前）', (() => {
+  const keys = [...host.querySelectorAll('#remote-ops-list .remote-ops-row')].map(e => e.dataset.rowKey);
+  return host.querySelector('[data-ops-sortcol="disk:percent"]')?.classList.contains('is-active')
+    && keys[0] === 'disk-/data' && keys[1] === 'disk-/';
+})());
+panel.renderOverview({ ...p1Sample, dockerSupported: false }, 'disk');
+check('dockerSupported=false 时隐藏 Docker 悬空镜像维护项',
+  !host.querySelector('[data-ops-run="docker.pruneImages"]'));
+// 点磁盘告警条 → 切到 disk 并只看异常，只剩 92% 的 /data
+const diskAlertBtn = [...host.querySelectorAll('#remote-ov-alert [data-alert-cat]')]
+  .find(b => b.dataset.alertCat === 'disk');
+diskAlertBtn.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+check('点磁盘告警跳转 disk 分类且仅筛出异常分区',
+  /磁盘/.test(host.querySelector('.remote-ops-segs .active')?.textContent || '')
+  && host.querySelectorAll('#remote-ops-list .remote-ops-row').length === 1
+  && host.querySelector('#remote-ops-list .remote-ops-row')?.dataset.rowKey === 'disk-/data');
+// 恢复 disk onlyBad 状态
+const diskBadToggle = host.querySelector('[data-ops-onlybad="disk"]');
+if (diskBadToggle?.checked) diskBadToggle.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+
+// 4) cron 分类：timers + cron + 快捷入口（按钮各自独立 args/name）
+panel.renderOverview(p1Sample, 'cron');
+const timerRow = host.querySelector('[data-row-key="timer-logrotate.timer"]');
+const plainTimerRow = host.querySelector('[data-row-key="timer-plain.timer"]');
+check('cron 分类展示 systemd timers、crontab 与快捷入口',
+  !!timerRow && !!host.querySelector('[data-row-key="cron-0"]') && !!host.querySelector('[data-row-key="cron-quick-entry"]'));
+check('timer 按钮分别携带各自的 unit 与 name（timerStatus 用 .timer，logs 用 .service）', (() => {
+  const stBtn = timerRow?.querySelector('[data-ops-run="systemd.timerStatus"]');
+  const logBtn = timerRow?.querySelector('[data-ops-run="systemd.logs"]');
+  return stBtn?.dataset.opsName === 'logrotate.timer'
+    && JSON.parse(stBtn.dataset.opsArgs || '{}').unit === 'logrotate.timer'
+    && logBtn?.dataset.opsName === 'logrotate.service'
+    && JSON.parse(logBtn.dataset.opsArgs || '{}').unit === 'logrotate.service'
+    && !plainTimerRow?.querySelector('[data-ops-run="systemd.logs"]');
+})());
+check('cron 快捷入口提供 cron.list 与 systemd.timers 一键查看',
+  !!host.querySelector('[data-row-key="cron-quick-entry"] [data-ops-run="cron.list"]')
+  && !!host.querySelector('[data-row-key="cron-quick-entry"] [data-ops-run="systemd.timers"]'));
+
+// 5) logs 分类：5 个日志与诊断项
+panel.renderOverview(p1Sample, 'logs');
+const logRuns = [...host.querySelectorAll('#remote-ops-list [data-ops-run]')].map(b => ({
+  run: b.dataset.opsRun,
+  kind: b.dataset.opsKind,
+  args: JSON.parse(b.dataset.opsArgs || '{}'),
+}));
+check('logs 分类含 sys.journal / sys.journal(err) / sys.dmesg / cron.list / docker.df 五项',
+  logRuns.length === 5
+  && logRuns.some(x => x.run === 'sys.journal' && x.kind === 'logs' && x.args.tail === 200 && !x.args.priority)
+  && logRuns.some(x => x.run === 'sys.journal' && x.kind === 'logs' && x.args.priority === 'err')
+  && logRuns.some(x => x.run === 'sys.dmesg' && x.kind === 'logs' && x.args.tail === 200)
+  && logRuns.some(x => x.run === 'cron.list' && x.kind === 'info')
+  && logRuns.some(x => x.run === 'docker.df' && x.kind === 'info'));
+
+// 6) showOpsOutput：sys.journal 与 sys.dmesg 享完整日志抽屉，非日志隐藏多余按钮
+panel.__testOutput('sys.journal', '系统错误日志（err+）', { stdout: 'INFO skip\nERROR fatal boom\n' }, { tail: 200, priority: 'err' });
+let drw = w.document.querySelector('.remote-drawer');
+check('sys.journal 抽屉支持跟随、级别过滤与终端打开',
+  !!drw && !!drw.querySelector('[data-drw="follow"]')
+  && !!drw.querySelector('[data-drw="level"]')
+  && !!drw.querySelector('[data-drw="term"]'));
+drw.querySelector('[data-drw="close"]').click();
+
+panel.__testOutput('sys.dmesg', '内核日志（dmesg）', { stdout: 'WARN kernel notice\n' }, { tail: 200 });
+drw = w.document.querySelector('.remote-drawer');
+check('sys.dmesg 抽屉同享跟随、级别过滤与终端打开',
+  !!drw && !!drw.querySelector('[data-drw="follow"]')
+  && !!drw.querySelector('[data-drw="level"]')
+  && !!drw.querySelector('[data-drw="term"]'));
+drw.querySelector('[data-drw="close"]').click();
+
+panel.__testOutput('cron.list', '定时任务清单', { stdout: '0 2 * * * backup' });
+drw = w.document.querySelector('.remote-drawer');
+check('非日志且无 command 时隐藏跟随/级别与多余终端按钮',
+  !!drw && !drw.querySelector('[data-drw="follow"]')
+  && !drw.querySelector('[data-drw="level"]')
+  && !drw.querySelector('[data-drw="term"]'));
+drw.querySelector('[data-drw="close"]').click();
+
+panel.__testOutput('docker.df', 'Docker 空间统计', { stdout: 'TYPE\nImages', command: 'docker system df 2>&1' });
+drw = w.document.querySelector('.remote-drawer');
+check('非日志但提供 data.command 时仍可在终端打开（不显示跟随/级别）',
+  !!drw && !drw.querySelector('[data-drw="follow"]') && !!drw.querySelector('[data-drw="term"]'));
+drw.querySelector('[data-drw="close"]').click();
+
+// 7) CSS 与死代码清理检查
+check('remote.css 包含趋势折线图与 GPU 卡片 Calm UI 样式',
+  /\.remote-ov-trends\s*\{/.test(cssNow)
+  && /\.remote-ov-trend\s*\{/.test(cssNow)
+  && /\.remote-ov-spark\s*\{/.test(cssNow)
+  && /--accent/.test(cssNow) && /--green/.test(cssNow) && /--yellow/.test(cssNow)
+  && /\.remote-ov-gpu\s*\{/.test(cssNow)
+  && /\.remote-ov-gpu-row\s*\{/.test(cssNow));
+check('bindOverviewClicks 已清理失效的 data-ov-docker/port/unit 残留并保留 data-ov-browse',
+  /data-ov-browse/.test(panelSrc)
+  && !/data-ov-docker|data-ov-port|data-ov-unit/.test(panelSrc));
+check('confirmOps 补全暂停/恢复/清理/杀进程全部确认文案',
+  ['docker.unpause', 'docker.pause', 'docker.pruneImages', 'disk.cleanApt', 'disk.vacuumJournal', 'proc.kill']
+    .every(a => panelSrc.includes("'" + a + "'")));
 
 console.log('远程概览：' + passed + ' 通过 / 0 失败');

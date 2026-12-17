@@ -30,6 +30,28 @@ const cases = [
   ['disk.vacuumJournal', { size: '200M' }, 'ok'],
   ['docker.logs', { name: 'gitea', tail: 200 }, 'ok'],
   ['proc.detail', { pid: '923' }, 'ok'],
+  // 一期新增动作白名单与注入拦截
+  ['docker.pause', { name: 'web' }, 'ok'],
+  ['docker.unpause', { name: 'web' }, 'ok'],
+  ['docker.unpause', { name: 'web; id' }, 'block'],
+  ['docker.pruneImages', {}, 'ok'],
+  ['docker.df', {}, 'ok'],
+  ['sys.journal', { tail: 200 }, 'ok'],
+  ['sys.journal', { tail: 200, priority: 'err' }, 'ok'],
+  ['sys.journal', { tail: 200, priority: '0' }, 'ok'],
+  ['sys.journal', { tail: 200, priority: 0 }, 'ok'],
+  ['sys.journal', { tail: 200, priority: 'err; id' }, 'block'],
+  ['sys.journal', { tail: 200, priority: '8' }, 'block'],
+  ['sys.journal', { tail: 200, priority: '   ' }, 'block'],
+  ['sys.dmesg', { tail: 200 }, 'ok'],
+  ['cron.list', {}, 'ok'],
+  ['systemd.timers', {}, 'ok'],
+  ['systemd.timerStatus', { unit: 'logrotate.timer' }, 'ok'],
+  ['systemd.timerStatus', { unit: 'apt-daily@1.timer' }, 'ok'],
+  ['systemd.timerStatus', { unit: 'logrotate.service' }, 'block'],
+  ['systemd.timerStatus', { unit: 'x.timer; reboot' }, 'block'],
+  ['systemd.timerStatus', { unit: '' }, 'block'],
+  ['gpu.status', {}, 'ok'],
 ];
 
 let pass = 0, fail = 0;
@@ -46,10 +68,35 @@ for (const [action, args, expect] of cases) {
 const allCommands = Object.keys(Ops.ACTIONS);
 for (const action of allCommands) {
   try {
-    const plan = Ops.plan(action, { name: 'x', unit: 'x.service', pid: '9', path: '/tmp', size: '200M', tail: 100 });
+    const unit = action === 'systemd.timerStatus' ? 'x.timer' : 'x.service';
+    const plan = Ops.plan(action, { name: 'x', unit, pid: '9', path: '/tmp', size: '200M', tail: 100, priority: 'err' });
     if (/[\0\r\n]/.test(plan.command)) { fail++; console.log('FAIL 动作 ' + action + ' 的命令含控制字符'); }
   } catch { /* 缺参数的动作跳过 */ }
 }
+
+// 读写权限分类必须严格准确
+const readActions = [
+  'docker.logs', 'docker.inspect', 'docker.df',
+  'systemd.status', 'systemd.logs', 'systemd.isEnabled', 'systemd.timers', 'systemd.timerStatus',
+  'proc.list', 'proc.detail',
+  'disk.usage', 'disk.size', 'disk.bigFiles', 'disk.aptCache', 'disk.journalSize',
+  'sys.journal', 'sys.dmesg', 'cron.list', 'gpu.status',
+];
+const writeActions = [
+  'docker.start', 'docker.stop', 'docker.restart', 'docker.pause', 'docker.unpause', 'docker.remove', 'docker.pruneImages',
+  'systemd.start', 'systemd.stop', 'systemd.restart', 'systemd.reload',
+  'proc.kill', 'disk.cleanApt', 'disk.vacuumJournal',
+];
+for (const a of readActions) {
+  if (Ops.isRead(a) === true) pass++;
+  else { fail++; console.log('FAIL 期望只读动作：' + a); }
+}
+for (const a of writeActions) {
+  if (Ops.isRead(a) === false) pass++;
+  else { fail++; console.log('FAIL 期望写动作：' + a); }
+}
+if (Ops.isRead('unknown.action') === false) pass++;
+else { fail++; console.log('FAIL 未知动作不得判为只读'); }
 
 console.log('\n注入防护：' + pass + ' 通过 / ' + fail + ' 失败');
 process.exit(fail ? 1 : 0);

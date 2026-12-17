@@ -617,6 +617,62 @@ window.RemotePanel = (() => {
   let overviewCpuPrev = null, overviewNetPrev = null, overviewLastAt = 0;
   let overviewCpuLast = 0, overviewRxLast = 0, overviewTxLast = 0;
   let overviewLast = null; // 上一份数据，供点击时取行内上下文
+  let overviewHistory = []; // 近 5 分钟内存级采样点（最多 60 个）
+  let overviewHistorySid = null;
+
+  function pushOverviewSample(sample) {
+    if (sid !== overviewHistorySid) {
+      overviewHistory = [];
+      overviewHistorySid = sid;
+    }
+    overviewHistory.push(sample);
+    if (overviewHistory.length > 60) overviewHistory.shift();
+  }
+
+  function sparkPoints(values, minCeil = 100) {
+    if (!values || !values.length) return '';
+    const arr = values.length === 1 ? [values[0], values[0]] : values;
+    const ceil = Math.max(minCeil, ...arr, 1);
+    return arr.map((v, i) => {
+      const x = (i / Math.max(1, arr.length - 1)) * 120;
+      const clamped = Math.max(0, Number.isFinite(v) ? v : 0);
+      const y = 22 - (clamped / ceil) * 18;
+      return x.toFixed(1) + ',' + y.toFixed(1);
+    }).join(' ');
+  }
+
+  function buildTrendsHtml(rxRate, txRate) {
+    const cpus = overviewHistory.map(p => p.cpu);
+    const mems = overviewHistory.map(p => p.mem);
+    const nets = overviewHistory.map(p => p.net);
+    const curCpu = cpus.at(-1) ?? 0;
+    const curMem = mems.at(-1) ?? 0;
+    const curNet = rxRate + txRate;
+    return '<div class="remote-ov-trends">'
+      + '<div class="remote-ov-trend"><div class="remote-ov-trend-head"><span>CPU 趋势</span><strong data-ov-trend-val="cpu">' + curCpu + '%</strong></div>'
+      + '<svg class="remote-ov-spark is-cpu" viewBox="0 0 120 24" aria-hidden="true"><polyline data-ov-spark="cpu" points="' + sparkPoints(cpus, 100) + '"/></svg></div>'
+      + '<div class="remote-ov-trend"><div class="remote-ov-trend-head"><span>内存趋势</span><strong data-ov-trend-val="mem">' + curMem + '%</strong></div>'
+      + '<svg class="remote-ov-spark is-mem" viewBox="0 0 120 24" aria-hidden="true"><polyline data-ov-spark="mem" points="' + sparkPoints(mems, 100) + '"/></svg></div>'
+      + '<div class="remote-ov-trend"><div class="remote-ov-trend-head"><span>网卡速率</span><strong data-ov-trend-val="net">' + fmtRate(curNet) + '</strong></div>'
+      + '<svg class="remote-ov-spark is-net" viewBox="0 0 120 24" aria-hidden="true"><polyline data-ov-spark="net" points="' + sparkPoints(nets, 1024) + '"/></svg></div>'
+      + '</div>';
+  }
+
+  function buildGpuHtml(gpus) {
+    if (!Array.isArray(gpus) || !gpus.length) return '';
+    return '<div class="remote-ov-gpu">'
+      + gpus.map(g => {
+        const memPct = pct(g.memUsed, g.memTotal);
+        return '<div class="remote-ov-gpu-row" data-level="' + level(Math.max(g.util || 0, memPct)) + '">'
+          + '<span class="remote-ov-gpu-name" title="' + esc(g.name) + '">GPU #' + g.index + ' ' + esc(g.name) + '</span>'
+          + '<span class="remote-ov-gpu-stat">算力 <strong>' + Math.round(g.util || 0) + '%</strong></span>'
+          + '<span class="remote-ov-gpu-stat">显存 <strong>' + fmtBytes(g.memUsed) + ' / ' + fmtBytes(g.memTotal) + '</strong></span>'
+          + (Number.isFinite(g.temp) ? '<span class="remote-ov-gpu-stat">' + g.temp + '°C</span>' : '')
+          + '<button class="remote-ops-act" data-ops-run="gpu.status" data-ops-kind="info" data-ops-key="gpu-' + g.index + '" data-ops-name="NVIDIA GPU" data-ops-args="{}">详情</button>'
+          + '</div>';
+      }).join('')
+      + '</div>';
+  }
 
   const fmtBytes = value => {
     if (!Number.isFinite(value) || value <= 0) return '0 B';
@@ -721,7 +777,7 @@ window.RemotePanel = (() => {
   }
 
   /** 原地更新顶部资源监控卡片（不重建 DOM，点击下方分类/排序时不闪不跳）。 */
-  function patchMonitor(host, meters, netInfo) {
+  function patchMonitor(host, meters, netInfo, gpus) {
     if (meters) {
       host.querySelectorAll('.remote-ov-mini').forEach((el, i) => {
         const m = meters[i];
@@ -735,7 +791,19 @@ window.RemotePanel = (() => {
         if (foot && m.detail && foot.textContent !== m.detail) foot.textContent = m.detail;
       });
     }
+    const cpus = overviewHistory.map(p => p.cpu);
+    const mems = overviewHistory.map(p => p.mem);
+    const nets = overviewHistory.map(p => p.net);
+    const setSpark = (key, pts, valText) => {
+      const poly = host.querySelector('[data-ov-spark="' + key + '"]');
+      if (poly && poly.getAttribute('points') !== pts) poly.setAttribute('points', pts);
+      const val = host.querySelector('[data-ov-trend-val="' + key + '"]');
+      if (val && valText !== undefined && val.textContent !== valText) val.textContent = valText;
+    };
+    setSpark('cpu', sparkPoints(cpus, 100), (cpus.at(-1) ?? 0) + '%');
+    setSpark('mem', sparkPoints(mems, 100), (mems.at(-1) ?? 0) + '%');
     if (netInfo) {
+      setSpark('net', sparkPoints(nets, 1024), fmtRate(overviewRxLast + overviewTxLast));
       const setNet = (sel, text) => {
         const el = host.querySelector(sel);
         if (el && el.textContent !== text) el.textContent = text;
@@ -744,6 +812,20 @@ window.RemotePanel = (() => {
       setNet('[data-ov-net="tx"]', netInfo.tx);
       setNet('[data-ov-net="uptime"]', netInfo.uptime);
       setNet('[data-ov-net="time"]', netInfo.time);
+    }
+    if (gpus !== undefined) {
+      const monCard = host.querySelector('.remote-ov-card');
+      if (monCard) {
+        const oldGpu = monCard.querySelector('.remote-ov-gpu');
+        const nextGpuHtml = buildGpuHtml(gpus);
+        if (!nextGpuHtml) {
+          if (oldGpu) oldGpu.remove();
+        } else if (oldGpu) {
+          oldGpu.outerHTML = nextGpuHtml;
+        } else {
+          monCard.insertAdjacentHTML('beforeend', nextGpuHtml);
+        }
+      }
     }
   }
 
@@ -777,7 +859,8 @@ window.RemotePanel = (() => {
           if (td.textContent !== text) td.textContent = text;
           const tip = (r.titles && r.titles[cid]) || text;
           if (td.title !== tip) td.title = tip;
-          if (cid === 'status' && r.badge) {
+          const isStatusCell = cid === 'status' || (opsCat === 'disk' && cid === 'percent');
+          if (isStatusCell && r.badge) {
             const lv = r.badge.level || 'off';
             if (td.dataset.level !== lv) td.dataset.level = lv;
           }
@@ -866,11 +949,12 @@ window.RemotePanel = (() => {
       host.innerHTML = '<div class="remote-empty">连接服务器后查看概览。</div>';
       overviewLast = null; overviewCpuPrev = null; overviewNetPrev = null; overviewLastAt = 0;
       overviewCpuLast = 0; overviewRxLast = 0; overviewTxLast = 0;
+      overviewHistory = []; overviewHistorySid = null;
       return;
     }
     const isSameSample = ov === overviewLast;
     overviewLast = ov;
-    const { os = {}, kernel = {}, cpu = {}, memory = {}, uptime, disks = [], listen = [], services = [], docker = [], du = [], net } = ov;
+    const { os = {}, kernel = {}, cpu = {}, memory = {}, uptime, disks = [], listen = [], services = [], docker = [], du = [], net, gpu = [] } = ov;
 
     // CPU：用两次 /proc/stat 采样做差才算得准；点击交互重渲染同一份快照时沿用上次结果，避免进度条归零抖动。
     const now = Date.now();
@@ -908,6 +992,11 @@ window.RemotePanel = (() => {
     const diskTotal = disks.reduce((s, d) => s + d.total, 0);
     const diskUsed = disks.reduce((s, d) => s + d.used, 0);
     const diskPercent = pct(diskUsed, diskTotal);
+    if (!isSameSample) {
+      pushOverviewSample({ t: now, cpu: cpuPercent, mem: memPercent, net: rxRate + txRate });
+    }
+    const memDetail = '可用 ' + fmtBytes(memory.available)
+      + (memory.swapTotal ? ' · Swap ' + fmtBytes(memory.swapUsed || 0) + ' / ' + fmtBytes(memory.swapTotal) : '');
 
     // ── 左：资源监控（大头）──
     // 顶部摘要条（2026-10-28 按原型改）：CPU/内存/磁盘压成一行三格。
@@ -924,7 +1013,7 @@ window.RemotePanel = (() => {
         detail: (cpu.cores || '?') + ' 核 · 负载 ' + (cpu.load?.length ? cpu.load.map(n => n.toFixed(2)).join(' ') : '—') },
       { percent: memPercent, level: level(memPercent),
         figure: fmtBytes(memory.used) + ' / ' + fmtBytes(memory.total),
-        detail: '可用 ' + fmtBytes(memory.available) },
+        detail: memDetail },
       { percent: diskPercent, level: level(diskPercent),
         figure: fmtBytes(diskUsed) + ' / ' + fmtBytes(diskTotal),
         detail: disks.length + ' 个分区' },
@@ -940,14 +1029,16 @@ window.RemotePanel = (() => {
       + miniMeter('CPU', cpuPercent, cpuPercent + '%',
         (cpu.cores || '?') + ' 核 · 负载 ' + (cpu.load?.length ? cpu.load.map(n => n.toFixed(2)).join(' ') : '—'))
       + miniMeter('内存', memPercent, fmtBytes(memory.used) + ' / ' + fmtBytes(memory.total),
-        '可用 ' + fmtBytes(memory.available))
+        memDetail)
       + miniMeter('磁盘', diskPercent, fmtBytes(diskUsed) + ' / ' + fmtBytes(diskTotal),
         disks.length + ' 个分区')
       + '</div>'
+      + buildTrendsHtml(rxRate, txRate)
       + '<div class="remote-ov-net"><span>入站 <strong data-ov-net="rx">' + netInfo.rx + '</strong></span>'
       + '<span>出站 <strong data-ov-net="tx">' + netInfo.tx + '</strong></span>'
       + '<span>运行 <strong data-ov-net="uptime">' + netInfo.uptime + '</strong></span>'
-      + '<span data-ov-net="time">' + esc(netInfo.time) + '</span></div>');
+      + '<span data-ov-net="time">' + esc(netInfo.time) + '</span></div>'
+      + buildGpuHtml(gpu));
 
 
     // ── 运维台（2026-10-28 重做）──
@@ -964,7 +1055,7 @@ window.RemotePanel = (() => {
     const opsScroll = opsEl?.querySelector('.remote-ops-scroll');
     const currentList = opsEl?.querySelector('#remote-ops-list');
     if (opsEl && opsScroll && currentList && lastOpsMeta) {
-      patchMonitor(host, lastMeters, netInfo);
+      patchMonitor(host, lastMeters, netInfo, gpu);
       const existingAlert = host.querySelector('#remote-ov-alert');
       if (existingAlert && (existingAlert.dataset.sig || '') !== alertInner) {
         existingAlert.dataset.sig = alertInner;
@@ -1056,7 +1147,9 @@ window.RemotePanel = (() => {
     proc: 'cpu',        // 看进程就是为了找谁在吃 CPU
     port: 'name',       // 端口号升序
     disk: 'name',
-    du: 'mem',          // 目录按大小倒序
+    cron: 'keep',
+    logs: 'keep',
+    du: 'disk',
     sys: 'name',
   }[cat] || 'name');
   /**
@@ -1115,6 +1208,25 @@ window.RemotePanel = (() => {
       { id: 'pid', label: 'PID', width: '5.06rem', align: 'right' },
       { id: 'owner', label: '所属容器', width: '9.20rem', grow: true, fade: true },
     ],
+    disk: [
+      { id: 'name', label: '挂载点 / 项目', width: '11.50rem', grow: true, sortable: true },
+      { id: 'percent', label: '占比', width: '5.52rem', align: 'right', sortable: true },
+      { id: 'used', label: '已用', width: '5.98rem', align: 'right' },
+      { id: 'avail', label: '可用', width: '5.98rem', align: 'right' },
+      { id: 'total', label: '总量', width: '5.98rem', align: 'right' },
+      { id: 'fs', label: '设备 / 说明', width: '12.88rem', grow: true, fade: true },
+    ],
+    cron: [
+      { id: 'name', label: '任务 / 定时器', width: '13.80rem', grow: true, sortable: true },
+      { id: 'type', label: '类型', width: '5.52rem', align: 'center' },
+      { id: 'schedule', label: '计划 / 下次触发', width: '13.80rem', grow: true },
+      { id: 'target', label: '触发目标 / 命令', width: '15.64rem', grow: true, mono: true, fade: true },
+    ],
+    logs: [
+      { id: 'name', label: '日志 / 诊断项', width: '15.64rem', grow: true, sortable: true },
+      { id: 'source', label: '来源 / 范围', width: '13.80rem', grow: true },
+      { id: 'cmd', label: '采集方式', width: '14.72rem', grow: true, mono: true, fade: true },
+    ],
     sys: [
       { id: 'name', label: '值', width: '18.40rem', grow: true },
       { id: 'field', label: '项目', width: '9.20rem' },
@@ -1136,16 +1248,19 @@ window.RemotePanel = (() => {
     proc: [['cpu', 'CPU'], ['rss', '内存'], ['mem', '占比'], ['name', '名称']],
     port: [['name', '端口号']],
     disk: [['name', '挂载点'], ['percent', '占比']],
-    du: [['mem', '大小'], ['name', '名称']],
+    cron: [['keep', '默认顺序'], ['name', '名称']],
+    logs: [['keep', '默认顺序'], ['name', '名称']],
     sys: [['name', '名称']],
   }[cat] || [['name', '名称']]);
 
-  const dockerActions = (running) => [
+  const dockerActions = (running, paused = false) => [
     { label: '日志', action: 'docker.logs', kind: 'logs', primary: true },
-    running
-      ? { label: '重启', action: 'docker.restart', primary: true }
-      : { label: '启动', action: 'docker.start', primary: true },
-    running
+    paused
+      ? { label: '恢复', action: 'docker.unpause', primary: true }
+      : running
+        ? { label: '重启', action: 'docker.restart', primary: true }
+        : { label: '启动', action: 'docker.start', primary: true },
+    (running || paused)
       ? { label: '停止', action: 'docker.stop', danger: true }
       : { label: '删除', action: 'docker.remove', danger: true },
     running ? { label: '暂停', action: 'docker.pause', danger: true } : null,
@@ -1192,7 +1307,8 @@ window.RemotePanel = (() => {
     // ── Docker ──
     if (opsCat === 'docker') {
       return (ov.docker || []).map(c => {
-        const running = /^Up /i.test(c.status);
+        const paused = /\(Paused\)/i.test(c.status);
+        const running = /^Up /i.test(c.status) && !paused;
         const exited = /Exited|Dead/i.test(c.status);
         const restarting = /Restarting/i.test(c.status);
         // 退出码非 0 = 异常退出（这是最需要被看见的状态）
@@ -1204,6 +1320,7 @@ window.RemotePanel = (() => {
           : badExit ? { text: '异常退出', level: 'bad' }
           : exited ? { text: '已停止', level: 'off' }
           : restarting ? { text: '重启中', level: 'warn' }
+          : paused ? { text: '已暂停', level: 'warn' }
           : c.health === 'healthy' ? { text: '健康', level: 'ok' }
           : running ? { text: '运行中', level: 'ok' }
           : { text: '未知', level: 'off' };
@@ -1232,7 +1349,7 @@ window.RemotePanel = (() => {
         const runText = (() => {
           if (/^Up /.test(c.status)) {
             const age = zhAge(c.runningFor);
-            return age ? '已运行 ' + age : '运行中';
+            return paused ? (age ? '已暂停（已运行 ' + age + '）' : '已暂停') : (age ? '已运行 ' + age : '运行中');
           }
           const e = /^Exited \((\d+)\)/.exec(c.status);
           if (e) return '已退出，代码 ' + e[1];
@@ -1258,7 +1375,7 @@ window.RemotePanel = (() => {
             cpu: cpuVal !== null ? cpuVal.toFixed(1) + "%" : "—",
             mem: memVal !== null ? fmtBytes(memVal) : "—",
             ports: portsText || "—",
-            uptime: runText.indexOf('已运行 ') === 0 ? runText.slice(4) : '—',
+            uptime: running ? (runText.indexOf('已运行 ') === 0 ? runText.slice(4) : '—') : (paused && c.runningFor ? zhAge(c.runningFor) : '—'),
             restarts: c.restarts ? String(c.restarts) : "—",
             image: c.image,
           },
@@ -1268,7 +1385,7 @@ window.RemotePanel = (() => {
             c.restarts ? '重启 ' + c.restarts + ' 次' : '',
           ].filter(Boolean).join(' · '),
           state: running ? 'on' : exited ? 'off' : 'warn',
-          args: { name: c.name }, actions: dockerActions(running),
+          args: { name: c.name }, actions: dockerActions(running, paused),
         };
       });
     }
@@ -1424,13 +1541,210 @@ window.RemotePanel = (() => {
 
     // ── 磁盘：分区 + 可清理项 ──
     if (opsCat === 'disk') {
-      // 「磁盘」分类已移除（2026-10-29 用户：「感觉还是看不出来什么东西，删掉吧」）。
-      // 分区容量在顶部「资源监控」的磁盘进度条里已经有一眼可见的数字；
-      // 这里再列一遍目录体积，既没有可操作的入口，也解决不了「哪个文件占了盘」——
-      // 那件事交给「文件」页与「大于 100MB 的文件」。
-      // 分支保留为兼容层：老的内存状态（opsCat 缓存在 listState 里）可能还是 disk。
-      opsCat = 'docker';
-      return opsRows(ov);
+      const diskRows = (ov.disks || []).map(d => {
+        const p = Number.isFinite(d.percent) ? d.percent : pct(d.used, d.total);
+        const availB = Number.isFinite(d.avail) ? d.avail : Math.max(0, (d.total || 0) - (d.used || 0));
+        const bad = p >= 90;
+        const lv = p >= 90 ? 'bad' : p >= 75 ? 'warn' : 'ok';
+        return {
+          key: 'disk-' + d.mount,
+          name: d.mount,
+          percentNum: p,
+          memNum: d.used || 0,
+          badge: { text: p + '%', level: lv },
+          bad,
+          keyText: p + '%',
+          meta: d.fs || '',
+          sub: fmtBytes(d.used) + ' / ' + fmtBytes(d.total),
+          cells: {
+            name: d.mount,
+            percent: p + '%',
+            used: fmtBytes(d.used),
+            avail: fmtBytes(availB),
+            total: fmtBytes(d.total),
+            fs: d.fs || '—',
+          },
+          state: p >= 75 ? 'warn' : 'on',
+          args: { path: d.mount },
+          actions: [
+            { label: '目录占比', action: 'disk.usage', kind: 'info', primary: true, args: { path: d.mount }, name: d.mount },
+            { label: '大文件', action: 'disk.bigFiles', kind: 'info', primary: true, args: { path: d.mount }, name: d.mount },
+            { label: '浏览', browse: d.mount, primary: true },
+          ],
+        };
+      });
+      const maintRows = [
+        {
+          key: 'disk-maint-apt',
+          name: 'APT 缓存',
+          isMaint: true,
+          percentNum: -1,
+          cells: { name: 'APT 缓存', percent: '—', used: '—', avail: '—', total: '—', fs: '/var/cache/apt 安装包缓存' },
+          meta: '清理已下载的安装包缓存（/var/cache/apt）',
+          state: 'off',
+          bad: false,
+          args: {},
+          actions: [
+            { label: '清理缓存', action: 'disk.cleanApt', danger: true, probe: 'disk.aptCache', primary: true, args: {}, name: 'APT 缓存' },
+            { label: '查看占用', action: 'disk.aptCache', kind: 'info', args: {}, name: 'APT 缓存占用' },
+          ],
+        },
+        {
+          key: 'disk-maint-journal',
+          name: 'Systemd 日志',
+          isMaint: true,
+          percentNum: -1,
+          cells: { name: 'Systemd 日志', percent: '—', used: '—', avail: '—', total: '—', fs: 'journalctl 保留最近 200M' },
+          meta: '清理历史 systemd 日志（保留最近 200M）',
+          state: 'off',
+          bad: false,
+          args: { size: '200M' },
+          actions: [
+            { label: '清理日志', action: 'disk.vacuumJournal', danger: true, probe: 'disk.journalSize', primary: true, args: { size: '200M' }, name: 'Systemd 日志' },
+            { label: '查看占用', action: 'disk.journalSize', kind: 'info', args: {}, name: 'Systemd 日志占用' },
+          ],
+        },
+      ];
+      if (ov.dockerSupported !== false) {
+        maintRows.push({
+          key: 'disk-maint-docker',
+          name: 'Docker 悬空镜像',
+          isMaint: true,
+          percentNum: -1,
+          cells: { name: 'Docker 悬空镜像', percent: '—', used: '—', avail: '—', total: '—', fs: '未被容器引用的镜像层' },
+          meta: '清理未被任何容器引用的悬空 Docker 镜像层',
+          state: 'off',
+          bad: false,
+          args: {},
+          actions: [
+            { label: '清理镜像', action: 'docker.pruneImages', danger: true, probe: 'docker.df', primary: true, args: {}, name: 'Docker 悬空镜像' },
+            { label: '空间统计', action: 'docker.df', kind: 'info', args: {}, name: 'Docker 空间统计' },
+          ],
+        });
+      }
+      return [...diskRows, ...maintRows];
+    }
+
+    // ── 定时任务：systemd timers + crontab ──
+    if (opsCat === 'cron') {
+      const timerRows = (ov.timers || []).map(t => ({
+        key: 'timer-' + t.unit,
+        name: t.unit,
+        cells: {
+          name: t.unit,
+          type: 'Timer',
+          schedule: t.schedule || '—',
+          target: t.activates || '—',
+        },
+        meta: [t.schedule, t.activates ? '触发 ' + t.activates : ''].filter(Boolean).join(' · '),
+        state: 'on',
+        bad: false,
+        args: { unit: t.unit },
+        actions: [
+          { label: '状态', action: 'systemd.timerStatus', kind: 'info', primary: true, args: { unit: t.unit }, name: t.unit },
+          ...(t.activates && /\.service$/i.test(t.activates)
+            ? [{ label: '日志', action: 'systemd.logs', kind: 'logs', primary: true, args: { unit: t.activates, tail: 200 }, name: t.activates }]
+            : []),
+        ],
+      }));
+      const cronRows = (ov.cron || []).map((c, i) => ({
+        key: 'cron-' + i,
+        name: c.command || '—',
+        cells: {
+          name: c.command || '—',
+          type: 'Cron',
+          schedule: c.schedule || '—',
+          target: c.source || 'crontab',
+        },
+        meta: [c.schedule, c.source || 'crontab'].filter(Boolean).join(' · '),
+        state: 'on',
+        bad: false,
+        args: {},
+        actions: [
+          { label: '完整清单', action: 'cron.list', kind: 'info', primary: true, args: {}, name: '定时任务清单' },
+        ],
+      }));
+      const quickRow = {
+        key: 'cron-quick-entry',
+        name: '查看完整定时任务',
+        isQuick: true,
+        cells: {
+          name: '查看完整定时任务',
+          type: '入口',
+          schedule: '用户 crontab / 系统目录',
+          target: '/etc/crontab · /etc/cron.d · list-timers',
+        },
+        meta: '用户与系统 Cron 清单 / 全部 Systemd Timer',
+        state: 'on',
+        bad: false,
+        args: {},
+        actions: [
+          { label: '用户与系统 Cron', action: 'cron.list', kind: 'info', primary: true, args: {}, name: '用户与系统 Cron' },
+          { label: '全部 Timer', action: 'systemd.timers', kind: 'info', primary: true, args: {}, name: '全部 Timer' },
+        ],
+      };
+      return [...timerRows, ...cronRows, quickRow];
+    }
+
+    // ── 日志与诊断快捷入口 ──
+    if (opsCat === 'logs') {
+      const items = [
+        {
+          key: 'log-journal-all',
+          name: '系统日志（最近 200 行）',
+          source: 'systemd journal',
+          cmd: 'journalctl -n 200',
+          action: 'sys.journal',
+          kind: 'logs',
+          args: { tail: 200 },
+        },
+        {
+          key: 'log-journal-err',
+          name: '系统错误日志（err+）',
+          source: 'err / crit / alert / emerg',
+          cmd: 'journalctl -n 200 -p err',
+          action: 'sys.journal',
+          kind: 'logs',
+          args: { tail: 200, priority: 'err' },
+        },
+        {
+          key: 'log-dmesg',
+          name: '内核日志（dmesg）',
+          source: 'Linux 内核环形缓冲区',
+          cmd: 'dmesg -T | tail -n 200',
+          action: 'sys.dmesg',
+          kind: 'logs',
+          args: { tail: 200 },
+        },
+        {
+          key: 'log-cron-list',
+          name: '定时任务清单',
+          source: 'crontab / /etc/crontab / /etc/cron.d',
+          cmd: 'crontab -l & /etc/cron*',
+          action: 'cron.list',
+          kind: 'info',
+          args: {},
+        },
+        {
+          key: 'log-docker-df',
+          name: 'Docker 空间统计',
+          source: '镜像 / 容器 / 卷占用',
+          cmd: 'docker system df',
+          action: 'docker.df',
+          kind: 'info',
+          args: {},
+        },
+      ];
+      return items.map(it => ({
+        key: it.key,
+        name: it.name,
+        cells: { name: it.name, source: it.source, cmd: it.cmd },
+        meta: it.source + ' · ' + it.cmd,
+        state: 'on',
+        bad: false,
+        args: it.args,
+        actions: [{ label: '查看', action: it.action, kind: it.kind, primary: true, args: it.args, name: it.name }],
+      }));
     }
 
     return [];
@@ -1463,12 +1777,24 @@ window.RemotePanel = (() => {
 
     // ② 排序：默认「异常优先 + 名称」，其余按分类给有意义的选择
     const sorters = {
-      name: (a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN', { numeric: true }),
+      keep: () => 0,
+      name: (a, b) => {
+        const ma = (a.isMaint || a.isQuick) ? 1 : 0;
+        const mb = (b.isMaint || b.isQuick) ? 1 : 0;
+        if (ma !== mb) return ma - mb;
+        return String(a.name).localeCompare(String(b.name), 'zh-CN', { numeric: true });
+      },
       cpu: (a, b) => (b.cpuNum || 0) - (a.cpuNum || 0),
       mem: (a, b) => (b.memNum || 0) - (a.memNum || 0),
       // 进程的「内存」列（rss，绝对字节）与「占比」列（mem，百分比）分开排 ——
       // 两列都挂 memKey 会变成同一个排序，用户点哪个都没区别。
       rss: (a, b) => (b.rssNum || 0) - (a.rssNum || 0),
+      percent: (a, b) => {
+        const ma = (a.isMaint || a.isQuick) ? 1 : 0;
+        const mb = (b.isMaint || b.isQuick) ? 1 : 0;
+        if (ma !== mb) return ma - mb;
+        return (b.percentNum ?? -1) - (a.percentNum ?? -1);
+      },
       status: (a, b) => (a.bad === b.bad ? 0 : a.bad ? -1 : 1),
     };
     const sortKey = st.sort || defaultSort(opsCat);
@@ -1480,14 +1806,13 @@ window.RemotePanel = (() => {
       svc: (ov.services || []).length,
       proc: (ov.procs || []).length,
       port: (ov.listen || []).length,
-      sys: 4,
+      disk: (ov.disks || []).length,
+      cron: (ov.timers || []).length + (ov.cron || []).length,
+      logs: 5,
+      sys: 6,
     };
-    // 分类（2026-10-28）：原来右侧那些「只能看」的卡片并进来，一处看全、一处操作。
-    // 2026-10-29：磁盘 / 目录两个分类都移除 —— 用户「感觉还是看不出来什么东西」。
-    // 分区容量在顶部资源监控的磁盘条里已有数字；目录体积既没有可操作入口，
-    // 也回答不了「哪个文件占了盘」，那件事交给文件页与大文件扫描。
     const seg = [['docker', 'Docker'], ['svc', '服务'], ['proc', '进程'],
-      ['port', '端口'], ['sys', '系统']].map(([id, label]) =>
+      ['port', '端口'], ['disk', '磁盘'], ['cron', '定时任务'], ['logs', '日志'], ['sys', '系统']].map(([id, label]) =>
       '<button class="remote-ops-seg' + (opsCat === id ? ' active' : '') + '" data-ops-cat="' + id + '">'
       + label + '<em>' + counts[id] + '</em></button>').join('');
 
@@ -1536,16 +1861,20 @@ window.RemotePanel = (() => {
       : '';
 
     const rowHtml = r => {
-      const btn = (o) =>
-        '<button class="remote-ops-act' + (o.danger ? ' danger' : '') + '"'
-        + ' data-ops-run="' + esc(o.action) + '"'
-        + ' data-ops-key="' + esc(r.key) + '"'
-        + ' data-ops-args="' + esc(JSON.stringify(r.args)) + '"'
-        + ' data-ops-name="' + esc(r.name) + '"'
-        + (o.danger ? ' data-ops-danger="1"' : '')
-        + (o.kind ? ' data-ops-kind="' + o.kind + '"' : '')
-        + (o.probe ? ' data-ops-probe="' + esc(o.probe) + '"' : '')
-        + '>' + o.label + '</button>';
+      const btn = (o) => {
+        if (o.browse) {
+          return '<button class="remote-ops-act" data-ov-browse="' + esc(o.browse) + '">' + esc(o.label) + '</button>';
+        }
+        return '<button class="remote-ops-act' + (o.danger ? ' danger' : '') + '"'
+          + ' data-ops-run="' + esc(o.action) + '"'
+          + ' data-ops-key="' + esc(r.key) + '"'
+          + ' data-ops-args="' + esc(JSON.stringify(o.args || r.args || {})) + '"'
+          + ' data-ops-name="' + esc(o.name || r.name) + '"'
+          + (o.danger ? ' data-ops-danger="1"' : '')
+          + (o.kind ? ' data-ops-kind="' + o.kind + '"' : '')
+          + (o.probe ? ' data-ops-probe="' + esc(o.probe) + '"' : '')
+          + '>' + esc(o.label) + '</button>';
+      };
       const all = r.actions || [];
       const primary = all.filter(o => o.primary).length
         ? all.filter(o => o.primary)
@@ -1571,11 +1900,12 @@ window.RemotePanel = (() => {
 
       const otherCells = cols.filter(c => c.id !== 'name').map(c => {
         const v = cellValue(r, c.id);
+        const isStatusCell = c.id === 'status' || (opsCat === 'disk' && c.id === 'percent');
         const cls = 'remote-ops-td' + (c.align === 'right' ? ' is-num' : '')
-          + (c.id === 'status' && r.badge ? ' is-status' : '')
+          + (isStatusCell && r.badge ? ' is-status' : '')
           + (c.mono ? ' is-mono' : '')
           + (c.fade ? ' is-fade' : '');
-        const level = c.id === 'status' && r.badge ? ' data-level="' + (r.badge.level || 'off') + '"' : '';
+        const level = isStatusCell && r.badge ? ' data-level="' + (r.badge.level || 'off') + '"' : '';
         // 该列若给了更详细的 title（如 CPU 的「199% ≈ 2.0 核，ps 按核心累计」），
         // 用它替代默认的单元格文本 —— 数值本身不变，只是把口径说清。
         const tip = (r.titles && r.titles[c.id]) || v;
@@ -1718,7 +2048,7 @@ window.RemotePanel = (() => {
       const data = await call('op', sid, action, args);
       if (kind === 'logs' || kind === 'info') {
         // 只读结果：弹只读查看层，不写终端
-        showOpsOutput(action, name, data);
+        showOpsOutput(action, name, data, args);
         setOpsState('');
       } else {
         // 写操作：退出码 + 状态回读
@@ -1758,6 +2088,8 @@ window.RemotePanel = (() => {
       'docker.restart': { title: '重启容器', impact: '服务中断约 3–10 秒，正在处理的请求会失败。' },
       'docker.stop': { title: '停止容器', impact: '停止后该服务不可用，直到手动启动。' },
       'docker.start': { title: '启动容器', impact: '容器将开始运行，可能占用内存与端口。' },
+      'docker.pause': { title: '暂停容器', impact: '冻结容器内全部进程，释放 CPU 但保留内存，期间不响应请求。' },
+      'docker.unpause': { title: '恢复容器', impact: '恢复已暂停容器的进程调度，使其继续提供服务。' },
       'docker.remove': { title: '删除容器', impact: '容器将被移除且不可恢复（仅限已停止的容器）。' },
       'systemd.restart': { title: '重启服务', impact: '服务中断数秒，依赖它的功能会一并受影响。' },
       'systemd.stop': { title: '停止服务', impact: '停止后不会自动恢复，需手动启动。' },
@@ -1765,7 +2097,7 @@ window.RemotePanel = (() => {
       'systemd.reload': { title: '重载配置', impact: '仅重读配置，通常不中断连接（取决于服务实现）。' },
       'proc.kill': { title: '结束进程', impact: '进程会被终止；若由系统服务管理会自动重启，建议改用「停止服务」。' },
       'disk.cleanApt': { title: '清理 APT 缓存', impact: '删除已下载的安装包缓存，不影响已安装的软件。' },
-      'disk.vacuumJournal': { title: '清理 systemd 日志', impact: '只保留最近 200MB 日志，更早的会被删除。' },
+      'disk.vacuumJournal': { title: '清理 systemd 日志', impact: '只保留最近 ' + ((args && args.size) || '200M') + ' 日志，更早的会被删除。' },
       'docker.pruneImages': { title: '清理悬空镜像', impact: '删除未被任何容器引用的镜像层，不可恢复。' },
     }[action] || { title: '确认操作', impact: '' };
 
@@ -1786,7 +2118,7 @@ window.RemotePanel = (() => {
         + '</div>'
         + '<div class="remote-ops-dlg-foot">'
         + '<button class="tb-btn" data-dlg="0">取消</button>'
-        + '<button class="tb-btn ' + (info.title.includes('停止') || info.title.includes('删除') || info.title.includes('结束') ? 'remote-ops-danger' : 'm-ok') + '" data-dlg="1">' + esc(info.title) + '</button>'
+        + '<button class="tb-btn ' + (/(停止|删除|结束|清理|暂停)/.test(info.title) ? 'remote-ops-danger' : 'm-ok') + '" data-dlg="1">' + esc(info.title) + '</button>'
         + '</div></div>';
       const close = ok => { box.remove(); document.removeEventListener('keydown', onKey); resolve(ok); };
       const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); close(false); } };
@@ -1811,9 +2143,18 @@ window.RemotePanel = (() => {
    * 跟随用「短连接增量轮询」而不是常驻 docker logs -f：
    * 后者会长期占用 SSH 通道，断线恢复也复杂；轮询用 --since 续读，行为可预期。
    */
-  function showOpsOutput(action, name, data) {
-    const isLog = action === 'docker.logs' || action === 'systemd.logs';
+  function showOpsOutput(action, name, data, reqArgs) {
+    const isLog = action === 'docker.logs' || action === 'systemd.logs' || action === 'sys.journal' || action === 'sys.dmesg';
     const raw = String(data.stdout || data.stderr || '');
+    const termCmd = action === 'docker.logs'
+      ? 'docker logs -f --tail 200 ' + shellQuote((reqArgs && reqArgs.name) || name)
+      : action === 'systemd.logs'
+        ? 'journalctl -u ' + shellQuote((reqArgs && reqArgs.unit) || name) + ' -f --no-pager'
+        : action === 'sys.journal'
+          ? 'journalctl -f -n 200' + (reqArgs && reqArgs.priority ? ' -p ' + shellQuote(reqArgs.priority) : '') + ' --no-pager'
+          : action === 'sys.dmesg'
+            ? 'dmesg -wT 2>/dev/null || (dmesg -T 2>/dev/null || dmesg) | tail -n 200'
+            : (data && data.command ? String(data.command) : '');
     const box = document.createElement('div');
     box.className = 'remote-drawer-mask';
     box.innerHTML = '<div class="remote-drawer">'
@@ -1826,7 +2167,7 @@ window.RemotePanel = (() => {
       + '<input class="remote-drawer-search" type="search" placeholder="过滤…" data-drw="q">'
       + '<span class="remote-drawer-count" data-drw="count"></span>'
       + '<button class="tb-btn" data-drw="copy">复制</button>'
-      + '<button type="button" class="tb-btn" data-drw="term">在终端打开</button>'
+      + (termCmd ? '<button type="button" class="tb-btn" data-drw="term">在终端打开</button>' : '')
       + '<button type="button" class="x" data-drw="close" aria-label="关闭" title="关闭"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>'
       + '</header>'
       + '<div class="remote-drawer-body"><div class="remote-drawer-lines" data-drw="lines"></div></div>'
@@ -1899,9 +2240,14 @@ window.RemotePanel = (() => {
           // 只取最近 50 行做增量比较：.log 的 --since 需要时间戳，
           // 这里用「重新拉尾部 + 按已有行数截取」更稳（不依赖服务端时钟精度）
           // 参数名按对象类型区分：docker 用 name，systemd 用 unit
-          const followArgs = action.startsWith('systemd')
-            ? { unit: name, tail: Math.min(2000, lastCount + 100) }
-            : { name, tail: Math.min(2000, lastCount + 100) };
+          const nextTail = Math.min(2000, lastCount + 100);
+          const followArgs = action === 'systemd.logs'
+            ? { unit: (reqArgs && reqArgs.unit) || name, tail: nextTail }
+            : action === 'sys.journal'
+              ? { ...(reqArgs && reqArgs.priority ? { priority: reqArgs.priority } : {}), tail: nextTail }
+              : action === 'sys.dmesg'
+                ? { tail: nextTail }
+                : { name: (reqArgs && reqArgs.name) || name, tail: nextTail };
           const r = await call('op', sid, action, followArgs);
           const next = String(r.stdout || '').split('\n').map(l => l.replace(/\r$/, ''));
           while (next.length && !next[next.length - 1].trim()) next.pop();
@@ -1925,11 +2271,10 @@ window.RemotePanel = (() => {
       const text = [...body.querySelectorAll('.remote-drawer-txt')].map(e => e.textContent).join('\n');
       void window.myIDE.clip.copy(text);
     });
-    box.querySelector('[data-drw="term"]').addEventListener('click', () => {
+    box.querySelector('[data-drw="term"]')?.addEventListener('click', () => {
+      if (!termCmd) return;
       close();
-      runInTerminal(action.startsWith('systemd')
-        ? 'journalctl -u ' + shellQuote(name) + ' -f --no-pager'
-        : 'docker logs -f --tail 200 ' + shellQuote(name), '日志 ' + name);
+      runInTerminal(termCmd, (isLog ? '日志 ' : '输出 ') + name);
     });
     box.querySelector('[data-drw="close"]').addEventListener('click', close);
     box.addEventListener('click', e => { if (e.target === box) close(); });
@@ -1995,7 +2340,7 @@ window.RemotePanel = (() => {
         // rss 列（进程的「内存」，绝对大小）→ rss 排序键；
         // mem 列（进程的「占比」/其它分类的「内存」）→ mem 排序键。
         const map = { name: 'name', cpu: 'cpu', mem: 'mem', rss: 'rss', size: 'mem',
-          percent: 'mem', port: 'name', restarts: 'mem' };
+          percent: cat === 'disk' ? 'percent' : 'mem', port: 'name', restarts: 'mem' };
         const key = map[colId] || 'name';
         st.sort = st.sort === key ? '' : key;
         if (cat === opsCat && overviewLast) renderOverview(overviewLast);
@@ -2054,30 +2399,11 @@ window.RemotePanel = (() => {
       const act = event.target.closest('[data-ops-run]');
       if (act) { void runOpsAction(act); return; }
 
-      const row = event.target.closest('[data-ov-browse],[data-ov-port],[data-ov-unit]');
+      const row = event.target.closest('[data-ov-browse]');
       if (!row) return;
-      if (row.hasAttribute('data-ov-browse')) {
-        // 跳文件面板并进入该目录（最实用的一条）。
-        const dir = row.dataset.ovBrowse;
-        mode = 'files'; renderMode();
-        void browse('remote', dir).catch(error => MI.toast('打开目录失败：' + error.message, 'err'));
-        return;
-      }
-      if (row.hasAttribute('data-ov-docker')) {
-        runInTerminal('docker logs -f --tail 200 ' + shellQuote(row.dataset.ovDocker), '查看容器日志 ' + row.dataset.ovDocker);
-        return;
-      }
-      if (row.hasAttribute('data-ov-port')) {
-        const pid = row.dataset.ovPid;
-        const cmd = pid ? 'ps -o pid,ppid,user,%cpu,%mem,etime,args -p ' + pid
-                        : 'ss -tulpn | grep -w ' + row.dataset.ovPort;
-        runInTerminal(cmd, '查看 ' + row.dataset.ovPort + ' 端口占用');
-        return;
-      }
-      if (row.hasAttribute('data-ov-unit')) {
-        runInTerminal('systemctl status ' + shellQuote(row.dataset.ovUnit) + ' --no-pager -l | head -n 40',
-          '查看服务 ' + row.dataset.ovUnit);
-      }
+      const dir = row.dataset.ovBrowse;
+      mode = 'files'; renderMode();
+      void browse('remote', dir).catch(error => MI.toast('打开目录失败：' + error.message, 'err'));
     });
     // 工具行事件（2026-10-28）：搜索输入、排序切换、只看异常
     host.addEventListener('input', event => {
@@ -2103,35 +2429,6 @@ window.RemotePanel = (() => {
       if (overviewLast) renderOverview(overviewLast);
     });
 
-    // 右键：给 Docker 容器更细的操作（重启/停止）。
-    host.addEventListener('contextmenu', event => {
-      const row = event.target.closest('[data-ov-docker]');
-      if (!row) return;
-      event.preventDefault(); event.stopPropagation();
-      const name = row.dataset.ovDocker;
-      const menu = document.getElementById('ctx-menu');
-      menu.className = 'tool-strip-menu'; menu.replaceChildren(); delete menu.dataset.toolOwner;
-      const add = (label, fn) => {
-        const b = document.createElement('button');
-        b.className = 'ctx-item'; b.type = 'button'; b.textContent = label;
-        b.onclick = ev => { ev.stopPropagation(); menu.classList.add('hidden'); fn(); };
-        menu.append(b);
-      };
-      const head = document.createElement('div');
-      head.className = 'tool-menu-heading'; head.textContent = name;
-      menu.append(head);
-      add('📜 查看日志（持续）', () => runInTerminal('docker logs -f --tail 200 ' + shellQuote(name), '日志 ' + name));
-      add('📄 最近 200 行日志', () => runInTerminal('docker logs --tail 200 ' + shellQuote(name), '日志 ' + name));
-      add('🔄 重启容器', () => runInTerminal('docker restart ' + shellQuote(name), '重启 ' + name));
-      add('⏹ 停止容器', () => runInTerminal('docker stop ' + shellQuote(name), '停止 ' + name));
-      add('ℹ 详细信息', () => runInTerminal('docker inspect --format "{{json .State}}" ' + shellQuote(name) + ' | head -c 2000', '容器信息 ' + name));
-      menu.classList.remove('hidden');
-      const mw = menu.offsetWidth || 200, mh = menu.offsetHeight || 160;
-      menu.style.left = Math.max(8, Math.min(event.clientX, innerWidth - mw - 8)) + 'px';
-      menu.style.top = Math.max(8, Math.min(event.clientY, innerHeight - mh - 8)) + 'px';
-      const close = ev => { if (!menu.contains(ev.target)) { menu.classList.add('hidden'); document.removeEventListener('pointerdown', close, true); } };
-      document.addEventListener('pointerdown', close, true);
-    });
   }
 
   // 在终端里投递一条命令。复用已有终端（用户能看输出、能 Ctrl+C 中断），
@@ -2593,7 +2890,7 @@ window.RemotePanel = (() => {
   return { init, syncVisible, refresh, showTerminal, getPageContext, renderOverview, loadOverview, openRemoteEditor, closeRemoteEditor,
     __renderOverviewHtml,
     // 仅自检用：单独打开日志抽屉，验证着色/筛选/行号，不依赖真实连接
-    __testOutput: (action, name, data) => showOpsOutput(action, name, data),
+    __testOutput: (action, name, data, reqArgs) => showOpsOutput(action, name, data, reqArgs),
     // 仅自检用：大小格式化是纯函数，单独验单位进位（GB/TB）不必造 128GB 的真实目录
     __testDisplaySize: displaySize };
 })();

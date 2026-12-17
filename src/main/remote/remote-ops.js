@@ -28,6 +28,10 @@ const PID_RE = /^[1-9][0-9]{0,9}$/;
 const PATH_RE = /^\/[^\0\r\n;&|$`<>]*$/;
 /** 尺寸参数（journal vacuum）：如 200M / 1G */
 const SIZE_RE = /^[0-9]{1,6}[KMG]$/;
+/** systemd timer：必须以 .timer 结尾。 */
+const TIMER_RE = /^[a-zA-Z0-9@:_.-]+\.timer$/;
+/** journalctl 日志级别白名单。 */
+const PRIORITY_RE = /^(emerg|alert|crit|err|warning|notice|info|debug|[0-7])$/;
 
 function need(value, re, label) {
   const text = String(value ?? '').trim();
@@ -44,6 +48,10 @@ function needPid(value) {
 
 function needSize(value) {
   return need(value, SIZE_RE, '容量');
+}
+
+function needPriority(value) {
+  return need(value, PRIORITY_RE, '日志级别');
 }
 
 /**
@@ -187,6 +195,33 @@ const ACTIONS = {
   'disk.vacuumJournal': {
     danger: true,
     build: a => 'journalctl --vacuum-size=' + needSize(a.size) + ' 2>&1',
+  },
+
+  // ── 系统日志 / 定时任务 / GPU（只读运维扩展）──────────────────────────
+  'sys.journal': {
+    read: true, timeout: LOG_TIMEOUT,
+    build: a => 'journalctl -n ' + clampTail(a.tail)
+      + (a.priority !== undefined && a.priority !== null && a.priority !== '' ? ' -p ' + needPriority(a.priority) : '') + ' --no-pager 2>&1',
+  },
+  'sys.dmesg': {
+    read: true, timeout: LOG_TIMEOUT,
+    build: a => '(dmesg -T 2>/dev/null || dmesg 2>/dev/null) | tail -n ' + clampTail(a.tail) + ' 2>&1',
+  },
+  'cron.list': {
+    read: true,
+    build: () => '(echo "=== USER CRONTAB ==="; crontab -l 2>/dev/null || echo "(无用户 crontab)"; echo "=== /etc/crontab ==="; grep -Ev "^[[:space:]]*(#|$)" /etc/crontab 2>/dev/null || true; echo "=== /etc/cron.d ==="; head -n 40 /etc/cron.d/* 2>/dev/null || true) 2>&1 | head -c 20000',
+  },
+  'systemd.timers': {
+    read: true,
+    build: () => 'systemctl list-timers --all --no-pager 2>&1 | head -n 60',
+  },
+  'systemd.timerStatus': {
+    read: true,
+    build: a => 'systemctl status ' + q(need(a.unit, TIMER_RE, '定时器名')) + ' --no-pager -l 2>&1 | head -c 20000',
+  },
+  'gpu.status': {
+    read: true,
+    build: () => 'nvidia-smi 2>&1 | head -c 20000',
   },
 };
 

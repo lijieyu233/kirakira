@@ -169,6 +169,46 @@ async function finished(id) { await until(() => job(id)?.state !== 'queued' && j
     check('概览：comm 也只是占位符时退回 PID',
       ov.procs.some(p => p.pid === 3000001 && /PID\s*3000001/.test(p.comm)));
     check('概览：仍保留 commRaw 供排查', ov.procs.some(p => p.commRaw === 'java'));
+    check('概览：磁盘分区带 avail 可用字节', Number.isFinite(ov.disks[0]?.avail) && ov.disks[0].avail > 0);
+    // 扩展解析：Swap / failed 服务 / GPU / systemd timers / crontab
+    const MARK = '@@MYIDE-OVERVIEW:';
+    const richOverview = [
+      MARK + 'os', 'PRETTY_NAME="Ubuntu 24.04"',
+      MARK + 'kernel', '6.8.0', 'x86_64', 'gpu-box', '1700000000',
+      MARK + 'cpu', '8', '0.50 0.40 0.30',
+      MARK + 'mem', 'MemTotal: 16000000 kB', 'MemAvailable: 8000000 kB', 'SwapTotal: 4000000 kB', 'SwapFree: 3000000 kB',
+      MARK + 'disk', '/dev/nvme0n1p1  104857600  41943040  52428800  44% /',
+      MARK + 'services',
+      'broken.service loaded failed failed Broken daemon',
+      'ssh.service loaded active running SSH Daemon',
+      'oneshot.service loaded active exited One Shot',
+      MARK + 'gpu', '0, NVIDIA RTX 4090, 62, 10240, 24576, 58',
+      MARK + 'timers',
+      'Thu 2026-12-17 09:00:00 CST 4min left Thu 2026-12-17 08:50:00 CST 5min ago logrotate.timer logrotate.service',
+      'n/a n/a n/a n/a apt-daily.timer apt-daily.service',
+      MARK + 'cron',
+      '# 注释忽略',
+      'PATH=/usr/bin:/bin',
+      '0 2 * * * /usr/local/bin/backup.sh',
+      '@reboot /usr/local/bin/init.sh',
+      MARK + 'end',
+    ].join('\n') + '\n';
+    server.control.execReply = [{ match: '@@MYIDE-OVERVIEW:os', out: richOverview, code: 0 }];
+    const richOv = await service.overview(ovSession.id);
+    server.control.execReply = [];
+    check('概览：解析 Swap 总量与已用量',
+      richOv.memory.swapTotal === 4000000 * 1024 && richOv.memory.swapUsed === 1000000 * 1024);
+    check('概览：解析 failed/running/exited 服务与磁盘 avail',
+      richOv.services.some(sv => sv.unit === 'broken.service' && sv.sub === 'failed')
+      && richOv.services.some(sv => sv.unit === 'oneshot.service' && sv.sub === 'exited')
+      && richOv.disks[0].avail === 52428800 * 1024);
+    check('概览：解析 NVIDIA GPU 算力/显存/温度',
+      richOv.gpu.length === 1 && richOv.gpu[0].name === 'NVIDIA RTX 4090' && richOv.gpu[0].util === 62
+      && richOv.gpu[0].memUsed === 10240 * 1048576 && richOv.gpu[0].memTotal === 24576 * 1048576 && richOv.gpu[0].temp === 58);
+    check('概览：解析 systemd timers 与 crontab（含宏与忽略环境变量）',
+      richOv.timers.length === 2 && richOv.timers[0].unit === 'logrotate.timer' && richOv.timers[0].activates === 'logrotate.service'
+      && /4min left/.test(richOv.timers[0].schedule)
+      && richOv.cron.length === 2 && richOv.cron[0].schedule === '0 2 * * *' && richOv.cron[1].schedule === '@reboot');
     // 安全边界：只有会话 id，不接受命令。无效 id 必须明确报错 ——
     // 不能悄悄退回本地执行（那会把本机信息当成远程服务器的显示出去）。
     await assert.rejects(() => service.overview('不存在的会话'), /会话|断开/);

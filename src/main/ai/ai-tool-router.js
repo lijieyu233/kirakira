@@ -350,8 +350,8 @@ const TOOLKIT_CATALOG = Object.freeze({
   ssh: {
     domain: 'ssh',
     label: '远程服务器与 SSH',
-    description: '查看已连接的 SSH 会话与终端、执行远程单行命令以及 SFTP 文件传输。',
-    readOnlyTools: ['ssh_sessions', 'ssh_terminal_read', 'remote_state'],
+    description: '查看已连接的 SSH 会话与终端、采集服务器运维概览、执行受控运维动作、执行远程单行命令以及 SFTP 文件传输。',
+    readOnlyTools: ['ssh_sessions', 'ssh_terminal_read', 'remote_state', 'remote_overview', 'remote_op_read'],
     tools: [
       fnTool('ssh_sessions', '列出当前已连接的 SSH 会话与终端 ID。', {}),
       fnTool('ssh_terminal_open', '在指定 SSH 会话中打开新终端。', {
@@ -368,11 +368,50 @@ const TOOLKIT_CATALOG = Object.freeze({
         terminal: { type: 'string' },
         command: { type: 'string' },
       }, ['session', 'terminal', 'command']),
+      fnTool('ssh_terminal_interrupt', '向指定 SSH 终端发送 Ctrl+C 中断前台命令。', {
+        session: { type: 'string' },
+        terminal: { type: 'string' },
+      }, ['session', 'terminal']),
+      fnTool('ssh_terminal_close', '关闭指定的 SSH 终端通道（保留 SSH 连接和其它终端）。', {
+        session: { type: 'string' },
+        terminal: { type: 'string' },
+      }, ['session', 'terminal']),
       fnTool('remote_state', '读取远程服务器配置摘要、会话与目录列表（脱敏）。', {
         session: { type: 'string' },
         path: { type: 'string' },
         local: { type: 'boolean' },
       }),
+      fnTool('remote_overview', '采集已连接远程服务器的系统概览（CPU/内存/Swap/磁盘/端口/服务/Docker/进程/GPU/定时任务），返回 remote 快照。', {
+        session: { type: 'string' },
+      }, ['session']),
+      fnTool('remote_op_read', '在已连接远程服务器执行只读白名单运维查询（日志/状态/进程/磁盘/定时任务/GPU）。', {
+        session: { type: 'string' },
+        action: {
+          type: 'string',
+          enum: ['docker.logs', 'docker.inspect', 'docker.df', 'systemd.status', 'systemd.logs', 'systemd.isEnabled', 'systemd.timers', 'systemd.timerStatus', 'proc.list', 'proc.detail', 'disk.usage', 'disk.size', 'disk.bigFiles', 'disk.aptCache', 'disk.journalSize', 'sys.journal', 'sys.dmesg', 'cron.list', 'gpu.status'],
+        },
+        name: { type: 'string' },
+        unit: { type: 'string' },
+        pid: { type: 'string' },
+        path: { type: 'string' },
+        tail: { type: 'integer', minimum: 1, maximum: 2000 },
+        priority: {
+          type: 'string',
+          enum: ['emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug', '0', '1', '2', '3', '4', '5', '6', '7'],
+        },
+      }, ['session', 'action']),
+      fnTool('remote_op', '在已连接远程服务器执行白名单运维写操作（容器/服务启停、结束进程、缓存与日志清理），调用前须先获取 remote 快照。', {
+        session: { type: 'string' },
+        action: {
+          type: 'string',
+          enum: ['docker.start', 'docker.stop', 'docker.restart', 'docker.pause', 'docker.unpause', 'docker.remove', 'docker.pruneImages', 'systemd.start', 'systemd.stop', 'systemd.restart', 'systemd.reload', 'proc.kill', 'disk.cleanApt', 'disk.vacuumJournal'],
+        },
+        name: { type: 'string' },
+        unit: { type: 'string' },
+        pid: { type: 'string' },
+        size: { type: 'string' },
+        snapshot: { type: 'string' },
+      }, ['session', 'action', 'snapshot']),
       fnTool('remote_transfer', '在本地与远程服务器之间上传或下载指定文件。', {
         session: { type: 'string' },
         direction: { type: 'string', enum: ['upload', 'download'] },
