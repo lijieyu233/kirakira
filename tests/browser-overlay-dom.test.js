@@ -281,12 +281,18 @@ async function testDom(name, fn, options) {
       {
         name: '.ai-reading-pop',
         open() {
+          const aiPanel = q('#ai-panel');
+          this._wasHidden = aiPanel.classList.contains('hidden');
+          aiPanel.classList.remove('hidden');
           const el = d.createElement('div');
           el.className = 'ai-reading-pop';
-          q('#ai-panel').append(el);
+          aiPanel.append(el);
           this._el = el;
         },
-        close() { this._el.remove(); },
+        close() {
+          this._el.remove();
+          if (this._wasHidden) q('#ai-panel').classList.add('hidden');
+        },
       },
     ];
 

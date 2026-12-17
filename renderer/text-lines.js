@@ -78,7 +78,7 @@
   }
   const api = { normalized, endings, apply, reconcile, extension,
     preserveEndings: (raw, text) => restore(normalized(text), endings(raw)),
-    raw: (state) => state.field(field), reset: (text) => reset.of(text) };
+    raw: (state) => state.field(field), reset: (text) => reset ? reset.of(text) : [] };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TextLines = api;
 })(typeof window === 'undefined' ? globalThis : window);

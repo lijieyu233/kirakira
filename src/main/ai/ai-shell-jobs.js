@@ -171,6 +171,7 @@ function killProcessTree(pid, child) {
 
 function createShellJobManager({ maxCompletedJobs = 50 } = {}) {
   const jobs = new Map();
+  const persistentSessions = new Map();
 
   function pruneOldCompletedJobs() {
     const completed = Array.from(jobs.values())
@@ -182,9 +183,269 @@ function createShellJobManager({ maxCompletedJobs = 50 } = {}) {
     }
   }
 
+  function createPersistentShell(sessionId, { cwd, env, maxOutputBytes = 65536 } = {}) {
+    const isWin = process.platform === 'win32';
+    const workdir = cwd || process.cwd();
+    const cleanEnv = sanitizeEnv(env || process.env);
+    const shellBin = isWin ? (cleanEnv.COMSPEC || 'cmd.exe') : (cleanEnv.SHELL || '/bin/sh');
+    const shellArgs = isWin ? ['/Q', '/D', '/K', '@echo off & chcp 65001 >nul 2>nul'] : [];
+    const child = spawn(shellBin, shellArgs, {
+      cwd: workdir,
+      env: cleanEnv,
+      windowsHide: true,
+      detached: !isWin,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const sess = {
+      sessionId,
+      child,
+      pid: child.pid || null,
+      cwd: workdir,
+      closed: false,
+      queue: Promise.resolve(),
+      activeTask: null,
+      maxOutputBytes: Math.max(4096, Number(maxOutputBytes) || 65536),
+    };
+
+    const failActive = (reason, status = 'error') => {
+      sess.closed = true;
+      if (persistentSessions.get(sessionId) === sess) {
+        persistentSessions.delete(sessionId);
+      }
+      const task = sess.activeTask;
+      if (!task || task.settled) return;
+      task.settled = true;
+      if (task.timer) {
+        clearTimeout(task.timer);
+        task.timer = null;
+      }
+      if (task.signal && task.onAbort) {
+        try { task.signal.removeEventListener('abort', task.onAbort); } catch {}
+      }
+      const errOut = task.stderrBuf.toString();
+      task.resolve({
+        ok: false,
+        jobId: task.jobId,
+        status,
+        exitCode: null,
+        timedOut: status === 'timeout',
+        stdout: task.stdoutBuf.toString(),
+        stderr: errOut ? `${errOut}\n${reason}` : reason,
+        truncated: task.stdoutBuf.truncated || task.stderrBuf.truncated,
+        cwd: sess.cwd,
+        persistent: true,
+        durationMs: Date.now() - task.startedAt,
+      });
+      sess.activeTask = null;
+    };
+
+    const onStdout = (chunk) => {
+      const task = sess.activeTask;
+      if (!task || task.settled) return;
+      task.rawTail += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+      const idx = task.rawTail.search(task.markerRe);
+      if (idx >= 0) {
+        const match = task.markerRe.exec(task.rawTail);
+        const before = task.rawTail.slice(0, idx).replace(/(?:\r?\n)$/, '');
+        if (before) task.stdoutBuf.append(before);
+        const exitCode = Number.parseInt(match[1], 10);
+        const nextCwd = String(match[2] || '').trim();
+        if (nextCwd) sess.cwd = nextCwd;
+        task.rawTail = '';
+        task.settled = true;
+        if (task.timer) {
+          clearTimeout(task.timer);
+          task.timer = null;
+        }
+        if (task.signal && task.onAbort) {
+          try { task.signal.removeEventListener('abort', task.onAbort); } catch {}
+        }
+        const safeCode = Number.isFinite(exitCode) ? exitCode : 0;
+        task.resolve({
+          ok: safeCode === 0,
+          jobId: task.jobId,
+          status: safeCode === 0 ? 'completed' : 'failed',
+          exitCode: safeCode,
+          timedOut: false,
+          stdout: task.stdoutBuf.toString(),
+          stderr: task.stderrBuf.toString(),
+          truncated: task.stdoutBuf.truncated || task.stderrBuf.truncated,
+          cwd: sess.cwd,
+          persistent: true,
+          durationMs: Date.now() - task.startedAt,
+        });
+        sess.activeTask = null;
+        return;
+      }
+      // 保留末尾一小段以免哨兵跨 chunk 被截断
+      const hold = 160;
+      if (task.rawTail.length > hold) {
+        const safe = task.rawTail.slice(0, task.rawTail.length - hold);
+        task.rawTail = task.rawTail.slice(task.rawTail.length - hold);
+        task.stdoutBuf.append(safe);
+      }
+    };
+
+    const onStderr = (chunk) => {
+      const task = sess.activeTask;
+      if (!task || task.settled) return;
+      task.stderrBuf.append(chunk);
+    };
+
+    if (child.stdout) child.stdout.on('data', onStdout);
+    if (child.stderr) child.stderr.on('data', onStderr);
+    child.once('error', (err) => failActive(`[shell error] ${err.message}`, 'error'));
+    child.once('close', () => {
+      if (sess.activeTask && !sess.activeTask.settled) {
+        failActive('持久化终端进程已退出', 'stopped');
+      } else {
+        sess.closed = true;
+        if (persistentSessions.get(sessionId) === sess) {
+          persistentSessions.delete(sessionId);
+        }
+      }
+    });
+
+    sess.run = ({ command, cwd: nextCwd, forceCwd = false, timeoutMs = 30000, maxTimeoutMs = 120000, maxOutputBytes: limitBytes, signal }) => {
+      const taskPromise = sess.queue.then(() => new Promise((resolve) => {
+        if (sess.closed || child.killed || !child.stdin || child.stdin.destroyed) {
+          resolve(null);
+          return;
+        }
+        const effectiveTimeout = Math.min(
+          Math.max(50, Number(timeoutMs) || 30000),
+          Math.max(50, Number(maxTimeoutMs) || 120000)
+        );
+        const token = randomUUID().replace(/-/g, '').slice(0, 12);
+        const markerPrefix = `__MYIDE_SH_END_${token}__`;
+        const markerRe = new RegExp(`${markerPrefix}::(-?\\d+)::([^\\r\\n]*)`);
+        const jobId = 'sh_' + token.slice(0, 10);
+        const outLimit = Math.max(1024, Number(limitBytes) || sess.maxOutputBytes);
+        const task = {
+          jobId,
+          startedAt: Date.now(),
+          markerRe,
+          rawTail: '',
+          stdoutBuf: new BoundedOutputBuffer(outLimit),
+          stderrBuf: new BoundedOutputBuffer(outLimit),
+          settled: false,
+          timer: null,
+          signal,
+          onAbort: null,
+          resolve,
+        };
+        sess.activeTask = task;
+
+        const destroyFor = (reason, status) => {
+          void killProcessTree(sess.pid, child);
+          failActive(reason, status);
+        };
+
+        task.timer = setTimeout(() => {
+          if (!task.settled) destroyFor(`命令执行超时（${effectiveTimeout}ms）`, 'timeout');
+        }, effectiveTimeout);
+        if (typeof task.timer.unref === 'function') task.timer.unref();
+
+        if (signal) {
+          task.onAbort = () => {
+            if (!task.settled) destroyFor('命令已中止', 'stopped');
+          };
+          if (signal.aborted) {
+            task.onAbort();
+            return;
+          }
+          signal.addEventListener('abort', task.onAbort, { once: true });
+        }
+
+        const cdPrefix = forceCwd && nextCwd
+          ? (isWin ? `cd /d "${String(nextCwd).replace(/"/g, '""')}"\r\n` : `cd "${String(nextCwd).replace(/"/g, '\\"')}"\n`)
+          : '';
+        const sentinelLine = isWin
+          ? `\r\necho ${markerPrefix}::%ERRORLEVEL%::%CD%\r\n`
+          : `\nprintf '\\n${markerPrefix}::%s::%s\\n' "$?" "$PWD"\n`;
+        const lineEnd = isWin ? '\r\n' : '\n';
+        const cleanCmd = String(command || '').replace(/\r?\n/g, lineEnd);
+        try {
+          child.stdin.write(cdPrefix + cleanCmd + sentinelLine, 'utf8');
+        } catch (writeErr) {
+          destroyFor(`写入持久化终端失败: ${writeErr.message}`, 'error');
+        }
+      }));
+      sess.queue = taskPromise.catch(() => {});
+      return taskPromise;
+    };
+
+    return sess;
+  }
+
+  async function runPersistentCommand({
+    sessionId,
+    command,
+    cwd,
+    forceCwd = false,
+    resetShell = false,
+    timeoutMs = 30000,
+    maxTimeoutMs = 120000,
+    maxOutputBytes = 65536,
+    env,
+    signal,
+  }) {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return null;
+    if (resetShell) {
+      await disposeSession(sid);
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let sess = persistentSessions.get(sid);
+      if (!sess || sess.closed) {
+        sess = createPersistentShell(sid, { cwd: cwd || process.cwd(), env, maxOutputBytes });
+        persistentSessions.set(sid, sess);
+      }
+      const res = await sess.run({ command, cwd, forceCwd, timeoutMs, maxTimeoutMs, maxOutputBytes, signal });
+      if (res) return res;
+      // 若刚好遇到旧壳进程已退出，清理后自动重建重试一次
+      if (persistentSessions.get(sid) === sess) persistentSessions.delete(sid);
+    }
+    return {
+      ok: false,
+      jobId: null,
+      status: 'error',
+      exitCode: null,
+      timedOut: false,
+      stdout: '',
+      stderr: '无法启动持久化终端会话',
+      durationMs: 0,
+    };
+  }
+
+  async function resetSessionShell(sessionId) {
+    return disposeSession(sessionId);
+  }
+
+  async function disposeSession(sessionId) {
+    const sid = String(sessionId || '').trim();
+    const sess = persistentSessions.get(sid);
+    if (!sess) return { ok: true, disposed: false };
+    persistentSessions.delete(sid);
+    sess.closed = true;
+    try { sess.child.stdin?.end(); } catch {}
+    await killProcessTree(sess.pid, sess.child);
+    return { ok: true, disposed: true };
+  }
+
+  function getSessionCwd(sessionId) {
+    const sess = persistentSessions.get(String(sessionId || '').trim());
+    return sess && !sess.closed ? sess.cwd : null;
+  }
+
   function runCommand({
     command,
     cwd,
+    sessionId,
+    persistent = false,
+    resetShell = false,
+    forceCwd = false,
     timeoutMs = 30000,
     maxTimeoutMs = 120000,
     background = false,
@@ -207,8 +468,24 @@ function createShellJobManager({ maxCompletedJobs = 50 } = {}) {
       return background ? emptyErr : Promise.resolve(emptyErr);
     }
 
+    if (!background && persistent && sessionId) {
+      return runPersistentCommand({
+        sessionId,
+        command: cmdText,
+        cwd,
+        forceCwd,
+        resetShell,
+        timeoutMs,
+        maxTimeoutMs,
+        maxOutputBytes,
+        env,
+        signal,
+      });
+    }
+
     const jobId = 'job_' + randomUUID().replace(/-/g, '').slice(0, 10);
-    const workdir = cwd || process.cwd();
+    const persistedCwd = (!forceCwd && sessionId) ? getSessionCwd(sessionId) : null;
+    const workdir = persistedCwd || cwd || process.cwd();
     const cleanEnv = sanitizeEnv(env || process.env);
     const effectiveTimeout = Math.min(
       Math.max(50, Number(timeoutMs) || 30000),
@@ -406,7 +683,11 @@ function createShellJobManager({ maxCompletedJobs = 50 } = {}) {
     const runningIds = Array.from(jobs.values())
       .filter((j) => j.status === 'running')
       .map((j) => j.jobId);
-    await Promise.all(runningIds.map((id) => stopJob(id)));
+    const shellIds = Array.from(persistentSessions.keys());
+    await Promise.all([
+      ...runningIds.map((id) => stopJob(id)),
+      ...shellIds.map((sid) => disposeSession(sid)),
+    ]);
   }
 
   return {
@@ -414,6 +695,9 @@ function createShellJobManager({ maxCompletedJobs = 50 } = {}) {
     readOutput,
     stopJob,
     listJobs,
+    resetShell: resetSessionShell,
+    disposeSession,
+    getSessionCwd,
     disposeAll,
   };
 }

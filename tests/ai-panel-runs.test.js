@@ -464,7 +464,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     assert.equal(key(open, 'F10', { shiftKey: true }), false);
     const menu = f.element('#ctx-menu:not(.hidden)');
     const items = [...menu.querySelectorAll('[role="menuitem"]')];
-    assert.deepEqual(items.map(item => item.textContent), ['重命名', '删除本地记录']);
+    assert.deepEqual(items.map(item => item.textContent), ['重命名', '置顶', '分叉会话', '归档', '删除本地记录']);
     assert.equal(menu.querySelectorAll('svg').length, 0);
     assert.equal(f.w.document.activeElement, items[0]);
     key(items[0], 'ArrowDown');

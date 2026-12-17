@@ -881,6 +881,7 @@ function waitForEvent(events, predicate, timeoutMs = 4000) {
       assert.equal(finalState.status, 'done');
       assert.equal(sawImageBlockInRound2, true);
       assert.match(systemPromptText, /KiraKira/);
+      assert.match(systemPromptText, /Markdown 链接/);
       assert.equal(systemPromptText.includes('SECRET_RULE_MARKER'), false);
 
       const imgEnd = events.find(e => e.type === 'tool_end' && e.name === 'read_image');
@@ -1394,6 +1395,84 @@ function waitForEvent(events, predicate, timeoutMs = 4000) {
       assert.equal(askTools.includes('generate_image'), false);
 
       await runtime.disposeAll();
+    });
+
+    await test('extraAllowedRoots 允许无工程根时读写 study-cache 白名单路径并拦截外部逃逸', async () => {
+      const { ckptDir, memDir } = makeSubDirs('case15-extra');
+      const studyCacheRoot = path.join(tempRoot, 'study-cache');
+      const transcriptFile = path.join(studyCacheRoot, 'global', 'transcript-v3.json');
+      const outlineFile = path.join(studyCacheRoot, 'global', 'outline-v3.json');
+      const secretFile = path.join(tempRoot, 'outside-secret.txt');
+      fs.mkdirSync(path.dirname(transcriptFile), { recursive: true });
+      fs.writeFileSync(transcriptFile, JSON.stringify({ cues: [{ from: 0, to: 10, text: 'hello' }] }), 'utf8');
+      fs.writeFileSync(secretFile, 'top-secret', 'utf8');
+
+      const events = [];
+      let call = 0;
+      const runtime = createStandardAgentRuntime({
+        aiService: {
+          getModelContextWindow,
+          async chatStream() {
+            call++;
+            if (call === 1) {
+              return {
+                ok: true,
+                status: 'completed',
+                content: '',
+                toolCalls: [
+                  { id: 'r_extra', name: 'read_file', args: { path: transcriptFile } },
+                  { id: 'w_extra', name: 'write_file', args: { path: outlineFile, content: '{"sections":[]}' } },
+                  { id: 'r_escape', name: 'read_file', args: { path: secretFile } },
+                ],
+              };
+            }
+            return { ok: true, status: 'completed', content: '已完成学习大纲写入', toolCalls: [] };
+          },
+        },
+        checkpointStore: createCheckpointStore({ baseDir: ckptDir }),
+        memoryStore: createMemoryStore({ baseDir: memDir }),
+        shellJobs: createShellJobManager(),
+        extraAllowedRoots: [studyCacheRoot],
+        emitEvent: ev => events.push(ev),
+      });
+
+      runtime.startRun({
+        sessionId: 'sess-extra-roots',
+        projectRoot: '',
+        cfg: { model: 'gpt-4o', permWrite: 'auto' },
+        prompt: '生成学习大纲',
+      });
+
+      const finalState = await runtime.waitForRun('sess-extra-roots');
+      assert.equal(finalState.status, 'done');
+      assert.equal(events.find(e => e.type === 'tool_end' && e.callId === 'r_extra').ok, true);
+      assert.equal(events.find(e => e.type === 'tool_end' && e.callId === 'w_extra').ok, true);
+      assert.equal(events.find(e => e.type === 'tool_end' && e.callId === 'r_escape').ok, false);
+      assert.equal(fs.readFileSync(outlineFile, 'utf8'), '{"sections":[]}');
+
+      await runtime.disposeAll();
+    });
+
+    await test('assembleSystemPrompt 在 spaceMode=study 时注入结构化图表优先规范，默认 dev 不注入', async () => {
+      const { assembleSystemPrompt } = require('../src/main/ai/standard-agent-runtime');
+      const studyPrompt = assembleSystemPrompt({
+        projectRoot: 'D:/document/学习',
+        mode: 'agent',
+        spaceMode: 'study',
+        cfg: { injectMyideRules: false },
+      });
+      assert.ok(studyPrompt.includes('当前处于学习工作台（结构化与图表优先）'));
+      assert.ok(studyPrompt.includes('mermaid'));
+      assert.ok(studyPrompt.includes('双引号包裹'));
+      assert.ok(studyPrompt.includes('Markdown'));
+
+      const devPrompt = assembleSystemPrompt({
+        projectRoot: 'D:/work/proj',
+        mode: 'agent',
+        spaceMode: 'dev',
+        cfg: { injectMyideRules: false },
+      });
+      assert.equal(devPrompt.includes('当前处于学习工作台（结构化与图表优先）'), false);
     });
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });

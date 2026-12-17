@@ -21,6 +21,8 @@ const {
   parseDuckDuckGoHtml,
 } = require('../src/main/ai/ai-web-tools');
 const { sanitizeEnv, createShellJobManager } = require('../src/main/ai/ai-shell-jobs');
+const { checkEditedFile, formatDiagnosticsNote } = require('../src/main/ai/ai-edit-diagnostics');
+const { createStandardSessionStore } = require('../src/main/ai/ai-standard-session-store');
 
 let passed = 0;
 const tempDirs = [];
@@ -988,6 +990,93 @@ async function waitFor(predicate, timeoutMs = 4000, intervalMs = 40) {
     } finally {
       await mgr.disposeAll();
     }
+  });
+
+  // ── 6. 持久交互式 Shell / 轻量诊断 / 会话磁盘存储 ─────────────────────────
+  await test('shell-jobs: 持久交互式 Shell 保留 cd 与环境变量、准确捕获非零退出码及重置恢复', async () => {
+    const ws = makeTempDir('myide-shell-persist-');
+    const subDir = path.join(ws, 'sub');
+    fs.mkdirSync(subDir, { recursive: true });
+    const mgr = createShellJobManager();
+    try {
+      const setCmd = process.platform === 'win32'
+        ? 'cd sub && set MY_PERSIST_VAR=kira_ok'
+        : 'cd sub && export MY_PERSIST_VAR=kira_ok';
+      const r1 = await mgr.runCommand({ command: setCmd, cwd: ws, sessionId: 's-persist', persistent: true });
+      assert.equal(r1.ok, true);
+
+      const readCmd = process.platform === 'win32' ? 'cd && echo %MY_PERSIST_VAR%' : 'pwd && echo $MY_PERSIST_VAR';
+      const r2 = await mgr.runCommand({ command: readCmd, cwd: ws, sessionId: 's-persist', persistent: true });
+      assert.equal(r2.ok, true);
+      assert.ok(r2.stdout.includes('sub'));
+      assert.ok(r2.stdout.includes('kira_ok'));
+
+      const failCmd = `"${process.execPath}" -e "process.exit(7)"`;
+      const r3 = await mgr.runCommand({ command: failCmd, cwd: ws, sessionId: 's-persist', persistent: true });
+      assert.equal(r3.ok, false);
+      assert.equal(r3.exitCode, 7);
+
+      const r4 = await mgr.runCommand({ command: 'echo after_reset', cwd: ws, sessionId: 's-persist', resetShell: true });
+      assert.equal(r4.ok, true);
+      assert.ok(r4.stdout.includes('after_reset'));
+    } finally {
+      await mgr.disposeAll();
+    }
+  });
+
+  await test('ai-edit-diagnostics: 检查 JSON 与 JS 合法性并返回准确诊断信息', async () => {
+    const dir = makeTempDir('myide-diag-');
+    const badJson = path.join(dir, 'bad.json');
+    const badJs = path.join(dir, 'bad.js');
+    const goodJs = path.join(dir, 'good.js');
+    fs.writeFileSync(badJson, '{ "a": ', 'utf8');
+    fs.writeFileSync(badJs, 'function broken( { return 1; }', 'utf8');
+    fs.writeFileSync(goodJs, 'const ok = 1;\n', 'utf8');
+
+    const dJson = await checkEditedFile(badJson, '{ "a": ');
+    assert.equal(dJson.ok, false);
+    assert.ok(formatDiagnosticsNote(dJson).includes('语法'));
+
+    const dBadJs = await checkEditedFile(badJs, 'function broken( { return 1; }');
+    assert.equal(dBadJs.ok, false);
+    assert.ok(formatDiagnosticsNote(dBadJs).length > 0);
+
+    const dGoodJs = await checkEditedFile(goodJs, 'const ok = 1;\n');
+    assert.equal(dGoodJs.ok, true);
+  });
+
+  await test('ai-standard-session-store: 会话保存、读取、JSONL 事件游标增量读取与删除', () => {
+    const storeDir = makeTempDir('myide-store-');
+    const projectRoot = path.join(storeDir, 'proj');
+    const store = createStandardSessionStore({ baseDir: path.join(storeDir, 'sessions') });
+
+    store.saveSession(projectRoot, { id: 'sess-1', title: '测试会话1', ts: 1000, msgs: [{ role: 'user', content: 'hi' }] });
+    store.appendEvent(projectRoot, 'sess-1', { type: 'run_start', seq: 1, runId: 'r1' });
+    store.appendEvent(projectRoot, 'sess-1', { type: 'text_delta', seq: 2, delta: 'hello' });
+    store.appendEvent(projectRoot, 'sess-1', { type: 'run_end', seq: 3, status: 'done' });
+
+    const list = store.listSessions(projectRoot);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, 'sess-1');
+
+    const got = store.getSession(projectRoot, 'sess-1');
+    assert.equal(got.msgs.length, 1);
+
+    const inc = store.readEvents(projectRoot, 'sess-1', 1);
+    assert.equal(inc.events.length, 2);
+    assert.equal(inc.lastSeq, 3);
+
+    const projectRootB = path.join(storeDir, 'proj-b');
+    store.saveSession(projectRootB, { id: 'sess-b1', title: 'B工程会话', ts: 2000, msgs: [{ role: 'user', content: 'b' }] });
+    const allAcross = store.listAllSessions();
+    assert.equal(allAcross.length, 2);
+    assert.equal(allAcross[0].id, 'sess-b1');
+    assert.equal(allAcross[1].id, 'sess-1');
+
+    const del = store.deleteSession(projectRoot, 'sess-1');
+    assert.equal(del.ok, true);
+    assert.equal(store.listSessions(projectRoot).length, 0);
+    assert.equal(store.listAllSessions().length, 1);
   });
 
   console.log(`Wave 1B 标准生态测试：${passed} 通过 / 0 失败`);

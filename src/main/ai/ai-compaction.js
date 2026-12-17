@@ -368,8 +368,75 @@ function alignSplitIndex(convoMsgs, keepRecent) {
   return splitIdx;
 }
 
+function truncateToolText(text, maxChars) {
+  const raw = String(text ?? '');
+  if (raw.length <= maxChars || maxChars < 200) return raw;
+  const headLen = Math.floor(maxChars * 0.6);
+  const tailLen = Math.floor(maxChars * 0.3);
+  const omitted = raw.length - headLen - tailLen;
+  return `${raw.slice(0, headLen)}\n...（已裁剪早期工具输出，共省略 ${omitted} 字符）...\n${raw.slice(-tailLen)}`;
+}
+
+// 对较早的超大 tool / Anthropic tool_result 输出做首尾保留截断，保留最近 keepTailTools 条完整
+function pruneOversizedToolResults(messages, { maxToolChars = 6000, keepTailTools = 4 } = {}) {
+  if (!Array.isArray(messages) || !messages.length) return [];
+  const safeLimit = Math.max(400, Number(maxToolChars) || 6000);
+  const safeKeep = Math.max(0, Number(keepTailTools) || 4);
+
+  const toolPositions = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (!m || typeof m !== 'object') continue;
+    const role = String(m.role || '').toLowerCase();
+    if (role === 'tool') {
+      toolPositions.push({ msgIdx: i, blockIdx: -1 });
+    } else if (role === 'user' && Array.isArray(m.content)) {
+      for (let j = 0; j < m.content.length; j++) {
+        if (m.content[j] && m.content[j].type === 'tool_result') {
+          toolPositions.push({ msgIdx: i, blockIdx: j });
+        }
+      }
+    }
+  }
+
+  const protectedCut = Math.max(0, toolPositions.length - safeKeep);
+  const pruneSet = new Set(
+    toolPositions.slice(0, protectedCut).map(p => `${p.msgIdx}:${p.blockIdx}`)
+  );
+  if (!pruneSet.size) return messages;
+
+  let changed = false;
+  const next = messages.map((m, i) => {
+    if (!m || typeof m !== 'object') return m;
+    const role = String(m.role || '').toLowerCase();
+    if (role === 'tool' && pruneSet.has(`${i}:-1`)) {
+      if (typeof m.content === 'string' && m.content.length > safeLimit) {
+        changed = true;
+        return { ...m, content: truncateToolText(m.content, safeLimit), _pruned: true };
+      }
+    } else if (role === 'user' && Array.isArray(m.content)) {
+      let blockChanged = false;
+      const newBlocks = m.content.map((b, j) => {
+        if (!b || b.type !== 'tool_result' || !pruneSet.has(`${i}:${j}`)) return b;
+        if (typeof b.content === 'string' && b.content.length > safeLimit) {
+          blockChanged = true;
+          return { ...b, content: truncateToolText(b.content, safeLimit) };
+        }
+        return b;
+      });
+      if (blockChanged) {
+        changed = true;
+        return { ...m, content: newBlocks };
+      }
+    }
+    return m;
+  });
+
+  return changed ? next : messages;
+}
+
 async function compactMessages({ cfg, messages, aiService, keepRecent = 6, signal } = {}) {
-  const cleaned = sanitizeHistory(messages);
+  const cleaned = pruneOversizedToolResults(sanitizeHistory(messages), { maxToolChars: 8000, keepTailTools: Math.max(2, keepRecent) });
   const beforeTokens = estimateTokens(cleaned);
 
   const systemMsgs = [];
@@ -451,7 +518,13 @@ async function compactMessages({ cfg, messages, aiService, keepRecent = 6, signa
     content: '[上下文摘要 — 早期对话已压缩]\n\n' + summary,
   };
 
-  const nextMessages = sanitizeHistory([...systemMsgs, summaryMessage, ...recentMsgs]);
+  // 若最近保留消息以 user 开头，中间插入一条简短 assistant 过渡消息，避免严格交替网关因连续两个 user 报错
+  const needBridge = String(recentMsgs[0]?.role || '').toLowerCase() === 'user';
+  const bridgeMsgs = needBridge
+    ? [{ role: 'assistant', content: '已收到早期对话摘要，我将基于上述上下文继续协助处理。' }]
+    : [];
+
+  const nextMessages = sanitizeHistory([...systemMsgs, summaryMessage, ...bridgeMsgs, ...recentMsgs]);
   const afterTokens = estimateTokens(nextMessages);
 
   return {
@@ -467,6 +540,7 @@ async function compactMessages({ cfg, messages, aiService, keepRecent = 6, signa
 module.exports = {
   estimateTokens,
   sanitizeHistory,
+  pruneOversizedToolResults,
   shouldCompact,
   compactMessages,
   IMAGE_ESTIMATE_TOKENS,

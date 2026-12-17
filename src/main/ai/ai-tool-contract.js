@@ -35,6 +35,9 @@ function validate(call) {
     if (!Object.hasOwn(input, key)) { if (required) throw error('工具缺少必填字段：' + key); continue; }
     const value = input[key];
     if (['cursor','wait'].includes(kind)) { if(!Number.isSafeInteger(value)||value<0||value>(kind==='wait'?2000:Number.MAX_SAFE_INTEGER))throw error(key+'超出整数范围');args[key]=value;continue; }
+    if (kind==='wait_long') { if(!Number.isSafeInteger(value)||value<100||value>10000)throw error('timeout_ms必须是100..10000的整数');args[key]=value;continue; }
+    if (kind==='browser_limit') { if(!Number.isSafeInteger(value)||value<1||value>200)throw error('limit必须是1..200的整数');args[key]=value;continue; }
+    if (kind==='http_status') { if(!Number.isSafeInteger(value)||value<100||value>599)throw error(key+'必须是100..599的整数');args[key]=value;continue; }
     if(['pixel','extent'].includes(kind)){if(!Number.isSafeInteger(value)||value<(kind==='extent'?1:0)||value>16384)throw error('截图区域超出范围');args[key]=value;continue;}
     if(kind==='tab_index'){if(!Number.isSafeInteger(value)||value<0||value>9999)throw error('标签位置必须是0..9999的整数');args[key]=value;continue;}
     if (['port','lines'].includes(kind)) { if (!Number.isSafeInteger(value) || value < (kind === 'port' ? 0 : 1) || value > (kind === 'port' ? 65535 : 200)) throw error(key+'超出整数范围'); args[key]=value; continue; }
@@ -47,7 +50,12 @@ function validate(call) {
     if(kind==='browser_id'&&!/^[a-zA-Z0-9_-]{1,100}$/.test(value))throw error('标签或标签组ID无效');
     if(kind==='browser_name'&&(!value.trim()||value.length>60||/[\x00-\x1f\x7f]/.test(value)))throw error('标签组名称必须是1..60字符的单行文本');
     if(kind==='tab_close_mode'&&!['current','others','right'].includes(value))throw error('标签关闭范围无效');
-    if(kind==='scroll_direction'&&!['up','down','top','bottom'].includes(value))throw error('滚动方向无效');
+    if(kind==='scroll_direction'&&!['up','down','top','bottom','into_view'].includes(value))throw error('滚动方向无效');
+    if(kind==='browser_role'&&!['button','link','tab','menuitem','option','combobox','switch','checkbox','radio','listbox','treeitem','slider','input','textarea','select'].includes(value))throw error('控件角色无效');
+    if(kind==='browser_key'&&!['Enter','Escape','Tab','Backspace','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End'].includes(value))throw error('不支持的键盘按键');
+    if(kind==='extract_mode'&&!['markdown','tables','links','images','viewport'].includes(value))throw error('网页提取模式无效');
+    if(kind==='http_method'&&!['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'].includes(value))throw error('HTTP方法无效');
+    if(kind==='console_level'&&!['all','log','info','warn','error'].includes(value))throw error('控制台日志级别无效');
     if(kind==='folder'&&(value.length>30||/[\x00-\x1f\x7f]/.test(value)))throw error('收藏文件夹名称最多30个字符');
     if(kind==='browser_text'&&/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))throw error('填写文本含无效控制字符');
     if(kind==='shell_line'&&(!value.trim()||/[\x00-\x1f\x7f]/.test(value)))throw error('SSH命令必须是非空单行文本，不能包含终端控制字符');
@@ -59,10 +67,15 @@ function validate(call) {
     if (['command', 'query'].includes(kind) && !value.trim() || kind === 'search' && !value) throw error(key + '不能为空');
     args[key] = kind === 'path' ? relativePath(value, ['list_files','project_tree','project_directory','project_reveal'].includes(call.name)) : value;
   }
-  if(call.name==='browser_capture'&&[0,4].every(n=>Object.keys(args).length!==n))throw error('截图区域必须同时提供x/y/width/height');
+  if(call.name==='browser_capture'){const rectCount=['x','y','width','height'].filter(k=>Object.hasOwn(args,k)).length;if(rectCount!==0&&rectCount!==4)throw error('截图区域必须同时提供x/y/width/height');}
+  if(call.name==='browser_select'&&!Object.hasOwn(args,'value')&&!Object.hasOwn(args,'label'))throw error('选择下拉选项必须提供value或label');
+  if(call.name==='browser_press'&&Object.hasOwn(args,'snapshot')!==Object.hasOwn(args,'element'))throw error('按元素发送按键必须同时提供snapshot和element');
+  if(call.name==='browser_scroll'){if(Object.hasOwn(args,'snapshot')!==Object.hasOwn(args,'element'))throw error('滚动特定容器必须同时提供snapshot和element');if(args.direction==='into_view'&&!Object.hasOwn(args,'element'))throw error('into_view必须提供snapshot和element');}
+  if(call.name==='browser_wait'&&!Object.hasOwn(args,'text')&&!Object.hasOwn(args,'gone')&&args.idle!==true)throw error('等待网页状态至少需要提供text、gone或idle=true');
+  if(call.name==='browser_network'&&Object.hasOwn(args,'status_min')&&Object.hasOwn(args,'status_max')&&args.status_min>args.status_max)throw error('status_min不能大于status_max');
   if(call.name==='outline_fold'&&((args.scope==='all')===Object.hasOwn(args,'heading')))throw error('本级/递归折叠必须提供heading，全文折叠不能提供heading');
   if (call.name === 'list_files' && !Object.hasOwn(args, 'path')) args.path = '.';
-  if(['browser_read','browser_frame_read','browser_subtitles'].includes(call.name)&&Object.hasOwn(args,'cursor')!==Object.hasOwn(args,'snapshot'))throw error('续读必须同时提供snapshot和cursor；首次读取省略二者');
+  if(['browser_read','browser_frame_read','browser_subtitles','browser_extract','browser_network'].includes(call.name)&&Object.hasOwn(args,'cursor')!==Object.hasOwn(args,'snapshot'))throw error('续读必须同时提供snapshot和cursor；首次读取省略二者');
   if(call.name==='browser_subtitles'&&args.snapshot&&(Object.hasOwn(args,'url')||Object.hasOwn(args,'language')))throw error('字幕续读不能更换视频或语言；重新提取请省略snapshot和cursor');
   return Object.freeze({ id: call.id, name: call.name, args: Object.freeze(args) });
 }

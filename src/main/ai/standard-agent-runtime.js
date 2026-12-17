@@ -111,13 +111,27 @@ function samePath(a, b) {
     : ca === cb;
 }
 
-function resolveProjectPath(projectRoot, rawPath, { allowRoot = false } = {}) {
-  if (!projectRoot || typeof projectRoot !== 'string') {
-    throw Object.assign(new Error('当前未打开项目工作区，无法访问本地文件'), { code: 'NO_PROJECT' });
-  }
+function resolveProjectPath(projectRoot, rawPath, { allowRoot = false, extraAllowedRoots = [] } = {}) {
   const str = String(rawPath ?? '').trim();
   if (str.includes('\0')) {
     throw Object.assign(new Error('路径包含非法空字符'), { code: 'INVALID_PATH' });
+  }
+  if (str && path.isAbsolute(str) && Array.isArray(extraAllowedRoots) && extraAllowedRoots.length > 0) {
+    const candidate = path.resolve(str);
+    const targetCanon = canonicalizePath(candidate);
+    const targetCmp = process.platform === 'win32' ? targetCanon.toLowerCase() : targetCanon;
+    for (const extra of extraAllowedRoots) {
+      if (!extra || typeof extra !== 'string') continue;
+      const extraCanon = canonicalizePath(extra);
+      const extraCmp = process.platform === 'win32' ? extraCanon.toLowerCase() : extraCanon;
+      const rel = path.relative(extraCmp, targetCmp);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        return { absPath: targetCanon, relPath: toPosixPath(targetCanon), rootAbs: extraCanon, isExtraRoot: true };
+      }
+    }
+  }
+  if (!projectRoot || typeof projectRoot !== 'string') {
+    throw Object.assign(new Error('当前未打开项目工作区，无法访问本地文件'), { code: 'NO_PROJECT' });
   }
   const rootCanon = canonicalizePath(projectRoot);
   if (!str || str === '.' || str === './') {
@@ -375,7 +389,7 @@ function accumulateUsage(total, usage) {
 
 // ── System Prompt 组装 ───────────────────────────────────────────────────
 
-function assembleSystemPrompt({ projectRoot, mode, cfg, skills, rules, memoryText, mcpServers }) {
+function assembleSystemPrompt({ projectRoot, mode, spaceMode, cfg, skills, rules, memoryText, mcpServers }) {
   const sections = [];
 
   sections.push([
@@ -387,6 +401,7 @@ function assembleSystemPrompt({ projectRoot, mode, cfg, skills, rules, memoryTex
     '3. 关键决策主动确认：遇到需求存在明显歧义、多方案权衡或高风险变更时，调用 `ask_user` 向用户明确提问，不要擅自假设。',
     '4. 复杂任务拆解跟踪：涉及多步骤开发或排查时，使用 `todo_write` 维护结构化目标与进度清单，并随推进及时更新状态。',
     '5. 严禁虚构事实：如实汇报工具返回的文件路径、命令输出与报错信息，不编造未执行过的验证结论。',
+    '6. 文件路径与产物链接：回复中提及项目文件、代码行号或生成的图片/产物时，优先使用可点击的 Markdown 链接给出路径，带行号时务必在链接地址末尾附带 `#L行号`，例如 `[arisa-ichigaya.png](generated-images/arisa-ichigaya.png)` 或 `[standard-agent-runtime.js:2600](src/main/ai/standard-agent-runtime.js#L2600)`，方便用户在 KiraKira 中点击直接打开并定位到对应行。',
   ].join('\n'));
 
   const modeDescriptions = {
@@ -400,6 +415,16 @@ function assembleSystemPrompt({ projectRoot, mode, cfg, skills, rules, memoryTex
     projectRoot ? `- 项目根目录：\`${projectRoot}\`` : '- 项目根目录：未打开项目（仅可使用无项目依赖的对话/网页/工具）',
     `- ${modeDescriptions[mode] || modeDescriptions.agent}`,
   ].join('\n'));
+
+  if (String(spaceMode || '').trim().toLowerCase() === 'study') {
+    sections.push([
+      '## 当前处于学习工作台（结构化与图表优先）',
+      '用户正在学习工作台中看视频、整理笔记或提问。除明确要求写入严格机器格式文件（如 JSON/XML/HTML）的正文外，回复与生成的 Markdown 学习笔记请默认遵循：',
+      '1. **图表优先、少大段纯文**：讲解原理、流程、架构、因果或概念体系时，优先使用 `mermaid` 代码块绘图（如 `flowchart TD/LR`、`mindmap`、`sequenceDiagram`、`stateDiagram-v2`、`timeline`）；含中文括号、冒号等特殊符号的节点标签请用双引号包裹（如 `A["核心概念（说明）"]`）以防渲染报错。',
+      '2. **结构化分层**：优先采用「核心结论（1–2 句）→ Mermaid 图示 → Markdown 对比/速查表与精炼要点」的结构，便于一眼看懂。',
+      '3. **时间戳联动**：引用视频讲解位置时尽量附带可点击时间戳链接（如 `[mm:ss](#study-seek=秒数)`）。',
+    ].join('\n'));
+  }
 
   if (cfg?.injectMyideRules !== false && rules && rules.text) {
     sections.push('## 项目规则\n' + rules.text);
@@ -463,6 +488,9 @@ function createStandardAgentRuntime(deps = {}) {
   const webTools = deps.webTools || defaultWebTools;
   const skillsModule = deps.skillsModule || defaultSkillsMemory;
   const sessionStore = deps.sessionStore || null;
+  const extraAllowedRoots = Array.isArray(deps.extraAllowedRoots)
+    ? deps.extraAllowedRoots.filter((p) => typeof p === 'string' && p.trim())
+    : [];
   const workbenchUsesExternalAuth = Boolean(deps.workbenchUsesExternalAuth);
   const emitEventCb = typeof deps.emitEvent === 'function' ? deps.emitEvent : () => {};
   const dispatchRendererTool = typeof deps.dispatchRendererTool === 'function' ? deps.dispatchRendererTool : null;
@@ -784,7 +812,7 @@ function createStandardAgentRuntime(deps = {}) {
       absPath = skillMatch.path;
       relPath = skillMatch.path;
     } else {
-      const resolved = resolveProjectPath(run.projectRoot, rawPath, { allowRoot: false });
+      const resolved = resolveProjectPath(run.projectRoot, rawPath, { allowRoot: false, extraAllowedRoots });
       absPath = resolved.absPath;
       relPath = resolved.relPath;
     }
@@ -982,7 +1010,7 @@ function createStandardAgentRuntime(deps = {}) {
   }
 
   async function toolListFiles(run, args) {
-    const { absPath: baseDir, relPath } = resolveProjectPath(run.projectRoot, args?.path || '.', { allowRoot: true });
+    const { absPath: baseDir, relPath } = resolveProjectPath(run.projectRoot, args?.path || '.', { allowRoot: true, extraAllowedRoots });
     const maxDepth = Math.max(1, Math.min(6, Number(args?.depth) || 2));
     const maxEntries = 500;
     const out = [];
@@ -1038,7 +1066,7 @@ function createStandardAgentRuntime(deps = {}) {
     const rawPath = String(args?.path || '').trim();
     if (!rawPath) return { ok: false, text: '缺少必填参数 path' };
 
-    const { absPath, relPath } = resolveProjectPath(run.projectRoot, rawPath, { allowRoot: false });
+    const { absPath, relPath } = resolveProjectPath(run.projectRoot, rawPath, { allowRoot: false, extraAllowedRoots });
     const ext = path.extname(absPath).toLowerCase();
     const mimeType = IMAGE_MIME_BY_EXT[ext];
     if (!mimeType) {
@@ -1205,8 +1233,8 @@ function createStandardAgentRuntime(deps = {}) {
     return { allowed: true };
   }
 
-  async function commitCheckedWrite(run, { absPath, relPath, beforeText, afterText, textFormat }) {
-    const turnCtx = ensureCheckpointTurn(run);
+  async function commitCheckedWrite(run, { absPath, relPath, beforeText, afterText, textFormat, skipCheckpoint = false }) {
+    const turnCtx = (!skipCheckpoint && run.projectRoot) ? ensureCheckpointTurn(run) : null;
     if (turnCtx) {
       checkpointStore.snapshotBeforeWrite(turnCtx, absPath);
     }
@@ -1252,7 +1280,7 @@ function createStandardAgentRuntime(deps = {}) {
     if (!rawPath) return { ok: false, text: '缺少必填参数 path' };
     if (typeof args?.content !== 'string') return { ok: false, text: 'content 必须为字符串' };
 
-    const { absPath, relPath } = resolveProjectPath(run.projectRoot, rawPath, { allowRoot: false });
+    const { absPath, relPath, isExtraRoot } = resolveProjectPath(run.projectRoot, rawPath, { allowRoot: false, extraAllowedRoots });
     let beforeText = '';
     let existed = false;
     let textFormat = null;
@@ -1288,10 +1316,12 @@ function createStandardAgentRuntime(deps = {}) {
       beforeText,
       afterText,
       textFormat,
+      skipCheckpoint: isExtraRoot,
     });
+    const ckptNote = edit.checkpointed ? `，已记录 Checkpoint ${run.turnId}` : '';
     return {
       ok: true,
-      text: `已${existed ? '写入' : '创建'} ${relPath}（+${additions} / -${deletions} 行，已记录 Checkpoint ${run.turnId}）。${diagNote || ''}`,
+      text: `已${existed ? '写入' : '创建'} ${relPath}（+${additions} / -${deletions} 行${ckptNote}）。${diagNote || ''}`,
       edit,
     };
   }
@@ -1300,7 +1330,7 @@ function createStandardAgentRuntime(deps = {}) {
     const rawPath = String(args?.path || '').trim();
     if (!rawPath) return { ok: false, text: '缺少必填参数 path' };
 
-    const { absPath, relPath } = resolveProjectPath(run.projectRoot, rawPath, { allowRoot: false });
+    const { absPath, relPath, isExtraRoot } = resolveProjectPath(run.projectRoot, rawPath, { allowRoot: false, extraAllowedRoots });
     let beforeText = '';
     let textFormat = null;
     try {
@@ -1383,10 +1413,12 @@ function createStandardAgentRuntime(deps = {}) {
       beforeText,
       afterText: finalAfterText,
       textFormat,
+      skipCheckpoint: isExtraRoot,
     });
+    const ckptNote = edit.checkpointed ? `，已记录 Checkpoint ${run.turnId}` : '';
     return {
       ok: true,
-      text: `已完成 ${relPath} 的 ${totalReplacements} 处替换（+${additions} / -${deletions} 行，已记录 Checkpoint ${run.turnId}）。${diagNote || ''}`,
+      text: `已完成 ${relPath} 的 ${totalReplacements} 处替换（+${additions} / -${deletions} 行${ckptNote}）。${diagNote || ''}`,
       edit,
     };
   }
@@ -2586,6 +2618,7 @@ function createStandardAgentRuntime(deps = {}) {
     const systemPrompt = assembleSystemPrompt({
       projectRoot,
       mode,
+      spaceMode: String(params.spaceMode || '').trim().toLowerCase() || 'dev',
       cfg,
       skills: discoveredSkills,
       rules,

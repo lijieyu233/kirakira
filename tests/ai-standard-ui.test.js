@@ -19,7 +19,7 @@ async function until(fn, timeout = 2000) {
   throw new Error('等待条件超时');
 }
 
-function createPanelFixture(extraFiles = {}) {
+function createPanelFixture(extraFiles = {}, beforeEval = null) {
   const dom = new JSDOM(html, {
     runScripts: 'outside-only',
     pretendToBeVisual: true,
@@ -268,6 +268,7 @@ function createPanelFixture(extraFiles = {}) {
     '  return {aiAfterResult,',
     '  window.__testReplay = (list, preserve) => { msgs = list; replayMsgs(preserve); }; window.__testGetMsgs = () => msgs; window.__testOpenSession = openSession;\n  return {aiAfterResult,'
   );
+  if (typeof beforeEval === 'function') beforeEval(w, projectRoot);
   w.eval(instrumented);
   w.AiPanel.init();
   w.App.showAi();
@@ -1067,7 +1068,912 @@ async function test(name, fn) {
     }
   });
 
-  await test('6. 普通助手运行中：待发队列展示编辑/插入/撤回，已插入指令展示「下一步」并支持撤回与注入消失', async () => {
+  await test('7. 三模式切换(#ai-std-mode与/问答/执行)、重新生成、删除运行中会话不复活、压缩留卡与计划卡审批执行', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    try {
+      await w.AiPanel.setConfig({
+        engine: 'standard',
+        baseUrl: 'https://api.example.com/v1',
+        model: 'deepseek-reasoner',
+      });
+      w.AiPanel.refreshModelSel?.();
+
+      // 1) #ai-std-mode 三模式切换 + /问答 / /执行
+      const modeSel = doc.getElementById('ai-std-mode');
+      assert(modeSel, '应存在三模式下拉框 #ai-std-mode');
+      assert.equal(modeSel.classList.contains('hidden'), false);
+      assert.equal(modeSel.value, 'agent');
+
+      const input = doc.getElementById('ai-input');
+      input.value = '/问答';
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await tick();
+      assert.equal(w.AiPanel.getStandardMode(), 'ask');
+      assert.equal(modeSel.value, 'ask');
+      assert.equal(doc.querySelector('#ai-perm .ai-perm-text').textContent, '问答模式');
+
+      input.value = '/执行';
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await tick();
+      assert.equal(w.AiPanel.getStandardMode(), 'agent');
+      assert.equal(modeSel.value, 'agent');
+
+      // 2) 发送消息 -> 接收 plan_ready 卡片 -> 一键「批准并开始执行」
+      input.value = '请规划并检查 src/demo.js';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 1);
+      const sid = f.state.runs[0].sessionId;
+
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_1', turnId: 'turn_1' });
+      f.state.onEvent({
+        type: 'plan_ready',
+        sessionId: sid,
+        plan: { title: '结构改造计划', summary: '先读后改', steps: ['步骤一', '步骤二'], files: ['src/demo.js'] },
+      });
+      f.state.onEvent({ type: 'text_delta', sessionId: sid, delta: '这是初版规划说明' });
+      f.state.onEvent({ type: 'run_end', sessionId: sid, status: 'done', turnId: 'turn_1' });
+      await tick();
+
+      const planCard = doc.querySelector('.ai-plan-card');
+      assert(planCard, 'plan_ready 应渲染 .ai-plan-card');
+      assert.match(planCard.textContent, /结构改造计划/);
+
+      w.AiPanel.setStandardMode('plan');
+      planCard.querySelector('[data-plan-action="approve"]').click();
+      await until(() => f.state.runs.length === 2);
+      assert.equal(w.AiPanel.getStandardMode(), 'agent');
+      assert.match(f.state.runs[1].prompt, /已批准上述计划/);
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_2', turnId: 'turn_2' });
+      f.state.onEvent({ type: 'text_delta', sessionId: sid, delta: '初次执行答复' });
+      f.state.onEvent({ type: 'run_end', sessionId: sid, status: 'done', turnId: 'turn_2' });
+      await tick();
+
+      // 3) 点击「重新生成」必须清理旧计划/反馈并路由到 standard.run（而非旧 ai.chat）
+      const regenBtn = doc.querySelector('.ai-regen');
+      assert(regenBtn, '应渲染重新生成按钮');
+      regenBtn.click();
+      await until(() => f.state.runs.length === 3);
+      assert.equal(f.state.runs[2].sessionId, sid);
+      assert.match(f.state.runs[2].prompt, /已批准上述计划/);
+
+      // 发出编辑 Diff 卡片后结束
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_3', turnId: 'turn_3' });
+      f.state.onEvent({
+        type: 'tool_end',
+        sessionId: sid,
+        callId: 'call_e1',
+        name: 'replace_edit',
+        ok: true,
+        text: '已修改',
+        edit: { relPath: 'src/demo.js', beforeText: 'a\n', afterText: 'b\n', additions: 1, deletions: 1, turnId: 'turn_3' },
+      });
+      f.state.onEvent({ type: 'text_delta', sessionId: sid, delta: '已完成修改' });
+      f.state.onEvent({ type: 'run_end', sessionId: sid, status: 'done', turnId: 'turn_3' });
+      await tick();
+      assert(doc.querySelector('.ai-edit'), '应渲染 Diff 卡片');
+
+      // 4) /压缩上下文 保留匹配尾部 Diff 卡并渲染 .ai-compact-divider，同时严格保持 msgs.length
+      f.state.compacts.length = 0;
+      w.myIDE.ai.standard.compact = async (sessionId, opts) => {
+        f.state.compacts.push({ sessionId, opts });
+        return {
+          ok: true,
+          sessionId,
+          compacted: true,
+          beforeTokens: 24000,
+          afterTokens: 4800,
+          messages: [
+            { role: 'user', content: '早期摘要内容' },
+            { role: 'assistant', content: '已完成修改' },
+          ],
+        };
+      };
+      input.value = '/压缩上下文';
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await until(() => f.state.compacts.length === 1);
+      await tick();
+      assert.equal(w.__testGetMsgs().length, 2);
+      assert(doc.querySelector('.ai-compact-divider'), '压缩后首条摘要应渲染 .ai-compact-divider');
+      assert(doc.querySelector('.ai-edit'), '压缩后匹配到的尾部消息应保留原有 Diff 卡片');
+
+      // 5) 删除正在运行的会话：立即中止且延迟 run_end 不复活本地历史
+      input.value = '启动长任务等待删除';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 4);
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_4', turnId: 'turn_4' });
+
+      doc.getElementById('panel-sessions')?.classList.remove('hidden');
+      w.AiPanel.syncSessionSidebar(true);
+      await tick();
+      const targetRow = doc.querySelector('.ai-hist-row');
+      assert(targetRow, '历史栏应存在当前会话行');
+      const scope = 'myide-ai-sessions:' + f.projectRoot;
+      const beforeDel = JSON.parse(w.localStorage.getItem(scope) || '[]');
+      assert.equal(beforeDel.length, 1);
+
+      const triggerRow = targetRow.querySelector('.ai-hist-open') || targetRow;
+      triggerRow.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      const menuDel = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => /删除/.test(el.textContent));
+      assert(menuDel, '右键菜单应含删除项');
+      menuDel.click();
+      await until(() => f.state.aborts.includes(sid));
+      // 模拟迟到 run_end：绝不能把已删会话写回 localStorage
+      f.state.onEvent({ type: 'run_end', sessionId: sid, status: 'aborted', turnId: 'turn_4' });
+      await tick();
+      const afterDel = JSON.parse(w.localStorage.getItem(scope) || '[]');
+      assert.equal(afterDel.some(x => x.id === sid), false, '删除正在运行的会话后不得被 run_end 复活');
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('8. 设置页：9 域工具包策略读写、未改权限不误覆盖与 MCP 透传 App.root + toggleExternal', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    const mcpCalls = { getConfig: [], saveConfig: [], toggleExternal: [] };
+    w.myIDE.fs.pickFile = async () => '';
+    w.myIDE.ai.permissions = async () => ({
+      ok: true,
+      root: f.projectRoot,
+      config: { permWrite: 'deny', permRun: 'deny', codexPermission: 'full-access', antigravityPermission: 'ask', allowPaths: [], denyCmds: [] },
+      permissions: {},
+    });
+    let extEnabled = true;
+    w.myIDE.ai.standard.mcp = {
+      getConfig: async root => {
+        mcpCalls.getConfig.push(root);
+        return {
+          ok: true,
+          config: { servers: [], disabledExternalIds: extEnabled ? [] : ['ext-1'] },
+        };
+      },
+      saveConfig: async (cfg, root) => {
+        mcpCalls.saveConfig.push({ cfg, root });
+        return { ok: true, config: { servers: cfg.servers || [], disabledExternalIds: cfg.disabledExternalIds || [] } };
+      },
+      toggleExternal: async (id, enabled, root) => {
+        mcpCalls.toggleExternal.push({ id, enabled, root });
+        if (id === 'ext-1') extEnabled = !!enabled;
+        return { ok: true, id, enabled: extEnabled };
+      },
+      connect: async () => ({ ok: true }),
+      disconnect: async () => ({ ok: true }),
+      status: async () => ({
+        ok: true,
+        servers: [{
+          id: 'ext-1',
+          name: 'Ext MCP',
+          source: 'antigravity',
+          readonly: true,
+          enabled: extEnabled,
+          status: extEnabled ? 'connected' : 'disconnected',
+          toolsCount: extEnabled ? 2 : 0,
+          transport: 'stdio',
+        }],
+      }),
+    };
+    w.myIDE.ai.standard.skills = { list: async () => ({ ok: true, skills: [], rules: [] }) };
+    w.myIDE.ai.standard.memory = { list: async () => ({ ok: true, items: [] }) };
+    w.eval(settingsSource);
+    try {
+      await w.AiPanel.setConfig({
+        engine: 'standard',
+        baseUrl: 'https://api.example.com/v1',
+        model: 'deepseek-chat',
+        permWrite: 'deny',
+        permRun: 'deny',
+        codexPermission: 'full-access',
+      });
+      w.Settings.open('ai');
+      await until(() => mcpCalls.getConfig.length === 1);
+      assert.equal(mcpCalls.getConfig[0], f.projectRoot, 'MCP getConfig 应透传 App.root');
+
+      // 切换外部 MCP 优先调 toggleExternal 并透传 App.root
+      await until(() => doc.querySelector('[data-mcp-id="ext-1"] [data-mcp-op="disable-external"]'));
+      const toggleBtn = doc.querySelector('[data-mcp-id="ext-1"] [data-mcp-op="disable-external"]');
+      assert(toggleBtn);
+      toggleBtn.click();
+      await until(() => mcpCalls.toggleExternal.length === 1);
+      assert.deepEqual(mcpCalls.toggleExternal[0], { id: 'ext-1', enabled: false, root: f.projectRoot });
+
+      // 验证 9 个工具包域开关并修改 git='readonly', browser='disabled'
+      const tkSegs = doc.querySelectorAll('.ai-tk-seg');
+      assert.equal(tkSegs.length, 9, '设置页应渲染 9 个工作台工具域策略行');
+      doc.querySelector('[data-tk-domain="git"] button[data-tk-val="readonly"]').click();
+      doc.querySelector('[data-tk-domain="browser"] button[data-tk-val="disabled"]').click();
+
+      // 仅改 apiKey 且未改动权限下拉框时，保存不得覆盖现有权限或跨引擎权限
+      f.state.permissionUpdates.length = 0;
+      doc.getElementById('ai-cfg-key').value = 'sk-new-key';
+      doc.getElementById('ai-cfg-save').click();
+      await tick();
+
+      const saved = w.AiPanel.getConfig();
+      assert.equal(saved.toolkitPolicy.git, 'readonly');
+      assert.equal(saved.toolkitPolicy.browser, 'disabled');
+      assert.equal(saved.permWrite, 'deny');
+      assert.equal(saved.codexPermission, 'full-access');
+      assert.equal(f.state.permissionUpdates.length, 0, '未手动改动权限下拉框时不得向主进程写入新权限');
+
+      // 重开设置页回显 toolkitPolicy
+      w.Modal.hide();
+      w.Settings.open('ai');
+      assert.equal(doc.querySelector('[data-tk-domain="git"] button.is-active').dataset.tkVal, 'readonly');
+      assert.equal(doc.querySelector('[data-tk-domain="browser"] button.is-active').dataset.tkVal, 'disabled');
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('9. 统一工作台扩展工具策略：跨标准助手/Codex/DSH显隐一致并同步过滤原生注入工具', async () => {
+    const dom = new JSDOM(html, {
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
+      url: 'http://localhost',
+    });
+    const w = dom.window;
+    const doc = w.document;
+    const codexCalls = [];
+    const dshCalls = [];
+    w.App = {
+      root: 'C:/work/kirakira-project',
+      showAi() { doc.getElementById('ai-panel').classList.remove('hidden'); },
+      refreshAll() {},
+      getPageContext() { return { id: 'project', name: '项目', projectContext: true }; },
+      getTool() { return 'project'; },
+      showTool() {},
+      hideSideTool() {},
+    };
+    w.Viewer = { activeTab: null };
+    w.MI = { toast() {}, log() {}, copyText: async () => true };
+    w.Settings = { open() {} };
+    w.Modal = {
+      stack: [],
+      show(box) { this.stack.push(box); doc.getElementById('modal-mask').replaceChildren(box); doc.getElementById('modal-mask').classList.remove('hidden'); },
+      hide() { const box = this.stack.pop(); box?.onModalHide?.(); doc.getElementById('modal-mask').replaceChildren(); doc.getElementById('modal-mask').classList.add('hidden'); },
+      async confirm() { return true; },
+    };
+    w.Shortcuts = { cancelCapture() {}, onChanged: () => () => {} };
+    w.myIDE = {
+      fs: { readFile: async () => ({ error: 'ENOENT' }), readDir: async () => [], listAll: async () => ({ files: [] }), pickFile: async () => '' },
+      ai: {
+        permissions: async () => ({ ok: true, root: w.App.root, config: { permWrite: 'confirm', permRun: 'confirm' }, permissions: {} }),
+        updatePermissions: async (_r, cfg) => ({ ok: true, root: w.App.root, config: cfg, permissions: {} }),
+        clearSession: async () => ({ ok: true }),
+        onPermissionsChanged() {},
+        onStopped() {},
+        onChunk() {},
+        onDone() {},
+        codexOptions: async (_cfg, _sid, tools) => { codexCalls.push(tools); return { ok: true, configOptions: [] }; },
+        dshOptions: async (_cfg, _sid, tools) => { dshCalls.push(tools); return { ok: true, configOptions: [] }; },
+        standard: { onEvent() { return () => {}; }, onInvokeTool() { return () => {}; }, models: async () => ({ ok: true, models: [] }) },
+      },
+    };
+    try {
+      for (const rel of ['ai-workbench-tools.js', 'ai-project-tools.js', 'ai-browser-tools.js', 'ai-ssh-tools.js', 'ai-launch-tools.js']) {
+        w.eval(fs.readFileSync(path.join(__dirname, '../renderer', rel), 'utf8'));
+      }
+      w.eval(panelSource);
+      w.eval(settingsSource);
+      w.AiPanel.init();
+      w.App.showAi();
+
+      // 1) 设置页跨引擎显隐校验：standard / codex / codex-cli / dsh / dsh-cli 均可见，antigravity* 隐藏
+      w.Settings.open('ai');
+      const wrap = doc.getElementById('ai-cfg-toolkits-wrap');
+      assert(wrap, '设置页应存在独立 #ai-cfg-toolkits-wrap 分组');
+      const clickEngine = id => doc.querySelector(`.set-eng-pill[data-eng="${id}"]`).click();
+      for (const eng of ['standard', 'codex', 'codex-cli', 'dsh', 'dsh-cli']) {
+        clickEngine(eng);
+        assert.equal(wrap.classList.contains('hidden'), false, `${eng} 下工作台扩展工具应可见`);
+      }
+      for (const eng of ['antigravity', 'antigravity-desktop']) {
+        clickEngine(eng);
+        assert.equal(wrap.classList.contains('hidden'), true, `${eng} 下工作台扩展工具应隐藏`);
+      }
+
+      // 切回 codex 并在设置页设置 browser=disabled, git=readonly 后保存
+      clickEngine('codex');
+      doc.querySelector('[data-tk-domain="browser"] button[data-tk-val="disabled"]').click();
+      doc.querySelector('[data-tk-domain="git"] button[data-tk-val="readonly"]').click();
+      doc.getElementById('ai-cfg-save').click();
+      await until(() => codexCalls.length >= 1);
+
+      const codexNames = codexCalls[codexCalls.length - 1].map(t => t.function.name);
+      assert.equal(codexNames.some(n => n.startsWith('browser_')), false, 'Codex 不得注入已关闭的 browser_* 工具');
+      assert.ok(codexNames.includes('git_state'), 'Codex 仅只读域应保留 git_state');
+      assert.equal(codexNames.includes('git_control'), false, 'Codex 仅只读域不得注入 git_control');
+
+      // 切到 DSH 验证同样受统一 toolkitPolicy 过滤
+      await w.AiPanel.setConfig({ engine: 'dsh' });
+      await until(() => dshCalls.length >= 1);
+      const dshNames = dshCalls[dshCalls.length - 1].map(t => t.function.name);
+      assert.equal(dshNames.some(n => n.startsWith('browser_')), false, 'DSH 不得注入已关闭的 browser_* 工具');
+      assert.ok(dshNames.includes('git_state'), 'DSH 仅只读域应保留 git_state');
+      assert.equal(dshNames.includes('git_control'), false, 'DSH 仅只读域不得注入 git_control');
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  await test('10. 普通助手跨项目会话栏展示（默认折叠+其他工作区）、大小写变体一致改名/删除与新对话标题', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    const otherRoot = 'D:/work/other-project';
+    const otherRootVariant = 'd:\\work\\other-project';
+    const thirdRoot = 'C:/work/third-project';
+    const thirdRootVariant = 'c:\\work\\third-project';
+    const legacyRoot = 'E:/old/legacy-project';
+    const diskSessions = [
+      {
+        id: 's-other-disk',
+        title: '另一个项目的历史问答',
+        projectRoot: otherRoot,
+        ts: Date.now() - 5000,
+        msgs: [
+          { role: 'user', content: '另一个项目的问题', _text: '另一个项目的问题' },
+          { role: 'assistant', content: '另一个项目的答复' },
+        ],
+      },
+    ];
+    let savedOther = null;
+    let deletedOther = null;
+    w.App.getProjects = () => [{ path: f.projectRoot }, { path: otherRoot }, { path: thirdRoot }];
+    w.myIDE.ai.standard.sessions = {
+      list: async root => ({ ok: true, sessions: diskSessions.filter(s => s.projectRoot === root) }),
+      listAll: async () => ({ ok: true, sessions: diskSessions.map(({ id, title, projectRoot, ts }) => ({ id, title, projectRoot, ts })) }),
+      get: async (root, id) => ({ ok: true, session: diskSessions.find(s => s.projectRoot === root && s.id === id) || null }),
+      save: async (root, data) => { savedOther = { root, data }; return { ok: true }; },
+      delete: async (root, id) => { deletedOther = { root, id }; return { ok: true }; },
+    };
+
+    try {
+      // 预置当前项目、已登记跨项目（含大小写变体键）及未登记旧历史目录
+      w.localStorage.setItem('myide-ai-sessions:' + f.projectRoot, JSON.stringify([
+        { id: 's-cur-1', title: '当前项目讨论', ts: Date.now() - 1000, msgs: [{ role: 'user', content: 'hi', _text: 'hi' }] },
+      ]));
+      w.localStorage.setItem('myide-ai-sessions:' + thirdRootVariant, JSON.stringify([
+        { id: 's-third-1', title: '第三个项目草稿', ts: Date.now() - 2000, msgs: [{ role: 'user', content: 'three', _text: 'three' }] },
+      ]));
+      w.localStorage.setItem('myide-ai-sessions:' + legacyRoot, JSON.stringify([
+        { id: 's-legacy-1', title: '未登记旧目录会话', ts: Date.now() - 9000, msgs: [{ role: 'user', content: 'old', _text: 'old' }] },
+      ]));
+      w.localStorage.setItem('myide-ai-sessions:' + otherRootVariant, JSON.stringify([
+        { id: 's-other-local', title: '另一个项目本地变体', ts: Date.now() - 6000, msgs: [{ role: 'user', content: 'v', _text: 'v' }] },
+      ]));
+
+      doc.getElementById('panel-sessions')?.classList.remove('hidden');
+      w.AiPanel.syncSessionSidebar(true);
+      await until(() => doc.querySelectorAll('.ai-hist-row').length === 5);
+
+      // 默认仅展开当前项目分组，其余非当前已登记分组默认折叠；未登记旧目录收进「其他工作区」
+      const normPath = p => String(p || '').replace(/\\/g, '/').toLowerCase();
+      const curGroup = [...doc.querySelectorAll('.ai-hist-group')].find(g => normPath(g.dataset.root) === normPath(f.projectRoot));
+      const otherGroup = [...doc.querySelectorAll('.ai-hist-group')].find(g => normPath(g.dataset.root) === normPath(otherRoot));
+      const thirdGroup = [...doc.querySelectorAll('.ai-hist-group')].find(g => normPath(g.dataset.root) === normPath(thirdRoot));
+      const legacyGroup = [...doc.querySelectorAll('.ai-hist-group')].find(g => normPath(g.dataset.root) === normPath(legacyRoot));
+      assert(curGroup && !curGroup.querySelector('.ai-hist-items').hidden, '当前项目分组应默认展开');
+      assert(otherGroup && otherGroup.querySelector('.ai-hist-items').hidden, '非当前项目分组应默认折叠');
+      assert(thirdGroup && thirdGroup.querySelector('.ai-hist-items').hidden, '第三个非当前项目分组应默认折叠');
+      assert(legacyGroup && legacyGroup.hidden, '未登记旧目录应默认折叠进其他工作区');
+
+      const otherToggleBtn = doc.querySelector('[data-hist-other]');
+      assert(otherToggleBtn, '存在未登记旧目录时应显示其他工作区抽屉按钮');
+      assert.equal(otherToggleBtn.getAttribute('aria-expanded'), 'false');
+      otherToggleBtn.click();
+      await tick();
+      assert.equal(legacyGroup.hidden, false, '展开其他工作区后应显示旧目录分组');
+
+      // 新建空白会话：标题应为「新对话」，绝不出现「（空对话）」
+      doc.getElementById('ai-new').click();
+      await tick();
+      assert.equal(doc.getElementById('ai-current-session').textContent, '新对话');
+
+      // 先展开目标分组，再点击跨项目磁盘会话；打开后目标分组应保持展开并加载正文
+      otherGroup.querySelector('[data-hist-toggle]').click();
+      await tick();
+      assert.equal(otherGroup.querySelector('.ai-hist-items').hidden, false);
+      const diskRow = doc.querySelector('.ai-hist-row[data-id="s-other-disk"]');
+      assert(diskRow);
+      diskRow.querySelector('.ai-hist-open').click();
+      await until(() => doc.getElementById('ai-current-session').textContent === '另一个项目的历史问答');
+      assert(doc.getElementById('ai-msgs').textContent.includes('另一个项目的答复'));
+      const reopenedOtherGroup = [...doc.querySelectorAll('.ai-hist-group')].find(g => normPath(g.dataset.root) === normPath(otherRoot));
+      assert.equal(reopenedOtherGroup.querySelector('.ai-hist-items').hidden, false, '跨项目打开会话后目标分组必须展开');
+
+      // 跨项目会话重命名同步磁盘与变体缓存
+      const renamedTitle = '已重命名的跨项目会话';
+      const diskRowAgain = doc.querySelector('.ai-hist-row[data-id="s-other-disk"]');
+      diskRowAgain.querySelector('.ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      const renItem = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => /重命名/.test(el.textContent));
+      assert(renItem, '跨项目会话右键菜单应含重命名');
+      renItem.click();
+      await tick();
+      const renInput = doc.querySelector('.ai-hist-edit, input.ai-hist-rename, .ai-hist-row input');
+      if (renInput) {
+        renInput.value = renamedTitle;
+        renInput.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await until(() => savedOther?.data?.title === renamedTitle);
+      }
+
+      // 跨项目会话删除：大小写/斜杠不同变体键也必须一并清理，不能复活
+      thirdGroup.querySelector('[data-hist-toggle]').click();
+      await tick();
+      const thirdRow = doc.querySelector('.ai-hist-row[data-id="s-third-1"]');
+      assert(thirdRow);
+      thirdRow.querySelector('.ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      const delItem = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => /删除/.test(el.textContent));
+      assert(delItem, '普通助手跨项目会话应支持删除本地记录');
+      delItem.click();
+      await until(() => deletedOther?.id === 's-third-1');
+      assert.equal(doc.querySelector('.ai-hist-row[data-id="s-third-1"]'), null);
+      assert.deepEqual(JSON.parse(w.localStorage.getItem('myide-ai-sessions:' + thirdRootVariant)), [], '大小写变体 localStorage 键下的记录也必须清空');
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('11. 工作台只读工具不得误调 authorize 且保持 round=0，写工具正常授权与学习空间透传 studyRoot', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const authCalls = [];
+    const workbenchCalls = [];
+    const projectCalls = [];
+    const studyRoot = 'D:/document/学习';
+    try {
+      w.eval(fs.readFileSync(path.join(__dirname, '../renderer/ai-workbench-tools.js'), 'utf8'));
+      w.eval(fs.readFileSync(path.join(__dirname, '../renderer/ai-project-tools.js'), 'utf8'));
+      w.AiPanel.init();
+      w.App.showAi();
+      await w.AiPanel.setConfig({ engine: 'standard', baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
+
+      // 切到学习空间（无 projectContext），验证 askWithStudyContext 保留 study 上下文附件并透传 studyRoot
+      w.App.getPageContext = () => ({ id: 'project', name: '学习工作台', projectContext: false, spaceMode: 'study', studyActive: true });
+      w.App.getStudyRoot = () => studyRoot;
+      w.myIDE.ai.authorize = async (ctx, call) => {
+        authCalls.push({ ctx, call });
+        const hasEffect = w.AiWorkbenchTools?.has(call.name) && Boolean(w.AiWorkbenchTools.effect?.(call));
+        if (!hasEffect) return { ok: false, error: '只读应用工具无需批准' };
+        return { ok: true };
+      };
+      w.myIDE.ai.workbench = async (ctx, call) => { workbenchCalls.push({ ctx, call }); return { ok: true, tool: call.name, state: { ok: true } }; };
+      w.myIDE.ai.project = async (ctx, call) => { projectCalls.push({ ctx, call }); return { ok: true, current: studyRoot, projects: [studyRoot] }; };
+
+      w.AiPanel.askWithStudyContext({
+        prompt: '基于字幕生成大纲',
+        attachment: { path: 'study-context-v4.json', content: '{"video":"v4"}' },
+        autoSend: true,
+      });
+      await until(() => f.state.runs.length === 1);
+      assert.equal(f.state.runs[0].projectRoot, studyRoot, '学习空间应透传 studyRoot 作为 projectRoot');
+      assert.equal(f.state.runs[0].spaceMode, 'study', '学习空间应向标准助手运行时透传 spaceMode=study');
+      assert(f.state.runs[0].attachments.some(a => a.name === 'study-context-v4.json'), '学习上下文附件不得被 !usesProjectContext 过滤掉');
+
+      const sid = f.state.runs[0].sessionId;
+      const registeredCtx = { requestId: 'run_1', sessionId: sid, rootId: studyRoot, generation: 1, round: 0 };
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_1', turnId: 'turn_1' });
+      f.state.onEvent({ type: 'round_start', sessionId: sid, round: 3 });
+
+      for (const [idx, call] of [
+        { name: 'study_state', args: {} },
+        { name: 'ui_state', args: {} },
+        { name: 'workbench_state', args: { module: 'project' } },
+        { name: 'project_list', args: {} },
+      ].entries()) {
+        await f.state.onInvokeTool({
+          invokeId: `inv_ro_${idx}`,
+          sessionId: sid,
+          runId: 'run_1',
+          callId: `c_ro_${idx}`,
+          name: call.name,
+          args: call.args,
+          projectRoot: studyRoot,
+          authContext: registeredCtx,
+        });
+      }
+
+      assert.equal(authCalls.length, 0, '只读工作台/项目工具绝不得触发 ai.authorize');
+      assert.equal(workbenchCalls.length, 3);
+      assert.equal(projectCalls.length, 1);
+      assert.equal(workbenchCalls[0].ctx.round, 0, 'workbench 调用的 authContext.round 必须严格保持为 0');
+      assert.equal(projectCalls[0].ctx.round, 0, 'project 调用的 authContext.round 必须严格保持为 0');
+      assert.equal(f.state.toolResults.length, 4);
+      for (const item of f.state.toolResults) {
+        assert.equal(item.res.ok, true, `只读工具 ${item.invokeId} 应成功返回`);
+        assert(!String(item.res.text || '').includes('只读应用工具无需批准'));
+      }
+
+      // 写/控工作台工具必须触发 authorize 且 authContext.round 保持 0
+      await f.state.onInvokeTool({
+        invokeId: 'inv_wr_1',
+        sessionId: sid,
+        runId: 'run_1',
+        callId: 'c_wr_1',
+        name: 'settings_write',
+        args: { operation: 'open', page: 'ai' },
+        projectRoot: studyRoot,
+        authContext: registeredCtx,
+      });
+      assert.equal(authCalls.length, 1, '带副作用的工作台工具必须调用 ai.authorize');
+      assert.equal(authCalls[0].ctx.round, 0, 'authContext.round 必须严格保持为 0，不能被 run.round=3 覆盖');
+      assert.equal(workbenchCalls.length, 4);
+      assert.equal(f.state.toolResults.at(-1).res.ok, true);
+
+      f.state.onEvent({ type: 'run_end', sessionId: sid, status: 'done', turnId: 'turn_1' });
+      await tick();
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('12. 跨项目普通助手会话保留原项目 projectRoot 且只读工作台工具正常返回真实数据', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    const otherRoot = 'D:/work/other-ide';
+    const authCalls = [];
+    const diskSessions = [
+      {
+        id: 's-other-cross',
+        title: '你好',
+        projectRoot: otherRoot,
+        ts: Date.now() - 2000,
+        msgs: [
+          { role: 'user', content: '你好', _text: '你好' },
+          { role: 'assistant', content: '你好，当前项目是 other-ide。' },
+        ],
+      },
+    ];
+    try {
+      w.eval(fs.readFileSync(path.join(__dirname, '../renderer/ai-workbench-tools.js'), 'utf8'));
+      w.eval(fs.readFileSync(path.join(__dirname, '../renderer/ai-project-tools.js'), 'utf8'));
+      w.AiPanel.init();
+      w.App.showAi();
+      await w.AiPanel.setConfig({ engine: 'standard', baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
+
+      w.myIDE.ai.standard.sessions = {
+        list: async root => ({ ok: true, sessions: diskSessions.filter(s => s.projectRoot === root) }),
+        listAll: async () => ({ ok: true, sessions: diskSessions.map(({ id, title, projectRoot, ts }) => ({ id, title, projectRoot, ts })) }),
+        get: async (root, id) => ({ ok: true, session: diskSessions.find(s => s.projectRoot === root && s.id === id) || null }),
+        save: async () => ({ ok: true }),
+        delete: async () => ({ ok: true }),
+      };
+      w.myIDE.ai.authorize = async (ctx, call) => {
+        authCalls.push({ ctx, call });
+        return { ok: false, error: '只读应用工具无需批准' };
+      };
+      w.myIDE.ai.project = async (_ctx, call) => ({ ok: true, tool: call.name, current: f.projectRoot, projects: [f.projectRoot, otherRoot] });
+      w.myIDE.ai.workbench = async (_ctx, call) => ({ ok: true, tool: call.name, module: call.args?.module || 'ui', root: otherRoot });
+
+      doc.getElementById('panel-sessions')?.classList.remove('hidden');
+      w.AiPanel.syncSessionSidebar(true);
+      await until(() => doc.querySelector('.ai-hist-row[data-id="s-other-cross"]'));
+      const crossGroup = doc.querySelector('.ai-hist-row[data-id="s-other-cross"]').closest('.ai-hist-group');
+      crossGroup.querySelector('[data-hist-toggle]').click();
+      await tick();
+      doc.querySelector('.ai-hist-row[data-id="s-other-cross"] .ai-hist-open').click();
+      await until(() => doc.getElementById('ai-current-session').textContent === '你好');
+
+      doc.getElementById('ai-input').value = '查看项目并生成图片';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 1);
+      assert.equal(f.state.runs[0].projectRoot, otherRoot, '跨项目普通助手会话必须透传原会话所属项目的 projectRoot');
+
+      const sid = f.state.runs[0].sessionId;
+      const registeredCtx = { requestId: 'run_cross', sessionId: sid, rootId: otherRoot, generation: 1, round: 0 };
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_cross', turnId: 'turn_cross' });
+      for (const [idx, call] of [
+        { name: 'project_list', args: {} },
+        { name: 'ui_state', args: {} },
+        { name: 'workbench_state', args: { module: 'project' } },
+      ].entries()) {
+        await f.state.onInvokeTool({
+          invokeId: `inv_cross_${idx}`,
+          sessionId: sid,
+          runId: 'run_cross',
+          callId: `c_cross_${idx}`,
+          name: call.name,
+          args: call.args,
+          projectRoot: otherRoot,
+          authContext: registeredCtx,
+        });
+      }
+
+      assert.equal(authCalls.length, 0);
+      assert.equal(f.state.toolResults.length, 3);
+      const parsed0 = JSON.parse(f.state.toolResults[0].res.text);
+      const parsed1 = JSON.parse(f.state.toolResults[1].res.text);
+      const parsed2 = JSON.parse(f.state.toolResults[2].res.text);
+      assert.equal(f.state.toolResults[0].res.ok, true);
+      assert.deepEqual(parsed0.projects, [f.projectRoot, otherRoot]);
+      assert.equal(f.state.toolResults[1].res.ok, true);
+      assert.equal(parsed1.tool, 'ui_state');
+      assert.equal(f.state.toolResults[2].res.ok, true);
+      assert.equal(parsed2.module, 'project');
+
+      f.state.onEvent({ type: 'run_end', sessionId: sid, status: 'done', turnId: 'turn_cross' });
+      await tick();
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('13. 普通助手支持项目分组归档、单条会话归档与「查看已归档」切换及取消归档', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    const otherRoot = 'D:/work/archive-project';
+    const savedDisk = [];
+    const diskSessions = [
+      {
+        id: 's-arch-proj-1',
+        title: '归档项目下的会话',
+        projectRoot: otherRoot,
+        ts: Date.now() - 3000,
+        msgs: [{ role: 'user', content: 'q1', _text: 'q1' }],
+      },
+    ];
+    w.App.getProjects = () => [{ path: f.projectRoot }, { path: otherRoot }];
+    w.myIDE.ai.standard.sessions = {
+      list: async root => ({ ok: true, sessions: diskSessions.filter(s => s.projectRoot === root) }),
+      listAll: async () => ({ ok: true, sessions: diskSessions.map(({ id, title, projectRoot, ts, archived }) => ({ id, title, projectRoot, ts, archived })) }),
+      get: async (root, id) => ({ ok: true, session: diskSessions.find(s => s.projectRoot === root && s.id === id) || null }),
+      save: async (root, data) => { savedDisk.push({ root, id: data.id, archived: Boolean(data.archived) }); return { ok: true }; },
+      delete: async () => ({ ok: true }),
+    };
+
+    try {
+      w.localStorage.setItem('myide-ai-sessions:' + f.projectRoot, JSON.stringify([
+        { id: 's-cur-keep', title: '保留在主列表的会话', ts: Date.now() - 1000, msgs: [{ role: 'user', content: 'keep', _text: 'keep' }] },
+        { id: 's-cur-arch', title: '待归档的单条会话', ts: Date.now() - 2000, msgs: [{ role: 'user', content: 'arch', _text: 'arch' }] },
+      ]));
+
+      doc.getElementById('panel-sessions')?.classList.remove('hidden');
+      w.AiPanel.syncSessionSidebar(true);
+      await until(() => doc.querySelector('.ai-hist-row[data-id="s-arch-proj-1"]'));
+
+      // 1) 右键项目分组头部，应包含「新建会话」「在资源管理器中显示」「归档」，点击归档后整个分组从主列表消失
+      const normPath = p => String(p || '').replace(/\\/g, '/').toLowerCase();
+      const projGroup = [...doc.querySelectorAll('.ai-hist-group')].find(g => normPath(g.dataset.root) === normPath(otherRoot));
+      assert(projGroup);
+      projGroup.querySelector('.ai-hist-group-head').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 12, clientY: 12 }));
+      await tick();
+      const headMenuItems = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].map(el => el.textContent.trim());
+      assert(headMenuItems.includes('新建会话'));
+      assert(headMenuItems.includes('在资源管理器中显示'));
+      assert(headMenuItems.includes('归档'));
+      doc.querySelectorAll('#ctx-menu [role="menuitem"]').forEach(el => { if (el.textContent.trim() === '归档') el.click(); });
+      await until(() => !doc.querySelector('.ai-hist-row[data-id="s-arch-proj-1"]'));
+
+      // 2) 右键单条会话，点击「归档」后从主列表消失并落盘 archived: true
+      const curArchRow = doc.querySelector('.ai-hist-row[data-id="s-cur-arch"]');
+      assert(curArchRow);
+      curArchRow.querySelector('.ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 14, clientY: 14 }));
+      await tick();
+      const rowArchiveBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.trim() === '归档');
+      assert(rowArchiveBtn, '普通助手会话右键菜单应含归档');
+      rowArchiveBtn.click();
+      await until(() => savedDisk.some(x => x.id === 's-cur-arch' && x.archived === true));
+      assert.equal(doc.querySelector('.ai-hist-row[data-id="s-cur-arch"]'), null);
+      assert(doc.querySelector('.ai-hist-row[data-id="s-cur-keep"]'), '未归档会话应留在主列表');
+
+      // 3) 点击右上角更多选项 -> 查看已归档：标题变为「已归档」，仅展示已归档项目分组与已归档会话
+      doc.querySelector('[data-hist-options]').click();
+      await tick();
+      const viewArchBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => /查看已归档/.test(el.textContent));
+      assert(viewArchBtn, '普通助手会话列表选项应含查看已归档');
+      viewArchBtn.click();
+      await until(() => doc.querySelector('[data-hist-title]')?.textContent === '已归档');
+      assert(doc.querySelector('.ai-hist-row[data-id="s-arch-proj-1"]'), '已归档视图应显示已归档项目下的会话');
+      assert(doc.querySelector('.ai-hist-row[data-id="s-cur-arch"]'), '已归档视图应显示单条已归档会话');
+      assert.equal(doc.querySelector('.ai-hist-row[data-id="s-cur-keep"]'), null, '未归档会话不应出现在已归档视图');
+
+      // 4) 在已归档视图右键项目组与单条会话，点击「取消归档」，随后切回「返回会话列表」恢复正常显示
+      const archProjGroup = [...doc.querySelectorAll('.ai-hist-group')].find(g => normPath(g.dataset.root) === normPath(otherRoot));
+      archProjGroup.querySelector('.ai-hist-group-head').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 12, clientY: 12 }));
+      await tick();
+      const unarchProjBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.trim() === '取消归档');
+      assert(unarchProjBtn, '已归档项目分组右键应含取消归档');
+      unarchProjBtn.click();
+      await until(() => !doc.querySelector('.ai-hist-row[data-id="s-arch-proj-1"]'));
+
+      doc.querySelector('.ai-hist-row[data-id="s-cur-arch"] .ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 14, clientY: 14 }));
+      await tick();
+      const unarchRowBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.trim() === '取消归档');
+      assert(unarchRowBtn, '已归档会话右键应含取消归档');
+      unarchRowBtn.click();
+      await until(() => savedDisk.some(x => x.id === 's-cur-arch' && x.archived === false));
+
+      doc.querySelector('[data-hist-options]').click();
+      await tick();
+      const backBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => /返回会话列表/.test(el.textContent));
+      assert(backBtn);
+      backBtn.click();
+      await until(() => doc.querySelector('[data-hist-title]')?.textContent === '会话');
+      assert(doc.querySelector('.ai-hist-row[data-id="s-cur-arch"]'));
+      assert(doc.querySelector('.ai-hist-row[data-id="s-arch-proj-1"]'));
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('14. 普通助手基础会话完整体验：置顶、分叉、折叠持久化、草稿保留、顶部改名、已归档禁发、跨项目批量删除与新建同步', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    const otherRoot = 'D:/work/exp-project';
+    const savedDisk = [];
+    const deletedDisk = [];
+    const diskSessions = [
+      {
+        id: 's-other-1',
+        title: '另一项目会话',
+        projectRoot: otherRoot,
+        ts: Date.now() - 5000,
+        msgs: [{ role: 'user', content: 'other q', _text: 'other q' }],
+      },
+    ];
+    const setupEnv = target => {
+      target.App.getProjects = () => [{ path: f.projectRoot }, { path: otherRoot }];
+      target.myIDE.ai.standard.sessions = {
+        list: async root => ({ ok: true, sessions: diskSessions.filter(s => s.projectRoot === root) }),
+        listAll: async () => ({ ok: true, sessions: diskSessions.map(({ id, title, projectRoot, ts, archived, pinned }) => ({ id, title, projectRoot, ts, archived, pinned })) }),
+        get: async (root, id) => ({ ok: true, session: diskSessions.find(s => s.projectRoot === root && s.id === id) || null }),
+        save: async (root, data) => { savedDisk.push({ root, id: data.id, archived: Boolean(data.archived), pinned: Boolean(data.pinned), title: data.title }); return { ok: true }; },
+        delete: async (root, id) => { deletedDisk.push({ root, id }); return { ok: true }; },
+      };
+    };
+    setupEnv(w);
+
+    try {
+      w.localStorage.setItem('myide-ai-sessions:' + f.projectRoot, JSON.stringify([
+        { id: 's-cur-new', title: '较新普通会话', renamed: true, ts: Date.now() - 1000, msgs: [{ role: 'user', content: 'new q', _text: 'new q' }, { role: 'assistant', content: 'new a' }] },
+        { id: 's-cur-old', title: '较早普通会话', renamed: true, ts: Date.now() - 4000, msgs: [{ role: 'user', content: 'old q', _text: 'old q' }, { role: 'assistant', content: 'old a' }] },
+      ]));
+
+      doc.getElementById('panel-sessions')?.classList.remove('hidden');
+      w.AiPanel.syncSessionSidebar(true);
+      await until(() => doc.querySelector('.ai-hist-row[data-id="s-other-1"]'));
+
+      // 1) 置顶较早会话 -> 应排到较新会话之前、展示图钉，并持久化 pinned: true；取消置顶恢复原序
+      const getCurRows = () => [...[...doc.querySelectorAll('.ai-hist-group')].find(g => g.dataset.root === f.projectRoot).querySelectorAll('.ai-hist-row')].map(r => r.dataset.id);
+      const oldRow = doc.querySelector('.ai-hist-row[data-id="s-cur-old"]');
+      oldRow.querySelector('.ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      const pinBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.trim() === '置顶');
+      assert(pinBtn, '普通助手会话右键应含置顶');
+      pinBtn.click();
+      await until(() => savedDisk.some(x => x.id === 's-cur-old' && x.pinned === true));
+      assert.deepEqual(getCurRows(), ['s-cur-old', 's-cur-new'], '置顶会话应排在最前');
+      assert(doc.querySelector('.ai-hist-row[data-id="s-cur-old"] .ai-hist-pin'), '置顶会话应渲染图钉');
+
+      doc.querySelector('.ai-hist-row[data-id="s-cur-old"] .ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.trim() === '取消置顶').click();
+      await until(() => savedDisk.some(x => x.id === 's-cur-old' && x.pinned === false));
+      assert.deepEqual(getCurRows(), ['s-cur-new', 's-cur-old'], '取消置顶后按时间恢复原顺序');
+
+      // 2) 分叉会话 -> 生成「（分叉）」副本、保留原消息并自动打开
+      doc.querySelector('.ai-hist-row[data-id="s-cur-old"] .ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      const forkBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.trim() === '分叉会话');
+      assert(forkBtn, '普通助手会话右键应含分叉会话');
+      forkBtn.click();
+      await until(() => doc.getElementById('ai-current-session').textContent === '较早普通会话（分叉）');
+      assert(doc.getElementById('ai-msgs').textContent.includes('old a'), '分叉会话应完整继承原对话正文');
+
+      // 3) 切换会话保留草稿，以及顶部 #ai-current-session 双击内联改名
+      const forkId = w.AiPanel.aiState().current;
+      doc.getElementById('ai-input').value = '分叉草稿未发送';
+      doc.querySelector('.ai-hist-row[data-id="s-cur-new"] .ai-hist-open').click();
+      await until(() => doc.getElementById('ai-current-session').textContent === '较新普通会话');
+      assert.equal(doc.getElementById('ai-input').value, '', '切换到其他会话时不应混入原会话草稿');
+      doc.getElementById('ai-input').value = '新会话草稿';
+      doc.querySelector(`.ai-hist-row[data-id="${forkId}"] .ai-hist-open`).click();
+      await until(() => doc.getElementById('ai-current-session').textContent === '较早普通会话（分叉）');
+      assert.equal(doc.getElementById('ai-input').value, '分叉草稿未发送', '切回原会话应恢复草稿');
+
+      const curTitleEl = doc.getElementById('ai-current-session');
+      curTitleEl.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
+      await tick();
+      const topRenameInput = doc.getElementById('ai-session-name-input');
+      assert(topRenameInput, '双击顶部会话标题应进入内联编辑');
+      topRenameInput.value = '顶部改名后的分叉';
+      topRenameInput.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await until(() => curTitleEl.textContent === '顶部改名后的分叉');
+
+      // 4) 跨项目分组点击「+」新建会话：顶部立即同步显示「新对话」与目标项目名
+      const otherGroup = [...doc.querySelectorAll('.ai-hist-group')].find(g => g.dataset.root.replace(/\\/g, '/').toLowerCase() === otherRoot.toLowerCase());
+      otherGroup.querySelector('[data-hist-add-session]').click();
+      await tick();
+      assert.equal(doc.getElementById('ai-current-session').textContent, '新对话');
+      assert(doc.getElementById('ai-session-origin').textContent.includes('exp-project'), '跨项目新建会话应同步更新顶部所属项目名');
+
+      // 5) 在已归档会话下发送消息：拦截并提示「请先取消归档再发送」
+      doc.querySelector('.ai-hist-row[data-id="s-cur-new"] .ai-hist-open').click();
+      await until(() => doc.getElementById('ai-current-session').textContent === '较新普通会话');
+      doc.querySelector('.ai-hist-row[data-id="s-cur-new"] .ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.trim() === '归档').click();
+      await until(() => savedDisk.some(x => x.id === 's-cur-new' && x.archived === true));
+      await w.AiPanel.setConfig({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
+      doc.getElementById('ai-input').value = '尝试在已归档会话发送';
+      doc.getElementById('ai-send').click();
+      await tick();
+      assert(f.state.toasts.some(t => t.type === 'err' && t.message.includes('请先取消归档再发送')), '已归档会话禁止发送并弹出提示');
+      assert.equal(f.state.runs.length, 0);
+
+      // 6) 跨项目多选批量置顶与批量删除（验证跨项目目标也会被删除）
+      const otherGroupAfter = [...doc.querySelectorAll('.ai-hist-group')].find(g => g.dataset.root.replace(/\\/g, '/').toLowerCase() === otherRoot.toLowerCase());
+      if (otherGroupAfter.querySelector('.ai-hist-items').hidden) {
+        otherGroupAfter.querySelector('[data-hist-toggle]').click();
+        await tick();
+      }
+      doc.querySelector(`.ai-hist-row[data-id="${forkId}"] .ai-hist-open`).click();
+      await until(() => doc.querySelector(`.ai-hist-row[data-id="${forkId}"]`)?.hasAttribute('aria-current'));
+      doc.querySelector('.ai-hist-row[data-id="s-other-1"] .ai-hist-open').dispatchEvent(new w.MouseEvent('click', { bubbles: true, ctrlKey: true }));
+      await tick();
+
+      // 先批量置顶两条跨项目选中会话
+      doc.querySelector('.ai-hist-row[data-id="s-other-1"] .ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      const batchMenuTexts = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].map(el => el.textContent.trim());
+      assert(batchMenuTexts.some(t => /^置顶/.test(t)), '多选菜单应包含批量置顶');
+      assert(batchMenuTexts.some(t => /^归档/.test(t)), '多选菜单应包含批量归档');
+      assert(batchMenuTexts.some(t => /删除本地记录/.test(t)), '多选菜单应包含批量删除本地记录');
+      const batchPinBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => /^置顶/.test(el.textContent.trim()));
+      batchPinBtn.click();
+      await until(() => savedDisk.some(x => x.id === forkId && x.pinned === true) && savedDisk.some(x => x.id === 's-other-1' && x.pinned === true));
+
+      // 重新多选两条并执行批量删除
+      doc.querySelector(`.ai-hist-row[data-id="${forkId}"] .ai-hist-open`).click();
+      await until(() => doc.querySelector(`.ai-hist-row[data-id="${forkId}"]`)?.hasAttribute('aria-current'));
+      doc.querySelector('.ai-hist-row[data-id="s-other-1"] .ai-hist-open').dispatchEvent(new w.MouseEvent('click', { bubbles: true, ctrlKey: true }));
+      await tick();
+      doc.querySelector('.ai-hist-row[data-id="s-other-1"] .ai-hist-open').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await tick();
+      const batchDelBtn = [...doc.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => /删除本地记录/.test(el.textContent));
+      assert(batchDelBtn, '多选菜单应包含批量删除本地记录');
+      batchDelBtn.click();
+      await until(() => deletedDisk.some(x => x.id === 's-other-1') && deletedDisk.some(x => x.id === forkId));
+      assert.equal(doc.querySelector('.ai-hist-row[data-id="s-other-1"]'), null, '跨项目会话应随批量删除一并清除');
+
+      // 7) 折叠当前项目分组 -> 持久化到 localStorage，在新建实例中恢复时保持折叠
+      const curGroupToFold = [...doc.querySelectorAll('.ai-hist-group')].find(g => g.dataset.root === f.projectRoot);
+      curGroupToFold.querySelector('[data-hist-toggle]').click();
+      await tick();
+      const savedExp = JSON.parse(w.localStorage.getItem('myide-standard-sidebar-expansion') || '{}');
+      assert.equal(savedExp[f.projectRoot.toLowerCase()], false, '手动折叠当前项目分组应持久化状态');
+
+      const expRaw = w.localStorage.getItem('myide-standard-sidebar-expansion');
+      const sessRaw = w.localStorage.getItem('myide-ai-sessions:' + f.projectRoot);
+      const f2 = createPanelFixture({}, (w2, root2) => {
+        w2.localStorage.setItem('myide-standard-sidebar-expansion', expRaw);
+        w2.localStorage.setItem('myide-ai-sessions:' + root2, sessRaw);
+      });
+      try {
+        setupEnv(f2.w);
+        f2.w.document.getElementById('panel-sessions')?.classList.remove('hidden');
+        f2.w.AiPanel.syncSessionSidebar(true);
+        await until(() => f2.w.document.querySelector('.ai-hist-row[data-id="s-cur-old"]'));
+        const curGroup2 = [...f2.w.document.querySelectorAll('.ai-hist-group')].find(g => g.dataset.root === f2.projectRoot);
+        assert.equal(curGroup2.querySelector('.ai-hist-items').hidden, true, '重启恢复后应保留上次手动折叠状态');
+      } finally {
+        f2.close();
+      }
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('15. 普通助手运行中：待发队列展示编辑/插入/撤回，已插入指令展示「下一步」并支持撤回与注入消失', async () => {
     const f = createPanelFixture();
     try {
       await f.w.AiPanel.setConfig({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
@@ -1122,7 +2028,140 @@ async function test(name, fn) {
     }
   });
 
-  await test('7. 切到学习目录/工程时切换到目标项目会话而不把旧项目运行中会话写入新项目', async () => {
+  await test('16. AI 回复中的行内文件路径与 HTTP(S) 网址自动转为可点击链接并跳转打开，且不误匹配模型名/命令/代码块', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    const opened = [];
+    const revealedLines = [];
+    const treeReveals = [];
+    const locateCalls = [];
+    const browserTabs = [];
+    const shownTools = [];
+    try {
+      w.marked = {
+        parse(md) {
+          const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          let out = escHtml(md);
+          out = out.replace(/```[\s\S]*?```/g, block => {
+            const inner = block.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '');
+            return '<pre><code>' + inner + '</code></pre>';
+          });
+          out = out.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_m, label, href) => `<a class="md-explicit-link" href="${href}">${label}</a>`);
+          out = out.replace(/`([^`\n]+)`/g, (_m, c) => '<code>' + c + '</code>');
+          return '<div>' + out + '</div>';
+        },
+      };
+      w.DocumentPaths = { key: p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() };
+      w.App.knownProjects = () => [f.projectRoot];
+      w.App.getSpaceMode = () => 'dev';
+      w.App.showTool = (tool, opts) => { shownTools.push({ tool, opts }); };
+      w.BrowserPanel = {
+        newTab(url) { browserTabs.push(url); },
+      };
+      w.Viewer = {
+        activeTab: null,
+        async openFile(p) {
+          opened.push(p);
+          this.activeTab = { path: p };
+          return { ok: true };
+        },
+        revealLine(line) {
+          revealedLines.push(line);
+        },
+      };
+      w.Tree = {
+        async revealTarget(p) {
+          treeReveals.push(p);
+        },
+      };
+      w.myIDE.fs.locateFileProject = async (targetPath, roots) => {
+        locateCalls.push({ targetPath, roots });
+        return { ok: true, path: targetPath, root: f.projectRoot, directory: false };
+      };
+
+      const replyMd = [
+        '- 产物路径：`generated-images/arisa-ichigaya.png`',
+        '- 源码定位：`src/upstream.js:18` 与 `src/upstream.js:20-35`',
+        '- 绝对路径：`C:\\work\\kirakira-project\\docs\\notes.md#L12`',
+        '- 显式链接（仅文字含行号与裸 #行号）：[standard-agent-runtime.js:2600](file:///C:/work/kirakira-project/src/main/ai/standard-agent-runtime.js) 与 [runtime.js:392-405](src/main/ai/standard-agent-runtime.js#392)',
+        '- 图标地址：`http://134.175.67.86/panel-static/icons/file-notes.svg` 与 `https://example.com/docs?tab=1#top`',
+        '- 不应误匹配模型、命令与占位 URL：`hunyuan-image-v3.0`、`hy-image-3.5`、`window.myIDE.ai.run`、`npm run check:js`、`https://{host}/api`、`javascript:alert(1)`',
+        '```txt\ngenerated-images/in-codeblock.png\n```',
+      ].join('\n');
+
+      w.__testReplay([{ role: 'assistant', content: replyMd }]);
+      await tick();
+
+      const links = [...doc.querySelectorAll('.ai-assistant .ai-md a.ai-inline-file-link')];
+      assert.equal(links.length, 6, '应将 4 个有效行内路径与 2 个 HTTP(S) 网址包裹为可点击链接');
+      const linkTexts = links.map(a => a.textContent.trim());
+      assert.deepEqual(linkTexts, [
+        'generated-images/arisa-ichigaya.png',
+        'src/upstream.js:18',
+        'src/upstream.js:20-35',
+        'C:\\work\\kirakira-project\\docs\\notes.md#L12',
+        'http://134.175.67.86/panel-static/icons/file-notes.svg',
+        'https://example.com/docs?tab=1#top',
+      ]);
+
+      // 确认不会误匹配模型名、JS 表达式、命令、占位 URL、危险协议与 <pre> 代码块内容
+      for (const bad of ['hunyuan-image-v3.0', 'hy-image-3.5', 'window.myIDE.ai.run', 'npm run check:js', 'https://{host}/api', 'javascript:alert(1)', 'generated-images/in-codeblock.png']) {
+        assert.equal(links.some(a => a.textContent.includes(bad)), false, `不应误转换 ${bad}`);
+      }
+
+      // 点击图片相对路径链接 -> 自动拼接项目根并打开
+      links[0].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      await until(() => opened.length === 1);
+      assert.equal(opened[0], f.projectRoot + '/generated-images/arisa-ichigaya.png');
+      await until(() => treeReveals.length === 1);
+
+      // 点击带行号路径 -> 打开文件并跳转到第 18 行
+      links[1].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      await until(() => revealedLines.length === 1);
+      assert.equal(opened[1], f.projectRoot + '/src/upstream.js');
+      assert.equal(revealedLines[0], 18);
+
+      // 点击带行范围路径 `src/upstream.js:20-35` -> 提取起始行 20 并跳转
+      links[2].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      await until(() => revealedLines.length === 2);
+      assert.equal(revealedLines[1], 20);
+
+      // 点击 Windows 绝对路径 `C:\...\notes.md#L12` -> 打开并跳转到第 12 行
+      links[3].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      await until(() => revealedLines.length === 3);
+      assert.equal(opened[3], 'C:/work/kirakira-project/docs/notes.md');
+      assert.equal(revealedLines[2], 12);
+
+      // 点击行内代码 HTTP/HTTPS URL -> 在内置浏览器新标签打开并切换工具页
+      links[4].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      await until(() => browserTabs.length === 1);
+      assert.equal(browserTabs[0], 'http://134.175.67.86/panel-static/icons/file-notes.svg');
+      assert.equal(shownTools.at(-1)?.tool, 'browser');
+
+      links[5].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      await until(() => browserTabs.length === 2);
+      assert.equal(browserTabs[1], 'https://example.com/docs?tab=1#top');
+
+      // 点击「href 不带 #L、仅显示文本带 :2600」的 Markdown 链接 -> 从文本兜底提取行号 2600 并跳转
+      const explicitLinks = [...doc.querySelectorAll('.ai-assistant .ai-md a.md-explicit-link')];
+      assert.equal(explicitLinks.length, 2);
+      explicitLinks[0].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      await until(() => revealedLines.length === 4);
+      assert.equal(opened.at(-1), 'C:/work/kirakira-project/src/main/ai/standard-agent-runtime.js');
+      assert.equal(revealedLines[3], 2600);
+
+      // 点击 `#392`（无 L 前缀）的相对路径 Markdown 链接 -> 同样精确跳到第 392 行
+      explicitLinks[1].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      await until(() => revealedLines.length === 5);
+      assert.equal(opened.at(-1), f.projectRoot + '/src/main/ai/standard-agent-runtime.js');
+      assert.equal(revealedLines[4], 392);
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('17. 切到学习目录/工程时切换到目标项目会话而不把旧项目运行中会话写入新项目', async () => {
     const f = createPanelFixture();
     const studyRoot = 'D:/document/学习';
     try {
@@ -1166,7 +2205,7 @@ async function test(name, fn) {
     }
   });
 
-  await test('8. 开发空间切换项目保持当前会话，仅学习与阅读空间切换并在返回开发后恢复锚点会话', async () => {
+  await test('18. 开发空间切换项目保持当前会话，仅学习与阅读空间切换并在返回开发后恢复锚点会话', async () => {
     const f = createPanelFixture();
     const devA = f.projectRoot;
     const devB = 'D:/dev-b';
@@ -1248,13 +2287,13 @@ async function test(name, fn) {
       assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + study2);
       assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, 'study-2');
 
-      // 4) 进入阅读空间：先测试未选书库时的独立 :reader 会话（且不写虚假磁盘目录），再切 libA -> libB
+      // 4) 进入阅读空间：先测试未选书库时的独立 reader 会话（且不写虚假磁盘目录），再切 libA -> libB
       spaceMode = 'bookshelf';
       shelfRoot = '';
       f.w.App.root = devC;
       f.w.AiPanel.onEditorProjectChange({ followEditor: true });
       await tick();
-      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:reader');
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions::reader:shelf:standard');
       assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, '阅读空间');
       input.value = '空书库阅读提问';
       doc.getElementById('ai-send').click();
@@ -1268,7 +2307,7 @@ async function test(name, fn) {
       shelfRoot = libA;
       f.w.AiPanel.onEditorProjectChange({ followEditor: true });
       await tick();
-      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + libA);
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + libA + ':reader:shelf:standard');
       assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, 'lib-a');
       input.value = '书库A提问';
       doc.getElementById('ai-send').click();
@@ -1281,7 +2320,7 @@ async function test(name, fn) {
       shelfRoot = libB;
       f.w.AiPanel.onEditorProjectChange({ followEditor: true });
       await tick();
-      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + libB);
+      assert.equal(f.w.AiPanel.aiState().scope, 'myide-ai-sessions:' + libB + ':reader:shelf:standard');
       assert.equal(doc.querySelector('#ai-session-origin b')?.textContent, 'lib-b');
       assert(!doc.getElementById('ai-msgs').textContent.includes('书库A回答'));
 
@@ -1305,7 +2344,7 @@ async function test(name, fn) {
     }
   });
 
-  await test('9. 顶栏 #ai-history 下拉弹层支持在学习/全空间原地切换、搜索、新建、改名与删除历史会话', async () => {
+  await test('19. 顶栏 #ai-history 下拉弹层支持在学习/全空间原地切换、搜索、新建、改名与删除历史会话', async () => {
     const f = createPanelFixture();
     const studyRoot = 'D:/study-hist-space';
     const otherDevRoot = 'D:/other-dev-project';
@@ -1422,6 +2461,56 @@ async function test(name, fn) {
       doc.querySelector('.ai-history-pop').dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       assert.equal(doc.querySelector('.ai-history-pop'), null, 'Escape 关闭弹层');
       assert.equal(histBtn.getAttribute('aria-expanded'), 'false');
+
+      // 升级能力验收：置顶、分组折叠、归档切换、空当前目录自动切全部 + 顶部新建入口、批量归档
+      f.w.App.root = studyRoot;
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+      histBtn.click();
+      await tick();
+      const pop3 = doc.querySelector('.ai-history-pop');
+      const s1Row = [...pop3.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s1);
+      assert(s1Row, '切回学习目录可见 s1');
+      s1Row.querySelector('[data-pop-act="pin"]').click();
+      await tick();
+      assert(pop3.querySelector('.ai-history-pop-row.is-pinned'), '点击置顶后高亮显示置顶会话');
+
+      pop3.querySelector('[data-history-scope="all"]').click();
+      await tick();
+      const firstGroup = pop3.querySelector('[data-pop-group]');
+      assert(firstGroup, '全部视图默认按项目分组折叠展示');
+      firstGroup.click();
+      await tick();
+      assert.equal(pop3.querySelector('[data-pop-group]')?.classList.contains('is-collapsed'), true, '支持点击项目分组折叠/展开');
+      firstGroup.click();
+      await tick();
+
+      // 切回「当前」再进入批量模式：选中当前目录会话并归档（保留其他项目 s-other-1 用于后续空目录自动切全部验证）
+      pop3.querySelector('[data-history-scope="current"]').click();
+      await tick();
+      pop3.querySelector('[data-history-batch]').click();
+      await tick();
+      pop3.querySelector('[data-batch-all]').click();
+      await tick();
+      pop3.querySelector('[data-batch-archive]').click();
+      await tick();
+      pop3.querySelector('[data-batch-done]').click();
+      await tick();
+
+      pop3.querySelector('[data-history-archived]').click();
+      await tick();
+      assert(pop3.querySelectorAll('.ai-history-pop-row').length >= 1, '已归档视图展示刚才归档的会话');
+      histBtn.click();
+      await tick();
+
+      f.w.App.root = 'D:/empty-study-folder';
+      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
+      await tick();
+      histBtn.click();
+      await tick();
+      const popEmpty = doc.querySelector('.ai-history-pop');
+      assert(popEmpty.querySelector('[data-history-quick-new]'), '当前目录 0 条时自动切全部并在顶部提供新建快捷行');
+      assert(popEmpty.querySelector('[data-history-scope="all"]').classList.contains('is-active'));
     } finally {
       f.close();
     }

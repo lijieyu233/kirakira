@@ -2236,10 +2236,10 @@ window.MdEditor = (() => {
               } else if (name === 'Link' && parentName !== 'Image') {
                 const linkRaw = doc.sliceString(node.from, node.to);
                 const linkHref = extractHref(linkRaw);
-                if (linkHref && isStudySeekHref(linkHref)) {
+                if (linkHref && isDirectJumpHref(linkHref)) {
                   decos.push(Decoration.mark({
                     class: 'cm-md-link cm-md-link-seek',
-                    attributes: { title: '点击跳播到对应视频位置（Alt+点击编辑）' },
+                    attributes: { title: isBookAnchorHref(linkHref) ? '点击定位原文（Alt+点击编辑）' : '点击跳播到对应视频位置（Alt+点击编辑）' },
                   }).range(node.from, node.to));
                 } else {
                   decos.push(Decoration.mark({ class: 'cm-md-link' }).range(node.from, node.to));
@@ -2406,7 +2406,7 @@ window.MdEditor = (() => {
         if (n_isWiki(raw)) return false;
         const href = extractHref(raw);
         if (!href) return false;
-        const isSeek = target.name === 'Link' && isStudySeekHref(href);
+        const isSeek = target.name === 'Link' && isDirectJumpHref(href);
         if (!shouldOpenLinkOnClick({ href, targetName: target.name, event: e, view })) return false;
         if (isSeek && !modOpen && e.target && typeof e.target.closest === 'function'
           && view.contentDOM && view.contentDOM.contains(e.target)
@@ -2552,13 +2552,20 @@ window.MdEditor = (() => {
 
   // ---------- wiki 链接与 URL 提取 ----------
   const STUDY_SEEK_HREF_RE = /^(?:#study-seek=|study:\/\/seek\/)/i;
+  const BOOK_ANCHOR_HREF_RE = /^kira-book:\/\//i;
   function isStudySeekHref(href) {
     return STUDY_SEEK_HREF_RE.test(String(href || '').trim());
+  }
+  function isBookAnchorHref(href) {
+    return BOOK_ANCHOR_HREF_RE.test(String(href || '').trim());
+  }
+  function isDirectJumpHref(href) {
+    return isStudySeekHref(href) || isBookAnchorHref(href);
   }
   function shouldOpenLinkOnClick({ href, targetName = 'Link', event }) {
     if (!href || !event) return false;
     const modOpen = !!(event.ctrlKey || event.metaKey);
-    if (targetName === 'Link' && isStudySeekHref(href)) {
+    if (targetName === 'Link' && isDirectJumpHref(href)) {
       if (event.altKey || event.shiftKey) return false;
       return event.button === 0 || modOpen;
     }
@@ -3077,6 +3084,7 @@ window.MdEditor = (() => {
     invalidateWikiIndex,
     loadWikiFiles,
     isStudySeekHref,
+    isBookAnchorHref,
     shouldOpenLinkOnClick,
     __perfStats: livePerfStats,
     __liveField: liveField,

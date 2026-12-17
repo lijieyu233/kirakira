@@ -1411,7 +1411,7 @@ function createWindow() {
   launchExit.bindWindow(mainWindow);
   const aiHost = mainWindow.webContents;
   const aiHostId = aiHost.id;
-  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} antigravityQueueReady.clear(); };
+  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} antigravityQueueReady.clear(); standardRunAuthMap.clear(); standardAuthGenBySender.delete(aiHostId); };
   // ── 宿主窗口不许被导航走（2026-10-29）────────────────────────────────
   // 事故：用户点击 AI 回复里的普通 <a href="..."> 链接，整个窗口从
   // file:///.../index.html 导航到外网地址 —— 应用界面全消失，只剩一片空白，
@@ -1646,6 +1646,7 @@ ipcMain.handle('browser:translation-keys',(event,keys)=>{
   browserTranslationKeys=[...keys];return {ok:true};
 });
 const browserInteractions=require('./src/main/browser/browser-interactions').createService({directory:()=>path.join(app.getPath('userData'),'ai-browser-artifacts')});
+const browserNetwork=require('./src/main/browser/browser-network').createService();
 const browserFavicon=require('./src/main/browser/browser-favicon').createService();
 const browserColorScheme=require('./src/main/browser/browser-color-scheme').createService({nativeTheme,onError:error=>sendBrowserState({colorSchemeError:String(error.message||error)})});
 app.on('will-quit',()=>{closeBwPopout();browserColorScheme.dispose();biliPurify.dispose();stopStudyRootWatch();stopStudyCacheWatch();studyPopout.dispose();disposeStudyBiliView();disposeReaderPipView();});
@@ -1653,12 +1654,13 @@ const browserFullscreen=require('./src/main/browser/browser-fullscreen').createS
 ipcMain.handle('browser:fullscreen', (e,enabled)=>{
   try{if(!mainWindow||e.sender!==mainWindow.webContents)throw Error('只能由 KiraKira 窗口操作浏览器全屏');return browserFullscreen.set(enabled);}catch(error){return {error:error.message};}
 });
-ipcMain.handle('browser:open-default', async e=>{
+ipcMain.handle('browser:open-default', async (e, fallbackUrl)=>{
   try{
     if(!mainWindow||e.sender!==mainWindow.webContents)throw Error('只能由 KiraKira 窗口打开当前网页');
-    const view=bwView,wc=view?.webContents;
+    const view=bwView||browserTabViews.active,wc=view?.webContents;
     // 导航提交前 getURL() 仍可能返回空值或上一页。
-    const url=isWcAlive(wc)?(bwPendingUrls.get(view)??bwFailedUrls.get(view)??wc.getURL()):'';
+    const viewUrl=isWcAlive(wc)?(bwPendingUrls.get(view)??bwFailedUrls.get(view)??wc.getURL()):'';
+    const url=viewUrl||(typeof fallbackUrl==='string'?fallbackUrl.trim():'');
     const parsed=url?new URL(url):null;
     if(!parsed||!['http:','https:','file:'].includes(parsed.protocol))throw Error('当前没有可用的网页地址');
     if(parsed.protocol==='file:'){
@@ -1684,6 +1686,7 @@ function createBwView(tabId) {
   }
   browserColorScheme.bind(wc, view);
   browserInteractions.bind(wc);
+  browserNetwork.bind(wc);
   biliPurify.bind(wc, { tabId });
   require('./src/main/browser/browser-context-menu').bind({webContents:wc,Menu,clipboard,getWindow:()=>mainWindow,
     translate:text=>{if(isMainWinAlive())try{mainWindow.webContents.send('browser:translate',text);}catch{}},
@@ -2447,7 +2450,7 @@ ipcMain.handle('browser:popout-close', (event) => {
   return { ok: true };
 });
 
-const aiBrowserTools=require('./src/main/ai/ai-browser-tools').createService({getView:()=>bwView,ensureView:ensureBwView,interactions:browserInteractions,openExternal:url=>shell.openExternal(url),artifactDirectory:()=>path.join(app.getPath('userData'),'ai-browser-artifacts'),panel:async(operation,args={})=>{
+const aiBrowserTools=require('./src/main/ai/ai-browser-tools').createService({getView:()=>bwView,ensureView:ensureBwView,getTabView:id=>browserTabViews.get(id),interactions:browserInteractions,network:browserNetwork,openExternal:url=>shell.openExternal(url),artifactDirectory:()=>path.join(app.getPath('userData'),'ai-browser-artifacts'),panel:async(operation,args={})=>{
   if(!mainWindow||mainWindow.isDestroyed())throw Error('KiraKira 窗口不可用');
   const result=await mainWindow.webContents.executeJavaScript('Promise.resolve().then(()=>BrowserPanel.aiOperation('+JSON.stringify(operation)+','+JSON.stringify(args)+')).catch(error=>({__browserError:true,error:error.message,errorCode:error.code}))');
   if(result?.__browserError)throw Object.assign(Error(result.error),{code:result.errorCode});return result;
@@ -4698,6 +4701,9 @@ ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
     await aiPermissionsBridge.initialize(e.sender);
     const owner = aiOwners.register(e.sender.id, context, cfg?.engine);
     const start = aiRuns.begin(owner, context); record = start.record; context = record.context;
+    if (!nativeEnginesSetHas(cfg?.engine)) {
+      standardAuthGenBySender.set(e.sender.id, Math.max(standardAuthGenBySender.get(e.sender.id) || 0, context.generation));
+    }
     if (antigravityScope) {
       record.antigravityScope = { ...antigravityScope, ...context };
     } else {
@@ -5230,7 +5236,15 @@ const standardMemoryStore = standardSkillsMemory.createMemoryStore({
 });
 const standardShellJobs = require('./src/main/ai/ai-shell-jobs').createShellJobManager();
 const standardWebTools = require('./src/main/ai/ai-web-tools');
+const standardSessionStore = require('./src/main/ai/ai-standard-session-store').createStandardSessionStore({
+  baseDir: path.join(standardAiBaseDir, 'ai-standard-sessions'),
+});
 const standardToolPending = new Map();
+const standardRunAuthMap = new Map();
+const standardAuthGenBySender = new Map();
+function nativeEnginesSetHas(eng) {
+  return ['dsh', 'dsh-cli', 'codex', 'codex-cli', 'antigravity'].includes(eng);
+}
 
 function dispatchStandardRendererTool({ sessionId, runId, turnId, callId, name, args, projectRoot, signal }) {
   if (!isMainWinAlive()) {
@@ -5240,6 +5254,7 @@ function dispatchStandardRendererTool({ sessionId, runId, turnId, callId, name, 
     return Promise.resolve({ ok: false, text: '操作已中止' });
   }
   const invokeId = 'stdtool_' + require('crypto').randomUUID().replace(/-/g, '').slice(0, 12);
+  const authEntry = standardRunAuthMap.get(String(sessionId || ''));
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
@@ -5267,6 +5282,7 @@ function dispatchStandardRendererTool({ sessionId, runId, turnId, callId, name, 
         name,
         args,
         projectRoot,
+        authContext: authEntry ? authEntry.authContext : null,
       });
     } catch (err) {
       finish({ ok: false, text: `转发工作台工具 ${name} 失败: ${err.message}` });
@@ -5283,8 +5299,18 @@ const standardAgentRuntime = require('./src/main/ai/standard-agent-runtime').cre
   shellJobs: standardShellJobs,
   webTools: standardWebTools,
   skillsModule: standardSkillsMemory,
+  sessionStore: standardSessionStore,
+  extraAllowedRoots: [path.join(app.getPath('userData'), 'study-cache')],
+  workbenchUsesExternalAuth: true,
   fetcher: standardFetcher,
   emitEvent: (ev) => {
+    if (ev?.type === 'run_end' && ev.sessionId) {
+      const authEntry = standardRunAuthMap.get(String(ev.sessionId));
+      if (authEntry) {
+        try { aiRuns.finish(authEntry.owner, authEntry.authContext, ev.status === 'aborted' ? 'cancelled' : 'completed'); } catch {}
+        standardRunAuthMap.delete(String(ev.sessionId));
+      }
+    }
     if (isMainWinAlive()) {
       try { mainWindow.webContents.send('ai:standard:event', ev); } catch {}
     }
@@ -5322,13 +5348,44 @@ ipcMain.handle('ai:standard:run', async (e, params) => {
   try {
     aiSender(e);
     try { await aiPermissionsBridge.initialize(e.sender); } catch {}
-    return await standardAgentRuntime.startRun(params);
+    const res = standardAgentRuntime.startRun(params);
+    if (res && res.ok) {
+      const rootId = params?.projectRoot ? path.resolve(String(params.projectRoot)) : '';
+      const lastGen = standardAuthGenBySender.get(e.sender.id) || 0;
+      const reqGen = Number.isSafeInteger(params?.context?.generation) && params.context.generation > 0 ? params.context.generation : 0;
+      const nextGen = Math.max(lastGen + 1, reqGen);
+      standardAuthGenBySender.set(e.sender.id, nextGen);
+      let authContext = {
+        requestId: res.runId,
+        sessionId: res.sessionId,
+        rootId,
+        generation: nextGen,
+        round: 0,
+      };
+      try {
+        const owner = aiOwners.register(e.sender.id, authContext, 'standard');
+        const started = aiRuns.begin(owner, authContext);
+        authContext = started.record.context;
+        aiTools.bind(owner, authContext);
+        aiPermissionsBridge.newSession(owner, authContext);
+        standardRunAuthMap.set(String(res.sessionId), { owner, authContext });
+      } catch {}
+      res.authContext = authContext;
+    }
+    return res;
   } catch (error) {
     return { ok: false, error: error?.message || String(error), errorCode: error?.code };
   }
 });
 standardIpc('ai:standard:continue', (sessionId, extraRounds) => standardAgentRuntime.continueRun(sessionId, extraRounds));
-standardIpc('ai:standard:abort', (sessionId) => standardAgentRuntime.abortRun(sessionId));
+standardIpc('ai:standard:abort', (sessionId) => {
+  const authEntry = standardRunAuthMap.get(String(sessionId || ''));
+  if (authEntry) {
+    try { aiRuns.finish(authEntry.owner, authEntry.authContext, 'cancelled'); } catch {}
+    standardRunAuthMap.delete(String(sessionId || ''));
+  }
+  return standardAgentRuntime.abortRun(sessionId);
+});
 standardIpc('ai:standard:steer', (sessionId, input) => standardAgentRuntime.steerRun(sessionId, input));
 standardIpc('ai:standard:queue', (sessionId, input) => standardAgentRuntime.enqueueMessage(sessionId, input));
 standardIpc('ai:standard:dequeue', (sessionId, itemId) => standardAgentRuntime.removeQueuedMessage(sessionId, itemId));
@@ -5346,6 +5403,33 @@ standardIpc('ai:standard:toolResult', (invokeId, result) => {
   entry.finish(result);
   return { ok: true };
 });
+
+// 模型 & 能力查询
+standardIpc('ai:standard:sessions:list', (projectRoot) => ({
+  ok: true,
+  sessions: standardSessionStore.listSessions(projectRoot || ''),
+}));
+standardIpc('ai:standard:sessions:listAll', () => ({
+  ok: true,
+  sessions: standardSessionStore.listAllSessions(),
+}));
+standardIpc('ai:standard:sessions:get', (projectRoot, sessionId) => ({
+  ok: true,
+  session: standardSessionStore.getSession(projectRoot || '', sessionId),
+  runState: standardAgentRuntime.getRunState(sessionId),
+  ...standardSessionStore.readEvents(projectRoot || '', sessionId, 0),
+}));
+standardIpc('ai:standard:sessions:save', (projectRoot, sessionData) => standardSessionStore.saveSession(projectRoot || '', sessionData));
+standardIpc('ai:standard:sessions:delete', async (projectRoot, sessionId) => {
+  const authEntry = standardRunAuthMap.get(String(sessionId || ''));
+  if (authEntry) {
+    try { aiRuns.finish(authEntry.owner, authEntry.authContext, 'cancelled'); } catch {}
+    standardRunAuthMap.delete(String(sessionId || ''));
+  }
+  return standardAgentRuntime.deleteSessionState(sessionId, projectRoot || '');
+});
+standardIpc('ai:standard:runEvents', (sessionId, afterSeq, projectRoot) => standardAgentRuntime.getRunEvents(sessionId, afterSeq, projectRoot || ''));
+standardIpc('ai:standard:shell:reset', (sessionId) => standardShellJobs.resetShell(sessionId));
 
 // 模型 & 能力查询
 standardIpc('ai:standard:models', (cfg) => AI.fetchModels(cfg));

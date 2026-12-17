@@ -194,8 +194,8 @@ const TOOLKIT_CATALOG = Object.freeze({
   browser: {
     domain: 'browser',
     label: '内置浏览器',
-    description: '控制 KiraKira 内置浏览器：查看状态、导航网页、读取正文、提取 B 站字幕、点击填写、滚动、截图与多标签管理。',
-    readOnlyTools: ['browser_state', 'browser_read', 'browser_subtitles', 'browser_tabs'],
+    description: '控制 KiraKira 内置浏览器：查看状态、导航网页、读取与结构化提取数据、抓包接口 JSON、检索/点击/填写/选择/悬停/按键、等待、标注截图与多标签管理。',
+    readOnlyTools: ['browser_state', 'browser_read', 'browser_subtitles', 'browser_tabs', 'browser_find', 'browser_wait', 'browser_extract', 'browser_network', 'browser_console'],
     tools: [
       fnTool('browser_state', '读取内置浏览器当前活动标签的 URL、标题、加载状态与导航能力。', {
         wait_ms: { type: 'integer', minimum: 0, maximum: 2000 },
@@ -203,9 +203,40 @@ const TOOLKIT_CATALOG = Object.freeze({
       fnTool('browser_open', '在内置浏览器打开指定 HTTP/HTTPS 网址。', {
         url: { type: 'string' },
       }, ['url']),
-      fnTool('browser_read', '分页读取当前网页可见正文与可操作元素，返回 snapshot 与 element ID。', {
+      fnTool('browser_read', '分页读取当前（或 tab_id 指定的已加载）网页可见正文与可操作元素，优先排列视口内元素，返回 snapshot 与 element ID。', {
         snapshot: { type: 'string' },
         cursor: { type: 'integer', minimum: 0 },
+        tab_id: { type: 'string' },
+      }),
+      fnTool('browser_extract', '结构化提取当前（或 tab_id 指定）网页数据：markdown（主内容）、tables（二维表格）、links、images、viewport（仅当前屏幕）。', {
+        mode: { type: 'string', enum: ['markdown', 'tables', 'links', 'images', 'viewport'] },
+        main_only: { type: 'boolean' },
+        tab_id: { type: 'string' },
+        snapshot: { type: 'string' },
+        cursor: { type: 'integer', minimum: 0 },
+      }, ['mode']),
+      fnTool('browser_find', '按关键词、控件角色或视口范围精准检索网页可操作元素（最多200个），返回可直接操作的 snapshot 与 element ID。', {
+        query: { type: 'string' },
+        role: { type: 'string', enum: ['button', 'link', 'tab', 'menuitem', 'option', 'combobox', 'switch', 'checkbox', 'radio', 'listbox', 'treeitem', 'slider', 'input', 'textarea', 'select'] },
+        viewport_only: { type: 'boolean' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      }),
+      fnTool('browser_network', '读取网页 XHR/Fetch 接口请求列表（已脱敏），或传入 request_id 分页读取完整 JSON/文本响应体。', {
+        request_id: { type: 'string' },
+        url_contains: { type: 'string' },
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] },
+        status_min: { type: 'integer', minimum: 100, maximum: 599 },
+        status_max: { type: 'integer', minimum: 100, maximum: 599 },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        tab_id: { type: 'string' },
+        snapshot: { type: 'string' },
+        cursor: { type: 'integer', minimum: 0 },
+      }),
+      fnTool('browser_console', '读取网页最近的控制台日志与未捕获异常。', {
+        level: { type: 'string', enum: ['all', 'log', 'info', 'warn', 'error'] },
+        query: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        tab_id: { type: 'string' },
       }),
       fnTool('browser_subtitles', '提取当前或指定 B 站视频的字幕时间轴与正文。', {
         url: { type: 'string' },
@@ -213,23 +244,47 @@ const TOOLKIT_CATALOG = Object.freeze({
         snapshot: { type: 'string' },
         cursor: { type: 'integer', minimum: 0 },
       }),
-      fnTool('browser_click', '按 browser_read 返回的 snapshot 与 element ID 点击元素。', {
+      fnTool('browser_click', '按 browser_read 或 browser_find 返回的 snapshot 与 element ID 点击元素。', {
         snapshot: { type: 'string' },
         element: { type: 'string' },
       }, ['snapshot', 'element']),
-      fnTool('browser_fill', '向普通输入框填写文本（不自动提交）。', {
+      fnTool('browser_fill', '向普通输入框、文本域或 contenteditable 富文本填写文本（不自动提交）。', {
         snapshot: { type: 'string' },
         element: { type: 'string' },
         text: { type: 'string' },
       }, ['snapshot', 'element', 'text']),
-      fnTool('browser_scroll', '滚动当前网页视口。', {
-        direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'] },
+      fnTool('browser_select', '选择原生 select 下拉框选项（按 value 或可见 label）或 ARIA option/menuitem。', {
+        snapshot: { type: 'string' },
+        element: { type: 'string' },
+        value: { type: 'string' },
+        label: { type: 'string' },
+      }, ['snapshot', 'element']),
+      fnTool('browser_press', '发送白名单键盘按键（Enter/Escape/Tab/方向键等），可选先聚焦 snapshot+element。', {
+        key: { type: 'string', enum: ['Enter', 'Escape', 'Tab', 'Backspace', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'] },
+        snapshot: { type: 'string' },
+        element: { type: 'string' },
+      }, ['key']),
+      fnTool('browser_hover', '悬停在指定 snapshot+element 上以触发悬浮菜单或二级导航。', {
+        snapshot: { type: 'string' },
+        element: { type: 'string' },
+      }, ['snapshot', 'element']),
+      fnTool('browser_wait', '等待页面出现指定文本、文本消失或加载/网络空闲，超时上限 10000ms。', {
+        text: { type: 'string' },
+        gone: { type: 'string' },
+        idle: { type: 'boolean' },
+        timeout_ms: { type: 'integer', minimum: 100, maximum: 10000 },
+      }),
+      fnTool('browser_scroll', '滚动当前网页视口，或传入 snapshot+element 滚动局部容器/滚入视口。', {
+        direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom', 'into_view'] },
+        snapshot: { type: 'string' },
+        element: { type: 'string' },
       }, ['direction']),
-      fnTool('browser_capture', '截取当前网页视口或指定矩形区域，返回本机 PNG 路径与尺寸；x/y/width/height 需同时提供或全部省略。', {
+      fnTool('browser_capture', '截取当前网页视口或指定矩形区域，返回本机 PNG 路径与尺寸；annotate=true 可叠加 [e1][e2] 元素标注并返回坐标映射。', {
         x: { type: 'integer', minimum: 0 },
         y: { type: 'integer', minimum: 0 },
         width: { type: 'integer', minimum: 1, maximum: 16384 },
         height: { type: 'integer', minimum: 1, maximum: 16384 },
+        annotate: { type: 'boolean' },
       }),
       fnTool('browser_tabs', '查看当前内置浏览器的标签页、最近关闭项与标签组。', {}),
     ],

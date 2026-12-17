@@ -2153,6 +2153,20 @@ const Settings = (() => {
         </div>
       </div>
 
+      <div id="ai-cfg-toolkits-wrap" class="set-group">
+        <div class="set-group-head">
+          <h3 class="set-group-title">工作台扩展工具</h3>
+        </div>
+        <div class="set-card">
+          <details class="set-fold" id="ai-std-toolkits-fold">
+            <summary>${CHEV_SVG} 按功能域管理（普通助手 / Codex / DSH 统一生效） <span class="set-fold-meta" id="ai-std-toolkits-meta"></span></summary>
+            <div class="set-fold-body">
+              <div id="ai-std-toolkits-list"></div>
+            </div>
+          </details>
+        </div>
+      </div>
+
       <div id="ai-cfg-perms-wrap" class="set-group">
         <div class="set-group-head">
           <h3 class="set-group-title">访问权限</h3>
@@ -2163,9 +2177,10 @@ const Settings = (() => {
               <div class="set-toggle-title">权限档位</div>
             </div>
             <select id="ai-cfg-perm-unified" class="set-select-compact">
-              <option value="ask" ${((cfg.permWrite !== 'auto' || cfg.permRun !== 'auto') && (cfg.permWrite !== 'full' || cfg.permRun !== 'full') && cfg.codexPermission !== 'workspace-write' && cfg.codexPermission !== 'danger-full-access' && cfg.antigravityPermission !== 'workspace-auto' && cfg.antigravityPermission !== 'full-access') ? 'selected' : ''}>按操作确认</option>
-              <option value="auto" ${((cfg.permWrite === 'auto' && cfg.permRun === 'auto') || cfg.codexPermission === 'workspace-write' || cfg.antigravityPermission === 'workspace-auto') ? 'selected' : ''}>工作区自动</option>
-              <option value="full" ${((cfg.permWrite === 'full' && cfg.permRun === 'full') || cfg.codexPermission === 'danger-full-access' || cfg.antigravityPermission === 'full-access') ? 'selected' : ''}>完全权限</option>
+              <option value="ask">按操作确认</option>
+              <option value="auto">工作区自动</option>
+              <option value="full">完全权限</option>
+              <option value="custom" hidden>自定义（保留当前）</option>
             </select>
           </div>
         </div>
@@ -2211,6 +2226,59 @@ const Settings = (() => {
       if (hb) hb.innerHTML = `<span class="set-dot${dotTone ? ' ' + dotTone : ''}"></span>${esc(meta.badge)}`;
     };
 
+    const TOOLKIT_DOMAIN_ITEMS = [
+      { id: 'browser', label: '内置浏览器', desc: '网页读取、B 站字幕、交互控制、截图与标签（9 个工具）' },
+      { id: 'git', label: 'Git 版本控制', desc: '状态/分支/日志/差异查询与暂存提交推拉（2 个工具）' },
+      { id: 'database', label: '数据库工作台', desc: '连接管理、表结构、SQL 执行与导出（4 个工具）' },
+      { id: 'ssh', label: '远程服务器与 SSH', desc: '远程终端命令执行与 SFTP 文件传输（6 个工具）' },
+      { id: 'launch', label: '服务进程管理', desc: '已配置服务启停、就绪检查与日志诊断（6 个工具）' },
+      { id: 'study', label: '学习工作台', desc: '视频进度/字幕检索、截帧、跳转与产物（5 个工具）' },
+      { id: 'reader', label: '阅读器与书架', desc: '书架书签、章节正文、笔记摘录与翻页（6 个工具）' },
+      { id: 'editor', label: '编辑器与大纲', desc: '标签/选区操作、分屏与 Markdown/JSON 大纲（6 个工具）' },
+      { id: 'project', label: '项目与工作台全局', desc: '项目树/打开文件、全局 UI 状态与设置读写（8 个工具）' },
+    ];
+    let toolkitPolicy = (() => {
+      const raw = cfg.toolkitPolicy && typeof cfg.toolkitPolicy === 'object' ? cfg.toolkitPolicy : {};
+      const out = {};
+      for (const d of TOOLKIT_DOMAIN_ITEMS) {
+        const v = String(raw[d.id] || 'enabled').trim().toLowerCase();
+        out[d.id] = (v === 'disabled' || v === 'readonly') ? v : 'enabled';
+      }
+      return out;
+    })();
+
+    const permTierForEngine = (eng) => {
+      if (eng === 'codex' || eng === 'codex-cli') {
+        if (cfg.codexPermission === 'danger-full-access') return 'full';
+        if (cfg.codexPermission === 'workspace-write') return 'auto';
+        return 'ask';
+      }
+      if (eng === 'antigravity') {
+        if (cfg.antigravityPermission === 'full-access') return 'full';
+        if (cfg.antigravityPermission === 'workspace-auto') return 'auto';
+        return 'ask';
+      }
+      const pw = cfg.permWrite || 'confirm';
+      const pr = cfg.permRun || 'confirm';
+      if (pw === 'full' && pr === 'full') return 'full';
+      if (pw === 'auto' && pr === 'auto') return 'auto';
+      if ((pw === 'confirm' || pw === 'ask') && (pr === 'confirm' || pr === 'ask')) return 'ask';
+      return 'custom';
+    };
+    const permUnifiedSel = document.getElementById('ai-cfg-perm-unified');
+    let permBaselineTier = permTierForEngine(initEngine);
+    const syncPermDropdownForEngine = (eng, resetIfUnedited = true) => {
+      if (!permUnifiedSel) return;
+      const tier = permTierForEngine(eng);
+      const customOpt = permUnifiedSel.querySelector('option[value="custom"]');
+      if (customOpt) customOpt.hidden = tier !== 'custom';
+      if (resetIfUnedited) {
+        permUnifiedSel.value = tier;
+        permBaselineTier = tier;
+      }
+    };
+    syncPermDropdownForEngine(initEngine, true);
+
     const readAiFormSnapshot = () => JSON.stringify([
       engineSel.value,
       document.getElementById('ai-cfg-antigravity')?.value.trim() || '',
@@ -2226,6 +2294,7 @@ const Settings = (() => {
       document.getElementById('ai-cfg-model')?.value.trim() || '',
       selectedModels,
       modelSettings,
+      toolkitPolicy,
       document.getElementById('ai-cfg-standard-maxrounds')?.value || '',
       document.getElementById('ai-cfg-standard-ctxwindow')?.value || '',
       document.getElementById('ai-cfg-sys')?.value || '',
@@ -2261,12 +2330,14 @@ const Settings = (() => {
       document.getElementById('ai-cfg-antigravity-desktop-note')?.classList.toggle('hidden', v !== 'antigravity-desktop');
       document.getElementById('ai-cfg-standard-wrap')?.classList.toggle('hidden', v !== 'standard');
       document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
+      document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', v === 'antigravity' || v === 'antigravity-desktop');
       document.getElementById('ai-cfg-perms-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
       const testBtn = document.getElementById('ai-cfg-test');
       if (testBtn) {
         testBtn.classList.toggle('hidden', v !== 'standard');
         testBtn.textContent = v === 'standard' ? '测试连接' : (v === 'antigravity' ? '连接' : '检查安装');
       }
+      syncPermDropdownForEngine(v, permUnifiedSel?.value === permBaselineTier);
       syncHeroBadge();
       syncDirty();
     };
@@ -3162,7 +3233,8 @@ const Settings = (() => {
       }
       if (!box.children.length) box.innerHTML = '<div class="set-note" style="margin:0 0 8px">加载中…</div>';
       try {
-        const [stRes, cfgRes] = await Promise.all([stdApi.mcp.status(), stdApi.mcp.getConfig()]);
+        const root = (window.App && App.root) || '';
+        const [stRes, cfgRes] = await Promise.all([stdApi.mcp.status(root), stdApi.mcp.getConfig(root)]);
         if (!aiAlive() || !box.isConnected) return;
         const servers = Array.isArray(stRes?.servers) ? stRes.servers : [];
         const configured = Array.isArray(cfgRes?.config?.servers) ? cfgRes.config.servers : [];
@@ -3225,30 +3297,41 @@ const Settings = (() => {
               if (!ok || !aiAlive()) return;
             }
             btn.disabled = true;
+            const root = (window.App && App.root) || '';
             try {
               if (op === 'connect') {
-                const r = await stdApi.mcp.connect(id);
+                const r = await stdApi.mcp.connect(id, root);
                 if (r?.ok === false) MI.toast('连接 MCP 失败：' + (r.error || '未知错误'), 'err');
               } else if (op === 'disconnect') {
                 await stdApi.mcp.disconnect(id);
               } else if (op === 'disable-external') {
-                await stdApi.mcp.disconnect(id).catch(() => {});
-                const localServers = configured.filter(x => !isExternalMcp(x));
-                const nextDisabled = [...new Set([...disabledExternalIds, id])];
-                const r = await stdApi.mcp.saveConfig({ servers: localServers, disabledExternalIds: nextDisabled });
-                if (r?.ok === false) MI.toast('停用外部 MCP 失败：' + (r.error || '未知错误'), 'err');
+                if (typeof stdApi.mcp.toggleExternal === 'function') {
+                  const r = await stdApi.mcp.toggleExternal(id, false, root);
+                  if (r?.ok === false) MI.toast('停用外部 MCP 失败：' + (r.error || '未知错误'), 'err');
+                } else {
+                  await stdApi.mcp.disconnect(id).catch(() => {});
+                  const localServers = configured.filter(x => !isExternalMcp(x));
+                  const nextDisabled = [...new Set([...disabledExternalIds, id])];
+                  const r = await stdApi.mcp.saveConfig({ servers: localServers, disabledExternalIds: nextDisabled }, root);
+                  if (r?.ok === false) MI.toast('停用外部 MCP 失败：' + (r.error || '未知错误'), 'err');
+                }
               } else if (op === 'enable-external') {
-                const localServers = configured.filter(x => !isExternalMcp(x));
-                const nextDisabled = disabledExternalIds.filter(x => x !== id);
-                const r = await stdApi.mcp.saveConfig({ servers: localServers, disabledExternalIds: nextDisabled });
-                if (r?.ok === false) MI.toast('启用外部 MCP 失败：' + (r.error || '未知错误'), 'err');
+                if (typeof stdApi.mcp.toggleExternal === 'function') {
+                  const r = await stdApi.mcp.toggleExternal(id, true, root);
+                  if (r?.ok === false) MI.toast('启用外部 MCP 失败：' + (r.error || '未知错误'), 'err');
+                } else {
+                  const localServers = configured.filter(x => !isExternalMcp(x));
+                  const nextDisabled = disabledExternalIds.filter(x => x !== id);
+                  const r = await stdApi.mcp.saveConfig({ servers: localServers, disabledExternalIds: nextDisabled }, root);
+                  if (r?.ok === false) MI.toast('启用外部 MCP 失败：' + (r.error || '未知错误'), 'err');
+                }
               } else if (op === 'delete') {
                 await stdApi.mcp.disconnect(id).catch(() => {});
                 const nextServers = configured.filter(x => !isExternalMcp(x) && x.id !== id);
                 const payload = disabledExternalIds.length
                   ? { servers: nextServers, disabledExternalIds }
                   : { servers: nextServers };
-                const r = await stdApi.mcp.saveConfig(payload);
+                const r = await stdApi.mcp.saveConfig(payload, root);
                 if (r?.ok === false) MI.toast('删除 MCP 失败：' + (r.error || '未知错误'), 'err');
               }
               if (aiAlive()) await renderMcpList();
@@ -3281,13 +3364,14 @@ const Settings = (() => {
         : { id: slug, name: nameVal, transport: 'stdio', command: cmdVal, args: argsRaw ? argsRaw.split(/\s+/).filter(Boolean) : [], enabled: true };
       btn.disabled = true;
       try {
-        const cur = await stdApi.mcp.getConfig();
+        const root = (window.App && App.root) || '';
+        const cur = await stdApi.mcp.getConfig(root);
         const curDisabled = Array.isArray(cur?.config?.disabledExternalIds) ? cur.config.disabledExternalIds : [];
         const existing = Array.isArray(cur?.config?.servers) ? cur.config.servers.filter(s => !isExternalMcp(s) && s.id !== slug) : [];
         const payload = curDisabled.length
           ? { servers: [...existing, newSrv], disabledExternalIds: curDisabled }
           : { servers: [...existing, newSrv] };
-        const saved = await stdApi.mcp.saveConfig(payload);
+        const saved = await stdApi.mcp.saveConfig(payload, root);
         if (saved?.ok === false) throw Error(saved.error || '保存 MCP 配置失败');
         document.getElementById('ai-std-mcp-name').value = '';
         document.getElementById('ai-std-mcp-cmd').value = '';
@@ -3453,6 +3537,41 @@ const Settings = (() => {
         if (btn.isConnected) btn.disabled = false;
       }
     });
+    const renderToolkitsList = () => {
+      const box = document.getElementById('ai-std-toolkits-list');
+      const meta = document.getElementById('ai-std-toolkits-meta');
+      if (!box) return;
+      const enabledCnt = TOOLKIT_DOMAIN_ITEMS.filter(d => toolkitPolicy[d.id] === 'enabled').length;
+      const roCnt = TOOLKIT_DOMAIN_ITEMS.filter(d => toolkitPolicy[d.id] === 'readonly').length;
+      if (meta) {
+        meta.textContent = `${enabledCnt} 全开 · ${roCnt} 只读 · ${TOOLKIT_DOMAIN_ITEMS.length - enabledCnt - roCnt} 禁用`;
+      }
+      box.innerHTML = TOOLKIT_DOMAIN_ITEMS.map(d => {
+        const curVal = toolkitPolicy[d.id] || 'enabled';
+        return `<div class="ai-std-ext-row${curVal === 'disabled' ? ' is-disabled' : ''}" data-tk-domain="${esc(d.id)}">
+          <div class="ai-std-ext-copy">
+            <div class="ai-std-ext-title">${esc(d.label)} <span class="ai-std-ext-tag">${esc(d.id)}</span></div>
+            <div class="ai-std-ext-sub">${esc(d.desc)}</div>
+          </div>
+          <div class="ai-tk-seg" role="group" aria-label="${esc(d.label)}权限">
+            <button type="button" data-tk-val="enabled" class="${curVal === 'enabled' ? 'is-active' : ''}">启用</button>
+            <button type="button" data-tk-val="readonly" class="${curVal === 'readonly' ? 'is-active' : ''}">仅只读</button>
+            <button type="button" data-tk-val="disabled" class="${curVal === 'disabled' ? 'is-active' : ''}">关闭</button>
+          </div>
+        </div>`;
+      }).join('');
+      box.querySelectorAll('[data-tk-val]').forEach(btn => {
+        btn.onclick = () => {
+          const dom = btn.closest('[data-tk-domain]')?.dataset.tkDomain;
+          const val = btn.dataset.tkVal;
+          if (!dom || !['enabled', 'readonly', 'disabled'].includes(val)) return;
+          toolkitPolicy = { ...toolkitPolicy, [dom]: val };
+          renderToolkitsList();
+          syncDirty();
+        };
+      });
+    };
+    renderToolkitsList();
     void renderMcpList();
     void renderSkillsList();
     void renderMemoryList();
@@ -3481,8 +3600,9 @@ const Settings = (() => {
           if (ctxWindowInput) ctxWindowInput.value = '';
           adjustNotes.push('自定义上下文窗口需 ≥ 4096，已恢复自动检测');
         }
-        const permTier = document.getElementById('ai-cfg-perm-unified')?.value || 'ask';
-        const permPatch = SETTINGS_PERM_PRESETS[permTier] || SETTINGS_PERM_PRESETS.ask;
+        const permTier = permUnifiedSel?.value || 'ask';
+        const permChanged = permTier !== permBaselineTier && Object.hasOwn(SETTINGS_PERM_PRESETS, permTier);
+        const permPatch = permChanged ? SETTINGS_PERM_PRESETS[permTier] : {};
         const typedModel = modelInput.value.trim();
         const finalModels = normalizeModels(selectedModels);
         if (typedModel && !finalModels.includes(typedModel)) finalModels.push(typedModel);
@@ -3504,6 +3624,7 @@ const Settings = (() => {
           enabledModels: finalModels,
           modelSettings: cloneMap(modelSettings),
           modelCatalog: cloneMap(modelCatalog),
+          toolkitPolicy: { ...toolkitPolicy },
           reasoningEffort: defaultEffort,
           maxRounds,
           customContextWindow,
@@ -3514,6 +3635,7 @@ const Settings = (() => {
           ...permPatch,
         });
         if (!aiAlive()) return;
+        if (permChanged) permBaselineTier = permTier;
         modelInput.value = finalDefaultModel;
         selectedModels = [...finalModels];
         syncDatalist();

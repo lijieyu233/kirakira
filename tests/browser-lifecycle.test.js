@@ -427,6 +427,54 @@ async function test(name, fn) {
     assert.equal(calls.filter((c) => c.op === 'hide').length, 0, '折叠的 details > .reader-more-menu 不得触发隐藏原生视图');
     details.remove();
 
+    // 验证折叠的 .reader-settings > .reader-setting-popover、处于 .hidden 容器内残留的阅读设置浮层以及带 .hidden 的 .diagram-context-menu 均不误判
+    const settingsDetails = d.createElement('details');
+    settingsDetails.className = 'reader-settings';
+    const settingsPop = d.createElement('div');
+    settingsPop.className = 'reader-setting-popover';
+    settingsDetails.appendChild(settingsPop);
+    d.body.appendChild(settingsDetails);
+    calls.length = 0;
+    w.BrowserPanel.syncOverlay();
+    assert.equal(calls.filter((c) => c.op === 'hide').length, 0, '折叠的 details.reader-settings > .reader-setting-popover 不得触发隐藏原生视图');
+    settingsDetails.remove();
+
+    const hiddenHost = d.createElement('div');
+    hiddenHost.className = 'hidden';
+    const hiddenOpenDetails = d.createElement('details');
+    hiddenOpenDetails.className = 'reader-settings';
+    hiddenOpenDetails.setAttribute('open', '');
+    const hiddenSettingsPop = d.createElement('div');
+    hiddenSettingsPop.className = 'reader-setting-popover';
+    hiddenOpenDetails.appendChild(hiddenSettingsPop);
+    hiddenHost.appendChild(hiddenOpenDetails);
+    d.body.appendChild(hiddenHost);
+    const hiddenDiagMenu = d.createElement('div');
+    hiddenDiagMenu.className = 'diagram-context-menu hidden';
+    d.body.appendChild(hiddenDiagMenu);
+    calls.length = 0;
+    w.BrowserPanel.syncOverlay();
+    assert.equal(calls.filter((c) => c.op === 'hide').length, 0, '处于 .hidden 容器或自身带 .hidden 的浮层不得触发隐藏原生视图');
+    hiddenHost.remove();
+    hiddenDiagMenu.remove();
+
+    const visibleOpenDetails = d.createElement('details');
+    visibleOpenDetails.className = 'reader-settings';
+    visibleOpenDetails.setAttribute('open', '');
+    const visibleSettingsPop = d.createElement('div');
+    visibleSettingsPop.className = 'reader-setting-popover';
+    visibleOpenDetails.appendChild(visibleSettingsPop);
+    d.body.appendChild(visibleOpenDetails);
+    calls.length = 0;
+    w.BrowserPanel.syncOverlay();
+    assert(calls.some((c) => c.op === 'hide'), '可见且展开的 details.reader-settings[open] > .reader-setting-popover 应触发隐藏原生视图');
+    visibleOpenDetails.removeAttribute('open');
+    calls.length = 0;
+    w.BrowserPanel.syncOverlay();
+    await tick(20);
+    assert(calls.some((c) => c.op === 'open'), '关闭展开的 .reader-settings 后应恢复挂载原生视图');
+    visibleOpenDetails.remove();
+
     // 拖拽遮罩触发立即 detach（snapshot: false，不走 deferDetach: true）
     const dragOverlay = d.createElement('div');
     dragOverlay.className = 'editor-pane-drag-overlay';

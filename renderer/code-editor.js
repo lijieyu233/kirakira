@@ -366,8 +366,26 @@ window.CodeEditor = (() => {
       gotoLine(line) {
         const n = Math.max(1, Math.min(line, view.state.doc.lines));
         const l = view.state.doc.line(n);
-        view.dispatch({ selection: { anchor: l.from }, scrollIntoView: true });
+        const center = () => {
+          if (!view.dom.isConnected) return;
+          if (view.state.selection.main.head !== l.from) return;
+          view.dispatch({ effects: EditorView.scrollIntoView(l.from, { y: 'center' }) });
+        };
+        view.dispatch({
+          selection: { anchor: l.from },
+          effects: EditorView.scrollIntoView(l.from, { y: 'center' }),
+        });
         view.focus();
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            view.requestMeasure?.();
+            center();
+            requestAnimationFrame(() => {
+              view.requestMeasure?.();
+              center();
+            });
+          });
+        }
       },
       // 精确置光标/选区（测试用：与 MdEditor 同款接口）
       setCursor(pos, head) {

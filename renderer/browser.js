@@ -1930,8 +1930,8 @@ const BrowserPanel = (() => {
     '.resize-drag-overlay',
     '.study-center-drag-overlay',
     '.editor-pane-drag-overlay',
-    '.git-float-menu',
-    '.diagram-context-menu',
+    '.git-float-menu:not([hidden]):not(.hidden)',
+    '.diagram-context-menu:not([hidden]):not(.hidden)',
     '.img-lightbox',
     '.svg-fullscreen',
     '.md-table-fullscreen',
@@ -1940,7 +1940,7 @@ const BrowserPanel = (() => {
     '.ai-engine-pop:not([hidden]):not(.hidden)',
     '.ai-ctx-pop:not([hidden]):not(.hidden)',
     '.ai-at-pop:not([hidden]):not(.hidden)',
-    '.reader-setting-popover:not([hidden]):not(.hidden)',
+    'details[open] > .reader-setting-popover:not([hidden]):not(.hidden)',
     'details[open] > .reader-more-menu:not([hidden]):not(.hidden)',
     '.reader-context-menu:not([hidden]):not(.hidden)',
     '.remote-file-menu:not([hidden]):not(.hidden)',
@@ -1964,14 +1964,14 @@ const BrowserPanel = (() => {
     '#tree-hide-menu:not([hidden])',
     '.proj-all-menu:not(.hidden):not([hidden])',
     '.proj-menu:not(.hidden):not([hidden])',
-    '.git-float-menu',
-    '.diagram-context-menu',
+    '.git-float-menu:not([hidden]):not(.hidden)',
+    '.diagram-context-menu:not([hidden]):not(.hidden)',
     '.ai-reading-pop:not([hidden]):not(.hidden)',
     '.ai-perm-pop:not([hidden]):not(.hidden)',
     '.ai-engine-pop:not([hidden]):not(.hidden)',
     '.ai-ctx-pop:not([hidden]):not(.hidden)',
     '.ai-at-pop:not([hidden]):not(.hidden)',
-    '.reader-setting-popover:not([hidden]):not(.hidden)',
+    'details[open] > .reader-setting-popover:not([hidden]):not(.hidden)',
     'details[open] > .reader-more-menu:not([hidden]):not(.hidden)',
     '.reader-context-menu:not([hidden]):not(.hidden)',
     '.remote-file-menu:not([hidden]):not(.hidden)',
@@ -1981,8 +1981,27 @@ const BrowserPanel = (() => {
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-top.chrome-peek-top #toolbar',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-left.chrome-peek-left #tool-strip',
   ]);
+  function isOverlayEffectivelyHidden(el) {
+    if (!el || !el.isConnected) return true;
+    if (el.closest?.('[hidden], .hidden')) return true;
+    if (el.closest?.('details:not([open])') && !el.closest?.('summary')) return true;
+    if (!/jsdom/i.test(navigator.userAgent || '')) {
+      try {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return true;
+        if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) {
+          for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+            const pcs = getComputedStyle(cur);
+            if (pcs.display === 'none' || pcs.visibility === 'hidden') return true;
+          }
+        }
+      } catch {}
+    }
+    return false;
+  }
   function overlapsBrowserView(el) {
     if (!el || !viewEl) return true;
+    if (isOverlayEffectivelyHidden(el)) return false;
     const raw = el.getBoundingClientRect();
     const vr = viewEl.getBoundingClientRect();
     // 未完成布局或测试环境（0x0）保守视为重叠，防止浮层被原生视图盖住
@@ -2007,7 +2026,10 @@ const BrowserPanel = (() => {
           for (const el of els) if (overlapsBrowserView(el)) return true;
           return false;
         }
-        return !!document.querySelector(sel);
+        const els = document.querySelectorAll(sel);
+        if (!els.length) return false;
+        for (const el of els) if (!isOverlayEffectivelyHidden(el)) return true;
+        return false;
       } catch { return false; }
     });
   }
@@ -2327,7 +2349,7 @@ const BrowserPanel = (() => {
   }
   async function openDefault(){
     if(defaultOpening)return;defaultOpening=true;renderDefaultButton();
-    try{const b=B();if(!b?.openDefault)throw Error('默认浏览器接口不可用');const result=await b.openDefault();if(!result?.ok)throw Error(result?.error||'打开默认浏览器失败');return result;}
+    try{const b=B();if(!b?.openDefault)throw Error('默认浏览器接口不可用');const fallback=tabStore?.active?.url||currentUrl||'';const result=await b.openDefault(fallback);if(!result?.ok)throw Error(result?.error||'打开默认浏览器失败');return result;}
     catch(error){MI.toast(error.message,'err');return {ok:false,error:error.message};}
     finally{defaultOpening=false;renderDefaultButton();}
   }
