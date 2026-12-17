@@ -1283,23 +1283,6 @@ window.RemotePanel = (() => {
     }).join(' ');
   }
 
-  function buildTrendsHtml(rxRate, txRate) {
-    const cpus = overviewHistory.map(p => p.cpu);
-    const mems = overviewHistory.map(p => p.mem);
-    const nets = overviewHistory.map(p => p.net);
-    const curCpu = cpus.at(-1) ?? 0;
-    const curMem = mems.at(-1) ?? 0;
-    const curNet = rxRate + txRate;
-    return '<div class="remote-ov-trends">'
-      + '<div class="remote-ov-trend"><div class="remote-ov-trend-head"><span>CPU 趋势</span><strong data-ov-trend-val="cpu">' + curCpu + '%</strong></div>'
-      + '<svg class="remote-ov-spark is-cpu" viewBox="0 0 120 24" aria-hidden="true"><polyline data-ov-spark="cpu" points="' + sparkPoints(cpus, 100) + '"/></svg></div>'
-      + '<div class="remote-ov-trend"><div class="remote-ov-trend-head"><span>内存趋势</span><strong data-ov-trend-val="mem">' + curMem + '%</strong></div>'
-      + '<svg class="remote-ov-spark is-mem" viewBox="0 0 120 24" aria-hidden="true"><polyline data-ov-spark="mem" points="' + sparkPoints(mems, 100) + '"/></svg></div>'
-      + '<div class="remote-ov-trend"><div class="remote-ov-trend-head"><span>网卡速率</span><strong data-ov-trend-val="net">' + fmtRate(curNet) + '</strong></div>'
-      + '<svg class="remote-ov-spark is-net" viewBox="0 0 120 24" aria-hidden="true"><polyline data-ov-spark="net" points="' + sparkPoints(nets, 1024) + '"/></svg></div>'
-      + '</div>';
-  }
-
   function buildGpuHtml(gpus) {
     if (!Array.isArray(gpus) || !gpus.length) return '';
     return '<div class="remote-ov-gpu">'
@@ -1368,57 +1351,7 @@ window.RemotePanel = (() => {
   const pct = (used, total) => !total ? 0 : Math.min(100, Math.max(0, Math.round(used / total * 100)));
   const level = p => p >= 90 ? 'critical' : p >= 75 ? 'warn' : 'ok';
 
-  // 单条大进度条（左标签、右数值、下方细条 + 说明）。
-  function bigMeter(label, percent, figure, detail) {
-    return '<div class="remote-ov-big" data-level="' + level(percent) + '">'
-      + '<div class="remote-ov-big-head"><span>' + label + '</span><strong>' + figure + '</strong></div>'
-      + '<div class="remote-ov-bar"><i style="width:' + percent + '%"></i></div>'
-      + '<div class="remote-ov-big-foot">' + detail + '</div></div>';
-  }
-  // 可点的行：data-ov-* 携带点击所需上下文。
-  function row(attrs, main, right, opts = {}) {
-    const cls = 'remote-ov-row' + (opts.clickable === false ? '' : ' is-clickable');
-    return '<div class="' + cls + '" ' + attrs + ' role="button" tabindex="0">'
-      + '<span class="remote-ov-row-main" title="' + esc(opts.title || main) + '">' + main + '</span>'
-      + '<span class="' + (opts.rightClass || 'remote-ov-row-sub') + '">' + right + '</span></div>';
-  }
-  const card = (title, body, cls = '') =>
-    '<section class="remote-ov-card ' + cls + '"><header>' + title + '</header>' + body + '</section>';
-
-  /**
-   * 渲染概览。
-   * @param {object} ov   采集结果
-   * @param {string} [cat] 指定运维台分类（自检/预览用；不传则沿用当前选择）
-   */
-  /**
-   * 页面骨架：把 HTML 里的文本内容、属性值都抹掉，只留标签结构与 class/data 键。
-   * 两次骨架相同 = 行的集合与顺序没变，可以只更新文本而不重建 DOM。
-   * 用 data-ops-key 而不是文本参与比较 —— 文本正是要更新的东西。
-   */
-  function skeletonOf(html) {
-    return String(html)
-      .replace(/>[^<]*</g, '><')                       // 去文本
-      .replace(/style="[^"]*"/g, '')                   // 进度条宽度会变，不算结构
-      .replace(/data-ops-args="[^"]*"/g, '')
-      .replace(/title="[^"]*"/g, '')
-      .replace(/value="[^"]*"/g, '');
-  }
-
-  /**
-   * 判断「当前 DOM 的行」与「新数据的行」是否是同一批对象、同顺序。
-   * 用 data-ops-key 比对 —— 它由对象的稳定标识构成（容器名/单元名/pid/路径）。
-   */
-  function sameRowKeys(listEl, rows) {
-    const nodes = listEl.querySelectorAll('.remote-ops-row');
-    if (nodes.length !== rows.length) return false;
-    for (let i = 0; i < nodes.length; i++) {
-      const key = nodes[i].dataset.rowKey || nodes[i].querySelector('[data-ops-key]')?.dataset.opsKey || '';
-      if (key !== String(rows[i].key)) return false;
-    }
-    return true;
-  }
-
-  /** 原地更新顶部资源监控卡片（不重建 DOM，点击下方分类/排序时不闪不跳）。 */
+  /** 原地更新顶部资源监控带（不重建 DOM，点击下方分类/排序时不闪不跳）。 */
   function patchMonitor(host, meters, netInfo, gpus) {
     if (meters) {
       host.querySelectorAll('.remote-ov-mini').forEach((el, i) => {
@@ -1429,8 +1362,15 @@ window.RemotePanel = (() => {
         if (bar && bar.style.width !== m.percent + '%') bar.style.width = m.percent + '%';
         const figure = el.querySelector('.remote-ov-mini-head strong');
         if (figure && figure.textContent !== m.figure) figure.textContent = m.figure;
+        const diskPct = el.querySelector('[data-ov-disk-pct]');
+        if (diskPct && m.pctText && diskPct.textContent !== m.pctText) diskPct.textContent = m.pctText;
+        const diskSub = el.querySelector('[data-ov-disk-sub]');
+        if (diskSub && m.sub !== undefined && diskSub.textContent !== m.sub) diskSub.textContent = m.sub;
         const foot = el.querySelector('.remote-ov-mini-foot');
-        if (foot && m.detail && foot.textContent !== m.detail) foot.textContent = m.detail;
+        if (foot && m.detail) {
+          if (foot.textContent !== m.detail) foot.textContent = m.detail;
+          if (foot.title !== m.detail) foot.title = m.detail;
+        }
       });
     }
     const cpus = overviewHistory.map(p => p.cpu);
@@ -1456,16 +1396,16 @@ window.RemotePanel = (() => {
       setNet('[data-ov-net="time"]', netInfo.time);
     }
     if (gpus !== undefined) {
-      const monCard = host.querySelector('.remote-ov-card');
-      if (monCard) {
-        const oldGpu = monCard.querySelector('.remote-ov-gpu');
+      const monBand = host.querySelector('.remote-ov-band');
+      if (monBand) {
+        const oldGpu = monBand.querySelector('.remote-ov-gpu');
         const nextGpuHtml = buildGpuHtml(gpus);
         if (!nextGpuHtml) {
           if (oldGpu) oldGpu.remove();
         } else if (oldGpu) {
           oldGpu.outerHTML = nextGpuHtml;
         } else {
-          monCard.insertAdjacentHTML('beforeend', nextGpuHtml);
+          monBand.insertAdjacentHTML('beforeend', nextGpuHtml);
         }
       }
     }
@@ -1586,6 +1526,21 @@ window.RemotePanel = (() => {
         + esc(a.text) + '</button>').join('');
   }
 
+  function sameRowKeys(listEl, rows) {
+    const nodes = listEl.querySelectorAll('.remote-ops-row');
+    if (nodes.length !== rows.length) return false;
+    for (let i = 0; i < nodes.length; i++) {
+      const key = nodes[i].dataset.rowKey || nodes[i].querySelector('[data-ops-key]')?.dataset.opsKey || '';
+      if (key !== String(rows[i].key)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * 渲染概览。
+   * @param {object} ov   采集结果
+   * @param {string} [cat] 指定运维台分类（自检/预览用；不传则沿用当前选择）
+   */
   function renderOverview(ov, cat) {
     if (cat) opsCat = cat;
     const host = q('remote-overview'); if (!host) return;
@@ -1642,25 +1597,22 @@ window.RemotePanel = (() => {
     const memDetail = '可用 ' + fmtBytes(memory.available)
       + (memory.swapTotal ? ' · Swap ' + fmtBytes(memory.swapUsed || 0) + ' / ' + fmtBytes(memory.swapTotal) : '');
 
-    // ── 左：资源监控（大头）──
-    // 顶部摘要条（2026-10-28 按原型改）：CPU/内存/磁盘压成一行三格。
-    // 原来三根大进度条占掉左列大半高度，把运维台挤到下面只露一条 ——
-    // 监控是背景信息，一眼扫过就够；主区应该留给「能操作的对象」。
-    const miniMeter = (label, percent, figure, detail) =>
-      '<div class="remote-ov-mini" data-level="' + level(percent) + '">'
-      + '<div class="remote-ov-mini-head"><span>' + label + '</span><strong>' + figure + '</strong></div>'
-      + '<div class="remote-ov-mini-bar"><i style="width:' + percent + '%"></i></div>'
-      + '<div class="remote-ov-mini-foot">' + detail + '</div></div>';
+    // ── 顶部：1 行 4 格紧凑指标带（通铺 1px 分层，折线轻融对应格内）──
+    const cpuDetail = (cpu.cores || '?') + ' 核 · 负载 ' + (cpu.load?.length ? cpu.load.map(n => n.toFixed(2)).join(' ') : '—');
+    const diskAvail = disks.length ? Math.max(0, diskTotal - diskUsed) : 0;
+    const diskSub = disks.length ? '可用 ' + fmtBytes(diskAvail) : '无分区数据';
+    const diskDetail = disks.length + ' 个分区' + (disks[0]?.mount ? ' · 根 ' + disks[0].mount : '');
+    const cpus = overviewHistory.map(p => p.cpu);
+    const mems = overviewHistory.map(p => p.mem);
+    const nets = overviewHistory.map(p => p.net);
+    const sparkSvg = (key, cls, values, minCeil) =>
+      '<svg class="remote-ov-spark ' + cls + '" viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true">'
+      + '<polyline data-ov-spark="' + key + '" points="' + sparkPoints(values, minCeil) + '"/></svg>';
 
     lastMeters = [
-      { percent: cpuPercent, level: level(cpuPercent), figure: cpuPercent + '%',
-        detail: (cpu.cores || '?') + ' 核 · 负载 ' + (cpu.load?.length ? cpu.load.map(n => n.toFixed(2)).join(' ') : '—') },
-      { percent: memPercent, level: level(memPercent),
-        figure: fmtBytes(memory.used) + ' / ' + fmtBytes(memory.total),
-        detail: memDetail },
-      { percent: diskPercent, level: level(diskPercent),
-        figure: fmtBytes(diskUsed) + ' / ' + fmtBytes(diskTotal),
-        detail: disks.length + ' 个分区' },
+      { percent: cpuPercent, level: level(cpuPercent), figure: cpuPercent + '%', detail: cpuDetail },
+      { percent: memPercent, level: level(memPercent), figure: fmtBytes(memory.used) + ' / ' + fmtBytes(memory.total), detail: memDetail },
+      { percent: diskPercent, level: level(diskPercent), figure: fmtBytes(diskUsed) + ' / ' + fmtBytes(diskTotal), pctText: diskPercent + '%', sub: diskSub, detail: diskDetail },
     ];
     const netInfo = {
       rx: fmtRate(rxRate),
@@ -1668,26 +1620,37 @@ window.RemotePanel = (() => {
       uptime: fmtDuration(uptime),
       time: kernel.serverTime ? new Date(kernel.serverTime * 1000).toLocaleString() : '—',
     };
-    const monitor = card('资源监控',
-      '<div class="remote-ov-minis">'
-      + miniMeter('CPU', cpuPercent, cpuPercent + '%',
-        (cpu.cores || '?') + ' 核 · 负载 ' + (cpu.load?.length ? cpu.load.map(n => n.toFixed(2)).join(' ') : '—'))
-      + miniMeter('内存', memPercent, fmtBytes(memory.used) + ' / ' + fmtBytes(memory.total),
-        memDetail)
-      + miniMeter('磁盘', diskPercent, fmtBytes(diskUsed) + ' / ' + fmtBytes(diskTotal),
-        disks.length + ' 个分区')
+    const monitor = '<section class="remote-ov-band" aria-label="服务器资源指标">'
+      + '<div class="remote-ov-minis">'
+      + '<div class="remote-ov-mini" data-level="' + level(cpuPercent) + '">'
+      + '<div class="remote-ov-mini-head"><span>CPU</span><span class="remote-ov-mini-figs"><strong data-ov-trend-val="cpu">' + cpuPercent + '%</strong></span></div>'
+      + '<div class="remote-ov-mini-viz"><div class="remote-ov-mini-bar"><i style="width:' + cpuPercent + '%"></i></div>'
+      + sparkSvg('cpu', 'is-cpu', cpus, 100) + '</div>'
+      + '<div class="remote-ov-mini-foot" title="' + esc(cpuDetail) + '">' + esc(cpuDetail) + '</div></div>'
+      + '<div class="remote-ov-mini" data-level="' + level(memPercent) + '">'
+      + '<div class="remote-ov-mini-head"><span>内存</span><span class="remote-ov-mini-figs"><strong>' + fmtBytes(memory.used) + ' / ' + fmtBytes(memory.total) + '</strong><em class="remote-ov-pct" data-ov-trend-val="mem">' + memPercent + '%</em></span></div>'
+      + '<div class="remote-ov-mini-viz"><div class="remote-ov-mini-bar"><i style="width:' + memPercent + '%"></i></div>'
+      + sparkSvg('mem', 'is-mem', mems, 100) + '</div>'
+      + '<div class="remote-ov-mini-foot" title="' + esc(memDetail) + '">' + esc(memDetail) + '</div></div>'
+      + '<div class="remote-ov-mini" data-level="' + level(diskPercent) + '">'
+      + '<div class="remote-ov-mini-head"><span>磁盘</span><span class="remote-ov-mini-figs"><strong>' + fmtBytes(diskUsed) + ' / ' + fmtBytes(diskTotal) + '</strong><em class="remote-ov-pct" data-ov-disk-pct>' + diskPercent + '%</em></span></div>'
+      + '<div class="remote-ov-mini-viz"><div class="remote-ov-mini-bar"><i style="width:' + diskPercent + '%"></i></div>'
+      + '<div class="remote-ov-mini-sub" data-ov-disk-sub>' + esc(diskSub) + '</div></div>'
+      + '<div class="remote-ov-mini-foot" title="' + esc(diskDetail) + '">' + esc(diskDetail) + '</div></div>'
+      + '<div class="remote-ov-mini" data-level="ok">'
+      + '<div class="remote-ov-mini-head"><span>网卡</span><span class="remote-ov-mini-figs"><strong data-ov-trend-val="net">' + fmtRate(rxRate + txRate) + '</strong></span></div>'
+      + '<div class="remote-ov-mini-viz is-spark-only">' + sparkSvg('net', 'is-net', nets, 1024) + '</div>'
+      + '<div class="remote-ov-mini-foot"><span>入站 <strong data-ov-net="rx">' + netInfo.rx + '</strong></span> · <span>出站 <strong data-ov-net="tx">' + netInfo.tx + '</strong></span></div></div>'
       + '</div>'
-      + buildTrendsHtml(rxRate, txRate)
-      + '<div class="remote-ov-net"><span>入站 <strong data-ov-net="rx">' + netInfo.rx + '</strong></span>'
-      + '<span>出站 <strong data-ov-net="tx">' + netInfo.tx + '</strong></span>'
-      + '<span>运行 <strong data-ov-net="uptime">' + netInfo.uptime + '</strong></span>'
-      + '<span data-ov-net="time">' + esc(netInfo.time) + '</span></div>'
-      + buildGpuHtml(gpu));
+      + '<div class="remote-ov-band-foot">'
+      + '<span>运行 <strong data-ov-net="uptime">' + esc(netInfo.uptime) + '</strong></span>'
+      + '<span class="remote-ov-band-sep">·</span>'
+      + '<span>采样 <span data-ov-net="time">' + esc(netInfo.time) + '</span></span>'
+      + '</div>'
+      + buildGpuHtml(gpu)
+      + '</section>';
 
-
-    // ── 运维台（2026-10-28 重做）──
     const opsHtml = buildOpsPanel(ov);
-    const opsCard = card('服务器对象 <small>写操作会先确认</small>', opsHtml);
 
     const alertInner = buildAlertInner(collectAlerts(ov));
     const alertSlot = '<div class="remote-ov-alert" id="remote-ov-alert"'
@@ -1750,8 +1713,10 @@ window.RemotePanel = (() => {
       const sameCat = opsEl.dataset.currentCat === lastOpsMeta.cat;
       const innerTop = opsScroll.scrollTop;
       const innerLeft = opsScroll.scrollLeft;
-      opsScroll.innerHTML = lastOpsMeta.head
-        + '<div class="remote-ops-list" id="remote-ops-list">' + lastOpsMeta.body + '</div>';
+      opsScroll.innerHTML = '<div class="remote-ops-table">'
+        + lastOpsMeta.head
+        + '<div class="remote-ops-list" id="remote-ops-list">' + lastOpsMeta.body + '</div>'
+        + '</div>';
       opsEl.dataset.currentCat = lastOpsMeta.cat;
       opsEl.dataset.opsSig = lastOpsMeta.structSig;
       opsScroll.scrollTop = sameCat ? innerTop : 0;
@@ -1760,7 +1725,7 @@ window.RemotePanel = (() => {
       return;
     }
 
-    const nextHtml = '<div class="remote-ov-grid single">' + monitor + alertSlot + opsCard + '</div>';
+    const nextHtml = '<div class="remote-ov-grid single">' + monitor + alertSlot + opsHtml + '</div>';
     host.innerHTML = nextHtml;
     bindOverviewClicks(host);
   }
@@ -1815,70 +1780,71 @@ window.RemotePanel = (() => {
    */
   const tableColumns = cat => ({
     docker: [
-      { id: 'name', label: '名称', width: '11rem', grow: true, sortable: true },
-      { id: 'status', label: '状态', width: '4.6rem', align: 'left' },
-      { id: 'cpu', label: 'CPU', width: '4.6rem', align: 'right', sortable: true },
-      { id: 'mem', label: '内存', width: '5.8rem', align: 'right', sortable: true },
-      { id: 'ports', label: '端口', width: '7.4rem' },
-      { id: 'uptime', label: '运行时长', width: '5.2rem', align: 'right' },
-      { id: 'restarts', label: '重启', width: '3.6rem', align: 'right' },
-      { id: 'image', label: '镜像', width: '11rem', grow: true, fade: true },
+      { id: 'name', label: '名称', width: '10.5em', min: '7.5em', grow: 1.2, sortable: true },
+      { id: 'status', label: '状态', width: '4.8em', align: 'left' },
+      { id: 'cpu', label: 'CPU', width: '4.4em', align: 'right', sortable: true },
+      { id: 'mem', label: '内存', width: '5.6em', align: 'right', sortable: true },
+      { id: 'ports', label: '端口', width: '7.2em', prio: 3 },
+      { id: 'uptime', label: '运行时长', width: '5.2em', align: 'right', prio: 3 },
+      { id: 'restarts', label: '重启', width: '3.4em', align: 'right', prio: 1 },
+      { id: 'image', label: '镜像', width: '9.5em', min: '6.5em', grow: 1, fade: true, prio: 2 },
     ],
     svc: [
-      { id: 'name', label: '服务', width: '13rem', grow: true, sortable: true },
-      { id: 'status', label: '状态', width: '4.8rem' },
-      { id: 'mem', label: '内存', width: '5.2rem', align: 'right', sortable: true },
-      // 与 Docker / 进程统一叫「运行时长」（原「已运行」）
-      { id: 'uptime', label: '运行时长', width: '6.5rem', align: 'right' },
-      { id: 'enabled', label: '自启', width: '3.4rem', align: 'center' },
-      { id: 'desc', label: '描述', width: '12.5rem', grow: true, fade: true },
+      { id: 'name', label: '服务', width: '11.5em', min: '8.5em', grow: 1.2, sortable: true },
+      { id: 'status', label: '状态', width: '4.8em' },
+      { id: 'mem', label: '内存', width: '5.2em', align: 'right', sortable: true },
+      { id: 'uptime', label: '运行时长', width: '6.8em', align: 'right', prio: 3 },
+      { id: 'enabled', label: '自启', width: '3.4em', align: 'center', prio: 1 },
+      { id: 'desc', label: '描述', width: '10.5em', min: '6.5em', grow: 1, fade: true, prio: 2 },
     ],
     proc: [
-      { id: 'name', label: '进程', width: '10rem', grow: true, sortable: true },
-      { id: 'pid', label: 'PID', width: '4.6rem', align: 'right' },
-      { id: 'cpu', label: 'CPU', width: '4.2rem', align: 'right', sortable: true },
-      // 「内存」= 绝对大小，「占比」= 百分比；三个分类的「内存」含义一致
-      { id: 'rss', label: '内存', width: '5.2rem', align: 'right', sortable: true },
-      { id: 'mem', label: '占比', width: '4.2rem', align: 'right', sortable: true },
-      { id: 'etime', label: '运行时长', width: '6.2rem', align: 'right' },
-      { id: 'args', label: '命令行', width: '12.5rem', grow: true, fade: true, mono: true },
+      { id: 'name', label: '进程', width: '9.5em', min: '7em', grow: 1, sortable: true },
+      { id: 'pid', label: 'PID', width: '5.0em', align: 'right' },
+      { id: 'cpu', label: 'CPU', width: '4.4em', align: 'right', sortable: true },
+      { id: 'rss', label: '内存', width: '5.4em', align: 'right', sortable: true },
+      { id: 'mem', label: '占比', width: '4.2em', align: 'right', sortable: true, prio: 3 },
+      { id: 'etime', label: '运行时长', width: '6.8em', align: 'right', prio: 1 },
+      { id: 'args', label: '命令行', width: '11em', min: '7em', grow: 1.3, fade: true, mono: true, prio: 2 },
     ],
     port: [
-      { id: 'port', label: '端口', width: '5.52rem', align: 'right', sortable: true },
-      { id: 'proto', label: '协议', width: '4.14rem', align: 'center' },
-      { id: 'address', label: '监听地址', width: '9.20rem', grow: true },
-      { id: 'process', label: '进程', width: '7.36rem', grow: true },
-      { id: 'pid', label: 'PID', width: '5.06rem', align: 'right' },
-      { id: 'owner', label: '所属容器', width: '9.20rem', grow: true, fade: true },
+      { id: 'port', label: '端口', width: '4.8em', align: 'right', sortable: true },
+      { id: 'proto', label: '协议', width: '3.8em', align: 'center' },
+      { id: 'address', label: '监听地址', width: '8.5em', min: '6.5em', grow: 1 },
+      { id: 'process', label: '进程', width: '7em', min: '5.5em', grow: 1 },
+      { id: 'pid', label: 'PID', width: '4.8em', align: 'right', prio: 2 },
+      { id: 'owner', label: '所属容器', width: '8.5em', min: '6em', grow: 1, fade: true, prio: 1 },
     ],
     disk: [
-      { id: 'name', label: '挂载点 / 项目', width: '11rem', grow: true, sortable: true },
-      { id: 'percent', label: '占比', width: '4.8rem', align: 'right', sortable: true },
-      { id: 'used', label: '已用', width: '5.2rem', align: 'right' },
-      { id: 'avail', label: '可用', width: '5.2rem', align: 'right' },
-      { id: 'total', label: '总量', width: '5.2rem', align: 'right' },
-      { id: 'fs', label: '设备 / 说明', width: '11rem', grow: true, fade: true },
+      { id: 'name', label: '挂载点 / 项目', width: '10.5em', min: '7.5em', grow: 1.1, sortable: true },
+      { id: 'percent', label: '占比', width: '4.5em', align: 'right', sortable: true },
+      { id: 'used', label: '已用', width: '5.2em', align: 'right' },
+      { id: 'avail', label: '可用', width: '5.2em', align: 'right', prio: 3 },
+      { id: 'total', label: '总量', width: '5.2em', align: 'right', prio: 3 },
+      { id: 'fs', label: '设备 / 说明', width: '10.5em', min: '7em', grow: 1, fade: true, prio: 2 },
     ],
     cron: [
-      { id: 'name', label: '任务 / 定时器', width: '12rem', grow: true, sortable: true },
-      { id: 'type', label: '类型', width: '4.4rem', align: 'center' },
-      { id: 'schedule', label: '计划 / 下次触发', width: '12rem', grow: true },
-      { id: 'target', label: '触发目标 / 命令', width: '12rem', grow: true, mono: true, fade: true },
+      { id: 'name', label: '任务 / 定时器', width: '12em', min: '8em', grow: 1.2, sortable: true },
+      { id: 'type', label: '类型', width: '4.4em', align: 'center' },
+      { id: 'schedule', label: '计划 / 下次触发', width: '11em', min: '7.5em', grow: 1 },
+      { id: 'target', label: '触发目标 / 命令', width: '11em', min: '7em', grow: 1, mono: true, fade: true, prio: 1 },
     ],
     logs: [
-      { id: 'name', label: '日志 / 诊断项', width: '15.64rem', grow: true, sortable: true },
-      { id: 'source', label: '来源 / 范围', width: '13.80rem', grow: true },
-      { id: 'cmd', label: '采集方式', width: '14.72rem', grow: true, mono: true, fade: true },
+      { id: 'name', label: '日志 / 诊断项', width: '13em', min: '9em', grow: 1.1, sortable: true },
+      { id: 'source', label: '来源 / 范围', width: '12em', min: '8em', grow: 1, prio: 3 },
+      { id: 'cmd', label: '采集方式', width: '13em', min: '8em', grow: 1, mono: true, fade: true, prio: 2 },
     ],
     sys: [
-      { id: 'name', label: '值', width: '18.40rem', grow: true },
-      { id: 'field', label: '项目', width: '9.20rem' },
+      { id: 'name', label: '值', width: '16em', min: '10em', grow: 1.5 },
+      { id: 'field', label: '项目', width: '10em', min: '7em', grow: 0.7 },
     ],
   }[cat] || []);
 
-  /** 列的统一 flex 值：grow 列吃掉剩余宽度，但不允许收缩到低于基准宽度。
-   *  表头与单元格必须都走这个函数，否则会各算各的、彻底错位。 */
-  const colFlex = c => (c.grow ? '1 0 ' + c.width : '0 0 ' + c.width);
+  /** 列的统一 flex 值：grow 列按最小可读宽度平滑缩放省略，固定数值列不抖动。
+   *  表头与单元格必须都走同一 helper，保证 0px 列对齐。 */
+  const colFlex = c => (c.grow ? (typeof c.grow === 'number' ? c.grow : 1) + ' 1 ' + c.width : '0 0 ' + c.width);
+  const colStyle = c => (c.align ? 'text-align:' + c.align + ';' : '')
+    + 'flex:' + colFlex(c) + ';'
+    + (c.min ? 'min-width:' + c.min + ';' : '');
 
   /**
    * 排序可选项（给下拉用）。
@@ -2211,8 +2177,8 @@ window.RemotePanel = (() => {
           args: { path: d.mount },
           actions: [
             { label: '目录占比', action: 'disk.usage', kind: 'info', primary: true, args: { path: d.mount }, name: d.mount },
-            { label: '大文件', action: 'disk.bigFiles', kind: 'info', primary: true, args: { path: d.mount }, name: d.mount },
             { label: '浏览', browse: d.mount, primary: true },
+            { label: '大文件', action: 'disk.bigFiles', kind: 'info', args: { path: d.mount }, name: d.mount },
           ],
         };
       });
@@ -2322,7 +2288,7 @@ window.RemotePanel = (() => {
         bad: false,
         args: {},
         actions: [
-          { label: '用户与系统 Cron', action: 'cron.list', kind: 'info', primary: true, args: {}, name: '用户与系统 Cron' },
+          { label: 'Cron 清单', action: 'cron.list', kind: 'info', primary: true, args: {}, name: '用户与系统 Cron' },
           { label: '全部 Timer', action: 'systemd.timers', kind: 'info', primary: true, args: {}, name: '全部 Timer' },
         ],
       };
@@ -2467,41 +2433,43 @@ window.RemotePanel = (() => {
     const countText = realShownCount === realRawCount
       ? '共 ' + realRawCount
       : '筛出 ' + realShownCount + ' / 共 ' + realRawCount;
-    const toolbar = '<div class="remote-ops-tools">'
-      + '<input class="remote-ops-search" type="search" placeholder="搜索名称 / 镜像 / 命令行 / 端口…"'
+    const bar = '<div class="remote-ops-bar">'
+      + '<div class="remote-ops-segs">' + seg + '</div>'
+      + '<div class="remote-ops-tools">'
+      + '<input class="remote-ops-search" type="search" placeholder="搜索名称 / 镜像 / 端口…"'
       + ' value="' + esc(st.q) + '" data-ops-search="' + esc(opsCat) + '" aria-label="搜索">'
       + '<label class="remote-ops-onlybad"><input type="checkbox" data-ops-onlybad="' + esc(opsCat) + '"'
-      + (st.onlyBad ? ' checked' : '') + '> 只看异常</label>'
+      + (st.onlyBad ? ' checked' : '') + '><span>只看异常</span></label>'
       + '<select class="remote-ops-sort" data-ops-sort="' + esc(opsCat) + '" data-opt-sig="' + esc(optSig) + '" aria-label="排序">'
       + opts.map(([v, label]) => '<option value="' + esc(v) + '"'
         + (sortKey === v ? ' selected' : '') + '>' + esc(label) + '</option>').join('')
       + '</select>'
       + '<span class="remote-ops-count">' + countText + '</span>'
+      + '</div>'
       + '</div>';
 
     // 每行带自己的动作表（按对象状态生成），不再用全局 OPS_SPEC
-    // 表格渲染（2026-10-28 用户要求）：
-    // 用 <table> 而不是卡片式行，每个字段一列、顶部有表头，
-    // 宽度由 colgroup 控制，数值列右对齐便于纵向比较。
     const cols = tableColumns(opsCat);
+    const hasActs = opsCat !== 'sys';
     const cellValue = (r, id) => {
       const cells = r.cells || {};
       return cells[id] === undefined || cells[id] === '' ? '—' : String(cells[id]);
     };
 
     const head = cols.length
-      ? '<div class="remote-ops-thead" role="row">'
+      ? '<div class="remote-ops-thead' + (hasActs ? '' : ' is-no-acts') + '" role="row">'
         + cols.map(c => {
           const sortable = c.sortable;
           const active = sortKey === (c.id === 'name' ? 'name' : c.id);
           return '<span class="remote-ops-th' + (c.align === 'right' ? ' is-num' : '') + (c.sortable ? ' is-sortable' : '')
             + (active ? ' is-active' : '') + '"'
-            + ' style="' + (c.align ? 'text-align:' + c.align + ';' : '')
-            + 'flex:' + colFlex(c) + '"'
+            + ' data-col="' + esc(c.id) + '"'
+            + (c.prio ? ' data-prio="' + c.prio + '"' : '')
+            + ' style="' + colStyle(c) + '"'
             + (sortable ? ' data-ops-sortcol="' + esc(opsCat) + ':' + esc(c.id) + '"' : '')
             + '>' + esc(c.label) + (active ? '<svg class="ic remote-ops-sort-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>' : '') + '</span>';
         }).join('')
-        + '<span class="remote-ops-th remote-ops-th-acts">操作</span>'
+        + (hasActs ? '<span class="remote-ops-th remote-ops-th-acts">操作</span>' : '')
         + '</div>'
       : '';
 
@@ -2533,15 +2501,15 @@ window.RemotePanel = (() => {
             + rest.map(btn).join('') + '</div>'
           : '');
 
-      // 名称列带状态点和徽标；状态列单独着色
-      // 名称列只放「状态点 + 名称」：徽标已经在独立的状态列里，
-      // 两处都显示就是「健康 ... 健康」的重复（2026-10-28 截图发现）
       const nameCol = cols.find(c => c.id === 'name');
-      const nameCell = '<span class="remote-ops-td remote-ops-td-name" style="flex:'
-        + (nameCol ? colFlex(nameCol) : '1 0 10.5rem') + '">'
-        + '<i class="remote-ops-dot ' + r.state + '"></i>'
-        + '<span class="remote-ops-name" title="' + esc(r.name) + '">' + esc(r.name) + '</span>'
-        + '</span>';
+      const nameCell = nameCol
+        ? '<span class="remote-ops-td remote-ops-td-name" data-col="name"'
+          + (nameCol.prio ? ' data-prio="' + nameCol.prio + '"' : '')
+          + ' style="' + colStyle(nameCol) + '">'
+          + '<i class="remote-ops-dot ' + r.state + '"></i>'
+          + '<span class="remote-ops-name" title="' + esc(r.name) + '">' + esc(r.name) + '</span>'
+          + '</span>'
+        : '';
 
       const otherCells = cols.filter(c => c.id !== 'name').map(c => {
         const v = cellValue(r, c.id);
@@ -2551,18 +2519,16 @@ window.RemotePanel = (() => {
           + (c.mono ? ' is-mono' : '')
           + (c.fade ? ' is-fade' : '');
         const level = isStatusCell && r.badge ? ' data-level="' + (r.badge.level || 'off') + '"' : '';
-        // 该列若给了更详细的 title（如 CPU 的「199% ≈ 2.0 核，ps 按核心累计」），
-        // 用它替代默认的单元格文本 —— 数值本身不变，只是把口径说清。
         const tip = (r.titles && r.titles[c.id]) || v;
-        return '<span class="' + cls + '" data-col="' + esc(c.id) + '" style="'
-          + (c.align ? 'text-align:' + c.align + ';' : '')
-          + 'flex:' + colFlex(c) + '"' + level
+        return '<span class="' + cls + '" data-col="' + esc(c.id) + '"'
+          + (c.prio ? ' data-prio="' + c.prio + '"' : '')
+          + ' style="' + colStyle(c) + '"' + level
           + ' title="' + esc(tip) + '">' + esc(v) + '</span>';
       }).join('');
 
-      return '<div class="remote-ops-row' + (r.bad ? ' is-bad' : '') + '" data-row-key="' + esc(r.key) + '" role="row">'
+      return '<div class="remote-ops-row' + (r.bad ? ' is-bad' : '') + (hasActs ? '' : ' is-no-acts') + '" data-row-key="' + esc(r.key) + '" role="row">'
         + nameCell + otherCells
-        + '<span class="remote-ops-td remote-ops-td-acts"><div class="remote-ops-acts">' + acts + '</div></span>'
+        + (hasActs ? '<span class="remote-ops-td remote-ops-td-acts"><div class="remote-ops-acts">' + acts + '</div></span>' : '')
         + '</div>';
     };
 
@@ -2613,15 +2579,12 @@ window.RemotePanel = (() => {
     const structSig = opsCat + '|' + sortKey + '|' + (blocks ? blocks.map(b => b.key + ':' + (b.collapsed ? 1 : 0)).join(',') : '');
     lastOpsMeta = { cat: opsCat, counts, st, sortKey, opts, countText, head, body, structSig };
     return '<div class="remote-ops" data-current-cat="' + esc(opsCat) + '" data-ops-sig="' + esc(structSig) + '">'
-      + '<div class="remote-ops-segs">' + seg + '</div>'
-      + toolbar
-      // 表头与列表放进同一个横向滚动容器（2026-10-29）：
-      // 列宽是固定值且不许收缩，窗口窄时原来会各列重叠
-      // （「内存端口」「运行时长 命令行」糊成一片）。现在一起横向滚动，
-      // 列宽保持稳定，数值列仍能纵向对齐比较。
+      + bar
       + '<div class="remote-ops-scroll">'
+      + '<div class="remote-ops-table">'
       + head
       + '<div class="remote-ops-list" id="remote-ops-list">' + body + '</div>'
+      + '</div>'
       + '</div>'
       + '<div class="remote-ops-foot" id="remote-ops-state"></div>'
       + '</div>';

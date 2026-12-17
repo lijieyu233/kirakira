@@ -298,159 +298,102 @@
 .remote-file-window { position:relative; width:100%; }
 .remote-file-window>.remote-file { position:absolute; left:0; height:2.6em; min-height:0; }
 
-/* ---------- 概览页（服务器仪表盘）----------
-   布局：两列网格。左边「资源监控」跨两行占大头（三条大进度条 + 网速 + 运行时长），
-   右边一列堆叠其余卡片。之前是 auto-fit 等宽网格，八张卡一样大、换行参差，
-   最该被看见的 CPU/内存和「主目录占用」占同样面积，视线没有落点。 */
-#remote-overview { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: .75em 1em .9em; }
-/* 单列布局：监控紧凑排在上方，服务器对象运维表占满全部剩余视口高度与全宽 */
-.remote-ov-grid.single { display: flex; flex-direction: column; align-items: stretch; flex: 1; min-height: 100%; gap: .7em; }
-.remote-ov-grid.single > .remote-ov-card:last-child { flex: 1 1 auto; min-height: 18em; display: flex; flex-direction: column; }
-.remote-ov-grid.single > .remote-ov-card:last-child > .remote-ops { flex: 1; min-height: 0; }
-.remote-ov-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr);
-  gap: .9em;
-  align-items: start;
+/* ---------- 概览页（极简通铺 + 1 行 4 格指标带）---------- */
+#remote-overview { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; scrollbar-gutter: stable; padding: 0; gap: 0; background: var(--bg); }
+.remote-ov-grid.single { display: flex; flex-direction: column; align-items: stretch; flex: 1; min-height: 0; height: 100%; gap: 0; }
+.remote-ov-grid.single > .remote-ops { flex: 1 1 0; min-height: 0; }
+
+/* 顶部 1 行 4 格紧凑指标带：去卡片套盒，与文件页同源 1px 发丝线分层 */
+.remote-ov-band {
+  flex: 0 0 auto;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-pane, color-mix(in srgb, var(--text) 10%, transparent));
 }
-/* 窄屏（<64em）退回单列，避免两列都挤成不可读 */
-@container (max-width: 64em) {
-  .remote-ov-grid { grid-template-columns: minmax(0, 1fr); }
-  .remote-ov-card.span-2 { grid-row: auto; }
+.remote-ov-minis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+.remote-ov-mini { min-width: 0; display: flex; flex-direction: column; padding: .48em .95em .22em; }
+.remote-ov-mini + .remote-ov-mini {
+  border-left: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 65%, transparent);
 }
-/* 顶部摘要三格（2026-10-28）：CPU/内存/磁盘一行放下，把主区让给运维台 */
-.remote-ov-minis { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: .8em; }
-@container (max-width: 46em) { .remote-ov-minis { grid-template-columns: 1fr; } }
-.remote-ov-mini { min-width: 0; }
-.remote-ov-mini-head { display: flex; align-items: baseline; justify-content: space-between; gap: .5em; font-size: .85em; }
-.remote-ov-mini-head span { color: var(--text-dim); }
-.remote-ov-mini-head strong { font-weight: 600; color: var(--text-bright); }
-.remote-ov-mini-bar { height: 5px; border-radius: 3px; margin: .35em 0 .28em; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
-.remote-ov-mini-bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width .3s; }
+.remote-ov-mini-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: .45em;
+  font-size: .82em; line-height: 1.25;
+}
+.remote-ov-mini-head > span:first-child { color: var(--text-dim); white-space: nowrap; flex: 0 0 auto; }
+.remote-ov-mini-figs {
+  display: inline-flex; align-items: baseline; justify-content: flex-end; gap: .38em;
+  min-width: 0; overflow: hidden;
+}
+.remote-ov-mini-head strong {
+  font-weight: 600; color: var(--text-bright); font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.remote-ov-pct {
+  font-style: normal; font-size: .88em; color: var(--text-dim);
+  font-variant-numeric: tabular-nums; white-space: nowrap; flex: 0 0 auto;
+}
+.remote-ov-mini[data-level="warn"] .remote-ov-pct { color: var(--yellow); }
+.remote-ov-mini[data-level="critical"] .remote-ov-pct { color: var(--red); }
+.remote-ov-mini-viz {
+  display: flex; flex-direction: column; justify-content: center; gap: .22em;
+  height: 1.48em; margin-top: .24em;
+}
+.remote-ov-mini-viz.is-spark-only { justify-content: flex-end; }
+.remote-ov-mini-bar {
+  height: 3px; border-radius: 2px; margin: 0; flex: 0 0 auto;
+  background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden;
+}
+.remote-ov-mini-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width .3s; }
 .remote-ov-mini[data-level="warn"] .remote-ov-mini-bar i { background: var(--yellow); }
 .remote-ov-mini[data-level="critical"] .remote-ov-mini-bar i { background: var(--red); }
-.remote-ov-mini-foot { font-size: .76em; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* 两列容器（2026-10-28）：左列放监控+运维台（主区），右列放其余信息卡。
-   原来是单层栅格靠 span-2 排，结果运维台被挤到最底部只露一条。 */
-.remote-ov-col { display: flex; flex-direction: column; gap: .9em; min-width: 0; }
-.remote-ov-col.main { grid-column: 1; }
-.remote-ov-col.side { grid-column: 2; }
-@media (max-width: 64em) {
-  .remote-ov-col.main, .remote-ov-col.side { grid-column: auto; }
+.remote-ov-mini-sub {
+  font-size: .72em; line-height: 1.2; color: var(--text-dim); opacity: .82;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
 }
-.remote-ov-card {
-  border: 1px solid var(--border-pane, var(--ui-line, var(--border))); border-radius: var(--island-radius, 10px);
-  background: color-mix(in srgb, var(--text) 3.5%, transparent);
-  padding: .7em .9em; min-width: 0;
-}
-/* 「资源监控」独占左列前两行 */
-.remote-ov-card.span-2 { grid-row: span 2; }
-.remote-ov-card > header {
-  display: flex; align-items: baseline; gap: .5em; margin-bottom: .5em;
-  font-size: .9em; color: var(--text-bright); font-weight: 600; letter-spacing: .01em;
-}
-.remote-ov-card > header small { color: var(--text-dim); font-weight: 400; font-size: .86em; }
-
-/* 三条大进度条 */
-.remote-ov-bigs { display: flex; flex-direction: column; gap: 1.1em; }
-.remote-ov-big-head { display: flex; justify-content: space-between; align-items: baseline; font-size: .88em; color: var(--text-dim); }
-.remote-ov-big-head strong { color: var(--text-bright); font-size: 1.15em; font-variant-numeric: tabular-nums; }
-.remote-ov-bar { height: 7px; margin-top: .45em; border-radius: 4px; background: color-mix(in srgb, var(--text) 9%, transparent); overflow: hidden; }
-.remote-ov-bar > i { display: block; height: 100%; border-radius: 4px; background: var(--accent); transition: width .4s ease; }
-.remote-ov-big[data-level="warn"] .remote-ov-bar > i { background: var(--yellow); }
-.remote-ov-big[data-level="critical"] .remote-ov-bar > i { background: var(--red); }
-.remote-ov-big-foot { margin-top: .35em; font-size: .78em; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-
-/* 网速 / 运行时长的横排小指标 */
-.remote-ov-net {
-  display: flex; flex-wrap: wrap; gap: .35em 1.25em;
-  margin-top: .5em; padding-top: .45em;
-  border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
-  font-size: .78em; color: var(--text-dim);
-}
-.remote-ov-net strong { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
-
-/* 趋势折线图与 GPU 卡片（2026-12） */
-.remote-ov-trends {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65em;
-  margin-top: .52em; padding-top: .48em;
-  border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
-}
-@container (max-width: 46em) { .remote-ov-trends { grid-template-columns: 1fr; } }
-.remote-ov-trend {
-  min-width: 0; padding: .35em .55em; border-radius: var(--ui-radius, 6px);
-  border: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 70%, transparent);
-  background: color-mix(in srgb, var(--text) 2.5%, transparent);
-}
-.remote-ov-trend-head {
-  display: flex; align-items: baseline; justify-content: space-between; gap: .5em;
-  font-size: .76em; margin-bottom: .2em;
-}
-.remote-ov-trend-head span { color: var(--text-dim); }
-.remote-ov-trend-head strong { color: var(--text-bright); font-weight: 600; font-variant-numeric: tabular-nums; }
-.remote-ov-spark { display: block; width: 100%; height: 18px; overflow: visible; }
+.remote-ov-spark { display: block; width: 100%; height: 1em; overflow: visible; flex: 0 0 auto; opacity: .9; }
+.remote-ov-mini-viz.is-spark-only .remote-ov-spark { height: 1.38em; }
 .remote-ov-spark polyline {
-  fill: none; stroke: var(--accent); stroke-width: 1.6;
+  fill: none; stroke: var(--accent); stroke-width: 1.35;
   stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke;
 }
 .remote-ov-spark.is-cpu polyline { stroke: var(--accent); }
 .remote-ov-spark.is-mem polyline { stroke: var(--green); }
 .remote-ov-spark.is-net polyline { stroke: var(--yellow); }
+.remote-ov-mini-foot {
+  margin-top: .2em; font-size: .75em; line-height: 1.25; color: var(--text-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+.remote-ov-mini-foot strong { color: var(--text); font-weight: 500; }
+.remote-ov-band-foot {
+  display: flex; align-items: center; justify-content: flex-end; gap: .45em;
+  padding: .08em .95em .38em;
+  font-size: .72em; line-height: 1.2; color: var(--text-dim); opacity: .82;
+  font-variant-numeric: tabular-nums;
+}
+.remote-ov-band-foot strong { color: var(--text); font-weight: 500; }
+@container (max-width: 44em) {
+  .remote-ov-minis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .remote-ov-mini:nth-child(3) { border-left: 0; }
+  .remote-ov-mini:nth-child(n+3) { border-top: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 65%, transparent); }
+}
 
 .remote-ov-gpu {
-  display: flex; flex-direction: column; gap: .45em;
-  margin-top: .75em; padding-top: .7em;
-  border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+  display: flex; flex-direction: column; gap: .25em;
+  padding: .28em .95em .36em;
+  border-top: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 65%, transparent);
 }
 .remote-ov-gpu-row {
-  display: flex; align-items: center; flex-wrap: wrap; gap: .55em .9em;
-  padding: .42em .65em; border-radius: var(--ui-radius, 6px);
-  border: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 70%, transparent);
-  background: color-mix(in srgb, var(--text) 2.5%, transparent);
-  font-size: .8em;
+  display: flex; align-items: center; flex-wrap: wrap; gap: .4em .85em;
+  padding: .14em 0; font-size: .78em;
 }
-.remote-ov-gpu-row[data-level="warn"] {
-  border-color: color-mix(in srgb, var(--yellow) 40%, transparent);
-  background: color-mix(in srgb, var(--yellow) 7%, transparent);
-}
-.remote-ov-gpu-row[data-level="critical"] {
-  border-color: color-mix(in srgb, var(--red) 45%, transparent);
-  background: color-mix(in srgb, var(--red) 9%, transparent);
-}
-.remote-ov-gpu-name {
-  flex: 1 1 12em; min-width: 0; font-weight: 600; color: var(--text-bright);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+.remote-ov-gpu-row[data-level="warn"] .remote-ov-gpu-stat strong { color: var(--yellow); }
+.remote-ov-gpu-row[data-level="critical"] .remote-ov-gpu-stat strong { color: var(--red); }
+.remote-ov-gpu-name { flex: 1 1 12em; min-width: 0; font-weight: 600; color: var(--text-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-ov-gpu-stat { color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .remote-ov-gpu-stat strong { color: var(--text); font-weight: 600; }
-.remote-ov-gpu-row .remote-ops-act { margin-left: auto; font-size: .92em; padding: .22em .65em; }
-
-/* 键值对（系统信息） */
-.remote-ov-kv { display: grid; grid-template-columns: auto 1fr; gap: .5em .9em; margin: 0; font-size: .85em; }
-.remote-ov-kv > div { display: contents; }
-.remote-ov-kv dt { color: var(--text-dim); }
-.remote-ov-kv dd { margin: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* 可点行 */
-.remote-ov-list { display: flex; flex-direction: column; gap: .1em; font-size: .84em; }
-.remote-ov-list.scroll { max-height: 12.5em; overflow: auto; }
-.remote-ov-row {
-  display: flex; align-items: baseline; gap: .7em;
-  padding: .4em .35em; border-radius: .35em; min-width: 0;
-}
-.remote-ov-row.is-clickable { cursor: pointer; }
-.remote-ov-row.is-clickable:hover { background: var(--bg-hover); }
-.remote-ov-row.is-clickable:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
-.remote-ov-row-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.remote-ov-row-main b { color: var(--text-bright); font-weight: 600; font-variant-numeric: tabular-nums; }
-.remote-ov-row-main small { color: var(--text-dim); }
-.remote-ov-row-sub { flex: 0 0 auto; color: var(--text-dim); font-size: .92em; font-variant-numeric: tabular-nums; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.remote-ov-row-sub b[data-level], .remote-ov-row-pct b[data-level] { flex: 0 0 3em; text-align: right; font-variant-numeric: tabular-nums; }
+.remote-ov-gpu-row .remote-ops-act { margin-left: auto; font-size: .92em; padding: .16em .55em; opacity: .85; }
+.remote-ov-gpu-row .remote-ops-act:hover:not(:disabled) { opacity: 1; background: var(--bg-hover); color: var(--text-bright); }
 [data-level="warn"] > b, b[data-level="warn"] { color: var(--yellow); }
 [data-level="critical"] > b, b[data-level="critical"] { color: var(--red); }
-.remote-ov-row-pct { flex: 0 0 auto; }
-.remote-ov-tag { flex: 0 0 auto; padding: .1em .5em; border-radius: 1em; font-size: .86em; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text-dim); }
 
 /* ---------- 远程文件编辑弹框 ----------
    Modal.show 会给元素加 .modal-panel，而 .modal-panel 写死了 width:560px /
@@ -486,48 +429,39 @@
 }
 .re-state { font-size: .82em; color: var(--text-dim); }
 
-/* ---------- 运维台（2026-10-28）----------
-   分类列表 + 行内操作。 */
-.remote-ops { display: flex; flex-direction: column; min-height: 0; }
+/* ---------- 运维台（单行工具栏 + 粘性操作列 + 纯 em 等比缩放）---------- */
+.remote-ops { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; background: var(--bg); }
+.remote-ops-bar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: .45em .75em; padding: .36em .95em; flex: 0 0 auto; min-width: 0;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-pane, color-mix(in srgb, var(--text) 10%, transparent));
+}
 .remote-ops-segs {
-  display: flex; flex-wrap: wrap; gap: 2px; padding: .5em .7em;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px;
+  min-width: 0; padding: 0; border-bottom: 0;
 }
 .remote-ops-seg {
   border: 0; background: transparent; color: var(--text-dim);
-  font: inherit; font-size: .86em; font-weight: 500; padding: .34em .7em; border-radius: var(--ui-radius, 6px);
+  font: inherit; font-size: .82em; font-weight: 500;
+  padding: .28em .48em; border-radius: calc(var(--ui-radius, 6px) - 1px);
   cursor: pointer; white-space: nowrap;
+  transition: background-color 120ms, color 120ms;
 }
 .remote-ops-seg:hover { background: var(--bg-hover); color: var(--text); }
-.remote-ops-seg.active { background: var(--accent); color: var(--on-accent); }
-.remote-ops-seg em { font-style: normal; opacity: .72; font-size: .88em; margin-left: .28em; font-variant-numeric: tabular-nums; }
+.remote-ops-seg.active {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--text-bright);
+}
+.remote-ops-seg em { font-style: normal; opacity: .72; font-size: .88em; margin-left: .24em; font-variant-numeric: tabular-nums; }
 
 .remote-ops-list { flex: 1; min-height: 0; overflow: auto; }
-.remote-ops-row {
-  display: flex; align-items: center; gap: .7em;
-  padding: .5em .9em;
-  min-width: max-content;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
-}
-.remote-ops-row:last-child { border-bottom: 0; }
-.remote-ops-row:hover { background: color-mix(in srgb, var(--bg-hover) 60%, transparent); }
-.remote-ops-main { flex: 1; min-width: 0; }
-.remote-ops-name {
-  display: flex; align-items: center; gap: .4em;
-  font-weight: 600; color: var(--text-bright); font-size: 1.02em;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.remote-ops-meta {
-  font-size: .78em; color: var(--text-dim); margin-top: .12em;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.remote-ops-dot { width: .5em; height: .5em; border-radius: 50%; flex: 0 0 auto; }
+.remote-ops-dot { width: .48em; height: .48em; border-radius: 50%; flex: 0 0 auto; }
 .remote-ops-dot.on { background: var(--green); }
 .remote-ops-dot.off { background: color-mix(in srgb, var(--text-dim) 60%, transparent); }
 .remote-ops-dot.warn { background: var(--yellow); }
 
-.remote-ops-acts { display: flex; gap: .28em; flex: 0 0 auto; justify-content: flex-end; position: relative; }
-.remote-ops-more { display: inline-flex; align-items: center; justify-content: center; min-width: 2em; padding: .4em .45em; }
+.remote-ops-acts { display: flex; gap: .2em; flex: 0 0 auto; justify-content: flex-end; position: relative; }
 .remote-ops-menu {
   position: fixed; left: 0; top: 0; z-index: 60;
   display: flex; flex-direction: column; gap: .2em;
@@ -537,18 +471,23 @@
   box-shadow: 0 8px 24px color-mix(in srgb, var(--bg-title) 50%, transparent);
 }
 .remote-ops-menu.hidden { display: none; }
-.remote-ops-menu .remote-ops-act { text-align: left; justify-content: flex-start; }
+.remote-ops-menu .remote-ops-act { text-align: left; justify-content: flex-start; opacity: 1; }
 
-/* 列表限高：32 个服务不该把整屏占满，超出滚动查看 */
-.remote-ops-list { max-height: 60vh; }
-
-.remote-ops-acts .remote-ops-act:only-child { min-width: 3.6em; }
+.remote-ops-acts .remote-ops-act:only-child { min-width: 3.4em; }
 .remote-ops-act {
   border: 1px solid transparent;
   background: transparent; color: var(--text-dim);
-  font: inherit; font-size: .84em; padding: .34em .68em;
-  border-radius: var(--ui-radius, 6px); cursor: pointer; white-space: nowrap;
-  transition: background-color 120ms, color 120ms;
+  font: inherit; font-size: .92em; padding: .22em .46em;
+  border-radius: calc(var(--ui-radius, 6px) - 1px); cursor: pointer; white-space: nowrap;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.remote-ops-more { display: inline-flex; align-items: center; justify-content: center; min-width: 1.7em; padding: .22em .32em; }
+.remote-ops-row .remote-ops-act { opacity: .55; }
+.remote-ops-row:hover .remote-ops-act,
+.remote-ops-row:focus-within .remote-ops-act,
+.remote-ops-row:has([data-ops-menu]:not(.hidden)) .remote-ops-act {
+  opacity: 1;
+  color: var(--text);
 }
 .remote-ops-act:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-bright); border-color: transparent; }
 .remote-ops-act:disabled { opacity: .42; cursor: default; }
@@ -556,15 +495,21 @@
   color: color-mix(in srgb, var(--red) 82%, var(--text));
   border-color: transparent;
 }
+.remote-ops-row:hover .remote-ops-act.danger,
+.remote-ops-row:focus-within .remote-ops-act.danger,
+.remote-ops-row:has([data-ops-menu]:not(.hidden)) .remote-ops-act.danger {
+  color: color-mix(in srgb, var(--red) 88%, var(--text));
+}
 .remote-ops-act.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--red) 14%, transparent);
   color: var(--red); border-color: transparent;
 }
 
 .remote-ops-foot {
-  padding: 3px 10px; font-size: 11.5px; color: var(--text-dim);
-  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-  min-height: 24px; box-sizing: border-box; display: flex; align-items: center;
+  padding: .24em .95em; font-size: .82em; color: var(--text-dim);
+  border-top: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 55%, transparent));
+  background: var(--bg-tabbar);
+  min-height: 1.85em; box-sizing: border-box; display: flex; align-items: center; flex: 0 0 auto;
 }
 .remote-ops-foot.ok { color: var(--green); }
 .remote-ops-foot.err { color: var(--red); }
@@ -600,35 +545,56 @@
 }
 .remote-ops-danger { background: var(--red); border-color: var(--red); color: var(--on-accent); font-weight: 600; }
 
-/* ---------- 三层行结构 + 工具行（2026-10-28）---------- */
-.remote-ops-line1 { display: flex; align-items: center; gap: .5em; min-width: 0; width: 100%; }
-.remote-ops-line2 { display: flex; align-items: baseline; gap: .6em; margin-top: .1em; min-width: 0; width: 100%; }
-.remote-ops-name { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.remote-ops-key { margin-left: auto; padding-left: .8em; padding-right: 1.4em; font-size: .82em; color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.remote-ops-meta { color: var(--text-dim); font-size: .8em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.remote-ops-sub { color: color-mix(in srgb, var(--text-dim) 78%, transparent); font-size: .76em; white-space: nowrap; }
-
-/* 状态徽标 */
-.remote-ops-badge { flex: 0 0 auto; font-size: .72em; padding: .1em .45em; border-radius: .25em; letter-spacing: .02em; }
-.remote-ops-badge[data-level=ok] { color: var(--green); background: color-mix(in srgb, var(--green) 16%, transparent); }
-.remote-ops-badge[data-level=warn] { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 16%, transparent); }
-.remote-ops-badge[data-level=bad] { color: var(--red); background: color-mix(in srgb, var(--red) 20%, transparent); font-weight: 600; }
-.remote-ops-badge[data-level=off] { color: var(--text-dim); background: color-mix(in srgb, var(--text-dim) 14%, transparent); }
-
-/* 异常行：左侧红边 + 淡红底，一眼能扫到 */
-.remote-ops-row.is-bad { box-shadow: inset 3px 0 0 var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
-.remote-ops-row.is-bad .remote-ops-name { color: var(--red); }
-
-/* 工具行 */
-.remote-ops-tools { display: flex; align-items: center; gap: .5em; padding: .45em .7em; border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent); flex-wrap: wrap; }
-.remote-ops-search { flex: 1 1 12em; min-width: 8em; background: var(--bg-input); color: var(--text); border: 1px solid var(--border-pane, var(--border)); border-radius: var(--ui-radius, 6px); padding: .28em .55em; font: inherit; font-size: .82em; }
+/* 工具行：紧凑搜索 + 轻胶囊异常开关 + 排序 + 计数 */
+.remote-ops-tools {
+  display: flex; align-items: center; gap: .42em;
+  margin-left: auto; flex: 0 0 auto; flex-wrap: nowrap; min-width: 0;
+}
+#remote-main .remote-ops-search {
+  width: 17.5em; flex: 0 0 auto; height: 2.15em; min-height: 0;
+  padding: 0 .6em; font-size: .82em; box-sizing: border-box;
+  background: var(--bg-input); color: var(--text);
+  border: 1px solid var(--border-pane, var(--border));
+  border-radius: calc(var(--ui-radius, 6px) - 1px);
+}
+.remote-ops-onlybad {
+  display: inline-flex; align-items: center; gap: .32em; height: 2.15em;
+  padding: 0 .58em; box-sizing: border-box;
+  border: 1px solid var(--border-pane, color-mix(in srgb, var(--text) 12%, transparent));
+  border-radius: calc(var(--ui-radius, 6px) - 1px);
+  font-size: .82em; color: var(--text-dim); cursor: pointer; white-space: nowrap;
+  transition: background-color 120ms, border-color 120ms, color 120ms;
+}
+.remote-ops-onlybad:hover { background: var(--bg-hover); color: var(--text); }
+.remote-ops-onlybad:has(input:checked) {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 42%, transparent);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+.remote-ops-onlybad input {
+  appearance: none; -webkit-appearance: none; width: .92em; height: .92em; margin: 0;
+  border: 1px solid var(--border-mid); border-radius: .18em; background: var(--bg-input);
+  cursor: pointer; position: relative; flex: 0 0 auto;
+}
+.remote-ops-onlybad input:checked { background: var(--red); border-color: var(--red); }
+.remote-ops-onlybad input:checked::after {
+  content: ""; position: absolute; left: .21em; top: .05em;
+  width: .26em; height: .48em; border: solid var(--on-accent);
+  border-width: 0 1.8px 1.8px 0; transform: rotate(45deg);
+}
+#remote-main .remote-ops-sort {
+  height: 2.15em; min-height: 0; padding: 0 .45em; font-size: .82em; box-sizing: border-box;
+  background: var(--bg-input); color: var(--text);
+  border: 1px solid var(--border-pane, var(--border));
+  border-radius: calc(var(--ui-radius, 6px) - 1px);
+}
 .remote-ops-search:focus, .remote-ops-sort:focus, .remote-drawer-level:focus, .remote-drawer-search:focus { outline: none; border-color: var(--accent); }
-.remote-ops-onlybad { display: inline-flex; align-items: center; gap: .35em; font-size: .8em; color: var(--text-dim); cursor: pointer; white-space: nowrap; }
-.remote-ops-onlybad input { appearance: none; -webkit-appearance: none; width: .95em; height: .95em; margin: 0; border: 1px solid var(--border-mid); border-radius: .18em; background: var(--bg-input); cursor: pointer; position: relative; }
-.remote-ops-onlybad input:checked { background: var(--accent); border-color: var(--accent); }
-.remote-ops-onlybad input:checked::after { content: ""; position: absolute; left: .22em; top: .05em; width: .28em; height: .5em; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.remote-ops-sort { background: var(--bg-input); color: var(--text); border: 1px solid var(--border-pane, var(--border)); border-radius: var(--ui-radius, 6px); padding: .24em .4em; font: inherit; font-size: .8em; }
-.remote-ops-count { font-size: .78em; color: var(--text-dim); white-space: nowrap; margin-left: auto; font-variant-numeric: tabular-nums; }
+.remote-ops-count { font-size: .78em; color: var(--text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: .12em; }
+@container (max-width: 65em) {
+  .remote-ops-tools { flex: 1 0 100%; margin-left: 0; }
+  #remote-main .remote-ops-search { flex: 1 1 12em; width: auto; max-width: 22em; }
+  .remote-ops-count { margin-left: auto; }
+}
 
 /* ---------- 日志抽屉（2026-10-28）---------- */
 .remote-drawer-mask { position: fixed; inset: 0; z-index: 300; background: color-mix(in srgb, var(--bg-title) 65%, transparent); display: flex; justify-content: flex-end; }
@@ -654,52 +620,126 @@
 .remote-drawer-line[data-level=debug] .remote-drawer-txt,
 .remote-drawer-line[data-level=trace] .remote-drawer-txt { color: var(--text-dim); }
 
-/* ---------- 表格化列表（2026-10-28）---------- */
-.remote-ops-thead { display: flex; align-items: center; gap: .85em; padding: .42em .9em;
-  /* 与行同宽：靠 min-width: max-content 按列宽撑开，宽屏铺满 100%，窄屏横向滚动 */
-  min-width: max-content; width: 100%;
-  font-size: .78rem; line-height: 1.4; color: var(--text-dim); border-bottom: 1px solid var(--border);
+/* ---------- 表格化列表（纯 em + Sticky 操作列 + 窄屏优先级折叠）---------- */
+.remote-ops-scroll {
+  flex: 1; overflow: auto; max-height: none; min-height: 0; min-width: 0;
+  scrollbar-gutter: stable;
+}
+.remote-ops-scroll::-webkit-scrollbar { height: 7px; width: 7px; }
+.remote-ops-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 18%, transparent); border-radius: 4px;
+}
+.remote-ops-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text) 32%, transparent);
+}
+.remote-ops-table { min-width: 100%; width: 100%; }
+.remote-ops-scroll .remote-ops-list { overflow: visible; max-height: none; }
+
+.remote-ops-thead {
+  display: flex; align-items: center; gap: .65em;
+  min-height: 2.15em; padding: 0 0 0 .95em;
+  width: 100%; box-sizing: border-box;
+  line-height: 1.35; color: var(--text-dim);
+  border-bottom: 1px solid var(--border-pane, var(--border));
   background: var(--bg-panel);
-  position: sticky; top: 0; z-index: 2; }
-.remote-ops-th { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
-.remote-ops-th.is-num { padding-right: .65rem; }
+  position: sticky; top: 0; z-index: 2;
+}
+.remote-ops-thead.is-no-acts, .remote-ops-row.is-no-acts { padding-right: .95em; }
+.remote-ops-th {
+  font-size: .88em; font-weight: 500; box-sizing: border-box;
+  min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.remote-ops-th.is-num { padding-right: .6em; }
 .remote-ops-th.is-sortable { cursor: pointer; }
 .remote-ops-th.is-sortable:hover { color: var(--text-bright); }
 .remote-ops-th.is-active { color: var(--accent); font-weight: 600; }
 #remote-main .remote-ops-sort-ic { display: inline-block; width: .9em; height: .9em; vertical-align: -.15em; margin-left: .2em; }
-.remote-ops-th-acts { flex: 0 0 12.5rem; text-align: right; }
-.remote-ops-arrow { font-style: normal; opacity: .7; }
+.remote-ops-th-acts {
+  flex: 0 0 10.2em; width: 10.2em; text-align: right;
+  align-self: stretch; display: flex; align-items: center; justify-content: flex-end;
+  position: sticky; right: 0; z-index: 3;
+  padding: 0 .95em 0 .55em;
+  background: var(--bg-panel);
+  border-left: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 48%, transparent);
+  box-shadow: -8px 0 12px -9px rgba(0, 0, 0, .28);
+}
 
-.remote-ops-row { display: flex; align-items: center; gap: .85em; padding: .42em .9em;
-  min-width: max-content; width: 100%;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent); }
-.remote-ops-td { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; flex-shrink: 0; font-size: .86rem; color: var(--text); }
-.remote-ops-td-name { display: flex; align-items: center; gap: .4em; min-width: 0; overflow: hidden; }
-.remote-ops-td.is-num { font-variant-numeric: tabular-nums; color: var(--text-dim); padding-right: .65rem; }
-.remote-ops-td.is-mono { font-family: var(--font-mono); font-size: .78em; color: var(--text-dim); }
-.remote-ops-td-acts { flex: 0 0 12.5rem; box-sizing: border-box; display: flex; align-items: center; justify-content: flex-end; overflow: visible; }
+.remote-ops-row {
+  display: flex; align-items: center; gap: .65em;
+  min-height: 2.35em; padding: 0 0 0 .95em;
+  width: 100%; box-sizing: border-box;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 45%, transparent);
+  background: var(--bg);
+}
+.remote-ops-row:last-child { border-bottom: 0; }
+.remote-ops-row:hover { background: color-mix(in srgb, var(--bg-hover) 65%, var(--bg)); }
+.remote-ops-row.is-bad { box-shadow: inset 3px 0 0 var(--red); background: color-mix(in srgb, var(--red) 10%, var(--bg)); }
+.remote-ops-row.is-bad:hover { background: color-mix(in srgb, var(--red) 14%, var(--bg)); }
+.remote-ops-row.is-bad .remote-ops-name { color: var(--red); }
+
+.remote-ops-td {
+  font-size: .88em; color: var(--text); box-sizing: border-box;
+  min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.remote-ops-td-name { display: flex; align-items: center; gap: .42em; min-width: 0; overflow: hidden; }
+.remote-ops-name { flex: 1 1 auto; min-width: 0; font-weight: 600; color: var(--text-bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-ops-td.is-num { font-variant-numeric: tabular-nums; color: var(--text-dim); padding-right: .6em; }
+.remote-ops-td.is-mono { font-family: var(--font-mono); color: var(--text-dim); }
+.remote-ops-td.is-fade { color: var(--text-dim); opacity: .82; }
+.remote-ops-row:hover .remote-ops-td.is-fade { opacity: 1; }
 .remote-ops-td[data-level=ok] { color: var(--green); }
 .remote-ops-td[data-level=warn] { color: var(--yellow); }
 .remote-ops-td[data-level=bad] { color: var(--red); font-weight: 600; }
 .remote-ops-td[data-level=off] { color: var(--text-dim); }
 
-.remote-ops-td.is-fade { color: var(--text-dim); opacity: .82; }
-.remote-ops-th { font-variant-numeric: tabular-nums; }
-.remote-ops-row:hover .remote-ops-td.is-fade { opacity: 1; }
+.remote-ops-td-acts {
+  flex: 0 0 10.2em; width: 10.2em; box-sizing: border-box;
+  align-self: stretch; display: flex; align-items: center; justify-content: flex-end; overflow: visible;
+  position: sticky; right: 0; z-index: 1;
+  padding: 0 .95em 0 .55em;
+  background: var(--bg);
+  border-left: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 42%, transparent);
+  box-shadow: -8px 0 12px -9px rgba(0, 0, 0, .28);
+}
+.remote-ops-row:hover .remote-ops-td-acts,
+.remote-ops-row:focus-within .remote-ops-td-acts {
+  background: color-mix(in srgb, var(--bg-hover) 65%, var(--bg));
+}
+.remote-ops-row.is-bad .remote-ops-td-acts {
+  background: color-mix(in srgb, var(--red) 10%, var(--bg));
+}
+.remote-ops-row.is-bad:hover .remote-ops-td-acts,
+.remote-ops-row.is-bad:focus-within .remote-ops-td-acts {
+  background: color-mix(in srgb, var(--red) 14%, var(--bg));
+}
+.remote-ops-row:has([data-ops-menu]:not(.hidden)) .remote-ops-td-acts { z-index: 20; }
+body.theme-light-family .remote-ops-th-acts,
+body.theme-light-family .remote-ops-td-acts {
+  box-shadow: -8px 0 12px -9px rgba(15, 23, 42, .12);
+}
 
-/* 表格对齐（2026-10-28）：表头与单元格必须完全同盒模型，
-   否则 border/padding 的细微差异会让每列累积偏移。 */
-.remote-ops-thead, .remote-ops-row { box-sizing: border-box; }
-.remote-ops-th, .remote-ops-td { box-sizing: border-box; }
+@container (max-width: 58em) {
+  #remote-main [data-prio="1"] { display: none; }
+}
+@container (max-width: 52.5em) {
+  #remote-main [data-prio="2"] { display: none; }
+}
+@container (max-width: 46.5em) {
+  #remote-main [data-prio="3"] { display: none; }
+  .remote-ops-table { min-width: max(100%, 33em); }
+}
 
-/* ---------- 顶部告警带（2026-10-29 P1-2）---------- */
-/* 只在有异常时才有内容；空的时候整条不占高度，避免凭空多出一条空白 */
-.remote-ov-alert { display: flex; align-items: center; flex-wrap: wrap; gap: .4em;
-  padding: .45em .7em; margin: .1em 0 .2em; border-radius: var(--ui-radius, 6px);
-  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
-  background: color-mix(in srgb, var(--red) 10%, transparent);
-  font-size: .82em; }
+/* ---------- 顶部告警带（贴边通铺 1px 细线）---------- */
+.remote-ov-alert {
+  flex: 0 0 auto;
+  display: flex; align-items: center; flex-wrap: wrap; gap: .35em;
+  padding: .34em .95em; margin: 0; border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
+  background: color-mix(in srgb, var(--red) 9%, var(--bg));
+  font-size: .8em;
+}
 .remote-ov-alert:empty { display: none; }
 .remote-ov-alert-ico { display: inline-flex; align-items: center; color: var(--red); line-height: 1; }
 .remote-ov-alert-ico svg.ic { width: 1.05em; height: 1.05em; }
@@ -712,35 +752,19 @@
 
 /* ---------- 列表分组头（服务 / 进程按状态分组）---------- */
 .remote-ops-group {
-  display: flex; align-items: center; gap: .45em; width: 100%; min-width: max-content; box-sizing: border-box;
-  padding: .42em .6em; margin: .15em 0;
-  border: 0; border-radius: var(--ui-radius, 6px); background: color-mix(in srgb, var(--text) 5%, transparent);
+  display: flex; align-items: center; gap: .45em; width: 100%; box-sizing: border-box;
+  padding: .38em .95em; margin: 0;
+  border: 0; border-bottom: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 45%, transparent);
+  border-radius: 0; background: color-mix(in srgb, var(--text) 4%, var(--bg));
   color: var(--text-dim); font: inherit; font-size: .82em; cursor: pointer; text-align: left;
 }
-.remote-ops-group:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+.remote-ops-group:hover { background: color-mix(in srgb, var(--text) 8%, var(--bg)); color: var(--text); }
 .remote-ops-group-caret { display: inline-flex; align-items: center; justify-content: center; width: 1em; }
 .remote-ops-group-caret svg.ic { width: .9em; height: .9em; transition: transform .15s ease; }
 .remote-ops-group.is-collapsed .remote-ops-group-caret svg.ic { transform: rotate(-90deg); }
 .remote-ops-group-name { font-weight: 600; }
 .remote-ops-group em { font-style: normal; opacity: .75; }
 .remote-ops-group.is-collapsed { color: var(--text-dim); opacity: .85; }
-
-/* ── 运维台表格的横向滚动（2026-10-29）──────────────────────────────────
-   原来的症状：窗口窄时表头/单元格互相重叠（「内存端口」「运行时长 命令行」
-   糊成一片）。根因是所有列都 flex-shrink: 0 且容器不换行 —— 总宽溢出后
-   flex 只能把列叠在一起。
-   现在：thead 与 tbody 放进同一个横向滚动容器，各自 min-width: max-content
-   按列宽撑开，超出部分滚动查看。列宽因此是稳定的，数值列仍能纵向对齐比较。 */
-.remote-ops-scroll { flex: 1; overflow: auto; max-height: none; min-height: 0; min-width: 0; scrollbar-gutter: stable; }
-.remote-ops-scroll::-webkit-scrollbar { height: 8px; width: 8px; }
-.remote-ops-scroll::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text) 22%, transparent); border-radius: 4px;
-}
-.remote-ops-scroll::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text) 34%, transparent);
-}
-/* 滚动容器内的列表不再自己出滚动条或被截断（外层 .remote-ops-scroll 统一管横纵滚动与粘性表头） */
-.remote-ops-scroll .remote-ops-list { overflow: visible; max-height: none; }
 
 /* ── 二期增强：文件列排序 / 权限 / 搜索 / 并发 / 多标签编辑 ── */
 #remote-main .remote-tabs button { display:inline-flex; align-items:center; gap:.38em; }

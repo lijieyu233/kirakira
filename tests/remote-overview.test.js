@@ -43,22 +43,27 @@ const sample = {
   dockerSupported: true,
 };
 panel.renderOverview(sample);
-const cards = [...host.querySelectorAll('.remote-ov-card>header')].map(e => e.textContent.trim());
-// 布局在 2026-10-28 改成「两列容器」：左列 = 资源监控 + 服务器对象（运维台），右列 = 其余卡片。
-// 原来的断言绑在单层栅格 + span-2 上，已随布局一起更新。
-// 2026-10-28：右侧列的卡片（系统/磁盘/端口/服务/目录）全部并入「服务器对象」的分类，
-// 页面只剩两张卡：资源监控 + 服务器对象。相应断言随之更新。
-check('只画两张卡：资源监控 + 服务器对象',
-  host.querySelectorAll('.remote-ov-card').length === 2);
-check('单列布局（不再有右侧列）',
+// 2026-12 极简通铺重构：去掉厚圆角套盒 .remote-ov-card 与冗余「资源监控/服务器对象」大标题，
+// 改为顶部 1 行 4 格指标带（.remote-ov-band）+ 下方单行工具条与粘性操作列表（.remote-ops）。
+check('去圆角套盒：使用通铺 .remote-ov-band 与 .remote-ops，不再画 .remote-ov-card',
+  host.querySelectorAll('.remote-ov-card').length === 0
+  && !!host.querySelector('.remote-ov-band')
+  && !!host.querySelector('.remote-ops'));
+check('砍掉冗余大标题（资源监控 / 服务器对象 / 写操作会先确认）',
+  !/资源监控/.test(host.textContent)
+  && !/服务器对象/.test(host.textContent)
+  && !/写操作会先确认/.test(host.textContent));
+check('单列通铺布局（不再有右侧列）',
   !!host.querySelector('.remote-ov-grid.single') && !host.querySelector('.remote-ov-col.side'));
-check('服务器对象卡内含八个分类',
-  ['Docker', '服务', '进程', '端口', '磁盘', '定时任务', '日志', '系统']
+check('单行工具条 .remote-ops-bar 内含八个分类与筛选控件',
+  !!host.querySelector('.remote-ops-bar .remote-ops-segs')
+  && !!host.querySelector('.remote-ops-bar .remote-ops-tools')
+  && ['Docker', '服务', '进程', '端口', '磁盘', '定时任务', '日志', '系统']
     .every(name => new RegExp(name).test(host.querySelector('.remote-ops-segs')?.textContent || '')));
 check('不再有「目录」分类（已合并进磁盘）',
   !/目录/.test(host.querySelector('.remote-ops-segs')?.textContent || ''),
   host.querySelector('.remote-ops-segs')?.textContent);
-check('三格摘要条（CPU/内存/磁盘）都有宽度',
+check('CPU/内存/磁盘三格进度条都有宽度（网卡无百分比条）',
   [...host.querySelectorAll('.remote-ov-mini-bar>i')].map(e => e.style.width).join(',') === '50%,40%,52%');
 check('CPU 由 /proc/stat 算出 50% 使用率', /50%/.test(host.querySelector('.remote-ov-mini').textContent));
 check('内存显示 3.2 GB 与总量',
@@ -85,11 +90,20 @@ check('内存 97% 触发 critical 配色', levels.includes('critical'));
 panel.renderOverview({ ...sample, docker: [], dockerSupported: false });
 check('没有容器时不画 Docker 卡片', !/Docker 容器/.test(host.textContent));
 
-// ⑫ 布局：资源监控占大头（跨两行），右侧一列堆其余卡片。
-check('资源监控在运维台上方', /资源监控/.test(host.querySelector('.remote-ov-grid.single')?.textContent || ''));
-check('三格摘要条都在', host.querySelectorAll('.remote-ov-mini').length === 3);
+// ⑫ 布局：顶部 1 行 4 格指标带（CPU/内存/磁盘/网卡）在运维台上方。
+const gridEl = host.querySelector('.remote-ov-grid.single');
+const bandEl = gridEl?.querySelector('.remote-ov-band');
+const opsSectionEl = gridEl?.querySelector('.remote-ops');
+check('极简指标带在运维台上方',
+  !!bandEl && !!opsSectionEl && bandEl.compareDocumentPosition(opsSectionEl) === 4);
+check('顶部指标带为 1 行 4 格（CPU/内存/磁盘/网卡）',
+  host.querySelectorAll('.remote-ov-band .remote-ov-mini').length === 4
+  && ['CPU', '内存', '磁盘', '网卡'].every((t, i) => host.querySelectorAll('.remote-ov-mini')[i]?.textContent.includes(t)));
 const cssNow = fs.readFileSync(path.join(rendererDir, 'remote.css'), 'utf8');
-check('网格是两列（1.15fr / .85fr）', /1\.15fr/.test(cssNow) && /[.\d]85fr/.test(cssNow));
+check('指标带采用通铺 1px 发丝线分层与 4 列网格',
+  /\.remote-ov-minis\s*\{[^}]*repeat\(4,\s*minmax\(0,\s*1fr\)\)/.test(cssNow)
+  && /#remote-overview\s*\{[^}]*padding:\s*0/.test(cssNow)
+  && /\.remote-ov-band\s*\{[^}]*background:\s*var\(--bg-panel\)/.test(cssNow));
 
 // ⑬ 交互：每一行都带得动后续操作所需的数据属性。
 // 前置：前面几条测试会用「无 Docker」「空字段」等变体重渲染同一个 host，
@@ -137,7 +151,8 @@ check('资源卡显示入站/出站速率', /入站/.test(host.textContent) && /
 
 // ⑤ 关键：缺字段不崩
 panel.renderOverview({ os: {}, kernel: {}, cpu: {}, memory: {}, disks: [], listen: [], services: [], docker: [], du: [] });
-check('字段大量缺失时仍能渲染（服务端采集失败也不炸界面）', host.querySelectorAll('.remote-ov-card').length >= 2);
+check('字段大量缺失时仍能渲染（服务端采集失败也不炸界面）',
+  !!host.querySelector('.remote-ov-band') && !!host.querySelector('.remote-ops'));
 
 // ⑥ 回归：viewer 写回远程后调用的刷新入口必须真实存在。
 // 之前写的是 RemotePanel.refreshActive（不存在），可选链把错误吞了，刷新从未发生。
@@ -468,7 +483,7 @@ const jitterSample = {
 };
 panel.renderOverview(null);
 panel.renderOverview(jitterSample, 'docker');
-const monitorCardEl = host.querySelector('.remote-ov-card');
+const monitorCardEl = host.querySelector('.remote-ov-band');
 const segBtnEl = host.querySelector('.remote-ops-seg[data-ops-cat="svc"]');
 const searchEl = host.querySelector('.remote-ops-search');
 const cpuBeforeClick = host.querySelector('.remote-ov-mini-head strong')?.textContent;
@@ -480,18 +495,18 @@ nameTh.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
 check('点列头排序（行序未变）仍正确高亮该列并同步下拉',
   host.querySelector('[data-ops-sortcol="docker:name"]')?.classList.contains('is-active')
   && host.querySelector('.remote-ops-sort')?.value === 'name');
-check('点列头排序不重建顶部监控卡、分段栏和搜索框 DOM',
-  host.querySelector('.remote-ov-card') === monitorCardEl
+check('点列头排序不重建顶部监控带、分段栏和搜索框 DOM',
+  host.querySelector('.remote-ov-band') === monitorCardEl
   && host.querySelector('.remote-ops-seg[data-ops-cat="svc"]') === segBtnEl
   && host.querySelector('.remote-ops-search') === searchEl);
 check('点击交互重渲染同份快照不会把 CPU 清零',
   host.querySelector('.remote-ov-mini-head strong')?.textContent === '50%',
   host.querySelector('.remote-ov-mini-head strong')?.textContent);
 
-// 点击切换到「服务」分类：顶部卡片与分段按钮 DOM 仍保持原地复用
+// 点击切换到「服务」分类：顶部监控带与分段按钮 DOM 仍保持原地复用
 segBtnEl.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
-check('点击切分类复用顶部监控卡与分段栏且正确切换激活态',
-  host.querySelector('.remote-ov-card') === monitorCardEl
+check('点击切分类复用顶部监控带与分段栏且正确切换激活态',
+  host.querySelector('.remote-ov-band') === monitorCardEl
   && host.querySelector('.remote-ops-seg[data-ops-cat="svc"]') === segBtnEl
   && segBtnEl.classList.contains('active'));
 
@@ -525,16 +540,19 @@ const p1Sample = {
 };
 panel.renderOverview(null);
 panel.renderOverview(p1Sample, 'docker');
-const monCardBefore = host.querySelector('.remote-ov-card');
+const monCardBefore = host.querySelector('.remote-ov-band');
 check('内存摘要格显示 Swap 已用/总量',
   /Swap\s+102\s*MB\s*\/\s*2(\.0)?\s*GB/i.test(host.querySelectorAll('.remote-ov-mini')[1]?.textContent || ''),
   host.querySelectorAll('.remote-ov-mini')[1]?.textContent);
-check('资源监控绘制三张趋势折线图（CPU/内存/网卡速率）',
-  host.querySelectorAll('.remote-ov-trends .remote-ov-trend').length === 3
-  && !!host.querySelector('[data-ov-spark="cpu"]')?.getAttribute('points')
-  && !!host.querySelector('[data-ov-spark="mem"]')?.getAttribute('points')
-  && !!host.querySelector('[data-ov-spark="net"]')?.getAttribute('points'));
-check('GPU 探测卡片显示算力/显存/温度及 gpu.status 详情按钮',
+check('微缩折线（CPU/内存/网卡速率）轻融进对应指标格内，不再另起独立趋势大框卡片',
+  host.querySelectorAll('.remote-ov-trends').length === 0
+  && !!host.querySelector('.remote-ov-mini [data-ov-spark="cpu"]')?.getAttribute('points')
+  && !!host.querySelector('.remote-ov-mini [data-ov-spark="mem"]')?.getAttribute('points')
+  && !!host.querySelector('.remote-ov-mini [data-ov-spark="net"]')?.getAttribute('points')
+  && !!host.querySelector('.remote-ov-mini [data-ov-trend-val="cpu"]')
+  && !!host.querySelector('.remote-ov-mini [data-ov-trend-val="mem"]')
+  && !!host.querySelector('.remote-ov-mini [data-ov-trend-val="net"]'));
+check('GPU 探测行显示算力/显存/温度及 gpu.status 详情按钮',
   host.querySelectorAll('.remote-ov-gpu .remote-ov-gpu-row').length === 1
   && /RTX 4090/.test(host.querySelector('.remote-ov-gpu').textContent)
   && /78%/.test(host.querySelector('.remote-ov-gpu').textContent)
@@ -543,6 +561,7 @@ check('GPU 探测卡片显示算力/显存/温度及 gpu.status 详情按钮',
 
 // 连续采 62 个新样点验证原地更新与上限 60 点不溢出
 const pts0 = host.querySelector('[data-ov-spark="cpu"]').getAttribute('points');
+const net0 = host.querySelector('[data-ov-trend-val="net"]').textContent;
 for (let k = 1; k <= 62; k++) {
   panel.renderOverview({
     ...p1Sample,
@@ -552,11 +571,12 @@ for (let k = 1; k <= 62; k++) {
   }, 'docker');
 }
 const ptsAfter = host.querySelector('[data-ov-spark="cpu"]').getAttribute('points');
-check('趋势图随新采样原地更新折线 points（不重建监控卡）且最多保留 60 点',
-  host.querySelector('.remote-ov-card') === monCardBefore
+check('趋势折线随新采样原地更新 points（不重建监控带）且最多保留 60 点',
+  host.querySelector('.remote-ov-band') === monCardBefore
   && ptsAfter !== pts0
-  && ptsAfter.trim().split(/\s+/).length === 60);
-check('无 GPU 时原地移除 .remote-ov-gpu 卡片',
+  && ptsAfter.trim().split(/\s+/).length === 60
+  && host.querySelector('[data-ov-trend-val="cpu"]').textContent === '75%');
+check('无 GPU 时原地移除 .remote-ov-gpu 行',
   host.querySelectorAll('.remote-ov-gpu').length === 0);
 
 // 2) Docker 暂停态与恢复按钮
@@ -674,14 +694,61 @@ check('非日志但提供 data.command 时仍可在终端打开（不显示跟�
   !!drw && !drw.querySelector('[data-drw="follow"]') && !!drw.querySelector('[data-drw="term"]'));
 drw.querySelector('[data-drw="close"]').click();
 
-// 7) CSS 与死代码清理检查
-check('remote.css 包含趋势折线图与 GPU 卡片 Calm UI 样式',
-  /\.remote-ov-trends\s*\{/.test(cssNow)
-  && /\.remote-ov-trend\s*\{/.test(cssNow)
-  && /\.remote-ov-spark\s*\{/.test(cssNow)
-  && /--accent/.test(cssNow) && /--green/.test(cssNow) && /--yellow/.test(cssNow)
-  && /\.remote-ov-gpu\s*\{/.test(cssNow)
-  && /\.remote-ov-gpu-row\s*\{/.test(cssNow));
+// 7) CSS 与极简重整回归检查（Sticky 操作列 / 纯 em 缩放 / 窄区列优先级 / 常态静默操作 / 死代码清理）
+const ovCssStart = cssNow.indexOf('/* ---------- 概览页');
+const ovCssEnd = cssNow.indexOf('/* ── 二期增强', ovCssStart);
+const ovCssBlock = cssNow.slice(ovCssStart, ovCssEnd > ovCssStart ? ovCssEnd : undefined);
+check('remote.css 包含极简指标带、单行工具栏、折线与 GPU 样式',
+  /\.remote-ov-band\s*\{/.test(ovCssBlock)
+  && /\.remote-ops-bar\s*\{/.test(ovCssBlock)
+  && /\.remote-ov-spark\s*\{/.test(ovCssBlock)
+  && /--accent/.test(ovCssBlock) && /--green/.test(ovCssBlock) && /--yellow/.test(ovCssBlock)
+  && /\.remote-ov-gpu\s*\{/.test(ovCssBlock)
+  && /\.remote-ov-gpu-row\s*\{/.test(ovCssBlock));
+check('操作列表头与单元格均配置 position: sticky; right: 0 及实底背景',
+  /\.remote-ops-th-acts\s*\{[^}]*position:\s*sticky;[^}]*right:\s*0;[^}]*background:\s*var\(--bg-panel\)/.test(ovCssBlock)
+  && /\.remote-ops-td-acts\s*\{[^}]*position:\s*sticky;[^}]*right:\s*0;[^}]*background:\s*var\(--bg\)/.test(ovCssBlock));
+check('行内操作常态低存在感（opacity < 1），悬停/聚焦/展开菜单时提亮',
+  /\.remote-ops-row\s+\.remote-ops-act\s*\{[^}]*opacity:\s*\.55/.test(ovCssBlock)
+  && /\.remote-ops-row:hover\s+\.remote-ops-act/.test(ovCssBlock)
+  && /\.remote-ops-row:focus-within\s+\.remote-ops-act/.test(ovCssBlock)
+  && /\.remote-ops-row:has\(\[data-ops-menu\]:not\(\.hidden\)\)\s+\.remote-ops-act/.test(ovCssBlock));
+check('概览区与 tableColumns 统一使用相对 em（无 rem 与字号 px 混用）',
+  !/\drem\b/.test(ovCssBlock)
+  && !/font-size:\s*[\d.]+px/.test(ovCssBlock)
+  && !/tableColumns[\s\S]{0,2400}\drem/.test(panelSrc));
+check('grow 列使用 flex: <grow> 1 <basis> 允许收缩并同步 min-width 与数据优先级', (() => {
+  panel.renderOverview(p1Sample, 'docker');
+  const thRestarts = host.querySelector('.remote-ops-th[data-col="restarts"]');
+  const tdRestarts = host.querySelector('.remote-ops-td[data-col="restarts"]');
+  const thImg = host.querySelector('.remote-ops-th[data-col="image"]');
+  const tdImg = host.querySelector('.remote-ops-td[data-col="image"]');
+  return thRestarts?.dataset.prio === '1' && tdRestarts?.dataset.prio === '1'
+    && thImg?.dataset.prio === '2' && tdImg?.dataset.prio === '2'
+    && thImg?.style.flex === tdImg?.style.flex
+    && thImg?.style.minWidth === tdImg?.style.minWidth
+    && /@container\s*\(max-width:\s*58em\)[\s\S]*\[data-prio="1"\]/.test(ovCssBlock)
+    && /@container\s*\(max-width:\s*52\.5em\)[\s\S]*\[data-prio="2"\]/.test(ovCssBlock);
+})());
+check('系统信息分类无操作按钮时不渲染空操作列', (() => {
+  panel.renderOverview(p1Sample, 'sys');
+  return !host.querySelector('.remote-ops-th-acts') && !host.querySelector('.remote-ops-td-acts');
+})());
+check('全部分类表头列与单元格 data-col 数量和顺序一一对应（含无 name 列的端口分类）', (() => {
+  const fullOv = {
+    ...p1Sample,
+    services: [...p1Sample.services, { unit: 'fail.service', active: 'failed', sub: 'failed', description: 'F' }],
+    procs: procSample.procs,
+  };
+  return ['docker', 'svc', 'proc', 'port', 'disk', 'cron', 'logs', 'sys'].every(cat => {
+    panel.renderOverview(fullOv, cat);
+    const thCols = [...host.querySelectorAll('.remote-ops-thead .remote-ops-th:not(.remote-ops-th-acts)')].map(e => e.dataset.col);
+    const row = host.querySelector('#remote-ops-list .remote-ops-row');
+    if (!row) return false;
+    const tdCols = [...row.querySelectorAll('.remote-ops-td:not(.remote-ops-td-acts)')].map(e => e.dataset.col);
+    return thCols.length > 0 && thCols.length === tdCols.length && thCols.every((c, i) => c === tdCols[i]);
+  });
+})());
 check('bindOverviewClicks 已清理失效的 data-ov-docker/port/unit 残留并保留 data-ov-browse',
   /data-ov-browse/.test(panelSrc)
   && !/data-ov-docker|data-ov-port|data-ov-unit/.test(panelSrc));
