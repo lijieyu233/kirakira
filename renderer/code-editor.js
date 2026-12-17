@@ -68,15 +68,20 @@ window.CodeEditor = (() => {
     '.cm-activeLine::before': { content: '""', position: 'absolute', inset: '0', zIndex: '-3', backgroundColor: 'rgba(127,127,127,0.07)' },
     '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--bg-selected) !important' },
     '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
-    '.cm-panels': { backgroundColor: 'var(--panel-strong)', color: 'var(--text)', borderColor: 'var(--border)' },
-    '.cm-panel.cm-search input, .cm-panel.cm-search button': {
-      background: 'var(--bg-input)', color: 'var(--text)', border: '1px solid var(--btn-border)', borderRadius: '3px',
+    '&.cm-editor .cm-line .cm-searchMatch': { position: 'relative', backgroundColor: 'transparent', borderRadius: '3px' },
+    '&.cm-editor .cm-line .cm-searchMatch::before': {
+      content: '""', position: 'absolute', inset: '-1px 0', zIndex: '-1', borderRadius: '3px',
+      backgroundColor: 'color-mix(in srgb, var(--accent) 18%, transparent)',
+      boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent)',
+      pointerEvents: 'none',
     },
-    '.cm-panel.cm-search button:hover': { background: 'var(--btn-hover)' },
-    '.cm-searchMatch': { position: 'relative' },
-    '.cm-searchMatch::before': { content: '""', position: 'absolute', inset: '0', zIndex: '-3', backgroundColor: 'var(--bg-selected)' },
-    '.cm-searchMatch-selected': { position: 'relative', color: '#fff' },
-    '.cm-searchMatch-selected::before': { content: '""', position: 'absolute', inset: '0', zIndex: '-3', backgroundColor: 'var(--accent)' },
+    '&.cm-editor .cm-line .cm-searchMatch-selected': { position: 'relative', backgroundColor: 'transparent' },
+    '&.cm-editor .cm-line .cm-searchMatch-selected::before': {
+      content: '""', position: 'absolute', inset: '-1px 0', zIndex: '-1', borderRadius: '3px',
+      backgroundColor: 'color-mix(in srgb, var(--accent) 24%, var(--bg, transparent))',
+      boxShadow: 'inset 0 0 0 1.5px var(--accent), 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent)',
+      pointerEvents: 'none',
+    },
     '.cm-foldPlaceholder': {
       background: 'var(--btn-bg)', border: 'none', color: 'var(--text-dim)',
       padding: '0 6px', margin: '0 2px', borderRadius: '3px',
@@ -315,7 +320,7 @@ window.CodeEditor = (() => {
         ]),
         Autocomplete.closeBrackets(),
         opts.completions ? Autocomplete.autocompletion({ override: [opts.completions] }) : [], // 自定义补全源（SQL 等）
-        Search.search({ top: true }), // Ctrl+F / Ctrl+H 搜索面板置顶
+        window.CmSearchPanel ? CmSearchPanel.extension() : Search.search({ top: true }), // Ctrl+F / Ctrl+H 悬浮查找与替换面板
         blameConf.of([]), // Git Blame 注解（setBlame 动态挂载）
         ghostConf.of(EditorView.decorations.of(View.Decoration.none)), // AI 行内补全 ghost text
         lang || [],
@@ -398,7 +403,12 @@ window.CodeEditor = (() => {
         const s = view.state.selection.main;
         return { from: s.from, to: s.to, head: s.head };
       },
-      find() { try { Search.openSearchPanel(view); } catch {} },
+      find(showReplace) {
+        try {
+          if (window.CmSearchPanel) CmSearchPanel.open(view, showReplace);
+          else Search.openSearchPanel(view);
+        } catch {}
+      },
       // Git Blame 注解：rows = git blame 返回的 lines（null 关闭）
       setBlame(rows) {
         blameRows = Array.isArray(rows) ? rows : null;

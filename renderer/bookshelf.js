@@ -1499,21 +1499,28 @@ window.Bookshelf = (() => {
     // 月份标签行
     const monthRow = document.createElement('div');
     monthRow.className = 'sd-heatmap-months';
-    monthRow.style.gridTemplateColumns = `repeat(${weekCols}, 13px)`;
-    let lastMonth = '';
+    monthRow.style.gridTemplateColumns = `repeat(${weekCols}, var(--sd-cell-size, 13px))`;
+    let lastYm = '';
+    let lastYear = '';
     for (let w = 0; w < weekCols; w++) {
       let label = '';
       for (let d = 0; d < 7; d++) {
         const c = cells[w * 7 + d];
         if (!c) continue;
-        const m = c.date.slice(5, 7);
-        if (m !== lastMonth) {
-          if (w === 0 || Number(c.date.slice(8, 10)) <= 7) {
-            label = `${Number(m)}月`;
-            lastMonth = m;
+        const dateStr = String(c.date || '');
+        const y = dateStr.slice(0, 4);
+        const m = dateStr.slice(5, 7);
+        const ym = `${y}-${m}`;
+        if (ym !== lastYm) {
+          if (w === 0 || Number(dateStr.slice(8, 10)) <= 7) {
+            const crossYear = Boolean(lastYear && y !== lastYear);
+            label = crossYear ? `${y}/${Number(m)}月` : `${Number(m)}月`;
+            lastYm = ym;
+            lastYear = y;
             break;
           }
-          lastMonth = m;
+          lastYm = ym;
+          lastYear = y;
         }
       }
       const mEl = text('span', label, 'sd-month-label');
@@ -1532,7 +1539,7 @@ window.Bookshelf = (() => {
     const grid = document.createElement('div');
     grid.className = 'sd-heatmap-grid';
     grid.dataset.sdHeatmapGrid = '';
-    grid.style.gridTemplateColumns = `repeat(${weekCols}, 13px)`;
+    grid.style.gridTemplateColumns = `repeat(${weekCols}, var(--sd-cell-size, 13px))`;
 
     for (const item of cells) {
       const cell = document.createElement('button');
@@ -1587,6 +1594,7 @@ window.Bookshelf = (() => {
       return;
     }
 
+    const totalSecAll = Number(dashboardState.summary?.totalSeconds) || 0;
     const list = document.createElement('div');
     list.className = 'sd-top-list';
     topBooks.forEach((b, idx) => {
@@ -1597,6 +1605,14 @@ window.Bookshelf = (() => {
       row.dataset.sdTopBook = b.bookId;
       row.title = matched ? `点击继续阅读《${matched.title}》` : b.bookTitle;
 
+      const bookSec = Number(b.totalSeconds) || 0;
+      const rawShare = Math.max(0, Math.min(1,
+        (totalSecAll > 0 && bookSec > 0) ? (bookSec / totalSecAll) : (Number(b.share) || 0)
+      ));
+      const pct = Math.round(rawShare * 100);
+      const hasShare = rawShare > 0;
+      const shareText = hasShare && pct === 0 ? '<1%' : `${pct}%`;
+
       const rank = text('span', String(idx + 1), 'sd-top-rank' + (idx < 3 ? ' is-top' : ''));
       const infoWrap = document.createElement('div');
       infoWrap.className = 'sd-top-info';
@@ -1604,13 +1620,12 @@ window.Bookshelf = (() => {
       titleLine.className = 'sd-top-line';
       titleLine.append(
         text('span', matched?.title || b.bookTitle || b.bookId, 'sd-top-title'),
-        text('span', formatDurationLabel(b.totalMinutes), 'sd-top-mins')
+        text('span', `${formatDurationLabel(b.totalMinutes)} · ${shareText}`, 'sd-top-mins')
       );
       const barTrack = document.createElement('div');
       barTrack.className = 'sd-top-bar';
       const barFill = document.createElement('div');
-      barFill.className = 'sd-top-bar-fill';
-      const pct = Math.max(6, Math.min(100, Math.round((Number(b.share) || 0) * 100)));
+      barFill.className = 'sd-top-bar-fill' + (hasShare ? ' has-share' : '');
       barFill.style.width = `${pct}%`;
       barTrack.append(barFill);
       infoWrap.append(titleLine, barTrack);

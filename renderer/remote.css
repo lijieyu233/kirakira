@@ -305,6 +305,7 @@
 
 /* 顶部 1 行 4 格紧凑指标带：去卡片套盒，与文件页同源 1px 发丝线分层 */
 .remote-ov-band {
+  position: relative; z-index: 25;
   flex: 0 0 auto;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-pane, color-mix(in srgb, var(--text) 10%, transparent));
@@ -319,9 +320,19 @@
   font-size: .82em; line-height: 1.25;
 }
 .remote-ov-mini-head > span:first-child { color: var(--text-dim); white-space: nowrap; flex: 0 0 auto; }
+.remote-ov-mini-head > .remote-ov-mini-title {
+  display: inline-flex; align-items: baseline; gap: .38em;
+  flex: 0 1 auto; min-width: 0; overflow: hidden;
+}
+.remote-ov-mini-title > span:first-child { flex: 0 0 auto; }
+.remote-ov-spark-range {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: .86em; line-height: 1; color: var(--text-dim); opacity: .76;
+  font-variant-numeric: tabular-nums;
+}
 .remote-ov-mini-figs {
   display: inline-flex; align-items: baseline; justify-content: flex-end; gap: .38em;
-  min-width: 0; overflow: hidden;
+  flex: 0 1 auto; min-width: 0; overflow: hidden;
 }
 .remote-ov-mini-head strong {
   font-weight: 600; color: var(--text-bright); font-variant-numeric: tabular-nums;
@@ -349,15 +360,87 @@
   font-size: .72em; line-height: 1.2; color: var(--text-dim); opacity: .82;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
 }
-.remote-ov-spark { display: block; width: 100%; height: 1em; overflow: visible; flex: 0 0 auto; opacity: .9; }
-.remote-ov-mini-viz.is-spark-only .remote-ov-spark { height: 1.38em; }
+.remote-ov-spark-wrap {
+  position: relative; width: 100%; height: 1em; flex: 0 0 auto;
+  cursor: crosshair; touch-action: none;
+}
+.remote-ov-spark-wrap::after { content: ""; position: absolute; inset: -.25em 0; }
+.remote-ov-mini-viz.is-spark-only .remote-ov-spark-wrap { height: 1.38em; }
+.remote-ov-spark {
+  display: block; width: 100%; height: 100%; overflow: visible; opacity: .94;
+  pointer-events: none;
+}
+.remote-ov-mini-viz.is-spark-only .remote-ov-spark { height: 100%; }
+.remote-ov-spark-wrap.is-cpu, .remote-ov-spark.is-cpu { color: var(--accent); }
+.remote-ov-spark-wrap.is-mem, .remote-ov-spark.is-mem { color: var(--green); }
+.remote-ov-spark-wrap.is-net, .remote-ov-spark.is-net { color: var(--yellow); }
+.remote-ov-spark-mid {
+  fill: none; stroke: color-mix(in srgb, var(--text) 11%, transparent);
+  stroke-width: 1; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke;
+}
+.remote-ov-spark-base {
+  fill: none; stroke: color-mix(in srgb, var(--text) 14%, transparent);
+  stroke-width: 1; vector-effect: non-scaling-stroke;
+}
+.remote-ov-spark-area { stroke: none; pointer-events: none; }
 .remote-ov-spark polyline {
-  fill: none; stroke: var(--accent); stroke-width: 1.35;
+  fill: none; stroke: var(--accent); stroke-width: 1.45;
   stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke;
 }
 .remote-ov-spark.is-cpu polyline { stroke: var(--accent); }
 .remote-ov-spark.is-mem polyline { stroke: var(--green); }
 .remote-ov-spark.is-net polyline { stroke: var(--yellow); }
+.remote-ov-spark-guide {
+  stroke: color-mix(in srgb, var(--text-bright) 34%, transparent);
+  stroke-width: 1; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke;
+  opacity: 0; transition: opacity 100ms ease;
+}
+.remote-ov-spark-wrap.is-hover .remote-ov-spark-guide { opacity: 1; }
+.remote-ov-spark-dot,
+.remote-ov-spark-hover-dot {
+  position: absolute; border-radius: 50%; pointer-events: none;
+  transform: translate(-50%, -50%);
+  background: currentColor;
+}
+.remote-ov-spark-dot {
+  width: .38em; height: .38em;
+  border: 1px solid var(--bg-panel);
+  box-shadow: 0 0 0 .18em color-mix(in srgb, currentColor 24%, transparent);
+  transition: opacity 100ms ease;
+}
+.remote-ov-spark-wrap.is-hover .remote-ov-spark-dot { opacity: .45; }
+.remote-ov-spark-hover-dot {
+  width: .5em; height: .5em; opacity: 0;
+  border: 1.5px solid var(--bg-panel);
+  box-shadow: 0 0 0 .22em color-mix(in srgb, currentColor 32%, transparent);
+  transition: opacity 100ms ease;
+}
+.remote-ov-spark-wrap.is-hover .remote-ov-spark-hover-dot { opacity: 1; }
+.remote-ov-spark-tip {
+  position: absolute; z-index: 30; left: 0; top: 0;
+  display: none; align-items: center; gap: .38em;
+  padding: .24em .55em; border-radius: var(--ui-radius, 6px);
+  background: var(--panel-strong, var(--bg-panel)); color: var(--text-bright);
+  border: 1px solid var(--ui-line, var(--border-mid));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--bg-title) 52%, transparent);
+  font-size: .76em; line-height: 1.3; white-space: nowrap;
+  font-variant-numeric: tabular-nums; pointer-events: none;
+}
+body.theme-light-family .remote-ov-spark-tip {
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .14);
+}
+.remote-ov-spark-tip.is-visible { display: inline-flex; }
+.remote-ov-spark-tip[data-metric="cpu"] { --spark-tip-color: var(--accent); }
+.remote-ov-spark-tip[data-metric="mem"] { --spark-tip-color: var(--green); }
+.remote-ov-spark-tip[data-metric="net"] { --spark-tip-color: var(--yellow); }
+.remote-ov-spark-tip-dot {
+  width: .48em; height: .48em; border-radius: 50%; flex: 0 0 auto;
+  background: var(--spark-tip-color, var(--accent));
+}
+.remote-ov-spark-tip-name { color: var(--text-dim); }
+.remote-ov-spark-tip-val { font-weight: 600; color: var(--text-bright); }
+.remote-ov-spark-tip-sep { color: var(--text-dim); opacity: .65; }
+.remote-ov-spark-tip-time { color: var(--text-dim); font-family: var(--font-mono); }
 .remote-ov-mini-foot {
   margin-top: .2em; font-size: .75em; line-height: 1.25; color: var(--text-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;

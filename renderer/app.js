@@ -1002,54 +1002,64 @@ const App = (() => {
 
   // ---------- 状态栏（合并式更新：各模块只更新自己负责的字段）----------
   let sbState = {};
-  // ---------- 文件类型图标（内联 SVG + One Dark 语义色）----------
+  // ---------- 文件类型图标（内联 SVG + 语义类名，双主题配色走 CSS .ft-ic-*）----------
   // 为什么不用 emoji（📝📄🌐📊）——这是"看着乱"的一个大源头：
   // emoji 由字体渲染，**不同字号的宽度、基线、颜色都不一致**，一列文件扫下来参差不齐。
   // 参照 PyCharm：彩色矢量图标 + 按类型分形状，才能一眼分辨"这是什么文件"。
   const FT_SVG = {
-    md: ['#7c9cf5', '<path d="M4.4 2.2h4.2l3 3v8.6H4.4z"/><path d="M8.6 2.2v3h3"/><path d="M6.2 8.4h3.6M6.2 10.6h3.6"/>'],
-    json: ['#d9a441', '<path d="M6.4 2.6c-1.3 0-1.7.7-1.7 1.6v1.7c0 .9-.5 1.4-1.4 1.6.9.2 1.4.7 1.4 1.6v1.7c0 .9.4 1.6 1.7 1.6"/><path d="M9.6 2.6c1.3 0 1.7.7 1.7 1.6v1.7c0 .9.5 1.4 1.4 1.6-.9.2-1.4.7-1.4 1.6v1.7c0 .9-.4 1.6-1.7 1.6"/>'],
-    code: ['#e5c07b', '<path d="M6 5.4L2.6 8 6 10.6M10 5.4L13.4 8 10 10.6"/>'],
-    css: ['#61afef', '<path d="M6.6 3.2L4.8 12.8M11.2 3.2L9.4 12.8M3.4 6.4h9.2M3 9.6h9.2"/>'],
-    html: ['#e06c75', '<path d="M4.6 4.4L2 8l2.6 3.6M11.4 4.4L14 8l-2.6 3.6M9.4 3.2L6.6 12.8"/>'],
-    img: ['#98c379', '<rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4"/><circle cx="5.8" cy="6.4" r="1.1"/><path d="M3 11.6l3.2-3 2.4 2.2 1.8-1.6 2.4 2.4"/>'],
-    video: ['#e08fb0', '<rect x="2.2" y="3.6" width="8.6" height="8.8" rx="1.4"/><path d="M10.8 7.1l3-1.7v5.2l-3-1.7"/>'],
-    audio: ['#c9a227', '<path d="M6.2 11.4V4.8l5.6-1.2v6.4"/><circle cx="4.6" cy="11.8" r="1.7"/><circle cx="10.2" cy="10.4" r="1.7"/>'],
-    data: ['#56b6c2', '<rect x="2.4" y="3" width="11.2" height="10" rx="1.3"/><path d="M2.4 6.4h11.2M6.6 6.4V13"/>'],
-    zip: ['#c678dd', '<rect x="4.4" y="2.2" width="7.2" height="11.6" rx="1.2"/><path d="M8 3.6v2.2M8 7.2v2.2"/>'],
-    apk: ['#7ec699', '<path d="M5.4 4.6l-1.2-1.8M10.6 4.6l1.2-1.8M4.2 8.2a3.8 3.8 0 0 1 7.6 0v3.4a1.2 1.2 0 0 1-1.2 1.2H5.4a1.2 1.2 0 0 1-1.2-1.2zM4.2 8.2h7.6"/><circle cx="6.5" cy="6.5" r=".55" fill="currentColor" stroke="none"/><circle cx="9.5" cy="6.5" r=".55" fill="currentColor" stroke="none"/>'],
-    exe: ['#61afef', '<rect x="2.4" y="3" width="11.2" height="10" rx="1.5"/><path d="M2.4 6h11.2M6.6 8.3l2.6 1.5-2.6 1.5z"/>'],
-    doc: ['#5b9bd5', '<path d="M4.2 2.2h4.6l3 3v8.6H4.2z"/><path d="M8.8 2.2v3h3M5.8 7.8h4.4M5.8 9.9h4.4M5.8 11.9h2.8"/>'],
-    pdf: ['#e06c75', '<path d="M4.2 2.2h4.6l3 3v8.6H4.2z"/><path d="M8.8 2.2v3h3M5.8 10.6c1-2.4 2.1-3.8 2.4-3.8.5 0 .6 2.6 2 3.4-.9-.1-2.8.1-4.4.4z"/>'],
-    ppt: ['#d19a66', '<rect x="2.4" y="3.2" width="11.2" height="8" rx="1.3"/><path d="M8 11.2v2.4M5.6 13.6h4.8M6.2 7.2h3.6"/>'],
-    db: ['#e5c07b', '<ellipse cx="8" cy="4.4" rx="4.4" ry="1.8"/><path d="M3.6 4.4v7.2c0 1 2 1.8 4.4 1.8s4.4-.8 4.4-1.8V4.4M3.6 8c0 1 2 1.8 4.4 1.8s4.4-.8 4.4-1.8"/>'],
-    book: ['#b392f0', '<path d="M3.6 3.2h7.6a1.2 1.2 0 0 1 1.2 1.2v8.4H4.8a1.2 1.2 0 0 0-1.2 1.2z"/><path d="M3.6 11.6h8.8M6 5.8h4"/>'],
-    file: ['', '<path d="M4.4 2.3h4.2l3 3v8.4H4.4z"/><path d="M8.6 2.3v3h3"/>'],
+    md: '<path d="M4.4 2.2h4.2l3 3v8.6H4.4z"/><path d="M8.6 2.2v3h3"/><path d="M6.2 8.4h3.6M6.2 10.6h3.6"/>',
+    json: '<path d="M6.4 2.6c-1.3 0-1.7.7-1.7 1.6v1.7c0 .9-.5 1.4-1.4 1.6.9.2 1.4.7 1.4 1.6v1.7c0 .9.4 1.6 1.7 1.6"/><path d="M9.6 2.6c1.3 0 1.7.7 1.7 1.6v1.7c0 .9.5 1.4 1.4 1.6-.9.2-1.4.7-1.4 1.6v1.7c0 .9-.4 1.6-1.7 1.6"/>',
+    code: '<path d="M6 5.4L2.6 8 6 10.6M10 5.4L13.4 8 10 10.6"/>',
+    css: '<path d="M6.6 3.2L4.8 12.8M11.2 3.2L9.4 12.8M3.4 6.4h9.2M3 9.6h9.2"/>',
+    html: '<path d="M4.6 4.4L2 8l2.6 3.6M11.4 4.4L14 8l-2.6 3.6M9.4 3.2L6.6 12.8"/>',
+    img: '<rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4"/><circle cx="5.8" cy="6.4" r="1.1"/><path d="M3 11.6l3.2-3 2.4 2.2 1.8-1.6 2.4 2.4"/>',
+    video: '<rect x="2.2" y="3.6" width="8.6" height="8.8" rx="1.4"/><path d="M10.8 7.1l3-1.7v5.2l-3-1.7"/>',
+    audio: '<path d="M6.2 11.4V4.8l5.6-1.2v6.4"/><circle cx="4.6" cy="11.8" r="1.7"/><circle cx="10.2" cy="10.4" r="1.7"/>',
+    data: '<rect x="2.4" y="3" width="11.2" height="10" rx="1.3"/><path d="M2.4 6.4h11.2M6.6 6.4V13"/>',
+    zip: '<rect x="4.4" y="2.2" width="7.2" height="11.6" rx="1.2"/><path d="M8 3.6v2.2M8 7.2v2.2"/>',
+    apk: '<path d="M5.4 4.6l-1.2-1.8M10.6 4.6l1.2-1.8M4.2 8.2a3.8 3.8 0 0 1 7.6 0v3.4a1.2 1.2 0 0 1-1.2 1.2H5.4a1.2 1.2 0 0 1-1.2-1.2zM4.2 8.2h7.6"/><circle cx="6.5" cy="6.5" r=".55" fill="currentColor" stroke="none"/><circle cx="9.5" cy="6.5" r=".55" fill="currentColor" stroke="none"/>',
+    exe: '<rect x="2.4" y="3" width="11.2" height="10" rx="1.5"/><path d="M2.4 6h11.2M6.6 8.3l2.6 1.5-2.6 1.5z"/>',
+    doc: '<path d="M4.2 2.2h4.6l3 3v8.6H4.2z"/><path d="M8.8 2.2v3h3M5.8 7.8h4.4M5.8 9.9h4.4M5.8 11.9h2.8"/>',
+    pdf: '<path d="M4.2 2.2h4.6l3 3v8.6H4.2z"/><path d="M8.8 2.2v3h3M5.8 10.6c1-2.4 2.1-3.8 2.4-3.8.5 0 .6 2.6 2 3.4-.9-.1-2.8.1-4.4.4z"/>',
+    ppt: '<rect x="2.4" y="3.2" width="11.2" height="8" rx="1.3"/><path d="M8 11.2v2.4M5.6 13.6h4.8M6.2 7.2h3.6"/>',
+    db: '<ellipse cx="8" cy="4.4" rx="4.4" ry="1.8"/><path d="M3.6 4.4v7.2c0 1 2 1.8 4.4 1.8s4.4-.8 4.4-1.8V4.4M3.6 8c0 1 2 1.8 4.4 1.8s4.4-.8 4.4-1.8"/>',
+    book: '<path d="M3.6 3.2h7.6a1.2 1.2 0 0 1 1.2 1.2v8.4H4.8a1.2 1.2 0 0 0-1.2 1.2z"/><path d="M3.6 11.6h8.8M6 5.8h4"/>',
+    file: '<path d="M4.4 2.3h4.2l3 3v8.4H4.4z"/><path d="M8.6 2.3v3h3"/>',
   };
+  const FT_EXT_KIND = (() => {
+    const groups = [
+      ['md', ['md', 'markdown']],
+      ['json', ['json', 'yaml', 'yml', 'toml', 'xml', 'ini', 'env']],
+      ['html', ['html', 'htm', 'vue', 'svelte']],
+      ['css', ['css', 'scss', 'less']],
+      ['code', ['js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'py', 'java', 'kt', 'swift', 'dart', 'c', 'cpp', 'h', 'go', 'rs', 'php', 'rb', 'lua', 'sh', 'bat', 'cmd', 'ps1']],
+      ['img', ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp']],
+      // 音视频原本落进通用文档图标，和 .mp4 能直接播放的事实不符（用户指出「这里应该显示视频的图标」）。
+      ['video', ['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov', 'avi', 'wmv', 'flv']],
+      ['audio', ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma']],
+      ['data', ['csv', 'xlsx', 'xls']],
+      ['zip', ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz']],
+      ['apk', ['apk', 'aab']],
+      ['exe', ['exe', 'msi', 'lnk', 'url', 'appref-ms']],
+      ['doc', ['docx', 'doc', 'rtf', 'odt']],
+      ['pdf', ['pdf']],
+      ['ppt', ['pptx', 'ppt']],
+      ['db', ['db', 'sqlite', 'sqlite3', 'sql']],
+      ['book', ['epub', 'cbz', 'cbr', 'mobi', 'azw3']],
+    ];
+    const map = Object.create(null);
+    for (const [kind, exts] of groups) {
+      for (const ext of exts) map[ext] = kind;
+    }
+    return map;
+  })();
+  /** Return unified inline SVG markup with semantic .ft-ic-* class for a filename. */
   function ftIcon(name) {
-    const ext = String(name || '').split('.').pop().toLowerCase();
-    let k = 'file';
-    if (['md', 'markdown'].includes(ext)) k = 'md';
-    else if (['json', 'yaml', 'yml', 'toml', 'xml', 'ini', 'env'].includes(ext)) k = 'json';
-    else if (['html', 'htm', 'vue', 'svelte'].includes(ext)) k = 'html';
-    else if (['css', 'scss', 'less'].includes(ext)) k = 'css';
-    else if (['js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'py', 'java', 'kt', 'swift', 'dart', 'c', 'cpp', 'h', 'go', 'rs', 'php', 'rb', 'lua', 'sh', 'bat', 'cmd', 'ps1'].includes(ext)) k = 'code';
-    else if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp'].includes(ext)) k = 'img';
-    // 音视频原本落进通用文档图标，和 .mp4 能直接播放的事实不符（用户指出「这里应该显示视频的图标」）。
-    else if (['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov', 'avi', 'wmv', 'flv'].includes(ext)) k = 'video';
-    else if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma'].includes(ext)) k = 'audio';
-    else if (['csv', 'xlsx', 'xls'].includes(ext)) k = 'data';
-    else if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz'].includes(ext)) k = 'zip';
-    else if (['apk', 'aab'].includes(ext)) k = 'apk';
-    else if (['exe', 'msi', 'lnk', 'url', 'appref-ms'].includes(ext)) k = 'exe';
-    else if (['docx', 'doc', 'rtf', 'odt'].includes(ext)) k = 'doc';
-    else if (ext === 'pdf') k = 'pdf';
-    else if (['pptx', 'ppt'].includes(ext)) k = 'ppt';
-    else if (['db', 'sqlite', 'sqlite3', 'sql'].includes(ext)) k = 'db';
-    else if (['epub', 'cbz', 'cbr', 'mobi', 'azw3'].includes(ext)) k = 'book';
-    const pair = FT_SVG[k];
-    return '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"'
-      + (pair[0] ? ' style="color:' + pair[0] + '"' : '') + '>' + pair[1] + '</svg>';
+    const base = String(name || '').split(/[\\/]/).pop();
+    const dot = base.lastIndexOf('.');
+    const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : '';
+    const k = FT_EXT_KIND[ext] || 'file';
+    return '<svg class="ic ft-ic ft-ic-' + k + '" viewBox="0 0 16 16" aria-hidden="true">' + FT_SVG[k] + '</svg>';
   }
   // 目录折叠三角：用描边 SVG 而不是 ▶ / ▼ 字符（字符在不同字号下会变粗变笨重）
   function dirIcon(open) {

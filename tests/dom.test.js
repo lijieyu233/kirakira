@@ -2326,7 +2326,8 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
     assert_(video.includes('<svg') && audio.includes('<svg'), '视频/音频都返回 SVG 图标');
     assert_(video !== plain, '视频图标与通用文档图标不同');
     assert_(audio !== plain && audio !== video, '音频图标与文档、视频都不同');
-    assert_(video.includes('color:#e08fb0'), '视频图标用专属色: ' + video);
+    assert_(video.includes('ft-ic-video') && !video.includes('style='), '视频图标用专属语义类且无内联硬编码色: ' + video);
+    assert_(audio.includes('ft-ic-audio') && !audio.includes('style='), '音频图标用专属语义类且无内联硬编码色: ' + audio);
     // 扩展名大小写与更多容器格式同样识别
     for (const name of ['A.MP4', 'b.webm', 'c.mkv', 'd.mov', 'e.avi']) {
       assert_((await g(dom, 'App.ftIcon(' + JSON.stringify(name) + ')')) === video, name + ' 使用视频图标');

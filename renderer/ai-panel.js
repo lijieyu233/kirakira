@@ -6314,21 +6314,38 @@ const AiPanel = (() => {
     return null;
   }
 
-  let aiMermaidThemeLight = null;
+  let aiMermaidThemeSig = null;
   let aiMermaidThemeObserver = null;
+  function readAiMermaidThemeSig() {
+    if (window.MI?.MermaidLayout?.currentTheme) return MI.MermaidLayout.currentTheme();
+    const isLight = !!(window.Theme && Theme.isLight ? Theme.isLight() : document.body?.classList?.contains('theme-light-family'));
+    const cur = window.Theme?.current?.() || '';
+    return (isLight ? 'light' : 'dark') + '|' + cur + '|' + (document.body?.className || '');
+  }
+  function syncAiMermaidTheme() {
+    const nextSig = readAiMermaidThemeSig();
+    if (nextSig === aiMermaidThemeSig) return;
+    aiMermaidThemeSig = nextSig;
+    if (window.MI?.MermaidLayout?.clearCache) MI.MermaidLayout.clearCache();
+    msgsEl?.querySelectorAll('.ai-mermaid-box').forEach((box) => {
+      if (typeof box.__aiMmdRepaint === 'function') box.__aiMmdRepaint();
+    });
+  }
   function ensureAiMermaidThemeSync() {
     if (aiMermaidThemeObserver || typeof MutationObserver === 'undefined' || !document.body) return;
-    aiMermaidThemeLight = !!(window.Theme && Theme.isLight ? Theme.isLight() : document.body.classList.contains('theme-light-family'));
-    aiMermaidThemeObserver = new MutationObserver(() => {
-      const nextLight = !!(window.Theme && Theme.isLight ? Theme.isLight() : document.body.classList.contains('theme-light-family'));
-      if (nextLight === aiMermaidThemeLight) return;
-      aiMermaidThemeLight = nextLight;
-      if (window.MI?.MermaidLayout?.clearCache) MI.MermaidLayout.clearCache();
-      msgsEl?.querySelectorAll('.ai-mermaid-box').forEach((box) => {
-        if (typeof box.__aiMmdRepaint === 'function') box.__aiMmdRepaint();
-      });
-    });
-    aiMermaidThemeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    aiMermaidThemeSig = readAiMermaidThemeSig();
+    let queued = false;
+    const onMutate = () => {
+      if (queued) return;
+      queued = true;
+      Promise.resolve().then(() => { queued = false; syncAiMermaidTheme(); });
+    };
+    aiMermaidThemeObserver = new MutationObserver(onMutate);
+    aiMermaidThemeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+    if (document.documentElement) {
+      aiMermaidThemeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
+    }
+    window.addEventListener('myide:theme-change', onMutate);
   }
 
   function mountAiMermaid(pre, code, bar) {

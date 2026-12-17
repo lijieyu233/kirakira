@@ -231,7 +231,7 @@ window.MdExport = (() => {
     const rowHoverBg = withAlpha(t.accent, 0.07);
     const hrColor = withAlpha(t.text, 0.10);
     const mmdBg = mixColors(t.text, t.bg, t.isLight ? 0.035 : 0.048);
-    const mmdDot = withAlpha(t.text, 0.11);
+    const mmdDot = withAlpha(t.text, 0.06);
     const mmdBorder = withAlpha(t.text, t.isLight ? 0.11 : 0.10);
     const mmdHoverBorder = withAlpha(t.accent, 0.45);
     const scrollThumb = withAlpha(t.text, 0.16);
@@ -1414,7 +1414,7 @@ body.outline-collapsed .md-outline-open {
   function stripInteractive(root) {
     let removed = 0;
     // 代码块、Mermaid 工具条、图片拖拽角点等应用内交互按钮
-    for (const node of root.querySelectorAll('.code-copy, .code-run, [data-code-action], .mmd-actions, .mmd-zoom-hint, .md-image-resize, button')) {
+    for (const node of root.querySelectorAll('.code-copy, .code-run, [data-code-action], .mmd-actions, .mmd-zoom-hint, .mmd-scroll-hint, .md-image-resize, button')) {
       node.remove(); removed++;
     }
     // 行号定位用的 style（position: relative）留着无害，但导航锚点没用，一并清掉

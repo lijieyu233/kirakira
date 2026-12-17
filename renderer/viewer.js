@@ -788,33 +788,65 @@ const Viewer = (() => {
     const stable=()=>previewSequence===request.sequence&&DocumentPaths.key(App.root)===DocumentPaths.key(root)&&currentTab()===source&&!Modal.stack.length&&!pathBusy(path)
       &&(!source||source.id===snapshot.id&&source.path===snapshot.path&&(source.pathGeneration||0)===snapshot.generation&&source.editRevision===snapshot.revision&&source.content===snapshot.content&&source.mode===snapshot.mode);
     request.isCurrent=stable;
+    const baseName=path.split(/[\\/]/).pop()||path;
     const note=message=>{if(previewSequence===request.sequence&&DocumentPaths.key(App.root)===DocumentPaths.key(root)){previewFeedback=message;renderTabActions();}};
-    const fail=error=>{note('预览未打开：'+path+'；'+error+'。原标签已保留，可重试');return {ok:false,error};};
+    const fail=error=>{note({text:'预览未打开：'+error+'（'+baseName+'）',title:'预览未打开：'+path+'；'+error+'。原标签已保留，可重试'});return {ok:false,error};};
+    const disposePreviewNode=node=>{if(!node)return;for(const media of node.querySelectorAll('video,audio')){try{media.pause();if(media.hasAttribute('src')||media.src){media.removeAttribute('src');media.load();}}catch{}}try{node.previewDispose?.();}catch{}};
     let stage=null,prepared=null;
     request.promise=(async()=>{
       try{
         note('正在读取预览：'+path+'；原标签保持可用');
         if(!stable())return {stale:true};
+        const ext=extOf(baseName);
+        const isRemote=String(path||'').startsWith('remote://');
+        const binaryPreview=IMG_EXTS.has(ext)||MEDIA_EXTS.has(ext)||OFFICE_EXTS.has(ext);
         const observed=await window.myIDE.fs.fileVersion(path);if(!stable())return {stale:true};
         if(observed.errorCode==='TOO_LARGE'&&/\.html?$/i.test(path)){
           // 超大HTML没有可编辑文本快照，不能借临时槽替换旧文档；保留为独立只读页面。
           request.settled=true;if(pendingPreview===request)pendingPreview=null;
           await openFileRaw(path,{...options,intent:'regular'});return {ok:true};
         }
-        if(observed.error||!observed.version||observed.absent||observed.version.absent)return fail(observed.error||'文件不存在');
-        const candidate={id:++nextTabId,editRevision:0,savedRevision:0,path,name:path.split(/[\\/]/).pop(),dirty:false,content:null,mode:null,error:null,tooLarge:false,binary:false,encoding:'utf8',retention:'preview'};
+        let observedStat=null;
+        if(observed.errorCode==='TOO_LARGE'&&binaryPreview){
+          const stat=await window.myIDE.fs.fileSize?.(path);if(!stable())return {stale:true};
+          if(!stat||stat.ok===false||!Number.isFinite(stat.size))return fail(stat?.error||'文件不存在或无法读取大小');
+          observedStat={size:stat.size,mtimeMs:stat.mtimeMs};
+        }else if(observed.error||!observed.version||observed.absent||observed.version.absent){
+          return fail(observed.error||'文件不存在');
+        }
+        const candidate={id:++nextTabId,editRevision:0,savedRevision:0,path,name:baseName,dirty:false,content:null,mode:null,error:null,tooLarge:false,binary:false,encoding:'utf8',retention:'preview'};
         await loadTab(candidate,true);if(!stable())return {stale:true};
         if(candidate.error||candidate.mode==='error'||candidate.mode==null)return fail(candidate.error||'文件格式或大小不支持预览');
-        const binaryPreview=IMG_EXTS.has(extOf(candidate.name))||MEDIA_EXTS.has(extOf(candidate.name))||OFFICE_EXTS.has(extOf(candidate.name));
         if(binaryPreview){
-          const read=await window.myIDE.fs.readBuffer(path);if(!stable())return {stale:true};
-          if(read.error||read.tooLarge||!read.buffer)return fail(read.error||'二进制预览超过50MB或无法读取');
-          // XLSX解析库会把任意字节当成CSV；扩展名为新Office格式时先要求真实ZIP容器。
-          const bytes=new Uint8Array(read.buffer);
-          if(OFFICE_EXTS.has(extOf(candidate.name))&&(bytes[0]!==0x50||bytes[1]!==0x4b||bytes[2]!==3||bytes[3]!==4))return fail('Office文件容器无效');
+          const isOffice=OFFICE_EXTS.has(ext);
+          const isPdf=ext==='pdf';
+          const isMedia=MEDIA_EXTS.has(ext);
+          const skipReadBuffer=!isRemote&&(isMedia||(observedStat&&!isOffice));
+          let buffer=null;
+          if(!skipReadBuffer){
+            const read=await window.myIDE.fs.readBuffer(path);if(!stable())return {stale:true};
+            if(read.error)return fail(read.error);
+            if(read.tooLarge){
+              if(!isRemote&&!isOffice&&(isPdf||IMG_EXTS.has(ext))){
+                buffer=null;
+              }else{
+                const mb=Number.isFinite(read.size)&&read.size>0?(read.size/1048576).toFixed(1)+' MB':'';
+                return fail(mb?'文件过大（'+mb+'），超出 50MB 预览上限':'二进制预览超过50MB或无法读取');
+              }
+            }else if(!read.buffer){
+              return fail('二进制预览超过50MB或无法读取');
+            }else{
+              buffer=read.buffer;
+            }
+          }
+          if(buffer){
+            // XLSX解析库会把任意字节当成CSV；扩展名为新Office格式时先要求真实ZIP容器。
+            const bytes=new Uint8Array(buffer);
+            if(isOffice&&(bytes[0]!==0x50||bytes[1]!==0x4b||bytes[2]!==3||bytes[3]!==4))return fail('Office文件容器无效');
+            if(isPdf&&String.fromCharCode(...bytes.slice(0,5))!=='%PDF-')return fail('PDF文件头无效');
+          }
           const fn=MI.renderFor(candidate);if(!fn)return fail('没有可用的预览器');
-          if(extOf(candidate.name)==='pdf'&&String.fromCharCode(...new Uint8Array(read.buffer).slice(0,5))!=='%PDF-')return fail('PDF文件头无效');
-          prepared=fn({...candidate,buffer:read.buffer});if(!(prepared instanceof HTMLElement))return fail('预览器没有返回有效视图');
+          prepared=fn({...candidate,buffer});if(!(prepared instanceof HTMLElement))return fail('预览器没有返回有效视图');
           // Office布局依赖真实宽度；候选放在不可交互的离屏容器，成功后搬同一个节点。
           stage=document.createElement('div');stage.className='preview-staging';stage.setAttribute('inert','');stage.setAttribute('aria-hidden','true');stage.style.width=Math.max(320,viewer.clientWidth)+'px';stage.appendChild(prepared);document.body.appendChild(stage);
           let ready=prepared.previewReady;
@@ -823,30 +855,46 @@ const Viewer = (() => {
             const target=media||img,done=()=>resolve({ok:true}),bad=()=>resolve({ok:false,error:'图片或媒体无法解码'});
             if(img?.complete&&img.naturalWidth>0||media?.readyState>=1)return done();
             target.addEventListener(media?'loadedmetadata':'load',done,{once:true});target.addEventListener('error',bad,{once:true});
-            if(img?.complete&&img.naturalWidth===0)return bad();if(media){media.preload='metadata';media.load();}
+            if(img?.complete&&img.naturalWidth===0||media?.error)return bad();if(media){media.preload='metadata';media.load();}
           });
           if(ready){let timer;const result=await Promise.race([ready,new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,error:'预览加载超时'}),30000);})]);clearTimeout(timer);if(!stable())return {stale:true};if(!result?.ok)return fail(result?.error||'预览解析失败');}
-          candidate.diskVersion=observed.version;candidate.preparedPreview=prepared;
+          candidate.diskVersion=observed.version||observedStat;candidate.preparedPreview=prepared;
         }else if(!sameFileVersion(candidate.diskVersion,observed.version))return fail('读取期间文件已变化');
-        const latest=await window.myIDE.fs.fileVersion(path);if(!stable())return {stale:true};
-        if(latest.error||!sameFileVersion(observed.version,latest.version))return fail(latest.error||'预览加载期间文件已变化');
+        if(observedStat){
+          const latestStat=await window.myIDE.fs.fileSize?.(path);if(!stable())return {stale:true};
+          if(!latestStat||latestStat.ok===false||!Number.isFinite(latestStat.size)||latestStat.size!==observedStat.size||latestStat.mtimeMs!==observedStat.mtimeMs)return fail(latestStat?.error||'预览加载期间文件已变化');
+        }else{
+          const latest=await window.myIDE.fs.fileVersion(path);if(!stable())return {stale:true};
+          if(latest.error||!sameFileVersion(observed.version,latest.version))return fail(latest.error||'预览加载期间文件已变化');
+        }
         if(tabs.some(tab=>DocumentPaths.key(tab.path)===DocumentPaths.key(path)))return {stale:true};
         const old=tabs.find(tab=>tab.retention==='preview');let replace=false;
         const replaceable=()=>old&&tabs.includes(old)&&old.retention==='preview'&&!request.keep&&!old.dirty&&!old.pinned&&!old.error&&old.mode!=null&&!old.formatBusy&&!old.saveError&&!closePending.has(old.id)&&!pathBusy(old.path)&&!saveQueues.has(DocumentPaths.key(old.path));
+        const oldBinary=old&&(IMG_EXTS.has(extOf(old.name))||MEDIA_EXTS.has(extOf(old.name))||OFFICE_EXTS.has(extOf(old.name)));
         if(old&&!request.keep){
           replace=replaceable();
-          if(replace){const disk=await window.myIDE.fs.fileVersion(old.path);if(!stable())return {stale:true};replace=replaceable()&&!disk.error&&sameFileVersion(disk.version,old.diskVersion);}
+          if(replace&&!oldBinary){const disk=await window.myIDE.fs.fileVersion(old.path);if(!stable())return {stale:true};replace=replaceable()&&!disk.error&&sameFileVersion(disk.version,old.diskVersion);}
         }
         if(!stable())return {stale:true};
         if(request.keep)candidate.retention='regular';
         else if(old&&!replace)old.retention='regular';
-        if(replace)tabs.splice(tabs.indexOf(old),1,candidate);else tabs.push(candidate);
+        if(replace){
+          releaseBookShells(old);
+          if(old.preparedPreview){disposePreviewNode(old.preparedPreview);old.preparedPreview=null;}
+          const oldPane=paneLayout?.visible?paneFor(old):null;
+          if(oldPane&&oldPane!==activePane&&oldPane.tabId===old.id){
+            renderPane(oldPane,null);
+          }else if(old===currentTab()){
+            for(const media of viewer.querySelectorAll('video,audio')){try{media.pause();if(media.hasAttribute('src')||media.src){media.removeAttribute('src');media.load();}}catch{}}
+          }
+          tabs.splice(tabs.indexOf(old),1,candidate);
+        }else tabs.push(candidate);
         if(options.focusRequest)navigationFocus.set(candidate.id,options.focusRequest);
         prepared=null;stage?.remove();stage=null;previewFeedback='';
         const tool=App.getTool();if(tool==='browser'||tool==='clipboard'||tool==='quick-launch'||tool==='bookshelf'||tool==='remote')App.backToEditor();
         activate(tabs.indexOf(candidate),{history:false});recordRecent(path);if(options.reveal!==false)window.Tree?.reveal(path);return {ok:true};
       }catch(e){return fail(String(e.message||e));}
-      finally{request.settled=true;if(previewSequence===request.sequence&&!stable())note('预览已取消：'+path+'；当前文档或弹窗已变化，原标签已保留');if(prepared){for(const media of prepared.querySelectorAll('video,audio')){media.pause();media.removeAttribute('src');media.load();}prepared.previewDispose?.();}stage?.remove();if(pendingPreview===request)pendingPreview=null;}
+      finally{request.settled=true;if(previewSequence===request.sequence&&!stable())note('预览已取消：'+path+'；当前文档或弹窗已变化，原标签已保留');if(prepared)disposePreviewNode(prepared);stage?.remove();if(pendingPreview===request)pendingPreview=null;}
     })();pendingPreview=request;return request.promise;
   }
 
@@ -1413,27 +1461,58 @@ const Viewer = (() => {
     return {ok:true,note:record.discarded?'已打开磁盘当前内容；之前放弃的未保存输入不会恢复':!same?(record.version?'已打开磁盘当前内容；文件版本已变化，旧位置未恢复':'已打开磁盘当前内容；无法核验原位置，已回到开头'):'',focus:()=>{if(stillTarget())focusEditor();}};
   }
 
-  // 标签页上的文件类型图标（小尺寸用线条 SVG，比 emoji 尺寸稳定）
+  // 标签页上的文件类型图标（优先委托 App.ftIcon 18 类语义彩色 SVG，缺失时用同源 18 类兜底）
   const FT_IC = {
-    md: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.6" width="11.6" height="10.8" rx="1.6"/><path d="M4.8 10.4V6.2l1.8 2.2 1.8-2.2v4.2M10.6 6.2v4.2h1.4"/></svg>',
-    code: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 4.6L2.4 8l3.2 3.4M10.4 4.6L13.6 8l-3.2 3.4"/></svg>',
-    json: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2.6c-1.4 0-1.8.7-1.8 1.6v1.7c0 .9-.5 1.3-1.3 1.5.8.2 1.3.6 1.3 1.5v1.7c0 .9.4 1.6 1.8 1.6M9.8 2.6c1.4 0 1.8.7 1.8 1.6v1.7c0 .9.5 1.3 1.3 1.5-.8.2-1.3.6-1.3 1.5v1.7c0 .9-.4 1.6-1.8 1.6"/></svg>',
-    img: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.5"/><circle cx="5.8" cy="6.4" r="1.1"/><path d="M3 11.4l3.2-3 2.4 2.2 1.8-1.6 2.4 2.4"/></svg>',
-    csv: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="3" width="11.2" height="10" rx="1.4"/><path d="M2.4 6.4h11.2M6.6 6.4V13"/></svg>',
-    video: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.6" width="8.6" height="8.8" rx="1.4"/><path d="M10.8 7.1l3-1.7v5.2l-3-1.7"/></svg>',
-    audio: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 11.4V4.8l5.6-1.2v6.4"/><circle cx="4.6" cy="11.8" r="1.7"/><circle cx="10.2" cy="10.4" r="1.7"/></svg>',
-    file: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.4 2.3h4.1l3 3v8.4H4.4z"/><path d="M8.5 2.3v3h3"/></svg>',
+    md: '<path d="M4.4 2.2h4.2l3 3v8.6H4.4z"/><path d="M8.6 2.2v3h3"/><path d="M6.2 8.4h3.6M6.2 10.6h3.6"/>',
+    json: '<path d="M6.4 2.6c-1.3 0-1.7.7-1.7 1.6v1.7c0 .9-.5 1.4-1.4 1.6.9.2 1.4.7 1.4 1.6v1.7c0 .9.4 1.6 1.7 1.6"/><path d="M9.6 2.6c1.3 0 1.7.7 1.7 1.6v1.7c0 .9.5 1.4 1.4 1.6-.9.2-1.4.7-1.4 1.6v1.7c0 .9-.4 1.6-1.7 1.6"/>',
+    code: '<path d="M6 5.4L2.6 8 6 10.6M10 5.4L13.4 8 10 10.6"/>',
+    css: '<path d="M6.6 3.2L4.8 12.8M11.2 3.2L9.4 12.8M3.4 6.4h9.2M3 9.6h9.2"/>',
+    html: '<path d="M4.6 4.4L2 8l2.6 3.6M11.4 4.4L14 8l-2.6 3.6M9.4 3.2L6.6 12.8"/>',
+    img: '<rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4"/><circle cx="5.8" cy="6.4" r="1.1"/><path d="M3 11.6l3.2-3 2.4 2.2 1.8-1.6 2.4 2.4"/>',
+    video: '<rect x="2.2" y="3.6" width="8.6" height="8.8" rx="1.4"/><path d="M10.8 7.1l3-1.7v5.2l-3-1.7"/>',
+    audio: '<path d="M6.2 11.4V4.8l5.6-1.2v6.4"/><circle cx="4.6" cy="11.8" r="1.7"/><circle cx="10.2" cy="10.4" r="1.7"/>',
+    data: '<rect x="2.4" y="3" width="11.2" height="10" rx="1.3"/><path d="M2.4 6.4h11.2M6.6 6.4V13"/>',
+    zip: '<rect x="4.4" y="2.2" width="7.2" height="11.6" rx="1.2"/><path d="M8 3.6v2.2M8 7.2v2.2"/>',
+    apk: '<path d="M5.4 4.6l-1.2-1.8M10.6 4.6l1.2-1.8M4.2 8.2a3.8 3.8 0 0 1 7.6 0v3.4a1.2 1.2 0 0 1-1.2 1.2H5.4a1.2 1.2 0 0 1-1.2-1.2zM4.2 8.2h7.6"/><circle cx="6.5" cy="6.5" r=".55" fill="currentColor" stroke="none"/><circle cx="9.5" cy="6.5" r=".55" fill="currentColor" stroke="none"/>',
+    exe: '<rect x="2.4" y="3" width="11.2" height="10" rx="1.5"/><path d="M2.4 6h11.2M6.6 8.3l2.6 1.5-2.6 1.5z"/>',
+    doc: '<path d="M4.2 2.2h4.6l3 3v8.6H4.2z"/><path d="M8.8 2.2v3h3M5.8 7.8h4.4M5.8 9.9h4.4M5.8 11.9h2.8"/>',
+    pdf: '<path d="M4.2 2.2h4.6l3 3v8.6H4.2z"/><path d="M8.8 2.2v3h3M5.8 10.6c1-2.4 2.1-3.8 2.4-3.8.5 0 .6 2.6 2 3.4-.9-.1-2.8.1-4.4.4z"/>',
+    ppt: '<rect x="2.4" y="3.2" width="11.2" height="8" rx="1.3"/><path d="M8 11.2v2.4M5.6 13.6h4.8M6.2 7.2h3.6"/>',
+    db: '<ellipse cx="8" cy="4.4" rx="4.4" ry="1.8"/><path d="M3.6 4.4v7.2c0 1 2 1.8 4.4 1.8s4.4-.8 4.4-1.8V4.4M3.6 8c0 1 2 1.8 4.4 1.8s4.4-.8 4.4-1.8"/>',
+    book: '<path d="M3.6 3.2h7.6a1.2 1.2 0 0 1 1.2 1.2v8.4H4.8a1.2 1.2 0 0 0-1.2 1.2z"/><path d="M3.6 11.6h8.8M6 5.8h4"/>',
+    file: '<path d="M4.4 2.3h4.2l3 3v8.4H4.4z"/><path d="M8.6 2.3v3h3"/>',
   };
+  const FT_EXT_MAP = (() => {
+    const map = Object.create(null);
+    for (const [kind, exts] of [
+      ['md', ['md', 'markdown']],
+      ['json', ['json', 'yaml', 'yml', 'toml', 'xml', 'ini', 'env']],
+      ['html', ['html', 'htm', 'vue', 'svelte']],
+      ['css', ['css', 'scss', 'less']],
+      ['code', ['js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'py', 'java', 'kt', 'swift', 'dart', 'c', 'cpp', 'h', 'go', 'rs', 'php', 'rb', 'lua', 'sh', 'bat', 'cmd', 'ps1']],
+      ['img', ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp']],
+      ['video', ['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov', 'avi', 'wmv', 'flv']],
+      ['audio', ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma']],
+      ['data', ['csv', 'xlsx', 'xls']],
+      ['zip', ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz']],
+      ['apk', ['apk', 'aab']],
+      ['exe', ['exe', 'msi', 'lnk', 'url', 'appref-ms']],
+      ['doc', ['docx', 'doc', 'rtf', 'odt']],
+      ['pdf', ['pdf']],
+      ['ppt', ['pptx', 'ppt']],
+      ['db', ['db', 'sqlite', 'sqlite3', 'sql']],
+      ['book', ['epub', 'cbz', 'cbr', 'mobi', 'azw3']],
+    ]) for (const ext of exts) map[ext] = kind;
+    return map;
+  })();
+  /** Return unified 18-class file-type SVG for tabs, delegating to App.ftIcon when available. */
   function ftIcon(name) {
-    const ext = String(name || '').split('.').pop().toLowerCase();
-    if (['md', 'markdown'].includes(ext)) return FT_IC.md;
-    if (ext === 'json') return FT_IC.json;
-    if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico'].includes(ext)) return FT_IC.img;
-    if (['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov', 'avi', 'wmv', 'flv'].includes(ext)) return FT_IC.video;
-    if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma'].includes(ext)) return FT_IC.audio;
-    if (['csv', 'xlsx', 'xls'].includes(ext)) return FT_IC.csv;
-    if (['js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'css', 'py', 'java', 'c', 'cpp', 'go', 'rs', 'sh'].includes(ext)) return FT_IC.code;
-    return FT_IC.file;
+    if (typeof window.App?.ftIcon === 'function') return window.App.ftIcon(name);
+    const base = String(name || '').split(/[\\/]/).pop();
+    const dot = base.lastIndexOf('.');
+    const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : '';
+    const k = FT_EXT_MAP[ext] || 'file';
+    return '<svg class="ic ft-ic ft-ic-' + k + '" viewBox="0 0 16 16" aria-hidden="true">' + FT_IC[k] + '</svg>';
   }
 
   // 编辑器工具条图标（内联 SVG）。
@@ -1530,7 +1609,7 @@ const Viewer = (() => {
       if (pfx) { pfx.hidden = true; pfx.replaceChildren(); }
       document.querySelectorAll('.editor-pane-head .rs-split-prefix').forEach((n) => n.remove());
     }
-    if(previewFeedback){const status=document.createElement('span');status.id='preview-tab-status';status.setAttribute('role','status');status.textContent=previewFeedback;status.title=previewFeedback;fileActions.appendChild(status);}
+    if(previewFeedback){const status=document.createElement('span');status.id='preview-tab-status';status.setAttribute('role','status');const text=typeof previewFeedback==='string'?previewFeedback:(previewFeedback.text||'');const title=typeof previewFeedback==='string'?previewFeedback:(previewFeedback.title||text);status.textContent=text;status.title=title;fileActions.appendChild(status);}
     window.App?.syncFramelessChrome?.();
     const tab = currentTab();
     if (!tab || tab.dir) return;
@@ -3218,7 +3297,7 @@ const Viewer = (() => {
     const tab=currentTab();
     if(!tab){MI.toast('没有打开的文件','err');return;}
     if(tab.mode==null){MI.toast('文档正在加载，请稍后查找','err');return;}
-    if(cmApi && cmApi.__tab===tab && cmApi.view.dom.isConnected && !tab.ta){cmApi.find();return;}
+    if(cmApi && cmApi.__tab===tab && cmApi.view.dom.isConnected && !tab.ta){cmApi.find(!!showReplace);return;}
     const ta=tab.ta;
     if(!ta || !ta.isConnected || ta.readOnly || !['split','edit'].includes(tab.mode)){MI.toast('请在编辑视图中查找','err');return;}
     if(findState?.ta===ta && findState.bar.isConnected){findState.bar.querySelector('#find-replace-row').style.display=showReplace?'':'none';findState.input.focus();findState.input.select();return;}
