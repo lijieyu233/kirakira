@@ -36,6 +36,32 @@ window.ToolStrip = (() => {
   // 右侧工具条（AI 助手等右侧停靠工具）的按钮与动作。左右两条是同一套交互：
   // 右键设快捷键、拖拽排序、隐藏。之前只给左侧做了这些，右侧只有两个裸按钮，
   // 右键毫无反应 —— 用户截图里问的就是这个。
+  const MENU_ICONS = {
+    shortcut: '<rect x="1.8" y="3.8" width="12.4" height="8.4" rx="1.4"/><path d="M4.2 6.8h1.2M6.8 6.8h2.4M10.6 6.8h1.2M5 9.6h6"/>',
+    hide: '<path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.7"/><path d="M2.4 2.4l11.2 11.2"/>',
+    show: '<path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.7"/>',
+    pin: '<path d="M5 2.5h6M6 2.5v4L3.8 9h8.4L10 6.5v-4M8 9v4.5"/>',
+    dockLeft: '<path d="M12.5 8H3.5M7 4.5 3.5 8 7 11.5"/>',
+    dockBottom: '<path d="M8 3.5v9M4.5 9 8 12.5 11.5 9"/>',
+    autoH: '<path d="M4.5 5.5 2 8l2.5 2.5M11.5 5.5 14 8l-2.5 2.5M2 8h12"/>',
+    autoV: '<path d="M5.5 4.5 8 2l2.5 2.5M5.5 11.5 8 14l2.5-2.5M8 2v12"/>',
+    autoBoth: '<path d="M2.5 6V2.5H6M13.5 10v3.5H10M2.5 2.5l4 4M13.5 13.5l-4-4"/>',
+  };
+  /** Build a context-menu button with a crisp 16x16 stroke SVG icon and plain text label. */
+  function makeMenuButton(iconKey, text, extraChildren = []) {
+    const btn = document.createElement('button');
+    btn.className = 'ctx-item with-icon';
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    const ic = document.createElement('span');
+    ic.className = 'ctx-item-ic';
+    ic.setAttribute('aria-hidden', 'true');
+    ic.innerHTML = '<svg class="ic" viewBox="0 0 16 16">' + (MENU_ICONS[iconKey] || '') + '</svg>';
+    const label = document.createElement('span');
+    label.textContent = text;
+    btn.append(ic, label, ...extraChildren);
+    return btn;
+  }
   const labels={sessions:'会话',project:'项目',outline:'大纲',git:'提交',browser:'内置浏览器',study:'学习工作台',bookshelf:'书架',remote:'远程服务器',clipboard:'剪贴板历史',db:'数据库',launch:'服务进程','quick-launch':'快速启动',log:'Git 日志'};
   let strip, bottomStrip, defaults, nodes, dragging=null, suppressed=0, closeMenu=()=>{};
   const isDockableId=id=>nodes.has(id)&&id!==gapId&&id!=='tool-sidebar'&&id!=='btn-strip-autohide';
@@ -254,22 +280,20 @@ window.ToolStrip = (() => {
     const label = fixedAction ? binding.desc : (labels[name] || '收起 / 展开侧栏');
     menu.className='tool-strip-menu';menu.replaceChildren();menu.dataset.toolOwner=owner;menu.setAttribute('role','menu');menu.setAttribute('aria-label',fixedAction ? label : (labels[name] || '侧栏') + '设置');
     const heading=document.createElement('div');heading.className='tool-menu-heading';heading.textContent=label;
-    const item=document.createElement('button');item.className='ctx-item';item.type='button';item.setAttribute('role','menuitem');item.dataset.toolShortcut=actionId;
-    const title=document.createElement('span');title.textContent=(fixedAction || name==='sidebar')?'设置快捷键…':'⌨ 设置跳转快捷键…';
-    const keys=document.createElement('kbd');keys.textContent=binding.effectiveCombos.join(' / ')||'未设置';item.append(title,keys);menu.append(heading,item);
+    const keys=document.createElement('kbd');keys.textContent=binding.effectiveCombos.join(' / ')||'未设置';
+    const item=makeMenuButton('shortcut',(fixedAction || name==='sidebar')?'设置快捷键…':'设置跳转快捷键…',[keys]);
+    item.dataset.toolShortcut=actionId;menu.append(heading,item);
     item.onclick=event=>{event.stopPropagation();if(!item.isConnected||!menu.contains(item)||menu.dataset.toolOwner!==owner||menu.classList.contains('hidden'))return;closeMenu();Settings.editShortcut(actionId,button);};
     // 「隐藏这个工具」：侧栏开关（tool-sidebar）不提供 —— 它是收起侧栏的唯一入口，
     // 藏了就没有替代路径了。其余工具都可隐藏，且隐藏后快捷键仍然有效。
     if(!fixedAction && name!=='sidebar' && isDockableId(button.id)){
       const inBottom=!!(bottomStrip&&bottomStrip.contains(button));
-      const dockBtn=document.createElement('button');dockBtn.className='ctx-item';dockBtn.type='button';dockBtn.setAttribute('role','menuitem');
-      dockBtn.textContent=inBottom?'⬅ 移回左侧工具条':'⬇ 移至底部状态栏';
+      const dockBtn=makeMenuButton(inBottom?'dockLeft':'dockBottom',inBottom?'移回左侧工具条':'移至底部状态栏');
       dockBtn.onclick=event=>{event.stopPropagation();closeMenu();dockTool(button.id,!inBottom);};
       menu.append(dockBtn);
     }
     if(!fixedAction && name!=='sidebar'){
-      const hide=document.createElement('button');hide.className='ctx-item';hide.type='button';hide.setAttribute('role','menuitem');
-      hide.textContent='👁 隐藏「'+(labels[name]||name)+'」';
+      const hide=makeMenuButton('hide','隐藏「'+(labels[name]||name)+'」');
       hide.onclick=event=>{event.stopPropagation();closeMenu();hideTool(name);};
       menu.append(hide);
     }
@@ -355,20 +379,17 @@ window.ToolStrip = (() => {
     menu.append(heading);
     for (const name of Object.keys(actions)) {
       if (!hidden.has(name))continue;
-      const item=document.createElement('button');item.className='ctx-item';item.type='button';item.setAttribute('role','menuitem');
-      item.textContent='👁 显示「'+(labels[name]||name)+'」';
+      const item=makeMenuButton('show','显示「'+(labels[name]||name)+'」');
       item.onclick=event=>{event.stopPropagation();showTool_(name);close();};
       menu.append(item);items.push(item);
     }
     for (const name of rightHidden) {
-      const item=document.createElement('button');item.className='ctx-item';item.type='button';item.setAttribute('role','menuitem');
-      item.textContent='👁 显示「'+(rightLabels[name]||name)+'」';
+      const item=makeMenuButton('show','显示「'+(rightLabels[name]||name)+'」');
       item.onclick=event=>{event.stopPropagation();rightHidden.delete(name);try{localStorage.setItem(rightHiddenKey,JSON.stringify([...rightHidden]));}catch{}applyRightHidden();close();};
       menu.append(item);items.push(item);
     }
     if (hidden.size) {
-      const all=document.createElement('button');all.className='ctx-item';all.type='button';all.setAttribute('role','menuitem');
-      all.textContent='👁 显示全部工具';
+      const all=makeMenuButton('show','显示全部工具');
       all.onclick=event=>{event.stopPropagation();showAll();close();};
       menu.append(all);items.push(all);
     } else if (!rightHidden.size) {
@@ -376,11 +397,9 @@ window.ToolStrip = (() => {
       menu.append(hint);
     }
     const sep=document.createElement('div');sep.className='ctx-sep';menu.append(sep);
-    const leftToggle=document.createElement('button');leftToggle.className='ctx-item';leftToggle.type='button';leftToggle.setAttribute('role','menuitem');
-    leftToggle.textContent=autoHide.get().left?'📌 固定左侧工具条':'↔ 自动收起左侧工具条';
+    const leftToggle=makeMenuButton(autoHide.get().left?'pin':'autoH',autoHide.get().left?'固定左侧工具条':'自动收起左侧工具条');
     leftToggle.onclick=event=>{event.stopPropagation();close();autoHide.toggleLeft();};
-    const topToggle=document.createElement('button');topToggle.className='ctx-item';topToggle.type='button';topToggle.setAttribute('role','menuitem');
-    topToggle.textContent=autoHide.get().top?'📌 固定顶部栏':'↕ 自动收起顶部栏';
+    const topToggle=makeMenuButton(autoHide.get().top?'pin':'autoV',autoHide.get().top?'固定顶部栏':'自动收起顶部栏');
     topToggle.onclick=event=>{event.stopPropagation();close();autoHide.toggleTop();};
     menu.append(leftToggle,topToggle);items.push(leftToggle,topToggle);
     const mw=menu.offsetWidth,mh=menu.offsetHeight;
@@ -674,18 +693,16 @@ window.ToolStrip = (() => {
     heading.className = 'tool-menu-heading';
     heading.textContent = '边框自动收起';
     menu.append(heading);
-    const addItem = (text, fn) => {
-      const b = document.createElement('button');
-      b.className = 'ctx-item'; b.type = 'button'; b.setAttribute('role', 'menuitem');
-      b.textContent = text;
+    const addItem = (iconKey, text, fn) => {
+      const b = makeMenuButton(iconKey, text);
       b.onclick = (ev) => { ev.stopPropagation(); close(); fn(); };
       menu.append(b);
       return b;
     };
-    const first = addItem(autoTop ? '📌 固定顶部栏' : '↕ 自动收起顶部栏', () => setTopAutoHide(!autoTop));
-    addItem(autoLeft ? '📌 固定左侧工具条' : '↔ 自动收起左侧工具条', () => setLeftAutoHide(!autoLeft));
+    const first = addItem(autoTop ? 'pin' : 'autoV', autoTop ? '固定顶部栏' : '自动收起顶部栏', () => setTopAutoHide(!autoTop));
+    addItem(autoLeft ? 'pin' : 'autoH', autoLeft ? '固定左侧工具条' : '自动收起左侧工具条', () => setLeftAutoHide(!autoLeft));
     const bothOn = autoTop && autoLeft;
-    addItem(bothOn ? '📌 固定顶部与左侧' : '✨ 同时自动收起顶部与左侧', () => {
+    addItem(bothOn ? 'pin' : 'autoBoth', bothOn ? '固定顶部与左侧' : '同时自动收起顶部与左侧', () => {
       const target = !bothOn;
       setTopAutoHide(target);
       setLeftAutoHide(target);
@@ -992,17 +1009,14 @@ window.ToolStrip = (() => {
     menu.append(heading);
     if(actionId){
       const binding=Shortcuts.bindings().find(item=>item.id===actionId);
-      const item=document.createElement('button');item.className='ctx-item';item.type='button';
-      const title=document.createElement('span');title.textContent='⌨ 设置快捷键…';
       const keys=document.createElement('kbd');keys.textContent=binding?binding.effectiveCombos.join(' / ')||'未设置':'未设置';
-      item.append(title,keys);
+      const item=makeMenuButton('shortcut','设置快捷键…',[keys]);
       item.onclick=event=>{event.stopPropagation();menu.classList.add('hidden');Settings.editShortcut(actionId,button);};
       menu.append(item);
     }
     if(!isCollapse){
-      const hide=document.createElement('button');hide.className='ctx-item';hide.type='button';
       const hiddenNow=rightHidden.has(name);
-      hide.textContent=(hiddenNow?'👁 显示「':'👁 隐藏「')+(rightLabels[name]||name)+'」';
+      const hide=makeMenuButton(hiddenNow?'show':'hide',(hiddenNow?'显示「':'隐藏「')+(rightLabels[name]||name)+'」');
       hide.onclick=event=>{
         event.stopPropagation();menu.classList.add('hidden');
         if(hiddenNow)rightHidden.delete(name);else rightHidden.add(name);
@@ -1033,8 +1047,7 @@ window.ToolStrip = (() => {
     heading.textContent=rightHidden.size?'隐藏的按钮（'+rightHidden.size+'）':'右侧工具条';
     menu.append(heading);
     for(const name of rightHidden){
-      const item=document.createElement('button');item.className='ctx-item';item.type='button';
-      item.textContent='👁 显示「'+(rightLabels[name]||name)+'」';
+      const item=makeMenuButton('show','显示「'+(rightLabels[name]||name)+'」');
       item.onclick=event=>{event.stopPropagation();rightHidden.delete(name);try{localStorage.setItem(rightHiddenKey,JSON.stringify([...rightHidden]));}catch{}applyRightHidden();menu.classList.add('hidden');};
       menu.append(item);
     }
