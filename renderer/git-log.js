@@ -8,9 +8,11 @@ const GitLog = (() => {
   const authorEl = document.getElementById('gl-author');
   const searchEl = document.getElementById('gl-search');
 
-  const RH = 38;   // 行高（两行文本：消息 + 元信息）
-  const LW = 14;   // 车道间距
-  const DOT = 4;   // 提交点半径
+  const RH_DEFAULT = 38; // 默认行高（两行文本：消息 + 元信息）
+  const LW_DEFAULT = 14; // 默认车道间距
+  const DOT_DEFAULT = 4; // 默认提交点半径
+  const STROKE_W = 1.75; // 轨道线与连接线线宽
+  const OFF_OPACITY = 0.45; // 非 HEAD 祖先提交在图形线与节点上的轻度降透
   const PALETTE = ['#e06c75', '#61afef', '#98c379', '#e5c07b', '#c678dd', '#56b6c2', '#d19a66', '#ff6b81', '#4fd6be', '#8ba3d8'];
   const PALETTE_VARS = ['--accent', '--green', '--syn-kw', '--yellow', '--red', '--syn-op', '--syn-fn', '--syn-str', '--syn-num', '--syn-var'];
   function themePalette() {
@@ -22,6 +24,22 @@ const GitLog = (() => {
       }
     } catch {}
     return PALETTE;
+  }
+  function currentMetrics() {
+    let px = 13;
+    try {
+      const rootEl = document.documentElement;
+      const raw = (rootEl && rootEl.style.getPropertyValue('--ui-font-size'))
+        || (document.body && document.body.style.getPropertyValue('--ui-font-size'))
+        || (panel && getComputedStyle(panel).getPropertyValue('--ui-font-size'))
+        || (rootEl && getComputedStyle(rootEl).getPropertyValue('--ui-font-size'));
+      const parsed = parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed > 0) px = parsed;
+    } catch {}
+    const rh = Math.max(36, Math.min(52, Math.round(RH_DEFAULT + (px - 13) * 2.5)));
+    const lw = Math.max(13, Math.min(18, Math.round(LW_DEFAULT + (px - 13) * 0.5)));
+    const dot = px >= 16 ? 4.5 : DOT_DEFAULT;
+    return { px, rh, lw, dot };
   }
 
   let root = null;
@@ -52,14 +70,11 @@ const GitLog = (() => {
   const esc = (s) => GitPanel.esc(s);
   const fmtDate = (ts) => GitPanel.fmtDate(ts);
   const laneColor = (lane, palette) => { const p = palette || themePalette(); return p[lane % p.length]; };
-  // 分支 → 颜色：当前分支走 CSS 的 .cur（强调色），其余按名字散列到调色板。
-  // 用户反馈"分支树这里好像没能很好区分不同分支"——同一行挂两个分支时，光看名字不够快。
-  const branchColor = (name, palette) => {
+  // 分支 → 颜色：当前分支走 CSS 的 .cur（强调色），其余与该提交所在图形轨道同色（laneColor），
+  // 消除分支胶囊与轨道线颜色错位的问题。
+  const branchColor = (name, lane, palette) => {
     if (!name || name === currentBranch) return null;
-    let h = 0;
-    for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-    const p = palette || themePalette();
-    return p[h % p.length];
+    return laneColor(lane, palette);
   };
   // 当前分支（HEAD）可达的提交集合：不在集合里的行整体压暗 —— 一眼分得清"我这条线"和"别的分支的历史"
   function reachableFromHead() {
@@ -76,7 +91,7 @@ const GitLog = (() => {
     }
     return seen;
   }
-  const laneX = (lane) => lane * LW + LW / 2 + 4;
+  const laneX = (lane, lw = LW_DEFAULT) => lane * lw + lw / 2 + 4;
 
   // ---------- 车道分配（gitk 式状态机） ----------
   // lanes[i] = 该车道正在等待的提交 oid（null=空闲）；每行输出绘图所需信息
@@ -133,8 +148,13 @@ const GitLog = (() => {
   }
 
   // ---------- 提交图 SVG ----------
-  function buildGraphSvg(palette) {
+  function buildGraphSvg(palette, reachSet, metrics) {
     const pal = palette || themePalette();
+    const reach = reachSet || reachableFromHead();
+    const m = metrics || currentMetrics();
+    const RH = m.rh;
+    const LW = m.lw;
+    const DOT = m.dot;
     const NS = 'http://www.w3.org/2000/svg';
     const W = graph.maxLanes * LW + 10;
     const H = graph.rows.length * RH;
@@ -148,10 +168,17 @@ const GitLog = (() => {
       for (const k in attrs) e.setAttribute(k, attrs[k]);
       return e;
     };
+    const applyDim = (node, dimmed, strokeOnly = false) => {
+      if (!dimmed) return node;
+      node.classList.add('gl-off');
+      node.setAttribute(strokeOnly ? 'stroke-opacity' : 'opacity', String(OFF_OPACITY));
+      return node;
+    };
     const curve = (x1, y1, x2, y2) => {
       const k = Math.max(6, (y2 - y1) * 0.55);
       return el('path', { d: `M ${x1} ${y1} C ${x1} ${y1 + k}, ${x2} ${y2 - k}, ${x2} ${y2}`, fill: 'none' });
     };
+    let laneReach = [];
     graph.rows.forEach((row, i) => {
       const y0 = i * RH, y1 = y0 + RH, cy = y0 + RH / 2;
       const L = row.lane;
@@ -159,48 +186,78 @@ const GitLog = (() => {
       const before = i > 0 ? graph.rows[i - 1].lanesAfter : null;
       const actAfter = (j) => j < after.length && after[j] != null;
       const actBefore = (j) => !!(before && j < before.length && before[j] != null);
-      const vline = (j, ya, yb) => frag.appendChild(el('line', {
-        x1: laneX(j), x2: laneX(j), y1: ya, y2: yb, stroke: laneColor(j, pal), 'stroke-width': 1.5,
-      }));
-      // 1. 穿越线：上边界存在且下边界仍活跃的车道
+      const prevReach = laneReach;
+      const cOnHead = !headOid || reach.has(row.c.oid);
+      const vline = (j, ya, yb, dim) => {
+        const line = el('line', {
+          x1: laneX(j, LW), x2: laneX(j, LW), y1: ya, y2: yb, stroke: laneColor(j, pal), 'stroke-width': STROKE_W,
+        });
+        applyDim(line, dim);
+        frag.appendChild(line);
+      };
+      // 1. 穿越线：非当前行车道的上边界→下边界直通线
       for (let j = 0; j < after.length; j++) {
-        if (!actAfter(j) || !actBefore(j)) continue;
-        if (j === L && row.bornHere) continue;
-        vline(j, y0, y1);
+        if (!actAfter(j) || !actBefore(j) || j === L) continue;
+        vline(j, y0, y1, !prevReach[j]);
       }
-      // 2. 本行车道：上方接入 / 下方延伸
-      if (!row.bornHere && !actAfter(L)) vline(L, y0, cy);
-      if (row.bornHere && actAfter(L)) vline(L, cy, y1);
+      // 2. 本行车道：上方接入 / 下方延伸（上下段 HEAD 可达性不同时分别着透）
+      if (!row.bornHere && actAfter(L)) {
+        const dimTop = !prevReach[L];
+        const dimBot = !cOnHead;
+        if (dimTop === dimBot) {
+          vline(L, y0, y1, dimBot);
+        } else {
+          vline(L, y0, cy, dimTop);
+          vline(L, cy, y1, dimBot);
+        }
+      } else {
+        if (!row.bornHere) vline(L, y0, cy, !prevReach[L]);
+        if (actAfter(L)) vline(L, cy, y1, !cOnHead);
+      }
       // 3. 收拢：重复等待本提交的车道 → 曲线并入
       for (const w of row.dupWaiters) {
-        const p = curve(laneX(w), y0, laneX(L), cy);
+        const p = curve(laneX(w, LW), y0, laneX(L, LW), cy);
         p.setAttribute('stroke', laneColor(w, pal));
-        p.setAttribute('stroke-width', 1.5);
+        p.setAttribute('stroke-width', STROKE_W);
+        applyDim(p, !prevReach[w]);
         frag.appendChild(p);
       }
       // 4. merge 父 / collapse：从提交点曲线到目标车道底部
       for (const to of [...row.mergeOut, ...(row.collapseTo != null ? [row.collapseTo] : [])]) {
-        const p = curve(laneX(L), cy, laneX(to), y1);
+        const p = curve(laneX(L, LW), cy, laneX(to, LW), y1);
         p.setAttribute('stroke', laneColor(to, pal));
-        p.setAttribute('stroke-width', 1.5);
+        p.setAttribute('stroke-width', STROKE_W);
+        applyDim(p, !cOnHead);
         frag.appendChild(p);
       }
       // 5. 提交点（合并提交：空心；HEAD：外圈）
       const isMerge = row.c.parents.length > 1;
       const isHead = row.c.oid === headOid;
       if (isMerge) {
-        const dot = el('circle', { cx: laneX(L), cy, r: DOT, stroke: laneColor(L, pal), 'stroke-width': 2 });
+        const dot = el('circle', { cx: laneX(L, LW), cy, r: DOT, stroke: laneColor(L, pal), 'stroke-width': 2 });
+        dot.classList.add('gl-merge-dot');
         // CSS 变量在 SVG 表现属性里不生效（Chromium），空心圆的填充必须走 style
         dot.style.fill = 'var(--bg-panel)';
+        applyDim(dot, !cOnHead, true);
         frag.appendChild(dot);
       } else {
-        frag.appendChild(el('circle', { cx: laneX(L), cy, r: DOT, fill: laneColor(L, pal) }));
+        const dot = el('circle', { cx: laneX(L, LW), cy, r: DOT, fill: laneColor(L, pal) });
+        applyDim(dot, !cOnHead);
+        frag.appendChild(dot);
       }
       if (isHead) {
         frag.appendChild(el('circle', {
-          cx: laneX(L), cy, r: DOT + 2.5, fill: 'none', stroke: laneColor(L, pal), 'stroke-width': 1,
+          cx: laneX(L, LW), cy, r: DOT + 2.5, fill: 'none', stroke: laneColor(L, pal), 'stroke-width': 1.25,
         }));
       }
+      const nextReach = new Array(after.length).fill(false);
+      for (let j = 0; j < after.length; j++) {
+        if (!actAfter(j)) continue;
+        if (j === L) nextReach[j] = cOnHead;
+        else if (row.mergeOut.includes(j) || row.collapseTo === j) nextReach[j] = Boolean(prevReach[j]) || cOnHead;
+        else nextReach[j] = Boolean(prevReach[j]);
+      }
+      laneReach = nextReach;
     });
     svg.appendChild(frag);
     return svg;
@@ -284,15 +341,17 @@ const GitLog = (() => {
       listEl.appendChild(d);
       return;
     }
-    // ⚡ 单次渲染只读一次主题调色板，消除 2000+ 次 getComputedStyle 样式重算
+    // ⚡ 单次渲染只读一次主题调色板与字号度量，消除 2000+ 次 getComputedStyle 样式重算
     const pal = themePalette();
+    const metrics = currentMetrics();
+    listEl.style.setProperty('--gl-row-h', metrics.rh + 'px');
     // 图（绝对定位在列表左列，行文本右移让位）
-    const graphW = graph.maxLanes * LW + 10;
-    listEl.appendChild(buildGraphSvg(pal));
+    const graphW = graph.maxLanes * metrics.lw + 10;
+    const reach = reachableFromHead();
+    listEl.appendChild(buildGraphSvg(pal, reach, metrics));
     const rows = document.createElement('div');
     rows.className = 'gl-rows';
     rows.style.paddingLeft = graphW + 'px';
-    const reach = reachableFromHead();
     const byOid = new Map();
     const frag = document.createDocumentFragment();
     graph.rows.forEach((row) => {
@@ -305,7 +364,7 @@ const GitLog = (() => {
       el.dataset.oid = c.oid;
       const names = branchHeads[c.oid] || [];
       const badges = names.map((b) => {
-        const bc = branchColor(b, pal);
+        const bc = branchColor(b, row.lane, pal);
         return `<span class="gl-branch${b === currentBranch ? ' cur' : ''}"`
           + (bc ? ` style="--bc:${bc}"` : '') + `>${esc(b)}</span>`;
       }).join('');
@@ -513,7 +572,10 @@ const GitLog = (() => {
         listEl.innerHTML = '<div class="git-empty">'+(lf.error ? '历史未载入' : '不是 Git 仓库')+'</div>';
         return;
       }
-      const signature=JSON.stringify([pathFilter,lf]);if(signature===renderedHistory&&listEl.querySelector('.gl-rows')){resumeDetail();return;}renderedHistory=signature;
+      const m = currentMetrics();
+      const signature = JSON.stringify([pathFilter, lf, m.rh, m.lw]);
+      if (signature === renderedHistory && listEl.querySelector('.gl-rows')) { resumeDetail(); return; }
+      renderedHistory = signature;
       commits = lf.commits || [];
       branchHeads = {};
       headOid = null;
@@ -536,8 +598,10 @@ const GitLog = (() => {
       return;
     }
     // HEAD与分支没变化时不要清空列表/重新选首文件；对比页退出则必须重新建回列表。
-    const signature=JSON.stringify([refArg,lg,br?.branches]);
-    if(signature===renderedHistory&&listEl.querySelector('.gl-rows')){resumeDetail();return;}renderedHistory=signature;
+    const m = currentMetrics();
+    const signature = JSON.stringify([refArg, lg, br?.branches, m.rh, m.lw]);
+    if (signature === renderedHistory && listEl.querySelector('.gl-rows')) { resumeDetail(); return; }
+    renderedHistory = signature;
     commits = lg.commits || [];
     branchHeads = lg.branchHeads || {};
     headOid = lg.headOid || null;
@@ -874,6 +938,16 @@ const GitLog = (() => {
     select(target.dataset.oid);
     try { target.scrollIntoView({ block: 'nearest' }); } catch {}
   });
+
+  if (typeof MutationObserver === 'function' && document.documentElement) {
+    let lastFontPx = currentMetrics().px;
+    new MutationObserver(() => {
+      const nextPx = currentMetrics().px;
+      if (nextPx === lastFontPx) return;
+      lastFontPx = nextPx;
+      if (opened && !cmp && graph) renderList();
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  }
 
   return { open, hide, toggle, isOpen, refresh, setRoot, buildGraph, showFileHistory, selectCommit:select };
 })();

@@ -4010,6 +4010,7 @@ body.theme-light-family #panel-git { color-scheme: light; }
 
 /* ---------- Git 日志工具窗口（PyCharm Alt+9，底部停靠） ---------- */
 #git-log-panel {
+  --gl-row-h: clamp(36px, calc(38px + (var(--ui-font-size, 13px) - 13px) * 2.5), 52px);
   flex-shrink: 0; height: 42%; min-height: 160px;
   display: flex; flex-direction: column;
   background: var(--bg-panel); border-top: 1px solid var(--scroll-line);
@@ -4063,27 +4064,31 @@ body.gl-ew-resizing #gl-splitter { background: var(--accent); opacity: .5; }
 .gl-svg { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; }
 .gl-rows { position: relative; min-height: 100%; }
 .gl-row {
-  height: 38px; padding: 3px 10px 3px 0; cursor: pointer;
-  border-bottom: 1px solid rgba(255,255,255,0.04);
-  display: flex; flex-direction: column; justify-content: center; gap: 1px;
+  height: var(--gl-row-h, 38px); padding: 4px 10px 4px 0; cursor: pointer;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 5%, transparent);
+  display: flex; flex-direction: column; justify-content: center; gap: 2px;
 }
 .gl-row:hover { background: var(--bg-hover); }
 .gl-row.sel { background: var(--bg-selected); }
-.gl-l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.gl-msg { color: var(--text-bright); font-size: .96em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-l1 { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 1.28; }
+.gl-msg { color: var(--text-bright); font-size: .96em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gl-branch {
-  /* 文字 + 边框用该分支的颜色（--bc，由 JS 按分支名分配）：同一行挂两个分支时一眼分得开 */
-  font-size: .77em; padding: 0 6px; border-radius: 8px; flex-shrink: 0;
-  background: rgba(128, 128, 128, .13);
+  /* 文字 + 边框用该分支所在提交轨道的颜色（--bc）：与图形轨道同色 */
+  font-size: .77em; line-height: 1.35; padding: 0 6px; border-radius: 8px; flex-shrink: 0;
+  max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: color-mix(in srgb, var(--bc, var(--accent)) 13%, transparent);
   color: var(--bc, var(--accent));
-  border: 1px solid var(--bc, var(--accent));
+  border: 1px solid color-mix(in srgb, var(--bc, var(--accent)) 72%, transparent);
 }
-.gl-branch.cur { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.gl-branch.cur { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
 .gl-head {
-  font-size: .69em; padding: 0 5px; border-radius: 8px; flex-shrink: 0;
-  background: var(--green); color: var(--on-accent);
+  font-size: .69em; line-height: 1.35; padding: 0 5px; border-radius: 8px; flex-shrink: 0;
+  background: var(--green); color: var(--on-accent); font-weight: 600;
 }
-.gl-l2 { display: flex; gap: 10px; font-size: .85em; color: var(--text-dim); }
+.gl-l2 { display: flex; gap: 10px; font-size: .85em; line-height: 1.2; color: var(--text-dim); }
+/* 非 HEAD 祖先提交在图形线与节点层面同步轻度降透，呼应 .off-branch 文本弱化 */
+.gl-svg .gl-off:not(.gl-merge-dot) { opacity: 0.45; }
+.gl-svg .gl-off.gl-merge-dot { stroke-opacity: 0.45; }
 /* 不在当前分支上的提交（HEAD 不可达）：消息与哈希一起压暗 —— 只看主线时它们是"别的分支的历史"，
    高亮着反而抢注意力（gitk / GitKraken 也是这个约定） */
 .gl-row.off-branch .gl-msg { color: var(--text-dim); }
