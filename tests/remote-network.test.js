@@ -687,10 +687,10 @@ function startMockAgent(keyPairPem) {
     w.document.getElementById('remote-profile-search-clear').click();
     check('清空搜索恢复完整列表', w.document.querySelectorAll('.remote-profile').length === 3);
 
-    // 编辑配置弹窗：分组、SSH Agent、前置跳板机排除自身、预设隧道
+    // 编辑配置弹窗：卡片 hover/选中编辑入口、分组、SSH Agent、前置跳板机排除自身、预设隧道
     w.document.querySelector('[data-profile="p2"]').click();
     await sleep(20);
-    w.document.getElementById('remote-edit').click();
+    w.document.querySelector('[data-profile="p2"] [data-profile-act="edit"]').click();
     const formEl = w.document.querySelector('.remote-form form');
     const jumpOptionIds = [...formEl.elements.jumpProfileId.options].map(o => o.value);
     check('编辑弹窗前置跳板机下拉列出其它服务器且排除自身',
@@ -722,7 +722,12 @@ function startMockAgent(keyPairPem) {
       && domState.profiles.find(p => p.id === 'p2')?.tunnels.some(t => t.name === 'Redis通道' && t.autoStart === false)
       && [...w.document.querySelectorAll('.remote-group-head')].some(g => g.textContent.includes('核心生产')));
 
-    // ~/.ssh/config 导入预览弹窗
+    // ~/.ssh/config 导入预览弹窗（经由侧栏 ⋯ 更多菜单）
+    w.document.getElementById('remote-side-more').click();
+    check('侧栏 ⋯ 更多菜单展开后包含导入与刷新入口',
+      !w.document.getElementById('remote-side-more-menu').classList.contains('hidden')
+      && !!w.document.getElementById('remote-import-ssh')
+      && !!w.document.getElementById('remote-refresh'));
     w.document.getElementById('remote-import-ssh').click();
     await until(() => w.document.querySelector('.remote-import-modal'));
     const impModal = w.document.querySelector('.remote-import-modal');
@@ -736,13 +741,19 @@ function startMockAgent(keyPairPem) {
     check('确认导入后新增服务器立即出现在侧栏',
       domState.profiles.some(p => p.name === '新跳板') && w.document.querySelectorAll('.remote-profile').length === 4);
 
-    // 连接含预设隧道的服务器 p2 -> 顶栏「隧道」按钮、角标与气泡弹层交互
+    // 连接含预设隧道的服务器 p2 -> 顶栏已连接态隐藏「连接」、显示「隧道」按钮、角标与气泡弹层交互
     w.document.querySelector('[data-profile="p2"]').click();
     await sleep(20);
+    check('未连接态隐藏断开/隧道/新终端按钮，仅保留连接按钮',
+      !w.document.getElementById('remote-connect').classList.contains('hidden')
+      && w.document.getElementById('remote-disconnect').classList.contains('hidden')
+      && w.document.getElementById('remote-tunnels-btn').classList.contains('hidden')
+      && w.document.getElementById('remote-new-terminal').classList.contains('hidden'));
     w.document.getElementById('remote-connect').click();
     await until(() => w.document.getElementById('remote-tunnels-badge').textContent === '1' && !w.document.getElementById('remote-tunnels-btn').disabled);
-    check('连接后顶栏隧道按钮可用且角标同步显示活跃隧道数 1',
-      !w.document.getElementById('remote-tunnels-badge').classList.contains('hidden')
+    check('连接后顶栏隐藏连接按钮，隧道按钮可用且角标同步显示活跃隧道数 1',
+      w.document.getElementById('remote-connect').classList.contains('hidden')
+      && !w.document.getElementById('remote-tunnels-badge').classList.contains('hidden')
       && w.document.getElementById('remote-tunnels-badge').textContent === '1');
 
     w.document.getElementById('remote-tunnels-btn').click();
@@ -790,6 +801,16 @@ function startMockAgent(keyPairPem) {
       pop.querySelectorAll('.remote-tp-item').length === countBeforeDel - 1);
     w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     check('按 Esc 可收起隧道气泡弹层', !w.document.getElementById('remote-tunnels-popover'));
+
+    // 服务器卡片右键菜单：连接/断开、编辑、复制地址、删除
+    w.document.querySelector('[data-profile="p2"]').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+    const profileCtx = w.document.querySelector('.remote-profile-menu');
+    const profileCtxText = profileCtx?.textContent || '';
+    check('服务器卡片右键菜单包含断开/编辑/复制地址/删除',
+      profileCtxText.includes('断开连接') && profileCtxText.includes('编辑配置')
+      && profileCtxText.includes('复制地址') && profileCtxText.includes('删除'));
+    [...profileCtx.querySelectorAll('.ctx-item')].find(b => b.textContent.includes('复制地址')).click();
+    check('服务器卡片右键复制地址写入 user@host:port', copiedTexts.at(-1) === 'app@10.1.0.2:22');
 
     console.log('远程网络进阶：' + passed + ' 通过 / 0 失败');
   } finally {

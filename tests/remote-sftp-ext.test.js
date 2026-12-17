@@ -400,13 +400,14 @@ const storage = {
     pathForm.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
     await until(() => w.document.querySelectorAll('#remote-remote-pane [data-path]').length === 4);
 
-    // 表头列与排序（名称 / 修改时间 / 大小）
+    // 表头列与排序（名称 / 修改时间 / 大小），本地栏隐藏权限列
     const firstRow = w.document.querySelector('#remote-remote-pane [data-path]');
-    check('文件列表显示权限(rwxr-xr-x)与修改时间列',
+    check('远程列表显示权限(rwxr-xr-x)与修改时间列，本地列表隐藏权限列',
       !!firstRow.querySelector('.remote-file-mode')
       && /^[rwxstST-]{9}$/.test(firstRow.querySelector('.remote-file-mode').textContent)
       && !!firstRow.querySelector('.remote-file-mtime')
-      && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(firstRow.querySelector('.remote-file-mtime').textContent));
+      && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(firstRow.querySelector('.remote-file-mtime').textContent)
+      && !w.document.querySelector('#remote-local-pane .remote-file-mode'));
 
     const sizeColBtn = w.document.querySelector('#remote-remote-pane [data-sort="size"]');
     sizeColBtn.click();
@@ -428,10 +429,16 @@ const storage = {
     check('再次点击修改时间表头切换升序', mtimeColBtn.getAttribute('aria-sort') === 'ascending');
     w.document.querySelector('#remote-remote-pane [data-sort="name"]').click();
 
-    // 传输抽屉显示速度与并发选择控件
-    check('传输抽屉渲染速率信息与并发选择器',
-      /\/s/.test(w.document.getElementById('remote-transfer-jobs').textContent)
+    // 顶栏传输按钮与浮层显示速度、并发选择控件与角标
+    const transfersPop = w.document.getElementById('remote-transfers-popover');
+    w.document.getElementById('remote-transfers-btn').click();
+    check('顶栏传输按钮展开浮层，渲染速率信息、并发选择器与角标',
+      !transfersPop.classList.contains('hidden')
+      && !w.document.getElementById('remote-transfer-badge').classList.contains('hidden')
+      && /\/s/.test(w.document.getElementById('remote-transfer-jobs').textContent)
       && w.document.getElementById('remote-transfer-concurrency')?.value === '3');
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    check('按 Esc 可收起传输队列浮层', transfersPop.classList.contains('hidden'));
 
     // 键盘快捷键：Ctrl+A / F2 / Delete / Backspace / F5
     const remoteList = w.document.querySelector('#remote-remote-pane .remote-file-list');
@@ -482,7 +489,9 @@ const storage = {
     w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
     w.document.querySelector('#remote-remote-pane [data-path="/workspace/beta.js"]').click();
-    w.document.querySelector('#remote-remote-pane [data-action="chmod"]').click();
+    w.document.querySelector('#remote-remote-pane [data-action="more"]').click();
+    await until(() => w.document.querySelector('.remote-pane-more-menu [data-action="chmod"]'));
+    w.document.querySelector('.remote-pane-more-menu [data-action="chmod"]').click();
     await until(() => w.document.querySelector('.remote-chmod-dlg'));
     const chmodDlg = w.document.querySelector('.remote-chmod-dlg');
     const octalInput = chmodDlg.querySelector('.remote-chmod-octal');

@@ -1,14 +1,39 @@
 window.RemotePanel = (() => {
   const q = id => document.getElementById(id), api = () => window.myIDE.remote;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const icons = { folder: '<svg class="ic" viewBox="0 0 16 16"><path d="M2 4h4l1.5 2H14v7H2z"/></svg>', file: '<svg class="ic" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4zM9 2v3h3"/></svg>', server: '<svg class="ic" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="5" rx="1"/><rect x="2" y="9" width="12" height="5" rx="1"/><path d="M4.5 4.5h.5M4.5 11.5h.5M8 4.5h3M8 11.5h3"/></svg>', up: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></svg>', upload: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 11V2M4 6l4-4 4 4M3 10v4h10v-4"/></svg>', download: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 2v9M4 7l4 4 4-4M3 10v4h10v-4"/></svg>', computer: '<svg class="ic" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="9" rx="1"/><path d="M5 14h6M8 11v3"/></svg>' };
+  const icons = {
+    folder: '<svg class="ic" viewBox="0 0 16 16"><path d="M2 4h4l1.5 2H14v7H2z"/></svg>',
+    file: '<svg class="ic" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4zM9 2v3h3"/></svg>',
+    server: '<svg class="ic" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="5" rx="1"/><rect x="2" y="9" width="12" height="5" rx="1"/><path d="M4.5 4.5h.5M4.5 11.5h.5M8 4.5h3M8 11.5h3"/></svg>',
+    up: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></svg>',
+    upload: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 11V2M4 6l4-4 4 4M3 10v4h10v-4"/></svg>',
+    download: '<svg class="ic" viewBox="0 0 16 16"><path d="M8 2v9M4 7l4 4 4-4M3 10v4h10v-4"/></svg>',
+    computer: '<svg class="ic" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="9" rx="1"/><path d="M5 14h6M8 11v3"/></svg>',
+    refresh: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6a5 5 0 1 0 0 4M13 2v4H9"/></svg>',
+    newDir: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2h4l1.4 1.9h7v7.1H1.8z"/><path d="M8 8.4v3M6.5 9.9h3"/></svg>',
+    newFile: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.2 1.8H4.2a1 1 0 0 0-1 1v10.4a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.4z"/><path d="M9.2 1.8v3.6h3.6M8 8.6v3.2M6.4 10.2h3.2"/></svg>',
+    search: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4L14 14"/></svg>',
+    more: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.1"/><circle class="fill" cx="8" cy="8" r="1.1"/><circle class="fill" cx="12.5" cy="8" r="1.1"/></svg>',
+    connect: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>',
+    disconnect: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1H6M10 11l3-3-3-3M13 8H6"/></svg>',
+    edit: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 2.6l2.2 2.2-7 7-2.6.4.4-2.6z"/><path d="M9.6 4.2l2.2 2.2"/></svg>',
+    trash: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5"/></svg>',
+    copy: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.4" y="2.6" width="8" height="9.4" rx="1.2"/><path d="M10.6 12.2v1.2H3.4a1 1 0 0 1-1-1V5.6h1.2"/></svg>',
+    rename: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 8h10.8M10.4 4.8L13.6 8l-3.2 3.2"/></svg>',
+    chmod: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.2"/><path d="M5.2 7.2V5a2.8 2.8 0 0 1 5.6 0v2.2"/></svg>',
+    measure: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.4"/></svg>',
+  };
   const labels = { connecting: '连接中', connected: '已连接', disconnected: '已断开', queued: '等待传输', running: '传输中', completed: '已完成', cancelled: '已取消', failed: '失败' };
   let profiles = [], version = '', selected = null, sid = null, activeTerm = null, visible = false, initialized = false, mode = 'terminal', connecting = false, loading = 0;
   let profileQuery = '', tunnelPopover = null, tunnelCreateOpen = false, tunnelDraftType = 'L';
+  let sessionMenu = null, sideMoreOpen = false, transfersOpen = false;
   const sessions = new Map(), terminals = new Map(), jobs = new Map(), collapsedProfileGroups = {}, tunnelsBySession = new Map();
   let fitFrame = 0, appearanceDirty = false, plus = null;
   // sizes：路径 → 字节。由「算大小」按钮填充（2026-10-29），刷新目录不丢。
-  const panes = { local: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null, sort: { key: 'name', dir: 'asc' } }, remote: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null, sort: { key: 'name', dir: 'asc' } } };
+  const panes = { local: { side: 'local', path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null, sort: { key: 'name', dir: 'asc' } }, remote: { side: 'remote', path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null, sort: { key: 'name', dir: 'asc' } } };
+  const formatFileStatus = pane => pane.selected.size > 0
+    ? `${pane.entries.length} 项 · 已选 ${pane.selected.size} 项`
+    : `${pane.entries.length} 项`;
   const notify = (text, error = false) => {
     const status = q('remote-notice');
     status.textContent = error ? '' : text;
@@ -19,36 +44,119 @@ window.RemotePanel = (() => {
   const attempt = fn => async event => { try { await fn(event); } catch (error) { notify(error.message, true); } };
   const closeModal = box => { if (Modal.stack.at(-1) === box) Modal.hide(); };
   const current = () => sessions.get(sid), connected = () => current()?.state === 'connected';
+  function copyText(text, successMsg) {
+    if (!text) return;
+    try {
+      const write = navigator.clipboard?.writeText?.(text);
+      if (write && typeof write.catch === 'function') {
+        write.catch(() => { try { window.myIDE?.clip?.copy?.(text); } catch {} });
+      } else if (window.myIDE?.clip?.copy) {
+        void window.myIDE.clip.copy(text);
+      }
+      if (successMsg) notify(successMsg);
+    } catch {
+      notify('复制失败', true);
+    }
+  }
+  function closeAllPopups(except = '') {
+    if (except !== 'ctx') closeFileMenu();
+    if (except !== 'tunnel' && tunnelPopover) closeTunnelPopover();
+    if (except !== 'session' && sessionMenu) closeSessionMenu();
+    if (except !== 'side' && sideMoreOpen) closeSideMoreMenu();
+    if (except !== 'transfers' && transfersOpen) closeTransfersPopover();
+  }
+  function positionAnchorPopover(popEl, anchorEl, { align = 'right', gap = 6, avoidPet = false } = {}) {
+    const main = q('remote-main');
+    if (!popEl || !anchorEl || !main) return;
+    const br = anchorEl.getBoundingClientRect();
+    const mr = main.getBoundingClientRect();
+    if (br.width || br.height) {
+      const top = Math.max(8, Math.round(br.bottom - mr.top + gap));
+      popEl.style.top = top + 'px';
+      if (align === 'left') {
+        const maxLeft = Math.max(8, Math.round(mr.width - (popEl.offsetWidth || 260) - 8));
+        popEl.style.left = Math.min(maxLeft, Math.max(8, Math.round(br.left - mr.left))) + 'px';
+        popEl.style.right = 'auto';
+      } else {
+        let right = Math.max(8, Math.round(mr.right - br.right));
+        if (avoidPet) {
+          const pet = q('pet');
+          const pr = pet && !pet.classList.contains('hidden-pet') ? pet.getBoundingClientRect() : null;
+          if (pr && pr.width > 0 && pr.height > 0) {
+            const popW = popEl.offsetWidth || 360;
+            const popLeft = mr.right - right - popW;
+            const popRight = mr.right - right;
+            const overlapsX = popRight > pr.left - 8 && popLeft < pr.right + 8;
+            if (overlapsX) {
+              const availH = Math.floor(pr.top - (mr.top + top) - 10);
+              if (availH >= 150) {
+                popEl.style.maxHeight = Math.min(availH, Math.round(window.innerHeight * 0.62)) + 'px';
+              } else {
+                // 若玩偶被拖到右上角，横向避让到玩偶左侧
+                right = Math.max(right, Math.round(mr.right - pr.left + 10));
+              }
+            }
+          } else {
+            popEl.style.maxHeight = '';
+          }
+        }
+        popEl.style.right = right + 'px';
+        popEl.style.left = 'auto';
+      }
+    } else {
+      popEl.style.top = '44px';
+      if (align === 'left') { popEl.style.left = '12px'; popEl.style.right = 'auto'; }
+      else { popEl.style.right = '10px'; popEl.style.left = 'auto'; }
+    }
+  }
   function controls() {
     const isConn = connected();
     const connectBtn = q('remote-connect');
     if (connectBtn) {
+      connectBtn.hidden = isConn;
+      connectBtn.classList.toggle('hidden', isConn);
       connectBtn.disabled = !selected || connecting || isConn;
       connectBtn.classList.toggle('remote-primary', !isConn && !!selected);
       connectBtn.classList.toggle('remote-muted', isConn);
       connectBtn.setAttribute('aria-busy', String(connecting));
     }
     const disconnectBtn = q('remote-disconnect');
-    if (disconnectBtn) disconnectBtn.disabled = !sid || current()?.state === 'disconnected';
+    if (disconnectBtn) {
+      disconnectBtn.hidden = !isConn;
+      disconnectBtn.classList.toggle('hidden', !isConn);
+      disconnectBtn.disabled = !isConn;
+    }
     const tunnelsBtn = q('remote-tunnels-btn');
-    if (tunnelsBtn) tunnelsBtn.disabled = !isConn;
+    if (tunnelsBtn) {
+      tunnelsBtn.hidden = !isConn;
+      tunnelsBtn.classList.toggle('hidden', !isConn);
+      tunnelsBtn.disabled = !isConn;
+    }
     if (!isConn && tunnelPopover) closeTunnelPopover();
     renderTunnelBadge();
     const newTermBtn = q('remote-new-terminal');
     if (newTermBtn) {
+      newTermBtn.hidden = !isConn;
+      newTermBtn.classList.toggle('hidden', !isConn);
       newTermBtn.disabled = !isConn;
       newTermBtn.classList.toggle('remote-primary', isConn);
     }
     if (connecting) {
       const stateEl = q('remote-state');
-      if (stateEl) { stateEl.textContent = '连接中'; stateEl.dataset.state = 'connecting'; }
+      if (stateEl) { stateEl.textContent = '连接中'; stateEl.dataset.state = 'connecting'; stateEl.title = '连接中'; }
     }
-    const editBtn = q('remote-edit'); if (editBtn) editBtn.disabled = !selected;
-    const delBtn = q('remote-delete'); if (delBtn) delBtn.disabled = !selected;
     const filesEl = q('remote-files');
     if (filesEl) {
-      for (const button of filesEl.querySelectorAll('[data-side="remote"] button, [data-action="download"], [data-action="upload"]')) button.disabled = !isConn;
+      for (const button of filesEl.querySelectorAll('[data-side="remote"] .remote-pane-bar button, [data-side="remote"] .remote-search-bar button, [data-side="remote"] .remote-search-results button, [data-action="download"], [data-action="upload"]')) button.disabled = !isConn;
       for (const ctrl of filesEl.querySelectorAll('[data-side="remote"] .remote-search-input, [data-side="remote"] .remote-search-mode')) ctrl.disabled = !isConn;
+      const emptyBtn = filesEl.querySelector('#remote-remote-pane [data-file-connect]');
+      if (emptyBtn) {
+        const profile = profiles.find(p => p.id === selected);
+        emptyBtn.disabled = !!profile && connecting;
+        if (profile && emptyBtn.dataset.fileConnect === 'connect') {
+          emptyBtn.textContent = connecting ? '正在连接…' : '连接 ' + profile.name;
+        }
+      }
     }
     if (!activeTerm) renderEmptyTerminal();
   }
@@ -92,7 +200,23 @@ window.RemotePanel = (() => {
 
     const profileCard = p => {
       const live = [...sessions.values()].filter(s => s.profileId === p.id && s.state !== 'disconnected');
-      return `<button class="remote-profile${p.id === selected ? ' selected' : ''}" data-profile="${esc(p.id)}"><span class="remote-profile-icon">${icons.server}</span><span class="remote-profile-info"><strong>${esc(p.name)}</strong><span class="remote-profile-endpoint">${esc(p.username)}@${esc(p.host)}:${p.port}</span><small data-state="${live.at(-1)?.state || 'disconnected'}">${live.length ? labels[live.at(-1).state] + (live.length > 1 ? ' · ' + live.length + '个会话' : '') : '未连接'}</small></span></button>`;
+      const liveState = live.at(-1)?.state || 'disconnected';
+      const liveTitle = live.length ? labels[liveState] + (live.length > 1 ? ' · ' + live.length + '个会话' : '') : '未连接';
+      const ep = `${p.username}@${p.host}:${p.port}`;
+      const isSelected = p.id === selected;
+      return `<div class="remote-profile${isSelected ? ' selected' : ''}" role="option" aria-selected="${isSelected ? 'true' : 'false'}" tabindex="0" data-profile="${esc(p.id)}">`
+        + `<div class="remote-profile-row1">`
+        + `<span class="remote-profile-dot" data-state="${liveState}" title="${esc(liveTitle)}"></span>`
+        + `<strong class="remote-profile-name" title="${esc(p.name)}">${esc(p.name)}</strong>`
+        + (live.length > 1 ? `<span class="remote-profile-sess" title="${live.length} 个活跃会话">${live.length}</span>` : '')
+        + `<span class="remote-profile-acts">`
+        + `<button type="button" class="vt-btn remote-profile-act" data-profile-act="${live.length ? 'disconnect' : 'connect'}" title="${live.length ? '断开连接' : '连接服务器'}" aria-label="${live.length ? '断开连接' : '连接服务器'}">${live.length ? icons.disconnect : icons.connect}</button>`
+        + `<button type="button" class="vt-btn remote-profile-act" data-profile-act="edit" title="编辑服务器配置" aria-label="编辑服务器配置">${icons.edit}</button>`
+        + `<button type="button" class="vt-btn remote-profile-act danger" data-profile-act="delete" title="删除服务器配置" aria-label="删除服务器配置">${icons.trash}</button>`
+        + `</span>`
+        + `</div>`
+        + `<div class="remote-profile-row2"><span class="remote-profile-endpoint" title="${esc(ep)}">${esc(ep)}</span></div>`
+        + `</div>`;
     };
 
     hostEl.innerHTML = groupKeys.map(key => {
@@ -112,11 +236,157 @@ window.RemotePanel = (() => {
     controls();
   }
   function renderSessions() {
-    q('remote-sessions').innerHTML = '<option value="">选择连接会话</option>' + [...sessions.values()].filter(s => s.state !== 'disconnected').map(s => `<option value="${esc(s.id)}">${s.state === 'connected' ? '●' : '◌'} ${esc(s.name)}${[...sessions.values()].filter(other => other.profileId === s.profileId && other.state !== 'disconnected').length > 1 ? ' · ' + ([...sessions.values()].filter(other => other.profileId === s.profileId && other.state !== 'disconnected').indexOf(s) + 1) : ''}</option>`).join('');
-    const profile = profiles.find(p => p.id === selected), state = current()?.state || 'disconnected';
-    q('remote-sessions').value = sid || ''; q('remote-sessions').title = current() ? current().name + ' · ' + labels[current().state] : '选择连接会话'; q('remote-title').textContent = profile?.name || '远程服务器';
-    q('remote-endpoint').textContent = profile ? `${profile.username}@${profile.host}:${profile.port}` : 'SSH 终端与 SFTP 文件传输';
-    q('remote-state').textContent = current() ? labels[state] : '未连接'; q('remote-state').dataset.state = state; renderProfiles();
+    const liveSessions = [...sessions.values()].filter(s => s.state !== 'disconnected');
+    const sessEl = q('remote-sessions');
+    if (sessEl) {
+      sessEl.innerHTML = '<option value="">选择连接会话</option>' + liveSessions.map(s => `<option value="${esc(s.id)}">${s.state === 'connected' ? '●' : '◌'} ${esc(s.name)}${liveSessions.filter(other => other.profileId === s.profileId).length > 1 ? ' · ' + (liveSessions.filter(other => other.profileId === s.profileId).indexOf(s) + 1) : ''}</option>`).join('');
+      sessEl.value = sid || '';
+      sessEl.title = current() ? current().name + ' · ' + labels[current().state] : '选择连接会话';
+    }
+    const profile = profiles.find(p => p.id === selected);
+    const state = connecting ? 'connecting' : (current()?.state || 'disconnected');
+    const stateText = connecting ? '连接中' : (current() ? labels[state] : '未连接');
+    const endpointText = profile ? `${profile.username}@${profile.host}:${profile.port}` : 'SSH 终端与 SFTP 文件传输';
+    q('remote-title').textContent = profile?.name || '远程服务器';
+    q('remote-endpoint').textContent = endpointText;
+    q('remote-state').textContent = stateText;
+    q('remote-state').dataset.state = state;
+    q('remote-state').title = stateText;
+    const pill = q('remote-session-pill');
+    if (pill) {
+      const multi = liveSessions.length > 1;
+      pill.classList.toggle('is-multi', multi);
+      pill.title = profile ? `${profile.name} (${endpointText})` : '未选择服务器';
+      pill.querySelector('.remote-session-caret')?.classList.toggle('hidden', !multi);
+      if (!multi && sessionMenu) closeSessionMenu();
+      else if (sessionMenu) renderSessionMenu();
+    }
+    renderProfiles();
+    if (!connected() && panes.remote.entries.length === 0) renderPane('remote');
+  }
+  function closeSessionMenu() {
+    if (!sessionMenu) return;
+    sessionMenu.remove();
+    sessionMenu = null;
+    document.removeEventListener('pointerdown', onSessionMenuDown, true);
+    document.removeEventListener('keydown', onSessionMenuKey, true);
+    q('remote-session-pill')?.setAttribute('aria-expanded', 'false');
+  }
+  function onSessionMenuDown(event) {
+    const pill = q('remote-session-pill');
+    if (sessionMenu && !sessionMenu.contains(event.target) && (!pill || !pill.contains(event.target))) closeSessionMenu();
+  }
+  function onSessionMenuKey(event) {
+    if (event.key === 'Escape' && sessionMenu) { event.preventDefault(); event.stopPropagation(); closeSessionMenu(); }
+  }
+  function renderSessionMenu() {
+    if (!sessionMenu) return;
+    const liveSessions = [...sessions.values()].filter(s => s.state !== 'disconnected');
+    sessionMenu.innerHTML = liveSessions.map(s => {
+      const sameProfile = liveSessions.filter(other => other.profileId === s.profileId);
+      const suffix = sameProfile.length > 1 ? ' · ' + (sameProfile.indexOf(s) + 1) : '';
+      const active = s.id === sid;
+      return `<button type="button" class="remote-session-item${active ? ' active' : ''}" data-pick-session="${esc(s.id)}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}">`
+        + `<span class="remote-profile-dot" data-state="${esc(s.state)}"></span>`
+        + `<span class="remote-session-item-main"><strong>${esc(s.name + suffix)}</strong><small>${esc(s.username)}@${esc(s.host)}:${s.port}</small></span>`
+        + `<span class="remote-session-check" aria-hidden="true">${active ? '✓' : ''}</span>`
+        + `</button>`;
+    }).join('');
+    positionAnchorPopover(sessionMenu, q('remote-session-pill'), { align: 'left', gap: 6 });
+  }
+  function openSessionMenu() {
+    const liveSessions = [...sessions.values()].filter(s => s.state !== 'disconnected');
+    if (liveSessions.length <= 1) return;
+    if (sessionMenu) { closeSessionMenu(); return; }
+    closeAllPopups('session');
+    const main = q('remote-main');
+    const pill = q('remote-session-pill');
+    if (!main || !pill) return;
+    const menu = document.createElement('div');
+    menu.className = 'remote-session-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', '切换活跃会话');
+    menu.addEventListener('click', attempt(async event => {
+      const item = event.target.closest('[data-pick-session]');
+      if (!item) return;
+      const id = item.dataset.pickSession;
+      closeSessionMenu();
+      await activateSession(id);
+    }));
+    main.append(menu);
+    sessionMenu = menu;
+    pill.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', onSessionMenuDown, true);
+    document.addEventListener('keydown', onSessionMenuKey, true);
+    renderSessionMenu();
+  }
+  function closeSideMoreMenu() {
+    if (!sideMoreOpen) return;
+    sideMoreOpen = false;
+    const menu = q('remote-side-more-menu');
+    if (menu) { menu.hidden = true; menu.classList.add('hidden'); }
+    q('remote-side-more')?.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', onSideMoreDown, true);
+    document.removeEventListener('keydown', onSideMoreKey, true);
+  }
+  function onSideMoreDown(event) {
+    const menu = q('remote-side-more-menu'), btn = q('remote-side-more');
+    if (sideMoreOpen && menu && !menu.contains(event.target) && (!btn || !btn.contains(event.target))) closeSideMoreMenu();
+  }
+  function onSideMoreKey(event) {
+    if (event.key === 'Escape' && sideMoreOpen) { event.preventDefault(); event.stopPropagation(); closeSideMoreMenu(); }
+  }
+  function openSideMoreMenu() {
+    const menu = q('remote-side-more-menu'), btn = q('remote-side-more');
+    if (!menu || !btn) return;
+    if (sideMoreOpen) { closeSideMoreMenu(); return; }
+    closeAllPopups('side');
+    sideMoreOpen = true;
+    menu.hidden = false;
+    menu.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+    const br = btn.getBoundingClientRect();
+    if (br.width || br.height) {
+      menu.style.position = 'fixed';
+      menu.style.left = '0px';
+      menu.style.top = '0px';
+      const mw = menu.offsetWidth || 168, mh = menu.offsetHeight || 72;
+      const left = Math.max(8, Math.min(br.right - mw, window.innerWidth - mw - 8));
+      const top = Math.max(8, Math.min(br.bottom + 4, window.innerHeight - mh - 8));
+      menu.style.left = Math.round(left) + 'px';
+      menu.style.top = Math.round(top) + 'px';
+    }
+    document.addEventListener('pointerdown', onSideMoreDown, true);
+    document.addEventListener('keydown', onSideMoreKey, true);
+    menu.querySelector('.ctx-item:not(:disabled)')?.focus({ preventScroll: true });
+  }
+  async function disconnectSession(targetSid = sid) {
+    if (!targetSid) return;
+    const sess = sessions.get(targetSid);
+    plus?.reconnect.clearForSession(targetSid);
+    plus?.reconnect.clearForProfile(sess?.profileId);
+    await call('disconnect', targetSid);
+    notify('已断开SSH连接。');
+    if (targetSid === sid) {
+      panes.remote.serial++;
+      panes.remote.entries = [];
+      panes.remote.selected.clear();
+      panes.remote.path = '';
+      stopOverviewTimer();
+      renderOverview(null);
+      renderPane('remote');
+    }
+    controls();
+  }
+  async function deleteProfile(p) {
+    if (!p) return;
+    if (!await Modal.confirm('删除服务器配置', '删除「' + esc(p.name) + '」的保存配置？')) return;
+    const result = await call('remove', p.id, version);
+    profiles = result.profiles;
+    version = result.version;
+    if (!profiles.some(x => x.id === selected)) selected = profiles[0]?.id || null;
+    renderSessions();
+    plus?.onProfileChanged();
   }
   async function refresh() {
     const serial = ++loading, value = await call('load'); if (serial !== loading) return;
@@ -590,9 +860,10 @@ window.RemotePanel = (() => {
   // 关键设计：编辑走「下载到临时目录 → 用编辑器打开 → 保存时自动传回」。
   // 不能只下载了事 —— 编辑器保存写的是本地文件，若不挂回程，用户改了半天空欢喜。
   // 回程用 remote-edit 模块登记的映射（本地路径 → {sessionId, remotePath}）。
-  let ctxMenu = null;
+  let ctxMenu = null, ctxMenuCleanup = null;
   function closeFileMenu() {
     ctxMenu?.remove(); ctxMenu = null;
+    if (ctxMenuCleanup) { ctxMenuCleanup(); ctxMenuCleanup = null; }
     document.removeEventListener('pointerdown', onFileMenuDown, true);
     document.removeEventListener('keydown', onFileMenuKey, true);
   }
@@ -604,35 +875,19 @@ window.RemotePanel = (() => {
     event.preventDefault(); event.stopPropagation();
     closeFileMenu();
   }
-
-  const fileMenuIcons = {
-    edit: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 2.6l2.2 2.2-7.6 7.6-2.9.7.7-2.9z"/></svg>',
-    download: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6v7.2M5 7l3 3 3-3M3 12.4h10"/></svg>',
-    upload: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.6V3.4M5 6.4l3-3 3 3M3 12.4h10"/></svg>',
-    rename: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 8h10.8M10.4 4.8L13.6 8l-3.2 3.2"/></svg>',
-    remove: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 4.4h9.2M6.2 4.4V2.8h3.6v1.6M4.6 4.4l.6 8.8h5.6l.6-8.8"/></svg>',
-    copyPath: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.4" y="2.6" width="8" height="9.4" rx="1.2"/><path d="M10.6 12.2v1.2H3.4a1 1 0 0 1-1-1V5.6h1.2"/></svg>',
-    refresh: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 6a5 5 0 1 0 0 4M13 2v4H9"/></svg>',
-    newFile: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.2 1.8H4.2a1 1 0 0 0-1 1v10.4a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.4z"/><path d="M9.2 1.8v3.6h3.6M8 8.6v3.2M6.4 10.2h3.2"/></svg>',
-    newDir: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2h4l1.4 1.9h7v7.1H1.8z"/><path d="M8 8.4v3M6.5 9.9h3"/></svg>',
-    chmod: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.2"/><path d="M5.2 7.2V5a2.8 2.8 0 0 1 5.6 0v2.2"/></svg>',
-    search: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4L14 14"/></svg>',
-  };
-
-  function openFileMenu(side, event) {
-    const pane = panes[side], root = q('remote-' + side + '-pane');
-    const row = event.target.closest('[data-path]');
-    const path = row?.dataset.path || null;
-    const entry = path ? pane.byPath.get(path) : null;
+  function showFloatingMenu(buildItems, { x, y, anchorEl, className = 'remote-file-menu', attrs = {}, onClose = null } = {}) {
+    closeAllPopups('ctx');
     closeFileMenu();
     const menu = document.createElement('div');
-    menu.className = 'remote-file-menu';
+    menu.className = className;
     menu.setAttribute('role', 'menu');
+    for (const [k, v] of Object.entries(attrs)) menu.setAttribute(k, v);
     const add = (icon, label, fn, opts = {}) => {
       if (opts.hidden) return;
       const item = document.createElement('button');
       item.type = 'button'; item.className = 'ctx-item with-icon' + (opts.danger ? ' danger' : '');
       item.setAttribute('role', 'menuitem');
+      if (opts.action) item.dataset.action = opts.action;
       if (opts.disabled) item.disabled = true;
       item.innerHTML = '<span class="ctx-item-ic">' + icon + '</span>';
       const span = document.createElement('span'); span.textContent = label; item.append(span);
@@ -640,66 +895,119 @@ window.RemotePanel = (() => {
       menu.append(item);
     };
     const sep = () => { const d = document.createElement('div'); d.className = 'ctx-sep'; menu.append(d); };
-    const isRemote = side === 'remote';
-    const isFile = entry && !entry.directory;
-    // 多选（2026-10-30 用户：「看下所有操作 尽量都支持多选」）：
-    // 下载/上传/删除本来就走整组（enqueue / remove 读 pane.selected），
-    // 但「复制路径」只复制右键那一项 —— 选 10 个文件再复制，粘贴出来只有 1 行。
-    const multi = pane.selected.size > 1;
-    const cnt = multi ? '（' + pane.selected.size + ' 项）' : '';
-
-    // ① 编辑 / 打开
-    if (isFile) {
-      add(fileMenuIcons.edit, isRemote ? '编辑远程文件' : '打开', () => editEntry(side, entry));
-    } else if (entry?.directory) {
-      add(fileMenuIcons.edit, '打开目录', () => { pane.selected.clear(); pane.selected.add(entry.path); void browse(side, entry.path); });
-    }
-    if (pane.selected.size) {
-      sep();
-      if (isRemote) {
-        add(fileMenuIcons.download, '下载到本地…' + cnt, () => transferSelected(side, 'download'));
-      } else {
-        add(fileMenuIcons.upload, '上传到远程…' + cnt, () => transferSelected(side, 'upload'));
-      }
-    }
-    if (path) {
-      add(fileMenuIcons.copyPath, '复制路径' + cnt, () => {
-        // 多选时按行拼接（与文件树「复制完整路径」一致），粘贴到终端/脚本里可直接用
-        const text = multi ? [...pane.selected].join('\n') : path;
-        try {
-          navigator.clipboard.writeText(text);
-          notify(multi ? '已复制 ' + pane.selected.size + ' 个路径' : '已复制路径', false);
-        } catch { notify('复制失败', true); }
-      });
-    }
-    sep();
-    add(fileMenuIcons.rename, '重命名…', () => root.querySelector('[data-action="rename"]').click(), { disabled: pane.selected.size !== 1 });
-    if (isRemote) {
-      add(fileMenuIcons.chmod, '权限 (chmod)…' + cnt, () => { void openChmodModal([...pane.selected]).catch(error => notify(error.message, true)); }, { disabled: !pane.selected.size });
-    }
-    add(fileMenuIcons.remove, '删除' + cnt, () => root.querySelector('[data-action="remove"]').click(), { danger: true, disabled: !pane.selected.size });
-    sep();
-    // 新建：右键空白处 = 建在当前目录；右键某个目录 = 建在那个目录里。
-    // （右键一个文件时，建在它所在目录 —— 与 Windows 资源管理器一致）
-    const targetDir = entry?.directory ? entry.path : pane.path;
-    sep();
-    add(fileMenuIcons.newFile, '新建文件…', () => void createEntry(side, targetDir, false));
-    add(fileMenuIcons.newDir, '新建目录…', () => void createEntry(side, targetDir, true));
-    if (isRemote) {
-      add(fileMenuIcons.search, '搜索远程文件…', () => openRemoteSearch(targetDir));
-    }
-    sep();
-    add(fileMenuIcons.refresh, '刷新', () => { void browse(side, pane.path).catch(() => {}); });
-
+    buildItems(add, sep);
     menu.style.left = '0px'; menu.style.top = '0px';
     document.body.append(menu);
     const r = menu.getBoundingClientRect();
-    menu.style.left = Math.max(8, Math.min(event.clientX, innerWidth - r.width - 8)) + 'px';
-    menu.style.top = Math.max(8, Math.min(event.clientY, innerHeight - r.height - 8)) + 'px';
+    let left = x ?? 8, top = y ?? 8;
+    if (anchorEl) {
+      const ar = anchorEl.getBoundingClientRect();
+      if (ar.width || ar.height) {
+        left = ar.right - (r.width || 160);
+        top = ar.bottom + 4;
+        if (top + (r.height || 180) > innerHeight - 8) top = ar.top - (r.height || 180) - 4;
+      }
+    }
+    menu.style.left = Math.max(8, Math.min(left, innerWidth - r.width - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(top, innerHeight - r.height - 8)) + 'px';
     ctxMenu = menu;
+    ctxMenuCleanup = onClose;
     document.addEventListener('pointerdown', onFileMenuDown, true);
     document.addEventListener('keydown', onFileMenuKey, true);
     menu.querySelector('.ctx-item:not(:disabled)')?.focus({ preventScroll: true });
+    return menu;
+  }
+
+  function openProfileMenu(p, event) {
+    if (!p) return;
+    const live = [...sessions.values()].filter(s => s.profileId === p.id && s.state !== 'disconnected');
+    const addr = `${p.username}@${p.host}:${p.port}`;
+    showFloatingMenu((add, sep) => {
+      if (live.length) {
+        const targetSid = (current()?.profileId === p.id && sid) ? sid : live.at(-1).id;
+        add(icons.disconnect, '断开连接', () => { void disconnectSession(targetSid).catch(err => notify(err.message, true)); });
+      } else {
+        add(icons.connect, '连接服务器', () => { selected = p.id; void connectProfile(p.id).catch(err => notify(err.message, true)); });
+      }
+      add(icons.edit, '编辑配置…', () => form(p));
+      add(icons.copy, '复制地址', () => copyText(addr, '已复制地址：' + addr));
+      sep();
+      add(icons.trash, '删除', () => { void deleteProfile(p).catch(err => notify(err.message, true)); }, { danger: true });
+    }, { x: event.clientX, y: event.clientY, className: 'remote-file-menu remote-profile-menu' });
+  }
+
+  function openPaneMoreMenu(side, triggerBtn) {
+    const pane = panes[side], root = q('remote-' + side + '-pane');
+    if (!pane || !root) return;
+    if (ctxMenu?.dataset.paneMenu === side) { closeFileMenu(); return; }
+    const isRemote = side === 'remote';
+    if (isRemote && !connected()) return;
+    const cnt = pane.selected.size > 1 ? '（' + pane.selected.size + ' 项）' : '';
+    triggerBtn?.setAttribute('aria-expanded', 'true');
+    showFloatingMenu((add, sep) => {
+      add(icons.newFile, '新建文件…', () => void createEntry(side, pane.path, false), { action: 'newfile' });
+      add(icons.rename, '重命名…', () => { void renameSelected(side).catch(err => notify(err.message, true)); }, { action: 'rename', disabled: pane.selected.size !== 1 });
+      if (isRemote) {
+        add(icons.chmod, '权限 (chmod)…' + cnt, () => { void openChmodModal([...pane.selected]).catch(err => notify(err.message, true)); }, { action: 'chmod', disabled: !pane.selected.size });
+      }
+      add(icons.measure, '算全部大小', () => { void measurePane(side, pane).catch(err => notify(err.message, true)); }, { action: 'measure', disabled: root.dataset.measuring === '1' });
+      sep();
+      add(icons.trash, '删除' + cnt, () => { void removeSelected(side).catch(err => notify(err.message, true)); }, { action: 'remove', danger: true, disabled: !pane.selected.size });
+    }, {
+      anchorEl: triggerBtn,
+      className: 'remote-file-menu remote-pane-more-menu',
+      attrs: { 'data-pane-menu': side },
+      onClose: () => triggerBtn?.setAttribute('aria-expanded', 'false'),
+    });
+  }
+
+  function openFileMenu(side, event) {
+    const pane = panes[side];
+    const row = event.target.closest('[data-path]');
+    const path = row?.dataset.path || null;
+    const entry = path ? pane.byPath.get(path) : null;
+    const isRemote = side === 'remote';
+    const isFile = entry && !entry.directory;
+    const multi = pane.selected.size > 1;
+    const cnt = multi ? '（' + pane.selected.size + ' 项）' : '';
+
+    showFloatingMenu((add, sep) => {
+      // ① 编辑 / 打开
+      if (isFile) {
+        add(icons.edit, isRemote ? '编辑远程文件' : '打开', () => editEntry(side, entry));
+      } else if (entry?.directory) {
+        add(icons.edit, '打开目录', () => { pane.selected.clear(); pane.selected.add(entry.path); void browse(side, entry.path); });
+      }
+      if (pane.selected.size) {
+        sep();
+        if (isRemote) {
+          add(icons.download, '下载到本地…' + cnt, () => transferSelected(side, 'download'));
+        } else {
+          add(icons.upload, '上传到远程…' + cnt, () => transferSelected(side, 'upload'));
+        }
+      }
+      if (path) {
+        add(icons.copy, '复制路径' + cnt, () => {
+          const text = multi ? [...pane.selected].join('\n') : path;
+          copyText(text, multi ? '已复制 ' + pane.selected.size + ' 个路径' : '已复制路径');
+        });
+      }
+      sep();
+      add(icons.rename, '重命名…', () => { void renameSelected(side).catch(err => notify(err.message, true)); }, { disabled: pane.selected.size !== 1 });
+      if (isRemote) {
+        add(icons.chmod, '权限 (chmod)…' + cnt, () => { void openChmodModal([...pane.selected]).catch(error => notify(error.message, true)); }, { disabled: !pane.selected.size });
+      }
+      add(icons.trash, '删除' + cnt, () => { void removeSelected(side).catch(err => notify(err.message, true)); }, { danger: true, disabled: !pane.selected.size });
+      const targetDir = entry?.directory ? entry.path : pane.path;
+      sep();
+      add(icons.newFile, '新建文件…', () => void createEntry(side, targetDir, false));
+      add(icons.newDir, '新建目录…', () => void createEntry(side, targetDir, true));
+      if (isRemote) {
+        add(icons.search, '搜索远程文件…', () => openRemoteSearch(targetDir));
+      }
+      sep();
+      add(icons.refresh, '刷新', () => { void browse(side, pane.path).catch(() => {}); });
+    }, { x: event.clientX, y: event.clientY, className: 'remote-file-menu' });
   }
 
   // 新建文件 / 新建目录。dir 是目标父目录，isDir 决定建哪种。
@@ -748,7 +1056,7 @@ window.RemotePanel = (() => {
       r.classList.toggle('selected', on);
       r.setAttribute('aria-selected', on ? 'true' : 'false');
     }
-    root.querySelector('.remote-file-status').textContent = pane.entries.length + ' 项 · 已选 ' + pane.selected.size + ' 项';
+    root.querySelector('.remote-file-status').textContent = formatFileStatus(pane);
   }
 
   // 右键菜单里的「下载 / 上传」：作用对象是当前选中的那一批文件。
@@ -2867,16 +3175,8 @@ window.RemotePanel = (() => {
     return '剩余 ' + h + ' 小时' + (rm ? ' ' + rm + ' 分' : '');
   }
   function fileRow(pane, e, top) {
-    // 目录大小：算过的显示真实数值，没算过显示「—」，并且**每一行自带**「算大小」按钮
-    // （2026-10-29 用户：「应该有单独计算按钮」—— 原来只有工具栏的批量按钮，
-    //  想单独看某一项就得把整个目录都算一遍，大目录要等几十秒）。
+    const isRemote = pane === panes.remote;
     const measured = pane.sizes.get(e.path);
-    // 符号链接（2026-11-04）：
-    //   · 大小一律显示「—」。SFTP 的 attrs.size 对链接返回的是**目标路径字符串的长度**
-    //     （conda_Dy → 20 B），不是文件内容大小，当文件大小展示纯属误导。
-    //   · 指向目录的链接，directory 已被主进程改写成 true，图标/双击自然按目录走，
-    //     也能双击进去看内容（用户 /data 下 conda_Dy、heygem 这类正常配置）。
-    //   · 「算大小」仍不给：du 跟随链接会成环或统计到链接外的大片数据。
     const sizeText = e.link
       ? '—'
       : e.directory
@@ -2885,19 +3185,23 @@ window.RemotePanel = (() => {
     const sizeTitle = e.link
       ? (e.linkTarget?.directory ? '符号链接 → 目录（可双击进入）' : e.linkTarget === null ? '符号链接：目标不存在（悬空链接）' : '符号链接：不显示大小')
       : e.directory
-        ? (measured != null ? displaySize(measured) + '（已计算）' : '未计算大小，点右侧「算大小」')
+        ? (measured != null ? displaySize(measured) + '（已计算）' : '点击计算目录大小')
         : '';
     const modeText = fmtMode(e.mode);
     const modeOctal = Number.isFinite(e.mode) ? '0' + (e.mode & 0o7777).toString(8).padStart(3, '0') : '';
     const mtimeText = fmtMtime(e.mtime);
     const ms = mtimeMs(e);
     const mtimeTitle = ms ? new Date(ms).toLocaleString() : '';
-    const calc = e.directory && !e.link
-      ? `<button type="button" class="remote-file-calc" data-calc="${esc(e.path)}" title="算大小：递归统计这个目录的占用，目录越大越慢">算大小</button>`
+    const canCalc = e.directory && !e.link && measured == null;
+    const modeCol = isRemote
+      ? `<span class="remote-file-mode"${modeOctal ? ' title="' + esc(modeOctal) + '"' : ''}>${esc(modeText)}</span>`
       : '';
+    const sizeCol = canCalc
+      ? `<span class="remote-file-size-wrap is-calc"><small class="remote-file-size" data-calc-trigger="${esc(e.path)}" title="点击计算目录大小">—</small><button type="button" class="remote-file-calc" data-calc="${esc(e.path)}" title="算大小：递归统计这个目录的占用，目录越大越慢">算大小</button></span>`
+      : `<span class="remote-file-size-wrap"><small class="remote-file-size"${sizeTitle ? ' title="' + esc(sizeTitle) + '"' : ''}>${esc(sizeText)}</small></span>`;
     // 行本身是 div 而不是 button：里面要放行内按钮，button 套 button 会被 HTML
     // 解析器直接拆开（外层提前闭合），整行结构就散了。
-    return `<div class="remote-file${pane.selected.has(e.path) ? ' selected' : ''}" role="option" aria-selected="${pane.selected.has(e.path) ? 'true' : 'false'}" tabindex="-1" data-path="${esc(e.path)}" draggable="true" title="${esc(e.path)}"${top === undefined ? '' : ' style="top:' + top + 'px"'}><span class="remote-file-icon">${icons[e.directory ? 'folder' : 'file']}</span><span class="remote-file-name">${esc(e.name)}${e.link ? ' ↗' : ''}</span>${calc}<span class="remote-file-mode"${modeOctal ? ' title="' + esc(modeOctal) + '"' : ''}>${esc(modeText)}</span><span class="remote-file-mtime"${mtimeTitle ? ' title="' + esc(mtimeTitle) + '"' : ''}>${esc(mtimeText)}</span><small class="remote-file-size"${sizeTitle ? ' title="' + esc(sizeTitle) + '"' : ''}>${esc(sizeText)}</small></div>`;
+    return `<div class="remote-file${pane.selected.has(e.path) ? ' selected' : ''}" role="option" aria-selected="${pane.selected.has(e.path) ? 'true' : 'false'}" tabindex="-1" data-path="${esc(e.path)}" data-dir="${e.directory ? '1' : '0'}" draggable="true" title="${esc(e.path)}"${top === undefined ? '' : ' style="top:' + top + 'px"'}><span class="remote-file-icon">${icons[e.directory ? 'folder' : 'file']}</span><span class="remote-file-name">${esc(e.name)}${e.link ? ' ↗' : ''}</span>${modeCol}<span class="remote-file-mtime"${mtimeTitle ? ' title="' + esc(mtimeTitle) + '"' : ''}>${esc(mtimeText)}</span>${sizeCol}</div>`;
   }
   // 只重画一行：算完单个大小不能整表重绘 —— renderPane 会把 scrollTop 归零，
   // 用户在大目录里点第 300 行会瞬间跳回顶部。
@@ -2964,8 +3268,20 @@ window.RemotePanel = (() => {
     }
     const list = root.querySelector('.remote-file-list'); list.scrollTop = 0; list.tabIndex = pane.virtual ? 0 : -1;
     if (pane.virtual) { list.innerHTML = '<div class="remote-file-window"></div>'; pane.window = list.firstElementChild; paintFiles(side); }
-    else { pane.window = null; list.innerHTML = pane.ordered.length ? pane.ordered.map(e => fileRow(pane, e)).join('') : '<div class="remote-empty">' + (side === 'remote' && !connected() ? '连接服务器后浏览远程文件。' : '此目录没有文件。') + '</div>'; }
-    root.querySelector('.remote-file-status').textContent = pane.entries.length + ' 项 · 已选 ' + pane.selected.size + ' 项'; controls();
+    else {
+      pane.window = null;
+      if (pane.ordered.length) {
+        list.innerHTML = pane.ordered.map(e => fileRow(pane, e)).join('');
+      } else if (side === 'remote' && !connected()) {
+        const profile = profiles.find(p => p.id === selected);
+        list.innerHTML = profile
+          ? `<div class="remote-empty remote-file-empty">${icons.server}<strong>${esc(profile.name)}</strong><span>${esc(profile.username)}@${esc(profile.host)}:${profile.port}</span><button type="button" class="vt-btn remote-primary" data-file-connect="connect"${connecting ? ' disabled' : ''}>${connecting ? '正在连接…' : '连接 ' + esc(profile.name)}</button></div>`
+          : `<div class="remote-empty remote-file-empty">${icons.server}<strong>还没有配置远程服务器</strong><span>添加服务器后即可浏览并传输远程文件</span><button type="button" class="vt-btn remote-primary" data-file-connect="add">新建服务器</button></div>`;
+      } else {
+        list.innerHTML = '<div class="remote-empty">此目录没有文件。</div>';
+      }
+    }
+    root.querySelector('.remote-file-status').textContent = formatFileStatus(pane); controls();
   }
   async function browse(side, target) {
     const pane = panes[side], serial = ++pane.serial, requestedSession = sid;
@@ -3016,7 +3332,7 @@ window.RemotePanel = (() => {
     if (result.jobs.length) {
       for (const job of result.jobs) jobs.set(job.id, job);
       renderJobs();
-      q('remote-transfers').open = true;
+      openTransfersPopover(true);
     } else if (result.directories?.length) {
       notify('已创建 ' + result.directories.length + ' 个目录', false);
       void browse(direction === 'upload' ? 'remote' : 'local', target).catch(() => {});
@@ -3048,7 +3364,14 @@ window.RemotePanel = (() => {
   async function measureOne(side, entry, button) {
     const pane = panes[side];
     const status = q('remote-' + side + '-pane')?.querySelector('.remote-file-status');
-    const busy = on => { if (!button) return; button.disabled = on; button.setAttribute('aria-busy', String(on)); button.textContent = on ? '计算中…' : '算大小'; };
+    const wrap = button?.closest('.remote-file-size-wrap');
+    const busy = on => {
+      if (wrap) wrap.classList.toggle('is-busy', on);
+      if (!button) return;
+      button.disabled = on;
+      button.setAttribute('aria-busy', String(on));
+      button.textContent = on ? '计算中…' : '算大小';
+    };
     busy(true);
     if (status) status.textContent = '正在计算 ' + entry.name + ' 的大小…';
     try {
@@ -3062,7 +3385,7 @@ window.RemotePanel = (() => {
       notify('计算大小失败：' + error.message, true);
       busy(false);
     } finally {
-      if (status) status.textContent = pane.entries.length + ' 项 · 已选 ' + pane.selected.size + ' 项';
+      if (status) status.textContent = formatFileStatus(pane);
     }
   }
 
@@ -3083,13 +3406,12 @@ window.RemotePanel = (() => {
     const items = pane.entries.filter(e => e.directory && !e.link);
     if (!items.length) { notify('这个目录是空的', true); return; }
     const root = q('remote-' + side + '-pane');
-    const btn = root.querySelector('[data-action="measure"]');
     const status = root.querySelector('.remote-file-status');
     const list = root.querySelector('.remote-file-list');
     // renderPane 会把 scrollTop 归零：批量算完在大目录里点一下就被弹回顶部，
     // 用户还得重新滚回来找刚才看的那一项。记下来再还回去。
     const keepScroll = list ? list.scrollTop : 0;
-    if (btn) { btn.disabled = true; btn.textContent = '计算中…'; }
+    root.dataset.measuring = '1';
     if (status) status.textContent = '正在计算 ' + items.length + ' 项的大小…';
     try {
       if (side === 'local') {
@@ -3119,7 +3441,8 @@ window.RemotePanel = (() => {
     } catch (error) {
       notify('计算大小失败：' + error.message, true);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '算全部大小'; }
+      delete root.dataset.measuring;
+      if (status) status.textContent = formatFileStatus(pane);
     }
   }
 
@@ -3314,13 +3637,26 @@ window.RemotePanel = (() => {
   function installFiles() {
     q('remote-files').innerHTML = ['local', 'remote'].map(side => {
       const isRemote = side === 'remote';
-      const extraTools = isRemote
-        ? `<button class="vt-btn" data-action="chmod" title="修改选中项目的八进制权限 (chmod)">权限</button><button class="vt-btn" data-action="search" title="按文件名或内容搜索远程目录">搜索</button>`
+      const searchBtn = isRemote
+        ? `<button type="button" class="vt-btn remote-pane-ic" data-action="search" title="按文件名或内容搜索远程目录" aria-label="搜索远程文件">${icons.search}</button>`
         : '';
       const searchHtml = isRemote
         ? `<div class="remote-search-bar hidden" data-search-bar><select class="remote-search-mode" data-search-mode aria-label="检索方式"><option value="name">文件名</option><option value="content">内容</option></select><input class="remote-search-input" type="search" data-search-query placeholder="输入文件名关键字（如 *.conf）…" autocomplete="off" spellcheck="false" aria-label="远程搜索关键词"><button type="button" class="vt-btn" data-search-run>检索</button><button type="button" class="vt-btn" data-search-close title="关闭搜索">关闭</button></div><div class="remote-search-results hidden" data-search-results></div>`
         : '';
-      return `<section id="remote-${side}-pane" class="remote-file-pane" data-side="${side}"><div class="remote-file-heading"><span class="remote-pane-icon">${icons[side === 'local' ? 'computer' : 'server']}</span><div><strong>${side === 'local' ? '本地文件' : '远程文件'}</strong><small>${side === 'local' ? '你的电脑' : '当前服务器'}</small></div><span class="spacer"></span><button class="vt-btn remote-transfer-action" data-action="${side === 'local' ? 'upload' : 'download'}">${icons[side === 'local' ? 'upload' : 'download']}${side === 'local' ? '上传' : '下载'}</button></div><form class="remote-path-bar"><button type="button" class="vt-btn" data-action="up" title="上级目录" aria-label="上级目录">${icons.up}</button><input aria-label="${side === 'local' ? '本地路径' : '远程路径'}" autocomplete="off" spellcheck="false"><button type="submit" class="vt-btn">前往</button><button type="button" class="vt-btn" data-action="refresh">刷新</button></form><div class="remote-file-tools"><button class="vt-btn" data-action="mkdir">新建目录</button><button class="vt-btn" data-action="rename">重命名</button><button class="vt-btn" data-action="remove">删除</button>${extraTools}<button class="vt-btn" data-action="measure" title="计算本目录下每一项的大小（远程目录要递归跑 du，稍慢）；只想算某一项就点那一行右侧的「算大小」">算全部大小</button></div>${searchHtml}<div class="remote-file-columns"><button type="button" class="remote-col-btn remote-col-name" data-sort="name">名称<span class="remote-sort-ind"></span></button><span class="remote-col-label remote-file-mode">权限</span><button type="button" class="remote-col-btn remote-col-mtime" data-sort="mtime">修改时间<span class="remote-sort-ind"></span></button><button type="button" class="remote-col-btn remote-col-size" data-sort="size">大小<span class="remote-sort-ind"></span></button></div><div class="remote-file-list" role="listbox" aria-label="${side === 'local' ? '本地文件' : '远程文件'}"></div><div class="remote-file-status" role="status"></div></section>`;
+      return `<section id="remote-${side}-pane" class="remote-file-pane" data-side="${side}">`
+        + `<div class="remote-pane-bar">`
+        + `<span class="remote-pane-tag">${isRemote ? '远程' : '本地'}</span>`
+        + `<form class="remote-path-bar"><button type="button" class="vt-btn remote-path-ic" data-action="up" title="上级目录 (Backspace)" aria-label="上级目录">${icons.up}</button><input aria-label="${isRemote ? '远程路径' : '本地路径'}" autocomplete="off" spellcheck="false"><button type="button" class="vt-btn remote-path-ic" data-action="refresh" title="刷新 (F5)" aria-label="刷新">${icons.refresh}</button></form>`
+        + `<button type="button" class="vt-btn remote-transfer-action" data-action="${isRemote ? 'download' : 'upload'}" title="${isRemote ? '下载选中项到本地' : '上传选中项到远程'}">${icons[isRemote ? 'download' : 'upload']}<span>${isRemote ? '下载' : '上传'}</span></button>`
+        + `<button type="button" class="vt-btn remote-pane-ic" data-action="mkdir" title="新建目录" aria-label="新建目录">${icons.newDir}</button>`
+        + searchBtn
+        + `<button type="button" class="vt-btn remote-pane-ic" data-action="more" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">${icons.more}</button>`
+        + `</div>`
+        + searchHtml
+        + `<div class="remote-file-columns"><button type="button" class="remote-col-btn remote-col-name" data-sort="name">名称<span class="remote-sort-ind"></span></button>${isRemote ? '<span class="remote-col-label remote-file-mode">权限</span>' : ''}<button type="button" class="remote-col-btn remote-col-mtime" data-sort="mtime">修改时间<span class="remote-sort-ind"></span></button><button type="button" class="remote-col-btn remote-col-size" data-sort="size">大小<span class="remote-sort-ind"></span></button></div>`
+        + `<div class="remote-file-list" role="listbox" aria-label="${isRemote ? '远程文件' : '本地文件'}"></div>`
+        + `<div class="remote-file-status" role="status"></div>`
+        + `</section>`;
     }).join('');
     for (const side of ['local', 'remote']) {
       const root = q('remote-' + side + '-pane'), pane = panes[side];
@@ -3446,12 +3782,22 @@ window.RemotePanel = (() => {
           else await editEntry('remote', { name: targetPath.split('/').pop(), path: targetPath, directory: false }, line);
           return;
         }
-        // 行内「算大小」按钮在行内部：必须比行点击先判，否则点它只会把行选中。
+        const fileConnect = event.target.closest('[data-file-connect]');
+        if (fileConnect) {
+          if (fileConnect.dataset.fileConnect === 'add') q('remote-add')?.click();
+          else await connect();
+          return;
+        }
+        // 行内「算大小」或「—」点击在行内部：必须比行点击先判，否则点它只会把行选中。
         const calc = event.target.closest('[data-calc]');
-        if (calc) {
+        const calcTrig = !calc && event.target.closest('[data-calc-trigger]');
+        if (calc || calcTrig) {
           event.preventDefault(); event.stopPropagation();
-          const entry = pane.byPath.get(calc.dataset.calc);
-          if (entry) await measureOne(side, entry, calc);
+          const rowEl = (calc || calcTrig).closest('[data-path]');
+          const targetPath = calc ? calc.dataset.calc : calcTrig.dataset.calcTrigger;
+          const entry = pane.byPath.get(targetPath);
+          const btnEl = calc || rowEl?.querySelector('[data-calc]');
+          if (entry && !btnEl?.disabled) await measureOne(side, entry, btnEl);
           return;
         }
         const row = event.target.closest('[data-path]');
@@ -3478,7 +3824,9 @@ window.RemotePanel = (() => {
           row.focus({ preventScroll: true });
           return;
         }
-        const action = event.target.closest('[data-action]')?.dataset.action; if (!action) return;
+        const actionBtn = event.target.closest('[data-action]');
+        const action = actionBtn?.dataset.action; if (!action) return;
+        if (action === 'more') { event.stopPropagation(); openPaneMoreMenu(side, actionBtn); return; }
         if (action === 'up' || action === 'refresh') return browse(side, action === 'up' ? parent(side, pane.path) : pane.path);
         if (action === 'upload' || action === 'download') return enqueue(action, [...pane.selected]);
         if (action === 'mkdir') { const name = await Modal.prompt('新建目录', '目录名称', ''); if (!name) return; if (/[\\/\0\r\n]/.test(name) || name === '.' || name === '..') throw Error('请输入目录名称，不能包含路径分隔符'); if (side === 'local') await call('localMkdir', joined(side, pane.path, name)); else await call('mkdir', sid, joined(side, pane.path, name)); await browse(side, pane.path); return; }
@@ -3541,18 +3889,7 @@ window.RemotePanel = (() => {
   }
   function positionTunnelPopover() {
     if (!tunnelPopover) return;
-    const btn = q('remote-tunnels-btn'), main = q('remote-main');
-    if (!btn || !main) return;
-    const br = btn.getBoundingClientRect(), mr = main.getBoundingClientRect();
-    if (br.width || br.height) {
-      tunnelPopover.style.top = Math.round(br.bottom - mr.top + 6) + 'px';
-      tunnelPopover.style.right = Math.max(8, Math.round(mr.right - br.right)) + 'px';
-      tunnelPopover.style.left = 'auto';
-    } else {
-      tunnelPopover.style.top = '3.8em';
-      tunnelPopover.style.right = '1.2em';
-      tunnelPopover.style.left = 'auto';
-    }
+    positionAnchorPopover(tunnelPopover, q('remote-tunnels-btn'), { align: 'right', gap: 6 });
   }
   function renderTunnelPopover() {
     if (!tunnelPopover) return;
@@ -3587,6 +3924,7 @@ window.RemotePanel = (() => {
   async function openTunnelPopover() {
     if (!connected()) return;
     if (tunnelPopover) { closeTunnelPopover(); return; }
+    closeAllPopups('tunnel');
     const main = q('remote-main');
     if (!main) return;
     const pop = document.createElement('div');
@@ -3772,16 +4110,58 @@ window.RemotePanel = (() => {
       }
     };
   }
+  function closeTransfersPopover() {
+    if (!transfersOpen) return;
+    transfersOpen = false;
+    const pop = q('remote-transfers-popover');
+    if (pop) { pop.hidden = true; pop.classList.add('hidden'); }
+    q('remote-transfers-btn')?.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', onTransfersDown, true);
+    document.removeEventListener('keydown', onTransfersKey, true);
+  }
+  function onTransfersDown(event) {
+    const pop = q('remote-transfers-popover'), btn = q('remote-transfers-btn');
+    if (transfersOpen && pop && !pop.contains(event.target) && (!btn || !btn.contains(event.target))) closeTransfersPopover();
+  }
+  function onTransfersKey(event) {
+    if (event.key === 'Escape' && transfersOpen) { event.preventDefault(); event.stopPropagation(); closeTransfersPopover(); }
+  }
+  function positionTransfersPopover() {
+    if (!transfersOpen) return;
+    positionAnchorPopover(q('remote-transfers-popover'), q('remote-transfers-btn'), { align: 'right', gap: 6, avoidPet: true });
+  }
+  function openTransfersPopover(forceOpen) {
+    const pop = q('remote-transfers-popover'), btn = q('remote-transfers-btn');
+    if (!pop || !btn) return;
+    const next = typeof forceOpen === 'boolean' ? forceOpen : !transfersOpen;
+    if (!next) { closeTransfersPopover(); return; }
+    closeAllPopups('transfers');
+    transfersOpen = true;
+    pop.hidden = false;
+    pop.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+    positionTransfersPopover();
+    document.addEventListener('pointerdown', onTransfersDown, true);
+    document.addEventListener('keydown', onTransfersKey, true);
+  }
   function renderJobs() {
     q('remote-transfer-count').textContent = jobs.size;
     const active = [...jobs.values()].filter(j => ['running', 'queued'].includes(j.state)).length, completed = [...jobs.values()].filter(j => j.state === 'completed').length, failed = [...jobs.values()].filter(j => j.state === 'failed').length;
     q('remote-transfer-summary').textContent = active ? `${active} 项正在传输` : jobs.size ? `${completed} 项已完成` + (failed ? ` · ${failed} 项失败` : '') : '尚无传输';
-    if (!jobs.size) q('remote-transfers').open = false;
+    const badge = q('remote-transfer-badge');
+    if (badge) {
+      const count = active > 0 ? active : jobs.size;
+      badge.textContent = String(count);
+      badge.classList.toggle('hidden', jobs.size === 0);
+      badge.classList.toggle('is-active', active > 0);
+      badge.classList.toggle('is-error', active === 0 && failed > 0);
+    }
     q('remote-transfer-jobs').innerHTML = jobs.size ? [...jobs.values()].map(job => {
       const speedText = job.speed > 0 && (job.state === 'running' || job.state === 'completed') ? ' · ' + fmtRate(job.speed) : '';
       const etaText = job.state === 'running' && job.eta != null ? ' · ' + fmtEta(job.eta) : '';
       return `<div class="remote-transfer" data-state="${esc(job.state)}"><span class="remote-transfer-icon">${icons[job.direction]}</span><div class="remote-transfer-body"><div class="remote-transfer-label"><strong>${job.direction === 'upload' ? '上传' : '下载'} · ${esc(job.from.split(/[\\/]/).pop())}</strong><span class="remote-job-state">${labels[job.state]}</span></div><div class="remote-transfer-dest" title="${esc(job.to)}">${esc(job.to)}</div><div class="remote-progress-row"><progress max="${Math.max(job.total || job.bytes, 1)}" value="${job.bytes}"></progress><span>${displaySize(job.bytes)} / ${displaySize(job.total || 0)}${esc(speedText + etaText)}</span></div>${job.error ? '<div class="remote-form-error">' + esc(job.error) + '</div>' : ''}</div>${['running', 'queued'].includes(job.state) ? '<button class="vt-btn" data-cancel-job="' + esc(job.id) + '">取消</button>' : ['failed', 'cancelled'].includes(job.state) && !job.retried ? '<button class="vt-btn" data-retry-job="' + esc(job.id) + '">重试</button>' : ''}</div>`;
     }).join('') : '<div class="remote-empty">尚无传输。</div>';
+    if (transfersOpen) positionTransfersPopover();
   }
   const browseRefreshTimers = { local: null, remote: null };
   function scheduleBrowseRefresh(side) {
@@ -3796,11 +4176,14 @@ window.RemotePanel = (() => {
     if (event.type === 'session') {
       sessions.set(event.session.id, event.session);
       if (event.session.state === 'disconnected') tunnelsBySession.delete(event.session.id);
-      renderSessions();
       if (event.session.id === sid && event.session.state === 'disconnected') {
         panes.remote.serial++;
+        panes.remote.entries = [];
+        panes.remote.selected.clear();
+        panes.remote.path = '';
         notify('连接已断开' + (event.session.error ? '：' + event.session.error : ''), !!event.session.error);
       }
+      renderSessions();
     }
     if (event.type === 'session-disconnected' && event.unexpected) { plus?.reconnect.handleUnexpectedDisconnect(event); }
     if (event.type === 'tunnels') { tunnelsBySession.set(event.sessionId, event.tunnels || []); if (event.sessionId === sid) { renderTunnelBadge(); if (tunnelPopover) renderTunnelPopover(); } }
@@ -3838,28 +4221,23 @@ window.RemotePanel = (() => {
       });
       plus.bindDom();
     }
-    q('remote-add').onclick = () => form(); q('remote-edit').onclick = () => form(profiles.find(p => p.id === selected));
+    q('remote-add').onclick = () => form();
+    q('remote-side-more')?.addEventListener('click', event => { event.stopPropagation(); openSideMoreMenu(); });
     const importBtn = q('remote-import-ssh');
-    if (importBtn) importBtn.onclick = attempt(openSshImportModal);
+    if (importBtn) importBtn.onclick = attempt(async () => { closeSideMoreMenu(); await openSshImportModal(); });
     const searchInput = q('remote-profile-search'), searchClear = q('remote-profile-search-clear');
     if (searchInput) {
       const syncSearchClear = () => { if (searchClear) searchClear.classList.toggle('hidden', !searchInput.value); };
       searchInput.oninput = () => { profileQuery = searchInput.value; syncSearchClear(); renderProfiles(); };
       if (searchClear) searchClear.onclick = () => { searchInput.value = ''; profileQuery = ''; syncSearchClear(); renderProfiles(); searchInput.focus(); };
     }
+    q('remote-session-pill')?.addEventListener('click', event => { event.stopPropagation(); openSessionMenu(); });
+    q('remote-transfers-btn')?.addEventListener('click', event => { event.stopPropagation(); openTransfersPopover(); });
     const tunnelsBtn = q('remote-tunnels-btn');
     if (tunnelsBtn) tunnelsBtn.onclick = attempt(openTunnelPopover);
-    q('remote-delete').onclick = attempt(async () => { const p = profiles.find(p => p.id === selected); if (p && await Modal.confirm('删除服务器配置', '删除「' + esc(p.name) + '」的保存配置？')) { const result = await call('remove', p.id, version); profiles = result.profiles; version = result.version; selected = profiles[0]?.id; renderSessions(); plus?.onProfileChanged(); } });
-    q('remote-refresh').onclick = attempt(refresh); q('remote-connect').onclick = attempt(connect);
-    q('remote-disconnect').onclick = attempt(async () => {
-      plus?.reconnect.clearForSession(sid);
-      plus?.reconnect.clearForProfile(current()?.profileId);
-      await call('disconnect', sid);
-      notify('已断开SSH连接。'); controls();
-      // 断开后必须停掉概览轮询并清空：否则定时器还在拿旧 sid 调用，每隔 5 秒
-      // 报一次「连接已断开」，而且页面还留着上一次的数字（看着像服务器还活着）。
-      stopOverviewTimer(); renderOverview(null);
-    });
+    q('remote-refresh').onclick = attempt(async () => { closeSideMoreMenu(); await refresh(); });
+    q('remote-connect').onclick = attempt(connect);
+    q('remote-disconnect').onclick = attempt(() => disconnectSession(sid));
     q('remote-new-terminal').onclick = attempt(newTerminal);
     q('remote-terminal-empty')?.addEventListener('click', event => {
       const btn = event.target.closest('[data-empty-act]');
@@ -3879,12 +4257,54 @@ window.RemotePanel = (() => {
         renderProfiles();
         return;
       }
-      const id = event.target.closest('[data-profile]')?.dataset.profile;
-      if (!id) return;
+      const cardEl = event.target.closest('[data-profile]');
+      if (!cardEl) return;
+      const id = cardEl.dataset.profile;
+      const act = event.target.closest('[data-profile-act]')?.dataset.profileAct;
+      if (act) {
+        event.stopPropagation();
+        const profile = profiles.find(p => p.id === id);
+        if (!profile) return;
+        if (act === 'edit') { form(profile); return; }
+        if (act === 'delete') { await deleteProfile(profile); return; }
+        if (act === 'connect') { selected = id; await connectProfile(id); return; }
+        if (act === 'disconnect') {
+          const live = [...sessions.values()].filter(s => s.profileId === id && s.state !== 'disconnected');
+          const targetSid = (current()?.profileId === id && sid) ? sid : live.at(-1)?.id;
+          await disconnectSession(targetSid);
+          return;
+        }
+      }
       selected = id;
       const found = [...sessions.values()].find(s => s.profileId === id && s.state === 'connected');
       await activateSession(found?.id || null);
     });
+    q('remote-profiles').onkeydown = event => {
+      if (event.target.closest('button')) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        const cardEl = event.target.closest('[data-profile]');
+        if (!cardEl) return;
+        event.preventDefault();
+        cardEl.click();
+      }
+    };
+    q('remote-profiles').oncontextmenu = event => {
+      const cardEl = event.target.closest('[data-profile]');
+      if (!cardEl) return;
+      const profile = profiles.find(p => p.id === cardEl.dataset.profile);
+      if (!profile) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (selected !== profile.id) {
+        selected = profile.id;
+        for (const el of q('remote-profiles').querySelectorAll('.remote-profile')) {
+          const on = el.dataset.profile === selected;
+          el.classList.toggle('selected', on);
+          el.setAttribute('aria-selected', on ? 'true' : 'false');
+        }
+      }
+      openProfileMenu(profile, event);
+    };
     q('remote-sessions').onchange = attempt(event => activateSession(event.target.value));
     q('remote-terminal-tabs').onclick = attempt(async event => { const close = event.target.closest('[data-close-term]')?.dataset.closeTerm; if (close) { const t = terminals.get(close); if (!t) return; if (!t.closed && !await Modal.confirm('关闭终端', '关闭会结束这个SSH终端；终端前台任务可能随之结束。')) return; await call('closeTerminal', t.sid, t.id); t.__disposeLinks?.(); t.term.dispose(); t.container.remove(); terminals.delete(close); if (activeTerm === close) { activeTerm = [...terminals.keys()].at(-1) || null; if (activeTerm) selectTerminal(activeTerm); } plus?.workspace.onTerminalClosed(close, terminals, activeTerm); renderTerminals(); requestFit(); } else { const id = event.target.closest('[data-term]')?.dataset.term; if (id) selectTerminal(id); } });
     for (const tab of ['terminal', 'files', 'overview']) {
@@ -3949,7 +4369,7 @@ window.RemotePanel = (() => {
   function syncVisible(value) {
     visible = value;
     if (value) { if (appearanceDirty) syncTerminalAppearance(); requestFit(); }
-    else closeTunnelPopover();
+    else closeAllPopups();
     // 面板整个被切走时也要停概览轮询：用户看不见它，没必要每 5 秒跑一次 SSH 采集。
     if (!value) stopOverviewTimer();
     else if (mode === 'overview' && connected()) startOverviewTimer();

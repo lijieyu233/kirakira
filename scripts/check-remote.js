@@ -30,7 +30,7 @@ app.whenReady().then(async () => {
     await probe(`(()=>{const f=document.querySelector('.remote-form form');const values=${JSON.stringify({ name: '本地验证服务器', host: '127.0.0.1', port: server.port, username: 'fixture', password: 'fixture-secret' })};for(const [key,value] of Object.entries(values))f.elements[key].value=value;f.elements.remember.checked=true;f.requestSubmit()})()`);
     await wait('!document.querySelector(".remote-form")&&document.querySelectorAll(".remote-profile").length===1');
     check('真实safeStorage保存密码无明文', !fs.readFileSync(path.join(home, '.myide', 'remote.json'), 'utf8').includes('fixture-secret'));
-    check('选中服务器后展示空态引导卡且顶部连接可用', await probe('!!document.querySelector("#remote-terminal-empty .remote-empty-card")&&document.getElementById("remote-title").textContent.includes("本地验证服务器")&&!document.getElementById("remote-connect").disabled&&!!document.getElementById("remote-terminal-empty").querySelector("button")'));
+    check('选中服务器后展示空态引导卡且顶部仅显示连接按钮', await probe('!!document.querySelector("#remote-terminal-empty .remote-empty-card")&&document.getElementById("remote-title").textContent.includes("本地验证服务器")&&!document.getElementById("remote-connect").disabled&&!document.getElementById("remote-connect").classList.contains("hidden")&&document.getElementById("remote-disconnect").classList.contains("hidden")&&document.getElementById("remote-tunnels-btn").classList.contains("hidden")&&document.getElementById("remote-new-terminal").classList.contains("hidden")&&!!document.getElementById("remote-terminal-empty").querySelector("button")'));
     for (const theme of ['dark', 'light', 'pink', 'crimson', 'graphite']) {
       await probe('Theme.set(' + JSON.stringify(theme) + ')');
       check(theme + '主题工作区继承全局配色', await probe('(()=>{const body=getComputedStyle(document.body),main=getComputedStyle(document.getElementById("remote-main")),pane=getComputedStyle(document.getElementById("remote-terminal-panes")),side=getComputedStyle(document.getElementById("panel-remote"));return ["--bg","--text","--text-dim","--bg-panel"].every(key=>main.getPropertyValue(key)===body.getPropertyValue(key)&&side.getPropertyValue(key)===body.getPropertyValue(key))&&main.backgroundColor===pane.backgroundColor})()'));
@@ -59,22 +59,19 @@ app.whenReady().then(async () => {
     server.shells[1].stream.write(Buffer.from(('连续输出中文与ANSI颜色\r\n').repeat(5000) + 'REMOTE_BURST_END\r\n'));
     await wait('(()=>{const b=remoteTestTerms[1].buffer.active;for(let i=Math.max(0,b.length-30);i<b.length;i++)if(b.getLine(i).translateToString().includes("REMOTE_BURST_END"))return true;return false})()');
     check('连续5000行输出正常结束且不诱发远程窗口重画', server.shells[1].windowChanges.length === beforeOutput);
-    // 断言意图是「提示不额外占一行」，不是「提示永远不存在」。
-    // 原写法要求 #remote-notice 为 display:none —— 那只有在没连上、没提示时才成立；
-    // 连接成功后 notify('已连接 …') 必然让它有内容，所以这条在干净 HEAD 上也一直红着
-    // （2026-10-29 核对：git stash 后同样失败）。改成核对它待在
-    // .remote-workspace-bar 内部、且没有把这一层撑高。
-    check('顶部三层紧凑且普通连接提示不额外占行', await probe(`(()=>{
+    check('单行极简顶栏紧凑且普通连接提示不额外占行', await probe(`(()=>{
       const r=s=>document.querySelector(s).getBoundingClientRect();
-      const bar=r('.remote-workspace-bar'), notice=r('#remote-notice'), tabs=document.getElementById('remote-terminal-tabs');
-      const inside = notice.top>=bar.top-1 && notice.bottom<=bar.bottom+1;
-      return r('.remote-toolbar').height<=57 && bar.height<=41 && tabs.getBoundingClientRect().height<=37 && inside
+      const bar=r('.remote-topbar'), notice=r('#remote-notice'), tabs=document.getElementById('remote-terminal-tabs'), pill=r('.remote-session-pill');
+      const inside = notice.top>=bar.top-1 && notice.bottom<=bar.bottom+1 && pill.top>=bar.top-1 && pill.bottom<=bar.bottom+1;
+      return !document.querySelector('.remote-toolbar') && !document.querySelector('.remote-workspace-bar')
+        && bar.height<=44 && tabs.getBoundingClientRect().height<=37 && inside
     })()`));
-    check('侧栏卡片与标题达到方案尺寸', await probe('document.querySelector(".remote-profile").getBoundingClientRect().height<=79&&document.querySelector("#panel-remote>.panel-title").getBoundingClientRect().height<=49'));
+    check('侧栏卡片压缩为精致2行且标题达到方案尺寸', await probe('document.querySelector(".remote-profile").getBoundingClientRect().height<=52&&document.querySelector("#panel-remote>.panel-title").getBoundingClientRect().height<=42'));
     await snapshot('terminal-dark');
     await probe('Theme.set("light")'); await snapshot('terminal-light');
     await probe('Theme.set("crimson")'); await snapshot('terminal-crimson');
-    check('新终端主按钮与连接次级按钮明确区分', await probe('document.getElementById("remote-new-terminal").classList.contains("remote-primary")&&!document.getElementById("remote-connect").classList.contains("remote-primary")&&document.getElementById("remote-connect").classList.contains("remote-muted")'));
+    check('已连接态隐藏连接按钮且新终端主按钮明确区分', await probe('document.getElementById("remote-connect").classList.contains("hidden")&&document.getElementById("remote-new-terminal").classList.contains("remote-primary")&&!document.getElementById("remote-tunnels-btn").classList.contains("hidden")&&!document.getElementById("remote-disconnect").classList.contains("hidden")'));
+    check('终端底栏压薄至约24px', await probe('document.querySelector(".remote-terminal-footer").getBoundingClientRect().height<=26'));
     check('终端普通文字使用独立浅色且行高舒适', await probe('(()=>{const e=document.querySelector(".remote-terminal:not(.hidden) .xterm-rows"),s=getComputedStyle(e),ui=getComputedStyle(document.getElementById("remote-main"));return parseFloat(s.fontSize)===13&&s.fontFamily.includes("Cascadia Mono")&&s.color!==ui.color})()'));
     await probe('document.getElementById("sb-tf-inc").click()'); await sleep(200);
     check('终端字号跟随用户调节', await probe('parseFloat(getComputedStyle(document.querySelector(".remote-terminal:not(.hidden) .xterm-rows")).fontSize)===14'));
@@ -84,7 +81,18 @@ app.whenReady().then(async () => {
     await wait('remoteTestTerms.every(t=>t.options.fontSize===14&&t.options.theme.background===getComputedStyle(document.getElementById("remote-main")).backgroundColor)');
     check('离开远程页后改变主题字号再返回同步全部终端', true);
     await probe('document.getElementById("sb-tf-dec").click();Theme.set("crimson")'); await sleep(150);
-    check('底部清理入口避开全局玩偶', await probe('(()=>{const p=document.getElementById("pet"),b=document.getElementById("remote-clear-transfers");return !p||b.getBoundingClientRect().right+8<=p.getBoundingClientRect().left})()'));
+    await probe('document.getElementById("remote-transfers-btn").click()'); await sleep(120);
+    check('顶栏传输浮层展开且避开全局玩偶', await probe(`(()=>{
+      if (document.querySelector('details#remote-transfers')) return false;
+      const pop = document.getElementById('remote-transfers-popover');
+      if (!pop || pop.classList.contains('hidden')) return false;
+      const p = document.getElementById('pet');
+      if (!p || p.classList.contains('hidden-pet')) return true;
+      const pr = p.getBoundingClientRect(), rr = pop.getBoundingClientRect(), b = document.getElementById('remote-clear-transfers').getBoundingClientRect();
+      const disjoint = r => r.right+4<=pr.left || r.left>=pr.right+4 || r.bottom+4<=pr.top || r.top>=pr.bottom+4;
+      return disjoint(rr) && disjoint(b);
+    })()`));
+    await probe('document.getElementById("remote-transfers-btn").click()'); await sleep(80);
     await probe('Theme.set("dark")');
     await probe('document.getElementById("remote-tab-files").click()'); await wait('document.querySelectorAll("#remote-remote-pane [data-path]").length===2');
     const setPath = async (side, target) => { await probe(`(()=>{const f=document.querySelector('#remote-${side}-pane form');f.querySelector('input').value=${JSON.stringify(target)};f.requestSubmit()})()`); await wait(`document.querySelector('#remote-${side}-pane input').value===${JSON.stringify(target)}&&document.querySelector('#remote-${side}-pane .remote-file-status').textContent.includes('项')`); };
@@ -101,22 +109,36 @@ app.whenReady().then(async () => {
     await wait(`document.querySelector('#remote-local-pane input').value===${JSON.stringify(bulkLocal)}&&document.querySelector('#remote-local-pane .remote-file-status').textContent.startsWith('3001 项')`);
     check('本地文件栏双击进入与返回上级正常', true);
     await setPath('local', localChild);
-    const promptLocal = async (action, name) => { await probe(`document.querySelector('#remote-local-pane [data-action=${action}]').click()`); await wait('!!document.getElementById("pf-input")'); await probe(`document.getElementById('pf-input').value=${JSON.stringify(name)};document.getElementById('pf-yes').click()`); };
-    await promptLocal('mkdir', '新建目录'); await wait('document.querySelector("#remote-local-pane .remote-file-status").textContent.startsWith("1 项")');
+    const promptLocal = async (action, name) => {
+      if (action === 'mkdir') {
+        await probe(`document.querySelector('#remote-local-pane [data-action=mkdir]').click()`);
+      } else {
+        await probe(`document.querySelector('#remote-local-pane [data-action=more]').click()`);
+        await wait(`!!document.querySelector('.remote-pane-more-menu[data-pane-menu="local"] [data-action=${action}]')`);
+        await probe(`document.querySelector('.remote-pane-more-menu[data-pane-menu="local"] [data-action=${action}]').click()`);
+      }
+      await wait('!!document.getElementById("pf-input")');
+      await probe(`document.getElementById('pf-input').value=${JSON.stringify(name)};document.getElementById('pf-yes').click()`);
+    };
+    await promptLocal('mkdir', '新建目录'); await wait('document.querySelector("#remote-local-pane .remote-file-status").textContent==="1 项"');
     await probe('document.querySelector("#remote-local-pane [data-path]").click()'); await promptLocal('rename', '改名目录');
     await wait('document.querySelector("#remote-local-pane .remote-file-name")?.textContent==="改名目录"');
-    check('本地新建和重命名后立即显示最新目录', fs.existsSync(path.join(localChild, '改名目录')) && !fs.existsSync(path.join(localChild, '新建目录')));
-    await probe('document.querySelector("#remote-local-pane [data-path]").click();document.querySelector("#remote-local-pane [data-action=remove]").click()'); await wait('!!document.getElementById("cf-yes")'); await probe('document.getElementById("cf-yes").click()');
-    await wait('document.querySelector("#remote-local-pane .remote-file-status").textContent.startsWith("0 项")');
+    check('本地新建和通过 ⋯ 菜单重命名后立即显示最新目录', fs.existsSync(path.join(localChild, '改名目录')) && !fs.existsSync(path.join(localChild, '新建目录')));
+    await probe('document.querySelector("#remote-local-pane [data-path]").click();document.querySelector("#remote-local-pane [data-action=more]").click()');
+    await wait('!!document.querySelector(".remote-pane-more-menu[data-pane-menu=\\"local\\"] [data-action=remove]")');
+    await probe('document.querySelector(".remote-pane-more-menu[data-pane-menu=\\"local\\"] [data-action=remove]").click()');
+    await wait('!!document.getElementById("cf-yes")'); await probe('document.getElementById("cf-yes").click()');
+    await wait('document.querySelector("#remote-local-pane .remote-file-status").textContent==="0 项"');
     fs.writeFileSync(path.join(localChild, '外部新增.txt'), '外部修改'); await probe('document.querySelector("#remote-local-pane [data-action=refresh]").click()');
     await wait('document.querySelector("#remote-local-pane .remote-file-name")?.textContent==="外部新增.txt"');
     check('本地删除及手动刷新反映真实磁盘变化', !fs.existsSync(path.join(localChild, '改名目录')));
     await setPath('local', local);
     await probe(`Array.from(document.querySelectorAll('#remote-local-pane [data-path]')).find(r=>r.dataset.path===${JSON.stringify(path.join(local, 'upload.txt'))}).click();document.querySelector('#remote-local-pane [data-action=upload]').click()`);
-    await wait('remoteEvents.some(e=>e.type==="transfer"&&e.job.direction==="upload"&&e.job.state==="completed")'); check('UI选择本地文件后通过真实SFTP上传', fs.readFileSync(path.join(remote, 'upload.txt')).equals(content));
+    await wait('remoteEvents.some(e=>e.type==="transfer"&&e.job.direction==="upload"&&e.job.state==="completed")'); check('UI选择本地文件后通过真实SFTP上传并弹出传输浮层', fs.readFileSync(path.join(remote, 'upload.txt')).equals(content) && await probe('!document.getElementById("remote-transfers-popover").classList.contains("hidden")'));
     await setPath('local', download); await wait('document.querySelectorAll("#remote-remote-pane [data-path]").length===3');
     await probe('Array.from(document.querySelectorAll("#remote-remote-pane [data-path]")).find(e=>e.dataset.path==="/upload.txt").click();document.querySelector("#remote-remote-pane [data-action=download]").click()');
-    await wait('remoteEvents.some(e=>e.type==="transfer"&&e.job.direction==="download"&&e.job.state==="completed")'); check('UI下载并显示完成队列', fs.readFileSync(path.join(download, 'upload.txt')).equals(content) && await probe('document.getElementById("remote-transfer-jobs").textContent.includes("已完成")'));
+    await wait('remoteEvents.some(e=>e.type==="transfer"&&e.job.direction==="download"&&e.job.state==="completed")'); check('UI下载并显示完成队列与传输角标', fs.readFileSync(path.join(download, 'upload.txt')).equals(content) && await probe('document.getElementById("remote-transfer-jobs").textContent.includes("已完成")&&!document.getElementById("remote-transfer-badge").classList.contains("hidden")'));
+    await probe('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))'); await sleep(80);
     await wait('document.querySelectorAll("#remote-local-pane [data-path]").length===1&&document.querySelector("#remote-local-pane .remote-file-status").textContent.includes("项")');
     await probe('Array.from(document.querySelectorAll("#remote-remote-pane [data-path]")).find(e=>e.dataset.path==="/中文目录").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))'); await wait('document.querySelector("#remote-remote-pane input").value==="/中文目录"');
     await probe('document.querySelector("#remote-remote-pane [data-action=up]").click()'); await wait('document.querySelector("#remote-remote-pane input").value==="/"');
@@ -163,14 +185,31 @@ app.whenReady().then(async () => {
     server.control.execLog = [];
     await setPath('remote', '/');
     await wait('document.querySelectorAll("#remote-remote-pane [data-path]").length===3');
-    check('行内「算大小」只出现在目录行，文件行没有',
+    check('文件页去套盒且本地栏隐藏权限列、底条压薄',
+      await probe(`(()=>{
+        const panes = [...document.querySelectorAll('.remote-file-pane')];
+        const bar = document.querySelector('.remote-pane-bar');
+        const status = document.querySelector('.remote-file-status');
+        return panes.every(p => getComputedStyle(p).borderRadius === '0px')
+          && bar.getBoundingClientRect().height <= 38
+          && status.getBoundingClientRect().height <= 26
+          && !document.querySelector('#remote-local-pane .remote-file-mode')
+          && !!document.querySelector('#remote-remote-pane .remote-file-mode');
+      })()`));
+    check('行内「算大小」只出现在目录行，默认静默隐藏无砖墙',
       await probe(`(()=>{const rows=[...document.querySelectorAll("#remote-remote-pane [data-path]")];
-        return rows.filter(r=>r.querySelector('.remote-file-calc')).map(r=>r.dataset.path).sort().join(',')==='/data,/proc'})()`));
-    check('未计算前目录显示「—」而不是 0',
-      await probe('document.querySelector("#remote-remote-pane [data-path=\\"/data\\"] .remote-file-size").textContent==="—"'));
-    await probe('document.querySelector("#remote-remote-pane [data-calc=\\"/data\\"]").click()');
+        const calcBtns = rows.map(r=>r.querySelector('.remote-file-calc')).filter(Boolean);
+        return rows.filter(r=>r.querySelector('.remote-file-calc')).map(r=>r.dataset.path).sort().join(',')==='/data,/proc'
+          && calcBtns.every(b => parseFloat(getComputedStyle(b).opacity) === 0 && getComputedStyle(b).borderTopWidth === '0px')})()`));
+    check('未计算前目录显示「—」而不是 0，且大小列与表头0px对齐',
+      await probe(`(()=>{
+        const sz = document.querySelector('#remote-remote-pane [data-path="/data"] .remote-file-size');
+        const head = document.querySelector('#remote-remote-pane .remote-col-size');
+        return sz.textContent === '—' && Math.abs(head.getBoundingClientRect().right - sz.getBoundingClientRect().right) <= 1;
+      })()`));
+    await probe('document.querySelector("#remote-remote-pane [data-path=\\"/data\\"] [data-calc-trigger]").click()');
     await wait('document.querySelector("#remote-remote-pane [data-path=\\"/data\\"] .remote-file-size").textContent==="7.0 GB"');
-    check('行内计算后 7 GB 显示成 7.0 GB（不再是 7162.7 MB）',
+    check('点击「—」或行内算大小后 7 GB 显示成 7.0 GB（不再是 7162.7 MB）',
       await probe('document.querySelector("#remote-remote-pane [data-path=\\"/data\\"] .remote-file-size").textContent==="7.0 GB"'));
     check('行内计算真的走了 du -sxb 白名单动作',
       server.control.execLog.some(e => e.command.includes("du -sxb '/data'")),
@@ -183,14 +222,15 @@ app.whenReady().then(async () => {
     await wait('document.getElementById("toast-wrap").textContent.includes("算不出")');
     check('/proc 这类虚拟文件系统显示「—」并提示算不出（不是 128 TiB 的假数字）',
       await probe('document.querySelector("#remote-remote-pane [data-path=\\"/proc\\"] .remote-file-size").textContent==="—"'));
-    // 批量按钮：点完要能回到「算全部大小」且重新可用。这里不能在 Node 侧同步断言 ——
-    // 命令是异步的，所以先等按钮从 disabled 变回可用，再核对它真的发了两条 du。
+    // ⋯ 更多菜单里的批量按钮「算全部大小」
     const beforeBatch = server.control.execLog.length;
-    await probe('document.querySelector("#remote-remote-pane [data-action=measure]").click()');
-    await wait('(()=>{const b=document.querySelector("#remote-remote-pane [data-action=measure]");return b.textContent==="算全部大小"&&!b.disabled})()');
+    await probe('document.querySelector("#remote-remote-pane [data-action=more]").click()');
+    await wait('!!document.querySelector(".remote-pane-more-menu[data-pane-menu=\\"remote\\"] [data-action=measure]")');
+    check('⋯ 更多菜单包含「算全部大小」，与行内「算大小」区分',
+      await probe('document.querySelector(".remote-pane-more-menu[data-pane-menu=\\"remote\\"] [data-action=measure]").textContent.includes("算全部大小")'));
+    await probe('document.querySelector(".remote-pane-more-menu[data-pane-menu=\\"remote\\"] [data-action=measure]").click()');
+    await wait('!document.querySelector("#remote-remote-pane[data-measuring=\\"1\\"]") && !document.querySelector("#remote-remote-pane .remote-file-status").textContent.startsWith("正在计算")');
     await sleep(150);
-    check('工具栏批量按钮名为「算全部大小」，与行内「算大小」区分',
-      await probe('document.querySelector("#remote-remote-pane [data-action=measure]").textContent==="算全部大小"'));
     check('批量算大小对每个目录各发一条 du（2 个目录 2 条）',
       server.control.execLog.length - beforeBatch === 2,
       '新增 ' + (server.control.execLog.length - beforeBatch) + ' 条');
@@ -228,7 +268,7 @@ app.whenReady().then(async () => {
       await probe('window.__clip.split("\\n").length===5'), await probe('JSON.stringify(window.__clip||"")'));
     await snapshot('files-multiselect');
     await probe('document.getElementById("remote-disconnect").click()'); await wait('document.getElementById("remote-new-terminal").disabled');
-    check('断开连接禁用远程文件和终端操作', await probe('[...document.querySelectorAll("#remote-remote-pane button")].every(b=>b.disabled)'));
+    check('断开连接禁用工具栏按钮并展示可用的空态一键连接按钮', await probe('[...document.querySelectorAll("#remote-remote-pane .remote-pane-bar button")].every(b=>b.disabled)&&!document.querySelector("#remote-remote-pane [data-file-connect]")?.disabled&&!document.getElementById("remote-connect").classList.contains("hidden")'));
     await probe('document.getElementById("remote-connect").click()'); await wait('!document.getElementById("remote-new-terminal").disabled'); check('再次连接使用已记住指纹', prompts === 1);
     check('无渲染脚本异常', errors.length === 0);
     console.log('远程真实窗口：' + passed + ' 通过 / 0 失败；截图：' + output); await server.close(); app.exit(0);
