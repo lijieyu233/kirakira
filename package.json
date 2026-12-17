@@ -75,7 +75,7 @@
     "check:md-export": "node scripts/run-electron-check.js check-md-export.js",
     "check:clipboard": "node scripts/run-electron-check.js check-clipboard.js",
     "check:remote-edit": "node scripts/run-remote-edit-check.js",
-    "test:remote": "node tests/remote.test.js && node tests/remote-ops.test.js && node tests/remote-ops-e2e.test.js && node tests/remote-fs.test.js && node tests/remote-list.test.js && node tests/remote-local.test.js",
+    "test:remote": "node tests/remote.test.js && node tests/remote-ops.test.js && node tests/remote-ops-e2e.test.js && node tests/remote-fs.test.js && node tests/remote-list.test.js && node tests/remote-local.test.js && node tests/remote-sftp-ext.test.js && node tests/remote-terminal-plus.test.js && node tests/remote-network.test.js",
     "test:startup": "node tests/startup.test.js && node tests/app-instance.test.js",
     "check:startup": "electron scripts/check-startup.js --disable-gpu --no-sandbox",
     "check:remote": "electron scripts/check-remote.js --disable-gpu --no-sandbox",
