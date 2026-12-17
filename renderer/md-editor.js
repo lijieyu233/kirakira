@@ -809,26 +809,194 @@ window.MdEditor = (() => {
     });
     return { count, firstRow, extraCols, fixable: changed, fixedSrc: nextLines.join('\n') };
   }
-  // 单元格内联：只支持最常见的几种（**粗** *斜* `码` ~~删~~ [文字](链接)）——
-  // 表格里不值得为此引一个解析器，目标是"看起来像表格"，不是富文本
-  function cellInline(text) {
-    const frag = document.createDocumentFragment();
-    const re = /(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(`([^`]+)`)|(~~([^~]+)~~)|(\[([^\]]*)\]\([^)]*\))/g;
-    let last = 0, m;
-    const push = (s) => { if (s) s.split(/(<br>)/i).forEach(part => frag.appendChild(/^<br>$/i.test(part)
-      ? document.createElement('br') : document.createTextNode(part))); };
-    while ((m = re.exec(text))) {
-      push(text.slice(last, m.index));
-      let el = null;
-      if (m[2] != null) { el = document.createElement('strong'); el.textContent = m[2]; }
-      else if (m[4] != null) { el = document.createElement('em'); el.textContent = m[4]; }
-      else if (m[6] != null) { el = document.createElement('code'); el.textContent = m[6]; }
-      else if (m[8] != null) { el = document.createElement('del'); el.textContent = m[8]; }
-      else if (m[10] != null) { el = document.createElement('span'); el.className = 'cm-md-tlink'; el.textContent = m[10]; }
-      if (el) frag.appendChild(el);
-      last = m.index + m[0].length;
+  // 单元格内联：支持嵌套（如 **`【大模型】`**、**[链接](url)**、`a*b`、`\`<br>\`` 等）
+  // 扫描器先识别反引号代码跨度，避免内部 */~/= 打断外层粗斜体，无正则回溯风险
+  function findClosingCodeSpan(s, start) {
+    let openLen = 0;
+    while (start + openLen < s.length && s[start + openLen] === '`') openLen++;
+    if (!openLen) return null;
+    for (let i = start + openLen; i < s.length;) {
+      if (s[i] === '`') {
+        let closeLen = 0;
+        while (i + closeLen < s.length && s[i + closeLen] === '`') closeLen++;
+        if (closeLen === openLen) {
+          let raw = s.slice(start + openLen, i);
+          if (raw.length >= 2 && raw.startsWith(' ') && raw.endsWith(' ') && /[^ ]/.test(raw)) {
+            raw = raw.slice(1, -1);
+          }
+          return { end: i + closeLen, raw };
+        }
+        i += closeLen;
+      } else {
+        i++;
+      }
     }
-    push(text.slice(last));
+    return null;
+  }
+  function findClosingDelim(s, start, delim) {
+    if (delim === '*' && (!s[start] || /\s/.test(s[start]))) return -1;
+    for (let i = start; i <= s.length - delim.length;) {
+      if (s[i] === '\\' && i + 1 < s.length) { i += 2; continue; }
+      if (s[i] === '`') {
+        const cs = findClosingCodeSpan(s, i);
+        if (cs) { i = cs.end; continue; }
+      }
+      if (s.startsWith(delim, i)) {
+        if (delim === '*') {
+          if (s[i + 1] === '*') {
+            const innerBold = findClosingDelim(s, i + 2, '**');
+            if (innerBold !== -1) { i = innerBold + 2; continue; }
+            i += 2;
+            continue;
+          }
+          if (i > start && !/\s/.test(s[i - 1])) return i;
+        } else if (i > start) {
+          return i;
+        }
+      }
+      i++;
+    }
+    return -1;
+  }
+  function findInlineLink(s, start) {
+    let bDepth = 1, closeBracket = -1;
+    for (let i = start + 1; i < s.length;) {
+      if (s[i] === '\\' && i + 1 < s.length) { i += 2; continue; }
+      if (s[i] === '`') {
+        const cs = findClosingCodeSpan(s, i);
+        if (cs) { i = cs.end; continue; }
+      }
+      if (s[i] === '[') bDepth++;
+      else if (s[i] === ']') {
+        bDepth--;
+        if (bDepth === 0) { closeBracket = i; break; }
+      }
+      i++;
+    }
+    if (closeBracket < 0 || s[closeBracket + 1] !== '(') return null;
+    let pDepth = 1;
+    for (let j = closeBracket + 2; j < s.length;) {
+      if (s[j] === '\\' && j + 1 < s.length) { j += 2; continue; }
+      if (s[j] === '(') pDepth++;
+      else if (s[j] === ')') {
+        pDepth--;
+        if (pDepth === 0) return { label: s.slice(start + 1, closeBracket), end: j + 1 };
+      }
+      j++;
+    }
+    return null;
+  }
+  function cellInline(text, depth = 0) {
+    const s = String(text ?? '');
+    const frag = document.createDocumentFragment();
+    if (!s) return frag;
+    const pushBrText = (chunk) => {
+      if (!chunk) return;
+      chunk.split(/(<br\s*\/?>)/i).forEach(part => {
+        if (!part) return;
+        frag.appendChild(/^<br\s*\/?>$/i.test(part) ? document.createElement('br') : document.createTextNode(part));
+      });
+    };
+    if (depth >= 6) { pushBrText(s); return frag; }
+    let plainStart = 0;
+    const flushPlain = (end) => {
+      if (end > plainStart) pushBrText(s.slice(plainStart, end));
+    };
+    for (let i = 0; i < s.length;) {
+      const ch = s[i];
+      if (ch === '`') {
+        const cs = findClosingCodeSpan(s, i);
+        if (cs) {
+          flushPlain(i);
+          const el = document.createElement('code');
+          el.textContent = cs.raw;
+          frag.appendChild(el);
+          i = cs.end; plainStart = i;
+          continue;
+        }
+      }
+      if (ch === '<') {
+        const brMatch = /^<br\s*\/?>/i.exec(s.slice(i));
+        if (brMatch) {
+          flushPlain(i);
+          frag.appendChild(document.createElement('br'));
+          i += brMatch[0].length; plainStart = i;
+          continue;
+        }
+      }
+      if (ch === '*') {
+        if (s.startsWith('***', i)) {
+          const end = findClosingDelim(s, i + 3, '***');
+          if (end !== -1) {
+            flushPlain(i);
+            const strong = document.createElement('strong');
+            const em = document.createElement('em');
+            em.appendChild(cellInline(s.slice(i + 3, end), depth + 1));
+            strong.appendChild(em);
+            frag.appendChild(strong);
+            i = end + 3; plainStart = i;
+            continue;
+          }
+        }
+        if (s.startsWith('**', i)) {
+          const end = findClosingDelim(s, i + 2, '**');
+          if (end !== -1) {
+            flushPlain(i);
+            const el = document.createElement('strong');
+            el.appendChild(cellInline(s.slice(i + 2, end), depth + 1));
+            frag.appendChild(el);
+            i = end + 2; plainStart = i;
+            continue;
+          }
+        }
+        const end = findClosingDelim(s, i + 1, '*');
+        if (end !== -1) {
+          flushPlain(i);
+          const el = document.createElement('em');
+          el.appendChild(cellInline(s.slice(i + 1, end), depth + 1));
+          frag.appendChild(el);
+          i = end + 1; plainStart = i;
+          continue;
+        }
+      }
+      if (ch === '~' && s.startsWith('~~', i)) {
+        const end = findClosingDelim(s, i + 2, '~~');
+        if (end !== -1) {
+          flushPlain(i);
+          const el = document.createElement('del');
+          el.appendChild(cellInline(s.slice(i + 2, end), depth + 1));
+          frag.appendChild(el);
+          i = end + 2; plainStart = i;
+          continue;
+        }
+      }
+      if (ch === '=' && s.startsWith('==', i)) {
+        const end = findClosingDelim(s, i + 2, '==');
+        if (end !== -1) {
+          flushPlain(i);
+          const el = document.createElement('mark');
+          el.className = 'cm-md-highlight';
+          el.appendChild(cellInline(s.slice(i + 2, end), depth + 1));
+          frag.appendChild(el);
+          i = end + 2; plainStart = i;
+          continue;
+        }
+      }
+      if (ch === '[') {
+        const link = findInlineLink(s, i);
+        if (link) {
+          flushPlain(i);
+          const el = document.createElement('span');
+          el.className = 'cm-md-tlink';
+          el.appendChild(cellInline(link.label, depth + 1));
+          frag.appendChild(el);
+          i = link.end; plainStart = i;
+          continue;
+        }
+      }
+      i++;
+    }
+    flushPlain(s.length);
     return frag;
   }
   // 表格源码行里各单元格的起始偏移（用于「点哪个格，光标就落在哪个格」）
@@ -3101,6 +3269,7 @@ window.MdEditor = (() => {
     isStudySeekHref,
     isBookAnchorHref,
     shouldOpenLinkOnClick,
+    renderTableCellInline: cellInline,
     __perfStats: livePerfStats,
     __liveField: liveField,
     __buildDecorationsFull: (state) => buildDecorations(state, new Map(), { ensureTree: true }),
