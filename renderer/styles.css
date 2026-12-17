@@ -8831,11 +8831,15 @@ body.has-bg #ai-panel { background: color-mix(in srgb, var(--bg) 88%, transparen
 .dw-diff .d-ctx { color: var(--text-dim); }
 .dw-diff .d-skip { color: var(--text-dim); text-align: center; padding: 2px 0; opacity: .7; }
 /* ---------- ER 图（#db-er：工具栏 + SVG 画布） ---------- */
-#db-er { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#db-er {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  font-size: var(--ui-font-size, 13px);
+}
 .er-bar {
-  flex-shrink: 0; display: flex; align-items: center; gap: 6px;
+  flex-shrink: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
   padding: 4px 10px; border-bottom: 1px solid var(--border-mid);
 }
+.er-bar .vt-btn { font-size: 0.85em; }
 .er-canvas {
   flex: 1; min-height: 0; overflow: hidden; position: relative;
   background:
@@ -8845,31 +8849,96 @@ body.has-bg #ai-panel { background: color-mix(in srgb, var(--bg) 88%, transparen
   cursor: grab;
 }
 .er-canvas:active { cursor: grabbing; }
-.er-svg { width: 100%; height: 100%; display: block; }
-/* 外键连线：三次贝塞尔（from 右缘 → to 左缘） */
+.er-svg { width: 100%; height: 100%; display: block; font-size: 1em; }
+/* 外键连线：三次贝塞尔 + 宽命中区 + 指向箭头 */
 .er-edge {
   fill: none; stroke: var(--text-dim); stroke-width: 1.5;
-  stroke-dasharray: 5 3; opacity: .6;
+  stroke-dasharray: 5 3; opacity: .68;
+  transition: stroke .12s, stroke-width .12s, opacity .12s;
+  pointer-events: none;
+}
+.er-edge-hit {
+  fill: none; stroke: transparent; stroke-width: 14;
+  cursor: pointer; pointer-events: stroke;
 }
 .er-edge.hl { stroke: var(--accent, #61afef); stroke-width: 2.2; opacity: 1; stroke-dasharray: none; }
-/* 表节点：标题栏 + 列清单 */
-.er-node rect {
-  fill: var(--bg, #282c34);
-  stroke: var(--border-mid, #3e4451); stroke-width: 1;
-  filter: drop-shadow(0 2px 4px rgba(0,0,0,.25));
-}
-.er-node.hl rect { stroke: var(--accent, #61afef); stroke-width: 2; }
+.er-marker-path, .er-marker-dot { fill: var(--text-dim); opacity: .82; }
+.er-marker-path.hl, .er-marker-dot.hl { fill: var(--accent, #61afef); opacity: 1; }
+/* 表节点：圆角卡片 + 表头底框 + 1px 分隔线 + 双列排版 */
 .er-node { cursor: move; }
+.er-node-bg {
+  fill: var(--bg, #282c34); stroke: none;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, .28));
+}
+body.theme-light-family .er-node-bg {
+  filter: drop-shadow(0 2px 5px rgba(15, 23, 42, .08));
+}
+.er-node-border {
+  fill: none; stroke: var(--border-mid, #3e4451); stroke-width: 1;
+  transition: stroke .12s, stroke-width .12s;
+  pointer-events: none;
+}
+.er-node.hl .er-node-border { stroke: var(--accent, #61afef); stroke-width: 2; }
+.er-title-bg { fill: var(--bg-panel, #1e222a); }
+.er-title-sep { stroke: var(--border-mid, #3e4451); stroke-width: 1; }
 .er-title {
-  font-size: 12px; font-weight: 600; fill: var(--text-bright, #d7dae0);
+  font-size: 0.92em; font-weight: 600; fill: var(--text-bright, #d7dae0);
   font-family: inherit; user-select: none;
 }
-.er-col {
-  font-size: 11px; fill: var(--text, #abb2bf);
-  font-family: Consolas, 'Courier New', monospace; user-select: none;
+.er-col-row-bg { fill: transparent; transition: fill .1s; }
+.er-col-row.fk .er-col-row-bg { fill: color-mix(in srgb, var(--accent) 5%, transparent); }
+.er-col-row.hl .er-col-row-bg { fill: color-mix(in srgb, var(--accent) 16%, transparent); }
+.er-col, .er-col-name {
+  font-size: 0.85em; fill: var(--text, #abb2bf);
+  font-family: var(--font-mono, Consolas, 'Courier New', monospace); user-select: none;
 }
-.er-col.pk { fill: var(--yellow); }
-.er-more { font-size: 10.5px; fill: var(--text-dim); font-style: italic; }
+.er-col.pk, .er-col-name.pk { fill: var(--yellow); font-weight: 600; }
+.er-col.fk, .er-col-name.fk { fill: color-mix(in srgb, var(--accent) 68%, var(--text-bright)); }
+.er-col-row.hl .er-col-name { fill: var(--text-bright); font-weight: 600; }
+.er-col-type {
+  font-size: 0.77em; fill: var(--text-dim); opacity: .88;
+  font-family: var(--font-mono, Consolas, 'Courier New', monospace); user-select: none;
+}
+.er-badge { stroke-width: 0.75; }
+.er-badge-pk {
+  fill: color-mix(in srgb, var(--yellow) 16%, transparent);
+  stroke: color-mix(in srgb, var(--yellow) 45%, transparent);
+}
+.er-badge-fk {
+  fill: color-mix(in srgb, var(--accent) 16%, transparent);
+  stroke: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.er-badge-tx {
+  font-size: 0.65em; font-weight: 700;
+  font-family: var(--font-mono, Consolas, 'Courier New', monospace); user-select: none;
+}
+.er-badge-tx-pk { fill: var(--yellow); }
+.er-badge-tx-fk { fill: var(--accent); }
+.er-more-btn { cursor: pointer; }
+.er-more-btn:focus-visible { outline: none; }
+.er-more-bg { fill: transparent; transition: fill .1s; }
+.er-more-btn:hover .er-more-bg,
+.er-more-btn:focus-visible .er-more-bg { fill: color-mix(in srgb, var(--accent) 10%, transparent); }
+.er-more {
+  font-size: 0.81em; fill: var(--text-dim); font-style: italic; user-select: none;
+}
+.er-more-btn:hover .er-more,
+.er-more-btn:focus-visible .er-more { fill: var(--accent); }
+.er-tooltip {
+  position: absolute; left: 0; top: 0; z-index: 12;
+  pointer-events: none;
+  padding: 4px 8px; border-radius: 5px;
+  background: var(--panel-strong, var(--bg-panel));
+  color: var(--text-bright);
+  border: 1px solid var(--menu-border, var(--border-mid));
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .28);
+  font-family: var(--font-mono, Consolas, 'Courier New', monospace);
+  font-size: 0.85em; line-height: 1.35; white-space: nowrap;
+}
+body.theme-light-family .er-tooltip {
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .12);
+}
+.er-tt-arrow { color: var(--accent); font-weight: 600; }
 .db-conn-form select, .db-conn-form input {
   width: 100%; margin: 2px 0 10px;
   background: var(--bg-input); color: var(--text-bright);
