@@ -84,10 +84,15 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     if (profile.secret) { if (!crypto?.isEncryptionAvailable()) throw Error('无法解密保存的凭据'); secret = JSON.parse(crypto.decryptString(Buffer.from(profile.secret, 'base64'))); }
     const supplied = { ...secret, ...credentials }, privateKey = profile.auth === 'key' ? await local.read(localPath(profile.privateKey)) : undefined, client = clientFactory();
     if ([...sessions.values()].filter(s => s.state !== 'disconnected').length >= 20) throw Error('最多同时连接20个会话');
-    const s = { id: randomUUID(), client, profile: publicProfile(profile), state: 'connecting', terminals: new Map(), opening: new Set() }; sessions.set(s.id, s); reportSession(s);
+    const s = { id: randomUUID(), client, profile: publicProfile(profile), state: 'connecting', terminals: new Map(), opening: new Set(), wasConnected: false, manualDisconnect: false, hostMismatch: false }; sessions.set(s.id, s); reportSession(s);
     const end = error => {
       if (s.state === 'disconnected') return;
+      const unexpected = !!s.wasConnected && !s.manualDisconnect;
+      const terminalCount = s.terminals.size;
       s.state = 'disconnected'; s.error = error ? message(error) : ''; reportSession(s);
+      if (unexpected) {
+        emit({ type: 'session-disconnected', sessionId: s.id, profileId: s.profile.id, name: s.profile.name, reason: s.error || '连接已断开', unexpected: true, hasSecret: !!s.profile.hasSecret, hostChanged: !!s.hostMismatch, terminalCount });
+      }
       for (const terminal of s.terminals.values()) { terminal.channel.destroy(); emit({ type: 'terminal-close', sessionId: s.id, terminalId: terminal.id }); }
       for (const job of jobs.values()) if (job.sessionId === s.id && ['running', 'queued'].includes(job.state)) cancel(job.id);
     };
@@ -106,6 +111,7 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
             try { config = read(); } catch { return callback(false); }
             const known = config.hosts[endpoint];
             if (known === fingerprint) return callback(true);
+            if (known) s.hostMismatch = true;
             Promise.resolve(verifyHost({ host: profile.host, port: profile.port, fingerprint, previous: known || '', keyType: utils.parseKey(key)?.type || '' })).then(accepted => {
               if (!accepted || known || s.state !== 'connecting') return callback(false);
               // 提示期间别的连接可能已经记住了指纹；迟到确认不能覆盖新的记录。
@@ -116,10 +122,13 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
         });
       });
       s.sftp = await new Promise((resolve, reject) => client.sftp((error, stream) => error ? reject(error) : resolve(stream)));
-      s.home = await request(s, 'realpath', '.'); s.state = 'connected'; reportSession(s); return sessionView(s);
-    } catch (error) { end(error); client.destroy(); throw error; }
+      s.home = await request(s, 'realpath', '.'); s.wasConnected = true; s.state = 'connected'; reportSession(s); return sessionView(s);
+    } catch (error) {
+      const out = s.hostMismatch ? Object.assign(Error('服务器主机指纹已变化，连接已阻止'), { code: 'HOST_KEY_CHANGED', hostChanged: true }) : error;
+      end(out); client.destroy(); throw out;
+    }
   }
-  function disconnect(id) { const s = sessions.get(id); if (s) { for (const t of s.terminals.values()) t.channel.close(); s.client.end(); s.state = 'disconnected'; reportSession(s); for (const job of jobs.values()) if (job.sessionId === id) cancel(job.id); } }
+  function disconnect(id) { const s = sessions.get(id); if (s) { s.manualDisconnect = true; for (const t of s.terminals.values()) t.channel.close(); s.client.end(); s.state = 'disconnected'; reportSession(s); for (const job of jobs.values()) if (job.sessionId === id) cancel(job.id); } }
   async function forgetHost(profileId) { const config = read(), profile = config.profiles.find(p => p.id === profileId); if (!profile) throw Error('配置不存在'); delete config.hosts[profile.host.toLowerCase() + ':' + profile.port]; write(config); }
   async function openTerminal(id, terminalId = randomUUID(), cols = 80, rows = 24, beforePublish = () => {}) {
     const s = session(id); if (s.terminals.size + s.opening.size >= 16) throw Error('每个会话最多16个终端');
@@ -749,7 +758,7 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
     return out;
   }
 
-  function dispose() { disposed = true; for (const job of jobs.values()) cancel(job.id); for (const s of sessions.values()) { s.client.destroy(); } }
+  function dispose() { disposed = true; for (const job of jobs.values()) cancel(job.id); for (const s of sessions.values()) { s.manualDisconnect = true; s.client.destroy(); } }
 
   // ── 远程文件直连读写（供 fs:* 的 remote:// 路由使用）────────────────────
   // 不落本地盘：viewer 把 remote://<sid>/<path> 当作普通 path 打开，

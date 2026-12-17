@@ -5,7 +5,7 @@ window.RemotePanel = (() => {
   const labels = { connecting: '连接中', connected: '已连接', disconnected: '已断开', queued: '等待传输', running: '传输中', completed: '已完成', cancelled: '已取消', failed: '失败' };
   let profiles = [], version = '', selected = null, sid = null, activeTerm = null, visible = false, initialized = false, mode = 'terminal', connecting = false, loading = 0;
   const sessions = new Map(), terminals = new Map(), jobs = new Map();
-  let fitFrame = 0, appearanceDirty = false;
+  let fitFrame = 0, appearanceDirty = false, plus = null;
   // sizes：路径 → 字节。由「算大小」按钮填充（2026-10-29），刷新目录不丢。
   const panes = { local: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null }, remote: { path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null } };
   const notify = (text, error = false) => {
@@ -62,7 +62,7 @@ window.RemotePanel = (() => {
   async function refresh() {
     const serial = ++loading, value = await call('load'); if (serial !== loading) return;
     profiles = value.profiles; version = value.version; if (!profiles.some(p => p.id === selected)) selected = profiles[0]?.id || null;
-    renderSessions();
+    renderSessions(); plus?.onProfileChanged();
   }
   function form(profile) {
     const p = profile || { name: '', host: '', port: 22, username: '', auth: 'password', privateKey: '', hasSecret: false };
@@ -105,20 +105,71 @@ window.RemotePanel = (() => {
       box.onkeydown = event => { if (event.key === 'Escape') { event.stopPropagation(); finish(null); } }; box.querySelector('input').focus();
     });
   }
-  async function connect() {
-    if (connecting) return; const profile = profiles.find(p => p.id === selected); if (!profile) return;
+  async function connectProfile(profileId, oldSessionId = null) {
+    if (connecting) return; const profile = profiles.find(p => p.id === profileId); if (!profile) return;
+    plus?.reconnect.clearForProfile(profile.id);
     connecting = true; controls();
-    try { const supplied = await credentials(profile); if (supplied === null) return; notify('正在连接 ' + profile.name + '…'); const result = await call('connect', profile.id, supplied); sessions.set(result.id, result); await activateSession(result.id); notify('已连接 ' + profile.name); await newTerminal(); }
-    finally { connecting = false; renderSessions(); }
+    try {
+      const supplied = await credentials(profile); if (supplied === null) return;
+      notify('正在连接 ' + profile.name + '…');
+      const result = await call('connect', profile.id, supplied);
+      sessions.set(result.id, result);
+      if (oldSessionId) await restoreSessionAfterReconnect(result, oldSessionId);
+      else { await activateSession(result.id); await newTerminal(); }
+      notify('已连接 ' + profile.name);
+    } finally { connecting = false; renderSessions(); }
+  }
+  async function connect() { return connectProfile(selected); }
+  async function restoreSessionAfterReconnect(newSession, oldSessionId) {
+    sessions.set(newSession.id, newSession);
+    const oldTerms = [...terminals.values()].filter(t => t.sid === oldSessionId);
+    const shouldFocus = !connected() || sid === oldSessionId || selected === newSession.profileId;
+    if (shouldFocus) {
+      sid = newSession.id; selected = newSession.profileId;
+      panes.remote.serial++; panes.remote.selected.clear(); panes.remote.entries = []; panes.remote.path = newSession.home || '';
+      renderSessions(); renderPane('remote');
+      if (mode === 'files') void browse('remote', panes.remote.path).catch(() => {});
+      else if (mode === 'overview') void loadOverview({ silent: true });
+    } else {
+      renderSessions();
+    }
+    if (oldTerms.length) {
+      for (const t of oldTerms) {
+        const oldId = t.id, newId = crypto.randomUUID(), cols = t.term.cols || 80, rows = t.term.rows || 24;
+        terminals.delete(oldId); t.id = newId; t.sid = newSession.id; t.closed = false; t.opened = false; t.remoteSize = null;
+        terminals.set(newId, t);
+        if (activeTerm === oldId) activeTerm = newId;
+        plus?.workspace.migrateTerminalId(oldId, newId);
+        try {
+          await call('openTerminal', newSession.id, newId, cols, rows);
+          t.opened = true; t.remoteSize = cols + ':' + rows;
+          t.term.writeln('\r\n\x1b[32m[连接已恢复，新会话已附着]\x1b[0m');
+        } catch (error) {
+          t.closed = true;
+          t.term.writeln('\r\n恢复终端失败：' + error.message);
+        }
+      }
+      renderTerminals(); requestFit();
+      if (visible && mode === 'terminal' && !Modal.stack.length) terminals.get(activeTerm)?.term?.focus?.();
+    } else if (shouldFocus) {
+      await activateSession(newSession.id);
+      if (mode === 'terminal' && !activeTerm) await newTerminal();
+    }
+    notify('已自动重连 ' + newSession.name);
   }
   async function activateSession(id) {
     sid = id || null; const s = current(); if (s) selected = s.profileId; renderSessions();
     panes.remote.serial++; panes.remote.selected.clear(); panes.remote.entries = []; panes.remote.path = s?.home || '';
     renderPane('remote'); if (connected()) await browse('remote', panes.remote.path);
     const existing = [...terminals.values()].find(t => t.sid === sid && !t.closed); activeTerm = existing?.id || null; renderTerminals(); if (existing) selectTerminal(existing.id);
+    plus?.onProfileChanged();
+  }
+  function visibleTerminalIds() {
+    if (!plus) return activeTerm ? [activeTerm] : [];
+    return plus.workspace.getVisibleTerminalIds(activeTerm, terminals);
   }
   function fit(t) {
-    if (!t || !visible || mode !== 'terminal' || activeTerm !== t.id || !t.container.clientWidth) return;
+    if (!t || !visible || mode !== 'terminal' || !visibleTerminalIds().includes(t.id) || !t.container.clientWidth) return;
     try {
       t.fit.fit(); const size = t.term.cols + ':' + t.term.rows;
       // 重复 window-change 会让远端 Shell 重画提示符，缩放和切标签只发送真正改变的行列数。
@@ -131,7 +182,7 @@ window.RemotePanel = (() => {
   function requestFit() {
     // 拖动窗口和切换标签的多次通知合并到一帧，避免连续强制读取布局。
     if (fitFrame || !visible || mode !== 'terminal') return;
-    fitFrame = requestAnimationFrame(() => { fitFrame = 0; fit(terminals.get(activeTerm)); });
+    fitFrame = requestAnimationFrame(() => { fitFrame = 0; for (const id of visibleTerminalIds()) fit(terminals.get(id)); });
   }
   function terminalTheme(css = getComputedStyle(q('remote-main'))) {
     // ANSI 颜色保持终端语义；普通字色按背景亮度选择，避免随粉色 UI 文字一起染色。
@@ -164,16 +215,34 @@ window.RemotePanel = (() => {
     const container = document.createElement('div'); container.className = 'remote-terminal'; q('remote-terminal-panes').append(container);
     const term = new Terminal({ fontSize: terminalFontSize(), fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace', lineHeight: 1.45, fontWeight: '400', scrollback: 3000, cursorBlink: true, allowProposedApi: false, theme: terminalTheme() });
     const fitter = new FitAddon.FitAddon(); term.loadAddon(fitter); term.open(container);
-    const t = { id, sid:sessionId, term, fit: fitter, container, name: sessions.get(sessionId)?.name||'SSH', closed: false, opened }; terminals.set(id,t);renderTerminals();
+    const t = { id, sid:sessionId, term, fit: fitter, container, name: sessions.get(sessionId)?.name||'SSH', closed: false, opened };
     let inputChain = Promise.resolve();
+    t.__sendInput = data => {
+      if (t.closed || !t.opened) return Promise.resolve();
+      inputChain = inputChain.then(async () => { for (let i = 0; i < data.length; i += 2048) await call('input', t.sid, t.id, data.slice(i, i + 2048)); }).catch(error => notify(error.message, true));
+      return inputChain;
+    };
+    t.__disposeLinks = window.RemoteTerminalPlus?.attachTerminalLinks?.(term, { openExternal: uri => window.myIDE?.shell?.openExternal?.(uri) })?.dispose;
+    terminals.set(id,t);renderTerminals();
     term.onData(data => {
       if (t.closed || !t.opened) return; if (data.length > 1024 * 1024) { notify('粘贴内容超过1MiB，请使用文件上传。', true); return; }
-      inputChain = inputChain.then(async () => { for (let i = 0; i < data.length; i += 2048) await call('input', t.sid, id, data.slice(i, i + 2048)); }).catch(error => notify(error.message, true));
+      const targets = plus ? plus.workspace.getBroadcastTargets(t.id, terminals) : [t];
+      for (const target of targets) void target.__sendInput?.(data);
     });
     term.attachCustomKeyEventHandler(event => {
+      if (event.type === 'keydown' && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+        if (plus && visible && mode === 'terminal' && !Modal.stack.length) { plus.openFind(); return false; }
+      }
       if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'c') { void window.myIDE.clip.copy(term.getSelection()); return false; }
       if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'v') { void window.myIDE.clip.readText().then(text => term.paste(text)); return false; }
       return true;
+    });
+    container.addEventListener('mousedown', () => {
+      if (plus?.workspace.getState().splitMode !== 'single' && activeTerm !== t.id) {
+        const st = plus.workspace.getState();
+        plus.workspace.focusPane(st.secondaryTermId === t.id ? 1 : 0, terminals);
+        selectTerminal(t.id);
+      }
     });
     // 编辑器的全局快捷键不能消费终端里的Ctrl+C、Tab和方向键。
     for (const type of ['keydown', 'keyup']) container.addEventListener(type, event => event.stopPropagation());
@@ -242,14 +311,47 @@ window.RemotePanel = (() => {
       + `</div>`
       + `<p class="remote-empty-hint">${esc(hint)}</p>`
       + `<button type="button" class="remote-empty-cta" data-empty-act="${action}"${btnDisabled ? ' disabled' : ''}>${btnIcon}<span>${esc(btnLabel)}</span></button>`
+      + `<div class="remote-empty-sub-actions"><button type="button" class="remote-empty-link" data-empty-act="snippets">快捷命令片段</button></div>`
       + `</div>`;
   }
-  function renderTerminals() {
-    q('remote-terminal-tabs').innerHTML = [...terminals.values()].map((t, i) => `<span class="remote-terminal-tab${activeTerm === t.id ? ' active' : ''}"><button data-term="${esc(t.id)}">${esc(t.name)} · ${i + 1}${t.closed ? '（已关闭）' : ''}</button><button type="button" data-close-term="${esc(t.id)}" title="关闭终端" aria-label="关闭终端"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span>`).join('');
-    renderEmptyTerminal();
-    for (const t of terminals.values()) t.container.classList.toggle('hidden', t.id !== activeTerm);
+  async function toggleSplit(nextMode) {
+    if (!plus) return;
+    const cur = plus.workspace.getState().splitMode;
+    const target = cur === nextMode ? 'single' : nextMode;
+    if (target !== 'single' && terminals.size < 2) {
+      if (!connected()) { notify('需要至少 2 个终端才能分屏，请先连接或新建终端', true); return; }
+      const prevId = activeTerm;
+      await newTerminal();
+      plus.workspace.setSplitMode(target, terminals, prevId, activeTerm);
+    } else {
+      plus.workspace.setSplitMode(target, terminals, activeTerm);
+    }
+    renderTerminals(); requestFit();
   }
-  function selectTerminal(id) { activeTerm = id; const t = terminals.get(id); if (t) { const changed = sid !== t.sid; sid = t.sid; selected = sessions.get(sid)?.profileId || selected; renderSessions(); if (changed) { panes.remote.serial++; panes.remote.entries = []; panes.remote.selected.clear(); panes.remote.path = current()?.home || ''; renderPane('remote'); if (connected()) void browse('remote', panes.remote.path).catch(error => notify(error.message, true)); } } mode = 'terminal'; renderMode(); renderTerminals(); if (t) requestFit(); }
+  function renderTerminals() {
+    const ws = plus?.workspace.getState();
+    const visibleIds = visibleTerminalIds();
+    const activeSplit = !!(ws && ws.splitMode !== 'single');
+    q('remote-terminal-tabs').innerHTML = [...terminals.values()].map((t, i) => {
+      const paneRole = activeSplit ? (ws.primaryTermId === t.id ? '主' : ws.secondaryTermId === t.id ? '副' : '') : '';
+      const inBc = !!(ws?.broadcastEnabled && ws.broadcastIds.includes(t.id));
+      return `<span class="remote-terminal-tab${activeTerm === t.id ? ' active' : ''}${inBc ? ' is-broadcast' : ''}"><button data-term="${esc(t.id)}">${paneRole ? '<em class="remote-term-pane-tag">' + paneRole + '</em>' : ''}${inBc ? '<i class="remote-term-bc-dot" title="已纳入广播输入"></i>' : ''}${esc(t.name)} · ${i + 1}${t.closed ? '（已关闭）' : ''}</button><button type="button" data-close-term="${esc(t.id)}" title="关闭终端" aria-label="关闭终端"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span>`;
+    }).join('');
+    renderEmptyTerminal();
+    for (const t of terminals.values()) {
+      const shown = visibleIds.includes(t.id);
+      t.container.classList.toggle('hidden', !shown);
+      if (activeSplit && shown) {
+        t.container.style.order = ws.secondaryTermId === t.id ? '2' : '1';
+        t.container.classList.toggle('is-split-focused', activeTerm === t.id);
+      } else {
+        t.container.style.order = '';
+        t.container.classList.remove('is-split-focused');
+      }
+    }
+    plus?.syncTerminalTools();
+  }
+  function selectTerminal(id) { activeTerm = id; plus?.workspace.selectTab(id, terminals); const t = terminals.get(id); if (t) { const changed = sid !== t.sid; sid = t.sid; selected = sessions.get(sid)?.profileId || selected; renderSessions(); if (changed) { panes.remote.serial++; panes.remote.entries = []; panes.remote.selected.clear(); panes.remote.path = current()?.home || ''; renderPane('remote'); if (connected()) void browse('remote', panes.remote.path).catch(error => notify(error.message, true)); } } mode = 'terminal'; renderMode(); renderTerminals(); plus?.onActiveTerminalChanged(); if (t) requestFit(); }
   function renderMode() {
     q('remote-files').classList.toggle('hidden', mode !== 'files');
     q('remote-terminal-area').classList.toggle('hidden', mode !== 'terminal');
@@ -2490,18 +2592,41 @@ window.RemotePanel = (() => {
   }
   function onEvent(event) {
     if (event.type === 'session') { sessions.set(event.session.id, event.session); renderSessions(); if (event.session.id === sid && event.session.state === 'disconnected') { panes.remote.serial++; notify('连接已断开' + (event.session.error ? '：' + event.session.error : ''), !!event.session.error); } }
+    if (event.type === 'session-disconnected' && event.unexpected) { plus?.reconnect.handleUnexpectedDisconnect(event); }
     if(event.type==='terminal-open'){try{const t=mountTerminal(event.terminalId,event.sessionId,true);t.opened=true;}catch(error){notify(error.message,true);}}
     if (event.type === 'terminal-data') { const t = terminals.get(event.terminalId); if (t) t.term.write(event.data, () => { void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }); else void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }
-    if (event.type === 'terminal-close') { const t = terminals.get(event.terminalId); if (t) { t.closed = true; t.term.writeln('\r\n[终端已关闭]'); renderTerminals(); } }
+    if (event.type === 'terminal-close') { const t = terminals.get(event.terminalId); if (t) { t.closed = true; t.term.writeln('\r\n[终端已关闭]'); plus?.workspace.syncBroadcast(terminals); renderTerminals(); } }
     if (event.type === 'terminal-error') notify(event.error, true);
     if (event.type === 'transfer') { jobs.set(event.job.id, event.job); renderJobs(); if (event.job.state === 'completed' && event.job.sessionId === sid) void browse(event.job.direction === 'upload' ? 'remote' : 'local', panes[event.job.direction === 'upload' ? 'remote' : 'local'].path).catch(() => {}); }
   }
   function init() {
     if (initialized || !q('remote-main') || !window.myIDE?.remote) return; initialized = true; installFiles(); api().onEvent(onEvent);
+    if (window.RemoteTerminalPlus) {
+      plus = window.RemoteTerminalPlus.mount({
+        call,
+        notify,
+        confirm: (title, body) => Modal.confirm(title, body),
+        getTerminals: () => terminals,
+        getActiveTermId: () => activeTerm,
+        getSelectedProfile: () => profiles.find(p => p.id === selected) || null,
+        isSessionConnected: id => sessions.get(id)?.state === 'connected',
+        isTerminalModeVisible: () => visible && mode === 'terminal',
+        hasModalOpen: () => Modal.stack.length > 0,
+        requestFit,
+        renderTerminalsOnly: renderTerminals,
+        toggleSplit,
+        sendToTerminal: (t, data) => t.__sendInput ? t.__sendInput(data) : call('input', t.sid, t.id, data),
+        onReconnected: (newSession, oldSessionId) => restoreSessionAfterReconnect(newSession, oldSessionId),
+        onManualReconnect: (profileId, oldSessionId) => connectProfile(profileId, oldSessionId),
+      });
+      plus.bindDom();
+    }
     q('remote-add').onclick = () => form(); q('remote-edit').onclick = () => form(profiles.find(p => p.id === selected));
-    q('remote-delete').onclick = attempt(async () => { const p = profiles.find(p => p.id === selected); if (p && await Modal.confirm('删除服务器配置', '删除「' + esc(p.name) + '」的保存配置？')) { const result = await call('remove', p.id, version); profiles = result.profiles; version = result.version; selected = profiles[0]?.id; renderSessions(); } });
+    q('remote-delete').onclick = attempt(async () => { const p = profiles.find(p => p.id === selected); if (p && await Modal.confirm('删除服务器配置', '删除「' + esc(p.name) + '」的保存配置？')) { const result = await call('remove', p.id, version); profiles = result.profiles; version = result.version; selected = profiles[0]?.id; renderSessions(); plus?.onProfileChanged(); } });
     q('remote-refresh').onclick = attempt(refresh); q('remote-connect').onclick = attempt(connect);
     q('remote-disconnect').onclick = attempt(async () => {
+      plus?.reconnect.clearForSession(sid);
+      plus?.reconnect.clearForProfile(current()?.profileId);
       await call('disconnect', sid);
       notify('已断开SSH连接。'); controls();
       // 断开后必须停掉概览轮询并清空：否则定时器还在拿旧 sid 调用，每隔 5 秒
@@ -2516,11 +2641,12 @@ window.RemotePanel = (() => {
       if (act === 'connect') q('remote-connect')?.click();
       else if (act === 'add') q('remote-add')?.click();
       else if (act === 'new-terminal') q('remote-new-terminal')?.click();
+      else if (act === 'snippets') plus?.openSnippets(true);
     });
     renderEmptyTerminal();
     q('remote-profiles').onclick = attempt(async event => { const id = event.target.closest('[data-profile]')?.dataset.profile; if (!id) return; selected = id; const found = [...sessions.values()].find(s => s.profileId === id && s.state === 'connected'); await activateSession(found?.id || null); });
     q('remote-sessions').onchange = attempt(event => activateSession(event.target.value));
-    q('remote-terminal-tabs').onclick = attempt(async event => { const close = event.target.closest('[data-close-term]')?.dataset.closeTerm; if (close) { const t = terminals.get(close); if (!t) return; if (!t.closed && !await Modal.confirm('关闭终端', '关闭会结束这个SSH终端；终端前台任务可能随之结束。')) return; await call('closeTerminal', t.sid, t.id); t.term.dispose(); t.container.remove(); terminals.delete(close); if (activeTerm === close) { activeTerm = [...terminals.keys()].at(-1) || null; if (activeTerm) selectTerminal(activeTerm); } renderTerminals(); } else { const id = event.target.closest('[data-term]')?.dataset.term; if (id) selectTerminal(id); } });
+    q('remote-terminal-tabs').onclick = attempt(async event => { const close = event.target.closest('[data-close-term]')?.dataset.closeTerm; if (close) { const t = terminals.get(close); if (!t) return; if (!t.closed && !await Modal.confirm('关闭终端', '关闭会结束这个SSH终端；终端前台任务可能随之结束。')) return; await call('closeTerminal', t.sid, t.id); t.__disposeLinks?.(); t.term.dispose(); t.container.remove(); terminals.delete(close); if (activeTerm === close) { activeTerm = [...terminals.keys()].at(-1) || null; if (activeTerm) selectTerminal(activeTerm); } plus?.workspace.onTerminalClosed(close, terminals, activeTerm); renderTerminals(); requestFit(); } else { const id = event.target.closest('[data-term]')?.dataset.term; if (id) selectTerminal(id); } });
     for (const tab of ['terminal', 'files', 'overview']) q('remote-tab-' + tab).onclick = () => {
       mode = tab; renderMode(); requestFit();
       if (tab === 'files' && !panes.local.path) void browse('local', '').catch(error => notify(error.message, true));
@@ -2595,5 +2721,6 @@ window.RemotePanel = (() => {
     // 仅自检用：单独打开日志抽屉，验证着色/筛选/行号，不依赖真实连接
     __testOutput: (action, name, data) => showOpsOutput(action, name, data),
     // 仅自检用：大小格式化是纯函数，单独验单位进位（GB/TB）不必造 128GB 的真实目录
-    __testDisplaySize: displaySize };
+    __testDisplaySize: displaySize,
+    __getPlus: () => plus };
 })();
