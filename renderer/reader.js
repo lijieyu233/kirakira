@@ -1444,6 +1444,9 @@ window.Reader=(()=>{
         anchor:Number.isSafeInteger(block)&&block>=0?{block,fraction:0}:undefined,
       });
     }else if(cur){
+      if(window.ReadingSpace?.isActive?.()&&window.Viewer?.activeTab!==cur){
+        await window.ReadingSpace.activateTab?.(cur);
+      }
       if(cur.isPdf||/\.pdf$/i.test(cur.path||'')){
         const targetPg=Number.isSafeInteger(page)&&page>=1?page-1:(Number.isSafeInteger(ch)&&ch>=0?ch:0);
         gotoPdfPage(cur.path,targetPg);

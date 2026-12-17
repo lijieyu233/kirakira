@@ -69,6 +69,8 @@
 .shelf-primary:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 88%,var(--text-bright));color:var(--on-accent)}
 .shelf-soft-accent{background:color-mix(in srgb,var(--accent) 13%,transparent);border-color:color-mix(in srgb,var(--accent) 26%,transparent);color:var(--accent);font-weight:500}
 .shelf-soft-accent:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 22%,transparent);border-color:color-mix(in srgb,var(--accent) 44%,transparent);color:var(--accent)}
+.shelf-button.shelf-ai-toggle.active{background:color-mix(in srgb,var(--accent) 13%,transparent);border-color:color-mix(in srgb,var(--accent) 26%,transparent);color:var(--accent);font-weight:500}
+.shelf-button.shelf-ai-toggle.active:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 22%,transparent);border-color:color-mix(in srgb,var(--accent) 44%,transparent);color:var(--accent)}
 .shelf-danger{color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent);border-color:color-mix(in srgb,var(--red) 28%,transparent)}
 .shelf-danger:hover:not(:disabled){background:color-mix(in srgb,var(--red) 18%,transparent);color:var(--red)}
 .shelf-button.is-spinning svg.ic{animation:shelf-spin .9s linear infinite}

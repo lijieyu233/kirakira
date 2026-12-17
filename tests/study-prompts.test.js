@@ -117,6 +117,7 @@ const FULL_VARS = {
   notes_path: '`D:/study/notes.md`',
   transcript_path: '`D:/study/.myide/study/transcript-v1.json`',
   outline_path: '`D:/study/.myide/study/outline-v1.json`',
+  outline_doc_path: '`D:/study/线性代数本质-大纲.md`',
   diagram_path: '`D:/study/linear-diagram.drawio`',
   demo_path: '`D:/study/linear-demo.html`',
   source: 'D:/videos/linear.mp4',
@@ -139,7 +140,7 @@ test('内置 7 项默认提示词完整、顺序正确且深拷贝隔离', () =>
   assert.notEqual(StudyPrompts.getBuiltinDefaults().explain.template, '被篡改');
 });
 
-test('TEMPLATE_VARS 包含全部 12 个规定变量', () => {
+test('TEMPLATE_VARS 包含全部 13 个规定变量', () => {
   const keys = StudyPrompts.TEMPLATE_VARS.map((v) => v.key);
   assert.deepEqual(keys, [
     'title',
@@ -150,6 +151,7 @@ test('TEMPLATE_VARS 包含全部 12 个规定变量', () => {
     'notes_path',
     'transcript_path',
     'outline_path',
+    'outline_doc_path',
     'diagram_path',
     'demo_path',
     'source',
@@ -157,49 +159,62 @@ test('TEMPLATE_VARS 包含全部 12 个规定变量', () => {
   ]);
 });
 
-test('默认 7 项松绑提示词渲染正确（含截帧/无截帧分支、无僵化硬限制且保留协议字段）', () => {
+test('默认 7 项结构化图表优先提示词渲染正确（含截帧/无截帧分支、保留 JSON/XML 协议字段）', () => {
   installMockStorage();
 
   const explainWithFrame = StudyPrompts.buildPrompt('explain', FULL_VARS);
-  assert.equal(
-    explainWithFrame,
-    '请结合当前视频「线性代数本质」在 [V1 14:09](#study-seek=v1@849) 附近的字幕与附带的当前画面截图，讲解这一段的内容；引用视频位置时可用 `[mm:ss](#study-seek=秒数)`。'
-  );
+  assert.ok(explainWithFrame.includes('「线性代数本质」'));
+  assert.ok(explainWithFrame.includes('[V1 14:09](#study-seek=v1@849) 附近的字幕与附带的当前画面截图，以结构化、图表为主'));
+  assert.ok(explainWithFrame.includes('Mermaid'));
+  assert.ok(explainWithFrame.includes('Markdown 表格'));
+  assert.ok(explainWithFrame.includes('双引号包裹'));
+  assert.ok(explainWithFrame.includes('`[mm:ss](#study-seek=秒数)`'));
 
   const explainNoFrame = StudyPrompts.buildPrompt('explain', { ...FULL_VARS, frame_hint: '' });
-  assert.equal(
-    explainNoFrame,
-    '请结合当前视频「线性代数本质」在 [V1 14:09](#study-seek=v1@849) 附近的字幕，讲解这一段的内容；引用视频位置时可用 `[mm:ss](#study-seek=秒数)`。'
-  );
+  assert.ok(explainNoFrame.includes('[V1 14:09](#study-seek=v1@849) 附近的字幕，以结构化、图表为主'));
+  assert.ok(!explainNoFrame.includes('画面截图'));
 
   const summary = StudyPrompts.buildPrompt('summary', FULL_VARS);
   assert.ok(summary.includes('「线性代数本质」'));
   assert.ok(summary.includes('`D:/study/notes.md`'));
   assert.ok(summary.includes('`D:/study/.myide/study/transcript-v1.json`'));
   assert.ok(summary.includes('`[mm:ss](#study-seek=秒数)`'));
-  assert.ok(!summary.includes('关键对比表'));
+  assert.ok(summary.includes('以图表为主'));
+  assert.ok(summary.includes('Mermaid'));
+  assert.ok(summary.includes('Markdown 表格'));
+  assert.ok(summary.includes('双引号包裹'));
 
   const outline = StudyPrompts.buildPrompt('outline', FULL_VARS);
   assert.ok(outline.includes('`D:/study/.myide/study/transcript-v1.json`'));
   assert.ok(outline.includes('`D:/study/.myide/study/outline-v1.json`'));
+  assert.ok(outline.includes('`D:/study/线性代数本质-大纲.md`'));
+  assert.ok(outline.includes('study_open_artifact'));
   assert.ok(outline.includes('"generatedBy": "ai"'));
   assert.ok(outline.includes('"sections"'));
+  assert.ok(outline.includes('Mermaid'));
+  assert.ok(outline.includes('Markdown 章节速览表'));
   assert.ok(!outline.includes('4–10 个'));
 
   const drawio = StudyPrompts.buildPrompt('drawio', FULL_VARS);
   assert.ok(drawio.includes('「线性代数本质」'));
   assert.ok(drawio.includes('`D:/study/linear-diagram.drawio`'));
   assert.ok(drawio.includes('draw.io XML'));
+  assert.ok(drawio.includes('Markdown 模块对照表'));
 
   const html = StudyPrompts.buildPrompt('html', FULL_VARS);
   assert.ok(html.includes('「线性代数本质」'));
   assert.ok(html.includes('14:09'));
   assert.ok(html.includes('`D:/study/linear-demo.html`'));
+  assert.ok(html.includes('图表优先'));
+  assert.ok(html.includes('SVG/Canvas'));
 
   const quiz = StudyPrompts.buildPrompt('quiz', FULL_VARS);
   assert.ok(quiz.includes('「线性代数本质」'));
   assert.ok(quiz.includes('14:09'));
   assert.ok(quiz.includes('`[mm:ss](#study-seek=秒数)`'));
+  assert.ok(quiz.includes('先出题不剧透答案'));
+  assert.ok(quiz.includes('Mermaid'));
+  assert.ok(quiz.includes('Markdown 表格'));
   assert.ok(!quiz.includes('1 道'));
   assert.ok(!quiz.includes('费曼'));
 
@@ -207,11 +222,12 @@ test('默认 7 项松绑提示词渲染正确（含截帧/无截帧分支、无�
   assert.ok(whisper.includes('`D:/videos/linear.mp4`'));
   assert.ok(whisper.includes('`D:/study/.myide/study/transcript-v1.json`'));
   assert.ok(whisper.includes('"cues"'));
+  assert.ok(whisper.includes('Markdown 表格'));
 });
 
-test('renderTemplate 支持全部 12 变量、null/undefined 视为空串、未知变量原样保留', () => {
+test('renderTemplate 支持全部 13 变量、null/undefined 视为空串、未知变量原样保留', () => {
   const tpl =
-    '{{title}}|{{time}}|{{seek_anchor}}|{{seek_hint}}|{{frame_hint}}|{{notes_path}}|{{transcript_path}}|{{outline_path}}|{{diagram_path}}|{{demo_path}}|{{source}}|{{video_id}}|{{unknown_var}}|{{null_var}}|{{undef_var}}';
+    '{{title}}|{{time}}|{{seek_anchor}}|{{seek_hint}}|{{frame_hint}}|{{notes_path}}|{{transcript_path}}|{{outline_path}}|{{outline_doc_path}}|{{diagram_path}}|{{demo_path}}|{{source}}|{{video_id}}|{{unknown_var}}|{{null_var}}|{{undef_var}}';
   const rendered = StudyPrompts.renderTemplate(tpl, {
     ...FULL_VARS,
     null_var: null,
@@ -219,7 +235,7 @@ test('renderTemplate 支持全部 12 变量、null/undefined 视为空串、未�
   });
   assert.equal(
     rendered,
-    '线性代数本质|14:09|[V1 14:09](#study-seek=v1@849)|`[mm:ss](#study-seek=秒数)`|与附带的当前画面截图|`D:/study/notes.md`|`D:/study/.myide/study/transcript-v1.json`|`D:/study/.myide/study/outline-v1.json`|`D:/study/linear-diagram.drawio`|`D:/study/linear-demo.html`|D:/videos/linear.mp4|v1|{{unknown_var}}||'
+    '线性代数本质|14:09|[V1 14:09](#study-seek=v1@849)|`[mm:ss](#study-seek=秒数)`|与附带的当前画面截图|`D:/study/notes.md`|`D:/study/.myide/study/transcript-v1.json`|`D:/study/.myide/study/outline-v1.json`|`D:/study/线性代数本质-大纲.md`|`D:/study/linear-diagram.drawio`|`D:/study/linear-demo.html`|D:/videos/linear.mp4|v1|{{unknown_var}}||'
   );
   // 变量值含 $& / {{time}} 时不做二次替换
   assert.equal(
@@ -487,11 +503,13 @@ test('弹窗渲染、切换条目、点击变量胶囊插入光标、发送方�
     assert.equal(box3.querySelector('.sp-item[data-prompt-id="quiz"] .sp-badge-mod'), null);
     assert.equal(box3.querySelector('#sp-tpl-input').value, StudyPrompts.BUILTIN_PROMPTS.quiz.template);
 
-    // 新增自定义指令（不带变量也支持保存）
+    // 新增自定义指令（不带变量也支持保存，且默认模板即结构化图表优先）
     box3.querySelector('[data-action="add-custom"]').click();
     const name3 = box3.querySelector('#sp-name-input');
     const tpl3 = box3.querySelector('#sp-tpl-input');
     assert.equal(name3.readOnly, false);
+    assert.ok(tpl3.value.includes('Mermaid'), '新增自定义指令默认模板应包含 Mermaid 图表要求');
+    assert.ok(tpl3.value.includes('对比表'), '新增自定义指令默认模板应包含结构化表格要求');
     assert.equal(box3.querySelector('[data-action="delete-custom"]').hidden, false);
     assert.equal(box3.querySelector('[data-action="reset-builtin"]').hidden, true);
 

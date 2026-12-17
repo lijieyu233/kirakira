@@ -699,7 +699,7 @@ window.ReaderPlus = (() => {
             page: ctx.isPdf ? (ctx.index + 1) : undefined,
           });
           if (!r?.ok) throw Error(r?.error || '写入伴读失败');
-          window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+          window.ReadingSpace?.notifyCompanionUpdated?.('index.md');
           window.MI?.toast?.('已将译文存入伴读 index.md');
         }
         closeInlineTranslate();

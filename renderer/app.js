@@ -614,12 +614,16 @@ const App = (() => {
   }
 
   let lastAiVisibility;
+  let winBtnsEl = null;
   let lastProjectPanelVisible = false;
   let lastLaunchPanelVisible = false;
   function renderToolStrip() {
     if (spaceMode === 'dev') {
-      if (sideTool === 'study') sideTool = 'project';
-      if (activeTool === 'study') activeTool = null;
+      if (sideTool === 'study' || sideTool === 'bookshelf') sideTool = 'project';
+      if (activeTool === 'study' || activeTool === 'bookshelf') activeTool = null;
+    } else if (spaceMode === 'study') {
+      if (sideTool === 'bookshelf') sideTool = 'study';
+      if (activeTool === 'bookshelf') activeTool = 'study';
     }
     const sidebarTool = activeTool === 'browser' ? (browserReturn?.tool ?? sideTool) : activeTool;
     // 侧栏面板：db/remote 激活时显示对应侧栏；只占主编辑区的工具（browser/clipboard/log/bookshelf/quick-launch）保留原左侧栏面板
@@ -652,22 +656,36 @@ const App = (() => {
     document.getElementById('tool-sessions')?.setAttribute('aria-pressed', String(spaceMode !== 'bookshelf' && sidebarTool === 'sessions' && sidebarVisible));
     // 每个工具窗口独占侧栏。曾把大纲挂在项目树下面做成上下分栏，
     // 用户反馈"下面的大纲去掉"→ 已撤（大纲仍是独立工具窗口，见 #panel-outline）。
+    const panelReading = document.getElementById('panel-reading');
+    const readingView = spaceMode === 'bookshelf' ? (window.ReadingSpace?.getViewMode?.() || 'shelf') : 'shelf';
     for (const t of SIDE_PANELS) {
       const p = document.getElementById('panel-' + t);
       if (!p) continue;
+      if (spaceMode === 'bookshelf') {
+        if (t === 'bookshelf') p.classList.toggle('hidden', sideCollapsed || readingView !== 'shelf');
+        else p.classList.add('hidden');
+        continue;
+      }
       if (t === 'study' && spaceMode !== 'study') { p.classList.add('hidden'); continue; }
-      if (spaceMode === 'bookshelf' && t === 'bookshelf') { p.classList.remove('hidden'); continue; }
+      if (t === 'bookshelf' && spaceMode !== 'bookshelf') { p.classList.add('hidden'); continue; }
       p.classList.toggle('hidden', sideCollapsed || sidePanel !== t);
     }
-    const hasSidePanel = sidebarVisible && SIDE_PANELS.some((t) => {
-      const p = document.getElementById('panel-' + t);
-      return sidePanel === t && !!p && !p.classList.contains('hidden');
-    });
+    if (panelReading) panelReading.classList.toggle('hidden', !(spaceMode === 'bookshelf' && !sideCollapsed && readingView === 'book'));
+    if (spaceMode !== 'bookshelf') {
+      const shelfMain = document.getElementById('bookshelf-main');
+      if (shelfMain && !shelfMain.classList.contains('hidden')) window.Bookshelf?.hide?.();
+    }
+    const hasSidePanel = sidebarVisible && (spaceMode === 'bookshelf'
+      ? (readingView === 'book' ? !!panelReading && !panelReading.classList.contains('hidden') : !document.getElementById('panel-bookshelf')?.classList.contains('hidden'))
+      : SIDE_PANELS.some((t) => {
+          const p = document.getElementById('panel-' + t);
+          return sidePanel === t && !!p && !p.classList.contains('hidden');
+        }));
     document.body.classList.toggle('side-panel-empty', !hasSidePanel);
     syncSidebarScrollHint();
     const studyHostSpaceAllowed = spaceMode === 'study';
     window.StudyPanel?.syncVisible?.(studyHostSpaceAllowed && !sideCollapsed && sidePanel === 'study' && !document.body.classList.contains('sidebar-collapsed'));
-    window.Bookshelf?.syncSidebarVisible?.(!sideCollapsed && sidePanel === 'bookshelf' && !document.body.classList.contains('sidebar-collapsed'));
+    window.Bookshelf?.syncSidebarVisible?.(!sideCollapsed && sidePanel === 'bookshelf' && readingView === 'shelf' && !document.body.classList.contains('sidebar-collapsed'));
     const projectPanelVisible = !sideCollapsed && sidePanel === 'project' && !document.body.classList.contains('sidebar-collapsed');
     if (projectPanelVisible && !lastProjectPanelVisible) requestAnimationFrame(() => window.Tree?.scrollSelectedIntoView?.());
     lastProjectPanelVisible = projectPanelVisible;
@@ -698,6 +716,7 @@ const App = (() => {
     if (aiEl) aiEl.classList.toggle('hidden', !aiVisible);
     window.ReadingSpace?.syncAiButtonState?.(spaceMode === 'bookshelf' && aiVisible);
     syncEditorLayout();
+    syncFramelessChrome();
     try { window.Pet?.syncLayout?.(); } catch {}
     if (window.AiPanel && lastAiVisibility !== aiVisible) {
       lastAiVisibility = aiVisible;
@@ -889,19 +908,20 @@ const App = (() => {
   function getPageContext() {
     const names = { project:'项目', sessions:'会话', outline:'大纲', git:'Git',
       launch:'服务进程', study:'学习工作台', db:'数据库', remote:'远程服务器', browser:'内置浏览器', log:'Git 日志', 'quick-launch':'快速启动',bookshelf:'书架' };
-    const independent = ['launch','db','remote','clipboard','browser','quick-launch','bookshelf'].includes(activeTool);
+    const independent = ['launch','db','remote','clipboard','quick-launch','bookshelf'].includes(activeTool);
     if (spaceMode === 'bookshelf' && window.ReadingSpace?.isActive?.()) {
       const rsTab = window.ReadingSpace.activeTab();
-      if (rsTab) {
+      const viewMode = window.ReadingSpace.getViewMode?.() || (rsTab ? 'book' : 'shelf');
+      if (viewMode === 'book' && rsTab) {
         return {
           id: 'reader',
           name: '阅读器',
           tool: 'bookshelf',
-          toolName: '独立阅读空间',
+          toolName: '阅读空间',
           projectContext: false,
           spaceMode: 'bookshelf',
           bookshelfActive: true,
-          reader: { title: rsTab.readerInfo?.title || rsTab.title || rsTab.name, kind: rsTab.isPdf ? 'pdf' : rsTab.isDocx ? 'docx' : (rsTab.readerInfo?.kind || null) },
+          reader: { title: rsTab.readerInfo?.title || rsTab.bookTitle || rsTab.title || rsTab.name, kind: rsTab.readingPdf || rsTab.isPdf ? 'pdf' : rsTab.readingDocx || rsTab.isDocx ? 'docx' : (rsTab.readerInfo?.kind || null) },
         };
       }
       return {
@@ -914,8 +934,29 @@ const App = (() => {
         bookshelfActive: true,
       };
     }
+    if (activeTool === 'browser' || spaceMode === 'browser') {
+      const inStudyBrowser = spaceMode === 'study';
+      const browserRoot = inStudyBrowser ? (root || studyRoot || '') : (devRoot || root || '');
+      const page = {
+        id: 'browser',
+        name: '内置浏览器',
+        tool: 'browser',
+        toolName: '内置浏览器',
+        projectContext: !!browserRoot,
+        browser: { url: window.BrowserPanel?.url || '', title: window.BrowserPanel?.title || '' },
+      };
+      if (inStudyBrowser) {
+        page.spaceMode = 'study';
+        page.studyActive = true;
+      } else if (spaceMode === 'browser') {
+        page.spaceMode = 'browser';
+        page.browserActive = true;
+      }
+      if (browserRoot) page.projectRoot = browserRoot;
+      return page;
+    }
     const book=window.Viewer?.activeTab;
-    if(!independent&&book?.reader){
+    if(!independent&&book?.reader&&(!book.lockedBook||spaceMode==='bookshelf')){
       const readerPage={id:'reader',name:'阅读器',tool:activeTool||'project',toolName:'阅读目录',projectContext:false,reader:{title:book.readerInfo?.title||book.name,kind:book.readerInfo?.kind||null}};
       if(spaceMode==='bookshelf'){readerPage.spaceMode='bookshelf';readerPage.bookshelfActive=true;}
       return readerPage;
@@ -937,14 +978,14 @@ const App = (() => {
       if (tab && !tab.dir) page.activeFile = tab.path;
     }
     if (id === 'remote') page.remote = window.RemotePanel?.getPageContext?.() || null;
-    if (id === 'browser') page.browser = {url:window.BrowserPanel?.url||'',title:window.BrowserPanel?.title||''};
     return page;
   }
   // 非切换语义：直接设置（会话恢复用）
   function setTool(name) {
     if (!ALL_TOOLS.includes(name)) return;
-    if (spaceMode === 'study' && DEV_SPACE_TOOLS.has(name)) return;
-    if (spaceMode === 'bookshelf' && BOOKSHELF_DEV_TOOLS.has(name)) return;
+    if (spaceMode === 'dev' && (name === 'study' || name === 'bookshelf')) return;
+    if (spaceMode === 'study' && (DEV_SPACE_TOOLS.has(name) || name === 'bookshelf')) return;
+    if (spaceMode === 'bookshelf' && name !== 'bookshelf') return;
     setToolState(name);
   }
 
@@ -2116,9 +2157,12 @@ const App = (() => {
           MI.activeRoot = devRoot;
         }
         if (spaceMode === 'bookshelf') {
+          try { await Viewer.saveAllDirty?.(); } catch {}
           try { await window.Reader?.sync?.(); } catch {}
           if (window.ReadingSpace) window.ReadingSpace.leave();
           else window.Bookshelf?.hide?.();
+          restoreDevAiWidth();
+          Viewer.swapWorkspace?.('dev');
         }
         if (spaceMode === 'browser') {
           browserReturnSpace = null;
@@ -2166,6 +2210,7 @@ const App = (() => {
   }
 
   async function applyStudyRoot(nextPath, { reloadSession = true, reloadStudy = true } = {}) {
+    const intentAtStart = projectIntent;
     const clean = nextPath ? String(nextPath) : '';
     studyRoot = clean;
     studyInitialized = true;
@@ -2190,7 +2235,9 @@ const App = (() => {
       sideCollapsed = false;
     }
     if (reloadStudy) await window.StudyPanel?.onStudyScopeChange?.(root || '');
+    if (spaceMode !== 'study' || projectIntent !== intentAtStart) return;
     if (root && reloadSession) await Session.restore();
+    if (spaceMode !== 'study' || projectIntent !== intentAtStart) return;
     window.StudyPanel?.refreshDirCard?.();
     renderProjectBar();
     renderToolStrip();
@@ -2223,9 +2270,11 @@ const App = (() => {
       } else if (spaceMode === 'browser') {
         browserReturnSpace = null;
       } else if (spaceMode === 'bookshelf') {
+        try { await Viewer.saveAllDirty?.(); } catch {}
         try { await window.Reader?.sync?.(); } catch {}
         if (window.ReadingSpace) window.ReadingSpace.leave();
         else window.Bookshelf?.hide?.();
+        restoreDevAiWidth();
         if (bookshelfReturnSnap.prevSpace === 'dev') {
           lastDevSnapshot = {
             root: devRoot,
@@ -2259,10 +2308,14 @@ const App = (() => {
             if (!check?.ok) nextStudyRoot = '';
           } catch { nextStudyRoot = ''; }
         }
+        if (spaceMode !== 'study') return false;
         await applyStudyRoot(nextStudyRoot, { reloadSession: !!nextStudyRoot, reloadStudy: true });
       } else {
         root = studyRoot || null;
         MI.activeRoot = root;
+        if (studyRoot) {
+          try { await window.myIDE.fs.watch?.(studyRoot); } catch {}
+        }
         Viewer.syncEmptyState?.();
         window.Shortcuts?.invalidateContext?.();
         window.StudyPanel?.refreshDirCard?.();
@@ -2297,6 +2350,10 @@ const App = (() => {
       browserReturn = null;
       root = devRoot;
       MI.activeRoot = devRoot;
+      if (devRoot) {
+        try { await window.myIDE.fs.watch?.(devRoot); } catch {}
+        window.Tree?.refresh?.();
+      }
       Viewer.syncEmptyState?.();
       window.Shortcuts?.invalidateContext?.();
 
@@ -2336,6 +2393,7 @@ const App = (() => {
       renderToolStrip();
       return Promise.resolve(true);
     }
+    projectIntent++;
     bookshelfReturnSnap = {
       prevSpace: spaceMode === 'browser' ? 'dev' : spaceMode,
       activeTool,
@@ -2372,9 +2430,15 @@ const App = (() => {
         aiEl.style.width = LAYOUT.ai.def + 'px';
       }
     }
+    if (document.body.classList.contains('sidebar-collapsed')) {
+      document.body.classList.remove('sidebar-collapsed');
+    }
     activeTool = 'bookshelf';
+    sideTool = 'bookshelf';
+    sideCollapsed = false;
     spaceMode = 'bookshelf';
     document.body.dataset.appSpace = 'bookshelf';
+    Viewer.swapWorkspace?.('bookshelf');
     notifyMainSpace('bookshelf');
     loadBookshelfLibraries();
     window.Shortcuts?.invalidateContext?.();
@@ -2393,15 +2457,20 @@ const App = (() => {
     if (spaceMode === 'browser') {
       notifyMainSpace('browser');
       if (fromSpace && fromSpace !== 'browser') browserReturnSpace = fromSpace;
+      root = devRoot;
+      MI.activeRoot = devRoot;
       if (window.BrowserPanel) {
         BrowserPanel.setTabScope?.('browser');
         if (!BrowserPanel.visible) BrowserPanel.show();
       }
       syncSpaceChrome();
+      window.AiPanel?.onPageChange?.();
       return Promise.resolve(true);
     }
     const prev = spaceMode;
+    projectIntent++;
     if (prev === 'bookshelf') {
+      try { void Viewer.saveAllDirty?.(); } catch {}
       try { void window.Reader?.sync?.(); } catch {}
       if (window.ReadingSpace) window.ReadingSpace.leave();
       else window.Bookshelf?.hide?.();
@@ -2417,6 +2486,8 @@ const App = (() => {
     browserSpaceSnap = { prevSpace: prev, activeTool, sideTool, sideCollapsed };
     browserReturnSpace = fromSpace !== undefined ? fromSpace : null;
     spaceMode = 'browser';
+    root = devRoot;
+    MI.activeRoot = devRoot;
     browserAiOpen = false;
     document.body.dataset.appSpace = 'browser';
     notifyMainSpace('browser');
@@ -2430,6 +2501,7 @@ const App = (() => {
     syncSpaceChrome();
     renderToolStrip();
     window.AiPanel?.onEditorProjectChange?.({ followEditor: true });
+    window.AiPanel?.onPageChange?.();
     return Promise.resolve(true);
   }
 
@@ -2445,8 +2517,8 @@ const App = (() => {
     if (dest === 'study') {
       return enterStudySpace();
     }
-    // 返回开发空间：若离开浏览器前 Viewer 处于学习工作区，切回开发工作区
-    if (window.Viewer?.getWorkspaceKey?.() === 'study') {
+    // 返回开发空间：若离开浏览器前 Viewer 处于学习或阅读工作区，切回开发工作区
+    if (window.Viewer?.getWorkspaceKey?.() && window.Viewer.getWorkspaceKey() !== 'dev') {
       Viewer.swapWorkspace?.('dev');
     }
     spaceMode = 'dev';
@@ -2454,6 +2526,10 @@ const App = (() => {
     notifyMainSpace('dev');
     root = devRoot;
     MI.activeRoot = devRoot;
+    if (devRoot) {
+      try { await window.myIDE.fs.watch?.(devRoot); } catch {}
+      window.Tree?.refresh?.();
+    }
     activeTool = lastDevSnapshot.activeTool && lastDevSnapshot.activeTool !== 'browser' ? lastDevSnapshot.activeTool : 'project';
     sideTool = lastDevSnapshot.sideTool && SIDE_TOOLS.includes(lastDevSnapshot.sideTool) && lastDevSnapshot.sideTool !== 'study' && lastDevSnapshot.sideTool !== 'bookshelf' ? lastDevSnapshot.sideTool : 'project';
     sideCollapsed = !!lastDevSnapshot.sideCollapsed;
@@ -2490,6 +2566,8 @@ const App = (() => {
       if (targetTool) showTool(targetTool);
       return true;
     }
+    projectIntent++;
+    try { await Viewer.saveAllDirty?.(); } catch {}
     try { await window.Reader?.sync?.(); } catch {}
     if (window.ReadingSpace) window.ReadingSpace.leave();
     else window.Bookshelf?.hide?.();
@@ -2497,12 +2575,14 @@ const App = (() => {
 
     const cameFromStudy = bookshelfReturnSnap.prevSpace === 'study';
     if (cameFromStudy && (forceDev || targetTool)) {
+      Viewer.swapWorkspace?.('study');
       spaceMode = 'study';
       document.body.dataset.appSpace = 'study';
       notifyMainSpace('study');
       return leaveStudySpace({ targetTool });
     }
     const restoreStudy = !forceDev && !targetTool && cameFromStudy;
+    Viewer.swapWorkspace?.(restoreStudy ? 'study' : 'dev');
     spaceMode = restoreStudy ? 'study' : 'dev';
     if (restoreStudy) document.body.dataset.appSpace = 'study';
     else delete document.body.dataset.appSpace;
@@ -2523,6 +2603,14 @@ const App = (() => {
     renderToolStrip();
     window.Shortcuts?.invalidateContext?.();
     window.AiPanel?.onEditorProjectChange?.(restoreStudy ? { followEditor: true } : undefined);
+    if (restoreStudy) {
+      if (studyRoot) {
+        try { await window.myIDE.fs.watch?.(studyRoot); } catch {}
+      }
+    } else if (devRoot) {
+      try { await window.myIDE.fs.watch?.(devRoot); } catch {}
+      window.Tree?.refresh?.();
+    }
     return true;
   }
 
@@ -2587,9 +2675,11 @@ const App = (() => {
         } else if (spaceMode === 'browser') {
           browserReturnSpace = null;
         } else if (spaceMode === 'bookshelf') {
+          try { await Viewer.saveAllDirty?.(); } catch {}
           try { await window.Reader?.sync?.(); } catch {}
           if (window.ReadingSpace) window.ReadingSpace.leave();
           else window.Bookshelf?.hide?.();
+          restoreDevAiWidth();
         }
         if (window.BrowserPanel?.visible) BrowserPanel.hide();
         window.BrowserPanel?.setTabScope?.('dev');
@@ -2817,6 +2907,7 @@ const App = (() => {
       try { localStorage.setItem(WORKBENCH_LAYOUT_KEY, target); } catch {}
     }
     requestAnimationFrame(() => {
+      syncFramelessChrome();
       window.BrowserPanel?.syncOverlay?.();
       window.StudyPanel?.syncDockBounds?.();
     });
@@ -2993,6 +3084,8 @@ const App = (() => {
     const winMinBtn = document.getElementById('win-min');
     const winMaxBtn = document.getElementById('win-max');
     const winCloseBtn = document.getElementById('win-close');
+    const toolbarEl = document.getElementById('toolbar');
+    winBtnsEl = toolbarEl?.querySelector('.win-btns') || null;
     const WIN_MAX_SVG = '<svg class="ic win-ic" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="0.6"/></svg>';
     const WIN_RESTORE_SVG = '<svg class="ic win-ic" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.8" y="3.8" width="6.4" height="6.4" rx="0.6"/><path d="M3.8 3.8V2.4a.6.6 0 0 1 .6-.6h5.2a.6.6 0 0 1 .6.6v5.2a.6.6 0 0 1-.6.6H8.2"/></svg>';
     function syncWinMaxButton(st) {
@@ -3129,9 +3222,12 @@ const App = (() => {
     if (window.AiPanel) {
       AiPanel.init();
       document.getElementById('tool-ai').onclick = () => toggleAi();
+      document.getElementById('bw-ai-toggle')?.addEventListener('click', () => toggleAi());
       const aiClose = document.getElementById('ai-close');
       if (aiClose) aiClose.onclick = () => setAiOpen(false);
     }
+    const workLayoutDef = WORKBENCH_LAYOUTS;
+    void workLayoutDef;
     document.getElementById('btn-editor-collapse')?.addEventListener('click', () => setEditorCollapsed(!editorCollapsed));
     document.getElementById('tool-sidebar').onclick = () => toggleSidebar();
     document.getElementById('tool-sidebar-r').onclick = () => toggleRightSidebar();
@@ -3177,11 +3273,85 @@ const App = (() => {
     });
   }
 
+  function syncFramelessChrome() {
+    const aiVisible = isAiVisible();
+    const bwBtn = document.getElementById('bw-ai-toggle');
+    if (bwBtn) {
+      bwBtn.classList.toggle('active', aiVisible);
+      bwBtn.setAttribute('aria-pressed', String(aiVisible));
+    }
+    const shelfBtn = document.querySelector('[data-shelf-ai-toggle]');
+    if (shelfBtn) {
+      shelfBtn.classList.toggle('active', aiVisible);
+      shelfBtn.setAttribute('aria-pressed', String(aiVisible));
+    }
+    document.querySelectorAll('[data-space-ai-toggle]').forEach((btn) => {
+      btn.classList.toggle('active', aiVisible);
+      btn.setAttribute('aria-pressed', String(aiVisible));
+    });
+
+    if (!winBtnsEl) winBtnsEl = document.querySelector('#toolbar .win-btns, .win-btns');
+    if (!winBtnsEl) return;
+
+    const toolbarEl = document.getElementById('toolbar');
+    if (spaceMode === 'dev') {
+      winBtnsEl.classList.remove('is-docked');
+      if (toolbarEl && winBtnsEl.parentElement !== toolbarEl) toolbarEl.appendChild(winBtnsEl);
+      return;
+    }
+
+    let host = null;
+    if (spaceMode === 'study') {
+      const sidebarVisible = !sideCollapsed && !document.body.classList.contains('sidebar-collapsed')
+        && !document.getElementById('panel-study')?.classList.contains('hidden');
+      const cols = [];
+      const orderOf = workbenchLayout === 'ai-center'
+        ? { sidebar: 1, ai: 3, content: 4 }
+        : workbenchLayout === 'files-left'
+          ? { content: 1, ai: 2, sidebar: 4 }
+          : workbenchLayout === 'study-right'
+            ? { ai: 1, content: 2, sidebar: 4 }
+            : { sidebar: 1, content: 2, ai: 3 };
+      if (sidebarVisible) cols.push({ kind: 'sidebar', ord: orderOf.sidebar });
+      cols.push({ kind: 'content', ord: orderOf.content });
+      if (aiVisible) cols.push({ kind: 'ai', ord: orderOf.ai });
+      cols.sort((a, b) => a.ord - b.ord);
+      const rightmost = cols[cols.length - 1]?.kind;
+      if (rightmost === 'ai') {
+        host = document.querySelector('#ai-panel .ai-head .panel-title-actions');
+      } else if (rightmost === 'sidebar') {
+        host = document.getElementById('study-dir-card');
+      }
+    } else if (aiVisible) {
+      host = document.querySelector('#ai-panel .ai-head .panel-title-actions');
+    }
+
+    if (!host && spaceMode === 'browser') {
+      host = document.querySelector('#browser-panel .bw-act-group');
+    }
+    if (!host && spaceMode === 'bookshelf' && window.ReadingSpace?.getViewMode?.() !== 'book') {
+      host = document.querySelector('#bookshelf-main .shelf-actions');
+    }
+    if (!host) {
+      const panes = [...document.querySelectorAll('#editor-panes > .editor-pane')];
+      if (panes.length) {
+        const rightPane = panes[panes.length - 1];
+        host = rightPane.querySelector('.editor-pane-head > .pane-tab-actions') || rightPane.querySelector('.editor-pane-head');
+      } else {
+        host = document.getElementById('tab-common-actions');
+      }
+    }
+    if (host) {
+      winBtnsEl.classList.add('is-docked');
+      if (winBtnsEl.parentElement !== host) host.appendChild(winBtnsEl);
+    }
+  }
+
   return {
     init, openFolder, createProject, setRoot, openProject, removeProject, refreshAll, refreshGit, refreshOutline,
     openStudyFolder, createStudyProject, openStudyProject, removeStudyProject, clearStudyProject, enterStudySpace, leaveStudySpace,
     openBookshelfFolder, openBookshelfLibrary, removeBookshelfLibrary, enterBookshelfSpace, leaveBookshelfSpace, getBookshelfLibraries, getBookshelfRoot,
-    enterBrowserSpace, leaveBrowserSpace, returnFromBrowserSpace, switchSpace,
+    enterBrowserSpace, leaveBrowserSpace, returnFromBrowserSpace, switchSpace, syncFramelessChrome,
     getSpaceMode: () => spaceMode, getStudyRoot: () => studyRoot, getStudyProjects, getLastDevRoot: () => lastDevSnapshot.root,
     switchTool, showTool, hideSideTool, closeBrowser, getTool, isSidePanelVisible, getPageContext, setTool, backToEditor, setEditorCollapsed, setEditorFullscreen, toggleEditorFullscreen, isEditorFullscreen, syncEditorFullscreenButtons, updateStatusbar, getProjects, knownProjects, toggleSidebar, toggleRightSidebar, showAi, toggleAi, setAiOpen, isAiVisible, getReaderAiOpen: () => readerAiOpen, renderToolStrip, showProjMenu, resetCtxMenu, openProject, LAYOUT, WORKBENCH_LAYOUTS, getWorkbenchLayout, setWorkbenchLayout, resizeColumn, saveColumnWidths,
     get root() { return root; },

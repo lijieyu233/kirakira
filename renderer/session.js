@@ -173,7 +173,7 @@ const Session = (() => {
   function capture(root) {
     const rootPrefix = root;
     const rawTabs = Viewer.openTabs
-      .filter((t) => !t.dirty && validPath(t.path, rootPrefix))
+      .filter((t) => !t.dirty && !t.lockedBook && validPath(t.path, rootPrefix))
       .map((t) => {
         let line = null;
         try {
@@ -239,6 +239,8 @@ const Session = (() => {
   // 防抖期内不再重复 capture 与读取 localStorage，到期后无变化直接跳过写盘）
   function save() {
     clearTimeout(timer);
+    const spaceMode = window.App?.getSpaceMode?.();
+    if (spaceMode === 'bookshelf' || spaceMode === 'browser' || window.Viewer?.getWorkspaceKey?.() === 'bookshelf') return;
     const root = App.root;
     if (!root || restoring?.root === root) return;
     timer = setTimeout(() => {
@@ -259,6 +261,8 @@ const Session = (() => {
   function saveNow() {
     clearTimeout(timer);
     timer = null;
+    const spaceMode = window.App?.getSpaceMode?.();
+    if (spaceMode === 'bookshelf' || spaceMode === 'browser' || window.Viewer?.getWorkspaceKey?.() === 'bookshelf') return { ok: true };
     if (!App.root) return { ok: true };
     if (restoring?.root === App.root) return { ok: false, protected: true };
     try { return publish(App.root, capture(App.root), localStorage.getItem(KEY())); }
@@ -459,7 +463,9 @@ const Session = (() => {
       }
     }
     if (target && Viewer.activeTab === target) window.Tree?.select?.(target.path, 'file');
-    if (state.tool != null) { if (!tools.has(state.tool)) fail('工具窗口', '工具名称无效'); else try { App.setTool(state.tool); } catch (error) { fail('工具窗口', error); } }
+    const curSpace = window.App?.getSpaceMode?.() || 'dev';
+    const toolAllowed = state.tool !== 'bookshelf' && (curSpace === 'study' ? state.tool === 'study' : state.tool !== 'study');
+    if (state.tool != null) { if (!tools.has(state.tool)) fail('工具窗口', '工具名称无效'); else if (toolAllowed) { try { App.setTool(state.tool); } catch (error) { fail('工具窗口', error); } } }
   }
 
   function updateEntry(entry, tab) {

@@ -45,5 +45,18 @@ const test=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
   const old=gate(),fresh=gate();let scans=0;const f=await fixture({api:{listAll:()=>++scans===1?old.promise:fresh.promise}});await f.query('alpha');f.w.Tree.setRoot('C:/next');f.w.Tree.setRoot('C:/root');await f.query('alpha');fresh.resolve({files:['C:/root/alpha-new.txt']});await sleep(20);old.resolve({files:['C:/root/alpha-old.txt']});await sleep(20);assert.deepEqual(f.paths(),['C:/root/alpha-new.txt']);
   const normal=gate(),dots=gate();f.api.listAll=(_p,hidden)=>hidden?dots.promise:normal.promise;f.changed[0]({root:'C:/root'});await sleep(150);f.w.Tree.showHidden=true;dots.resolve({files:['C:/root/.alpha.txt']});await sleep(20);normal.resolve({files:['C:/root/alpha-regular.txt']});await sleep(20);assert.deepEqual(f.paths(),['C:/root/.alpha.txt']);
  });
+ await test('setRoot 切回与 Tree.refresh 主动失效旧缓存并渲染磁盘新增文件',async()=>{
+  const disk={'C:/projA':[],'C:/projB':[{name:'b.md',path:'C:/projB/b.md',type:'file'}]};
+  const f=await fixture({api:{readDir:async p=>(disk[p]||[]).slice()}});
+  f.w.Tree.setRoot('C:/projA');await sleep(20);
+  assert.equal(f.el.querySelectorAll('.tree-row').length,1);
+  f.w.Tree.setRoot('C:/projB');await sleep(20);
+  disk['C:/projA'].push({name:'fresh.md',path:'C:/projA/fresh.md',type:'file'});
+  f.w.Tree.setRoot('C:/projA');await sleep(20);
+  assert([...f.el.querySelectorAll('.tree-row')].some(r=>r.dataset.path==='C:/projA/fresh.md'),'切回旧项目时 setRoot 不复用过期空缓存');
+  disk['C:/projA'].push({name:'sync.md',path:'C:/projA/sync.md',type:'file'});
+  await f.w.Tree.refresh();await sleep(20);
+  assert([...f.el.querySelectorAll('.tree-row')].some(r=>r.dataset.path==='C:/projA/sync.md'),'Tree.refresh 主动清理缓存并加载最新文件');
+ });
  console.log('树检索：'+passed+' 通过 / 0 失败');
 }finally{all.forEach(d=>d.window.close());}})().catch(error=>{console.error(error);process.exitCode=1;});

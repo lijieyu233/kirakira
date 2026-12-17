@@ -120,27 +120,23 @@ async function test(name, fn) {
       await assert.rejects(() => companion.getBinding(libRoot, '../escape'), /无效的书籍标识/);
     });
 
-    // 7. 换绑自定义目录 & 修改默认伴读总根 + 排除自扫套娃
-    await test('换绑自定义目录与书架扫描自动排除伴读目录（防自扫套娃）', async () => {
+    // 7. 伴读目录与书籍固定绑定（拒绝更改/恢复默认根目录），且书架扫描自动排除 <书库>/阅读笔记
+    await test('伴读目录与书籍固定绑定（禁止换绑）且书架扫描自动排除伴读目录', async () => {
       const customInLib = path.join(libRoot, '我的外部笔记仓');
-      const bound = await companion.setBinding(libRoot, docxBook.id, customInLib);
-      assert.equal(bound.isCustom, true);
-      assert.equal(path.resolve(bound.dir), path.resolve(customInLib));
-      await companion.createFile(libRoot, docxBook.id, '术语速查.md', 'md', '# 术语\n不应扫进书架');
+      await assert.rejects(() => companion.setBinding(libRoot, docxBook.id, customInLib), /固定绑定|不支持更改/);
+      const customRoot = path.join(temp, 'ObsidianVault');
+      await assert.rejects(() => companion.setDefaultRoot(libRoot, customRoot), /固定绑定|不支持更改/);
 
-      // 再次全量开启 includeMd 扫描：既不扫入 <书库>/阅读笔记，也不扫入已绑定的 customInLib！
+      const txtBinding = await companion.getBinding(libRoot, txtBook.id);
+      assert.equal(txtBinding.isCustom, false);
+      assert.equal(txtBinding.defaultRoot, '');
+      assert.equal(path.dirname(path.resolve(txtBinding.dir)), path.resolve(path.join(libRoot, '阅读笔记')));
+
+      // 开启 includeMd 全量重扫：绝不将 <书库>/阅读笔记 扫入书架
       const rescan = await workspace.scan(libRoot, [], { includePdf: true, includeMd: true, includeDocx: true });
       const paths = rescan.books.map((b) => b.relativePath);
       assert(!paths.some((p) => p.includes('阅读笔记')), '不应把默认伴读目录扫进书架');
-      assert(!paths.some((p) => p.includes('我的外部笔记仓')), '不应把单书换绑伴读目录扫进书架');
       assert.equal(rescan.books.length, 3, '书架数量保持 3 本无套娃');
-
-      // 切换默认伴读总根
-      const customRoot = path.join(temp, 'ObsidianVault');
-      const defRes = await companion.setDefaultRoot(libRoot, customRoot);
-      assert.equal(path.resolve(defRes.effectiveDefaultRoot), path.resolve(customRoot));
-      const txtBinding = await companion.getBinding(libRoot, txtBook.id);
-      assert(path.resolve(txtBinding.dir).startsWith(path.resolve(customRoot)), '新书自动落到自定义伴读总根');
     });
 
     // 8. 笔记上限提升至 5000 条、单文件 32MB
@@ -283,24 +279,19 @@ async function test(name, fn) {
       assert(!afterDel.folders.some((d) => d.relPath === '02-架构专题'));
     });
 
-    await test('换绑目录支持迁移旧笔记（不覆盖目标同名文件）及恢复默认目录', async () => {
-      const idxBefore = (await companion.readFile(libRoot, mdBook.id, 'index.md')).content;
-      await companion.writeFile(libRoot, mdBook.id, 'index.md', idxBefore + '\n迁移前手写标记-MIGRATE-OK\n');
-      const migrateDst = path.join(temp, 'MigratedNotes');
-      fs.mkdirSync(migrateDst, { recursive: true });
-      fs.writeFileSync(path.join(migrateDst, 'alpha.md'), '目标目录已有同名文件不可覆盖');
-
-      const bound = await companion.setBinding(libRoot, mdBook.id, migrateDst, { migrateExisting: true });
-      assert.equal(bound.isCustom, true);
-      assert(bound.migratedCount >= 2, '应迁移原伴读目录已有笔记');
-      assert(bound.skippedCount >= 1, '目标已存在同名文件应跳过不覆盖');
-      assert.equal(fs.readFileSync(path.join(migrateDst, 'alpha.md'), 'utf8'), '目标目录已有同名文件不可覆盖');
-      assert(fs.existsSync(path.join(migrateDst, '01-章节笔记', '第一章-精读.md')), '子目录及嵌套文件也应完整迁移');
-      assert(fs.readFileSync(path.join(migrateDst, 'index.md'), 'utf8').includes('迁移前手写标记-MIGRATE-OK'), '原 index.md 内容完整迁移');
-
-      // 恢复默认目录
-      const reset = await companion.setBinding(libRoot, mdBook.id, '');
-      assert.equal(reset.isCustom, false, '传空串应恢复默认伴读目录');
+    await test('即使磁盘存在历史换绑配置，getBinding 仍固定解析至 <书库>/阅读笔记/<书名>', async () => {
+      const cfgPath = path.join(libRoot, '.myide', 'reader', 'companions.json');
+      fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+      fs.writeFileSync(cfgPath, JSON.stringify({
+        schema: 1,
+        defaultRoot: path.join(temp, 'LegacyRoot'),
+        bindings: { [mdBook.id]: path.join(temp, 'LegacyBookDir') },
+      }));
+      const bound = await companion.getBinding(libRoot, mdBook.id, { ensure: false });
+      assert.equal(bound.isCustom, false);
+      assert.equal(bound.defaultRoot, '');
+      assert.equal(path.dirname(path.resolve(bound.dir)), path.resolve(path.join(libRoot, '阅读笔记')));
+      await assert.rejects(() => companion.setBinding(libRoot, mdBook.id, ''), /固定绑定|不支持更改/);
     });
 
     console.log(`结果: ${passed} 通过, 0 失败`);

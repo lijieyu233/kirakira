@@ -314,13 +314,9 @@ async function getBinding(root, bookId, opts = {}) {
   const ensure = opts?.ensure !== false;
   const loc = await configLocation(root, ensure);
   const book = findBookInLibrary(loc, bookId);
-  const { data } = readConfig(loc);
-  const effectiveDefaultRoot = data.defaultRoot && path.isAbsolute(data.defaultRoot)
-    ? path.resolve(data.defaultRoot)
-    : path.join(loc.root, DEFAULT_ROOT_FOLDER);
-  const customDir = data.bindings[bookId] || '';
+  const effectiveDefaultRoot = path.join(loc.root, DEFAULT_ROOT_FOLDER);
   const folderTitle = book.title || path.basename(book.path || '', path.extname(book.path || '')) || bookId;
-  const dir = customDir || path.join(effectiveDefaultRoot, sanitizeBookFolderName(folderTitle, bookId));
+  const dir = path.join(effectiveDefaultRoot, sanitizeBookFolderName(folderTitle, bookId));
   const bookMeta = {
     id: bookId,
     title: folderTitle,
@@ -338,8 +334,8 @@ async function getBinding(root, bookId, opts = {}) {
     bookTitle: folderTitle,
     dir: realDir,
     dirName: path.basename(realDir),
-    isCustom: Boolean(customDir),
-    defaultRoot: data.defaultRoot || '',
+    isCustom: false,
+    defaultRoot: '',
     effectiveDefaultRoot,
     indexFile: path.join(realDir, INDEX_FILENAME),
   };
@@ -391,55 +387,13 @@ async function migrateDirectoryContents(srcDir, dstDir) {
   return { migratedCount, skippedCount };
 }
 
-async function setBinding(root, bookId, targetDir, opts = {}) {
+async function setBinding(root, bookId) {
   validateBookId(bookId);
-  const loc = await configLocation(root, true);
-  findBookInLibrary(loc, bookId);
-  const prevBinding = await getBinding(root, bookId, { ensure: false });
-  let prevDirExists = false;
-  try {
-    const pst = await p.lstat(prevBinding.dir);
-    prevDirExists = !pst.isSymbolicLink() && pst.isDirectory();
-  } catch {}
-
-  const { data, version } = readConfig(loc);
-  const next = { ...data, bindings: { ...data.bindings } };
-  if (!targetDir || !String(targetDir).trim()) {
-    delete next.bindings[bookId];
-  } else {
-    const clean = String(targetDir).trim();
-    if (!path.isAbsolute(clean)) throw Error('伴读目录必须是绝对路径');
-    const resolved = path.resolve(clean);
-    await ensureDirSafe(resolved);
-    next.bindings[bookId] = resolved;
-  }
-  saveConfig(loc, next, version);
-
-  let migratedCount = 0;
-  let skippedCount = 0;
-  if (opts?.migrateExisting === true && prevDirExists) {
-    const nextPending = await getBinding(root, bookId, { ensure: false });
-    const nextDir = await ensureDirSafe(nextPending.dir);
-    const mig = await migrateDirectoryContents(prevBinding.dir, nextDir);
-    migratedCount = mig.migratedCount;
-    skippedCount = mig.skippedCount;
-  }
-  const bound = await getBinding(root, bookId, { ensure: true });
-  return { ...bound, migratedCount, skippedCount };
+  throw Error('伴读目录已与书籍固定绑定，不支持更改');
 }
 
-async function setDefaultRoot(root, dirPath) {
-  const loc = await configLocation(root, true);
-  const { data, version } = readConfig(loc);
-  let nextDefault = '';
-  if (dirPath && String(dirPath).trim()) {
-    const clean = String(dirPath).trim();
-    if (!path.isAbsolute(clean)) throw Error('默认伴读根目录必须是绝对路径');
-    nextDefault = await ensureDirSafe(path.resolve(clean));
-  }
-  saveConfig(loc, { ...data, defaultRoot: nextDefault }, version);
-  const effectiveDefaultRoot = nextDefault || path.join(loc.root, DEFAULT_ROOT_FOLDER);
-  return { defaultRoot: nextDefault, effectiveDefaultRoot };
+async function setDefaultRoot() {
+  throw Error('伴读目录已与书籍固定绑定，不支持更改');
 }
 
 async function listFiles(root, bookId) {

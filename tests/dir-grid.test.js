@@ -156,9 +156,10 @@ test('DirGrid mounts, hydrates native exe icons, live folder/doc previews, filte
     assert.equal(hlFileCard.length, 1);
     assert.equal(hlFileCard[0].dataset.path, 'C:/proj/心理/说明.md', 'jumping to containing dir highlights the source file');
 
-    // File breadcrumb in viewer.js binds clickable directory segments with data-dir-path -> openDir
+    // File breadcrumb in viewer.js binds clickable directory segments with data-dir-path -> openDir (and in-place replace)
     assert.match(viewerJs, /s\.dataset\.dirPath\s*=\s*seg\.path/);
-    assert.match(viewerJs, /openDir\(seg\.path,\s*\{[\s\S]*?reuseDirTab:/);
+    assert.match(viewerJs, /openDir\(seg\.path,\s*\{[\s\S]*?reuseDirTab:[\s\S]*?replaceTab:/);
+    assert.match(dirGridJs, /replaceDirTab:/);
 
     // 6. Density switch to list preserves small icons & real folder counts, then release cleanly
     viewerEl.querySelector('.dg-seg button[data-density="list"]').click();

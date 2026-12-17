@@ -445,6 +445,11 @@
 .pdf-color-dot:hover {
   transform: scale(1.16);
 }
+.pdf-color-dot.active,
+.pdf-color-dot[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--bg-panel, #1e1e1e), 0 0 0 3.5px var(--accent);
+  transform: scale(1.1);
+}
 
 .pdf-color-dot[data-color="yellow"] { background: #facc15; }
 .pdf-color-dot[data-color="green"]  { background: #34d399; }

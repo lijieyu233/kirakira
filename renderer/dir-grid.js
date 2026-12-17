@@ -477,14 +477,14 @@ const DirGrid = (() => {
         addItem('进入文件夹', () => navigateDir(tab, ctx, single.path));
         addItem('在新标签页中网格打开', () => window.Viewer?.openDir?.(single.path, { newTab: true }));
       } else {
-        addItem('打开文件', () => window.Viewer?.openFile?.(single.path, { intent: 'regular' }));
+        addItem('打开文件', () => window.Viewer?.openFile?.(single.path, { intent: 'regular', replaceDirTab: tab }));
       }
       addSep();
     } else {
       const files = targets.filter(t => t.type === 'file');
       if (files.length) {
         addItem(`打开选中的 ${files.length} 个文件`, () => {
-          for (const f of files) window.Viewer?.openFile?.(f.path, { intent: 'regular' });
+          files.forEach((f, idx) => window.Viewer?.openFile?.(f.path, { intent: 'regular', replaceDirTab: idx === 0 ? tab : null }));
         });
         addSep();
       }
@@ -668,15 +668,15 @@ const DirGrid = (() => {
       }
       syncSelectionUI(tab, ctx);
     });
-    card.addEventListener('dblclick', () => {
+    card.addEventListener('dblclick', (ev) => {
       if (item.type === 'dir') navigateDir(tab, ctx, item.path);
-      else window.Viewer?.openFile?.(item.path, { intent: 'regular' });
+      else window.Viewer?.openFile?.(item.path, { intent: 'regular', replaceDirTab: (ev.ctrlKey || ev.metaKey) ? null : tab });
     });
     card.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
         ev.preventDefault();
         if (item.type === 'dir') navigateDir(tab, ctx, item.path);
-        else window.Viewer?.openFile?.(item.path, { intent: 'regular' });
+        else window.Viewer?.openFile?.(item.path, { intent: 'regular', replaceDirTab: (ev.ctrlKey || ev.metaKey) ? null : tab });
       }
     });
     card.addEventListener('contextmenu', (ev) => openContextMenu(ev, tab, ctx, item));

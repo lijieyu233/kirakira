@@ -11,7 +11,8 @@ window.EditorPanes = (() => {
       const head=document.createElement('div');head.className='editor-pane-head';group.head=head;
       const strip=document.createElement('div');strip.className='editor-pane-tabs';strip.setAttribute('role','tablist');strip.setAttribute('aria-label',label(group)+'的标签');group.strip=strip;
       strip.addEventListener('wheel',e=>{if(strip.scrollWidth>strip.clientWidth){e.preventDefault();strip.scrollLeft+=Math.abs(e.deltaY)>Math.abs(e.deltaX)?e.deltaY:e.deltaX;}},{passive:false});
-      const close=document.createElement('button');close.className='vt-btn';close.title='关闭此编辑组（保留全部标签和未保存内容）';close.setAttribute('aria-label','关闭此编辑组');close.innerHTML=icon('close');close.onclick=()=>adapter.collapse(groups.find(g=>g!==group));
+      const close=document.createElement('button');close.className='vt-btn editor-pane-close';close.title='关闭此编辑组（保留全部标签和未保存内容）';close.setAttribute('aria-label','关闭此编辑组');close.innerHTML=icon('close');close.onclick=()=>adapter.collapse(groups.find(g=>g!==group));
+      group.closeBtn=close;
       const actions=document.createElement('div');actions.className='pane-tab-actions';group.actions=actions;
       const fileActions=document.createElement('div');fileActions.className='file-actions';fileActions.setAttribute('role','group');fileActions.setAttribute('aria-label','当前文件操作');group.fileActions=fileActions;
       head.append(strip,actions,close);section.append(head,fileActions,view);view.classList.add('editor-pane-view');groups.push(group);

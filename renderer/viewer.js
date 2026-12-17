@@ -4,6 +4,7 @@ const Viewer = (() => {
   const tabScroll = document.getElementById('tab-scroll');
   const mainTabActions = document.getElementById('tab-common-actions');
   const mainFileActions = document.getElementById('tab-actions');
+  const isBookTab = (t) => !!t && (!!t.reader || !!t.readingPdf || !!t.readingDocx || !!t.lockedBook);
   // 标签栏隐藏了原生滚动条（CSS），滚动交给滚轮：鼠标在标签上上下滚 = 左右滚。
   // IDE 惯例；一条灰滚动条比它下面的几个标签还抢眼（用户截图反馈）。
   if (tabScroll) {
@@ -46,12 +47,29 @@ const Viewer = (() => {
   function paneFor(tab){return paneLayout?.groups.find(group=>group===activePane&&group.tabIds.includes(tab?.id))||paneLayout?.groups.find(group=>group.tabIds.includes(tab?.id));}
   function assignPaneTabs(){
     if(!paneLayout?.visible)return;
+    if(currentWorkspaceKey==='bookshelf'){
+      const g0=paneLayout.groups[0],g1=paneLayout.groups[1];
+      const bookTab=tabs.find(t=>t.lockedBook);
+      const bookId=bookTab?.id||null;
+      g0.tabIds=bookId?[bookId]:[];
+      if(g1){
+        const existing=g1.tabIds.filter(id=>id!==bookId&&tabs.some(t=>t.id===id));
+        const seen=new Set(existing);
+        const rest=tabs.filter(t=>t.id!==bookId&&!seen.has(t.id)).map(t=>t.id);
+        g1.tabIds=[...existing,...rest];
+      }
+      return;
+    }
     const assigned=new Set();
     for(const group of paneLayout.groups)group.tabIds=[...new Set(group.tabIds)].filter(id=>tabs.some(t=>t.id===id)&&assigned.add(id));
     for(const tab of tabs)if(!assigned.has(tab.id))activePane.tabIds.push(tab.id);
   }
+  function canSilentlyReplaceTab(tab){
+    return !!(tab&&!tab.dirty&&!tab.lockedBook&&!tab.pinned&&!tab.dir&&tab.retention!=='dirty'&&!tab.formatBusy&&!saveQueues.has(DocumentPaths.key(tab.path)));
+  }
   function refreshPanes(){paneLayout?.refresh(activePane);}
   function closePaneTab(group,tab){
+    if(tab?.lockedBook)return false;
     if(!paneLayout?.visible||!group)return requestClose([tab]);
     const other=paneLayout.groups.find(g=>g!==group&&g.tabIds.includes(tab.id));
     if(!other){focusPane(group);return requestClose([tab]);}
@@ -83,23 +101,49 @@ const Viewer = (() => {
   }
   function splitEditor(orientation='horizontal',move=false){
     if(!['horizontal','vertical'].includes(orientation)||Modal.stack.length)return false;
-    const tab=currentTab();if(!tab||tab.reader){MI.toast('请先打开需要拆分的文档','err');return false;}
+    const tab=currentTab();if(!tab){MI.toast('请先打开需要拆分的文档','err');return false;}
+    const bookTab = isBookTab(tab);
+    const lockedBookTab = currentWorkspaceKey==='bookshelf' ? tabs.find(t=>t.lockedBook) : null;
+    if(tab.reader&&currentWorkspaceKey!=='bookshelf'&&!tab.lockedBook){MI.toast('请先打开需要拆分的文档','err');return false;}
+    if(tab.lockedBook||lockedBookTab)move=false;
     App.backToEditor();keepTab(tab);
     if(!paneLayout?.visible){
-      storePane();paneLayout=EditorPanes.create(viewer,{focus:focusPane,collapse:collapsePanes});
-      const groups=paneLayout.ensure();Object.assign(groups[0],{tabIds:tabs.map(t=>t.id),tabId:activeTabId,cm:cmApi,generation:viewGeneration,blame:blameOn,states:activePane.states,modes:activePane.modes});activePane=groups[0];
-      // 同一图表只有一个写入画布，避免两个跨域编辑器各自提交完整 XML。
-      const secondTab = isDrawio(tab.name) ? null : tab;
-      paneLayout.setOrientation(orientation);groups[1].tabIds=secondTab?[tab.id]:[];groups[1].modes.set(tab.id,tab.mode);
-      const initial=groups[0].states.get(tab.id);if(initial)groups[1].states.set(tab.id,{...initial});
-      if(move){groups[1].tabIds=[];renderPane(groups[1],null);moveTabToPane(tab,1,true);}
-      else{renderPane(groups[1],secondTab);focusPane(groups[1]);focusEditor();}
+      if(lockedBookTab){
+        const companionTab = tab!==lockedBookTab ? tab : null;
+        if(companionTab)activate(tabs.indexOf(lockedBookTab),{history:false});
+        storePane();paneLayout=EditorPanes.create(viewer,{focus:focusPane,collapse:collapsePanes});
+        const groups=paneLayout.ensure();
+        Object.assign(groups[0],{tabIds:[lockedBookTab.id],tabId:lockedBookTab.id,cm:cmApi,generation:viewGeneration,blame:blameOn,states:activePane.states,modes:activePane.modes});
+        activePane=groups[0];
+        const nonBookIds=tabs.filter(t=>t.id!==lockedBookTab.id).map(t=>t.id);
+        const rightTab=companionTab||(nonBookIds.length?tabs.find(t=>t.id===nonBookIds.at(-1)):null);
+        paneLayout.setOrientation(orientation);
+        groups[1].tabIds=nonBookIds;
+        if(rightTab)groups[1].modes.set(rightTab.id,rightTab.mode);
+        renderPane(groups[1],rightTab);
+        focusPane(groups[1]);
+        if(!rightTab)void window.ReadingSpace?.onSplitOpened?.(groups[1]);
+        else focusEditor();
+      }else{
+        storePane();paneLayout=EditorPanes.create(viewer,{focus:focusPane,collapse:collapsePanes});
+        const groups=paneLayout.ensure();Object.assign(groups[0],{tabIds:tabs.map(t=>t.id),tabId:activeTabId,cm:cmApi,generation:viewGeneration,blame:blameOn,states:activePane.states,modes:activePane.modes});activePane=groups[0];
+        // 同一图表或书籍只有一个主画布/阅读实例，避免右侧分屏克隆同一本阅读器。
+        const secondTab = (isDrawio(tab.name) || bookTab) ? null : tab;
+        paneLayout.setOrientation(orientation);groups[1].tabIds=secondTab?[tab.id]:[];if(secondTab)groups[1].modes.set(tab.id,tab.mode);
+        const initial=groups[0].states.get(tab.id);if(secondTab&&initial)groups[1].states.set(tab.id,{...initial});
+        if(move){groups[1].tabIds=[];renderPane(groups[1],null);moveTabToPane(tab,1,true);}
+        else{
+          renderPane(groups[1],secondTab);focusPane(groups[1]);
+          if(bookTab&&currentWorkspaceKey==='bookshelf')void window.ReadingSpace?.onSplitOpened?.(groups[1]);
+          else focusEditor();
+        }
+      }
     }else paneLayout.setOrientation(orientation);
     renderTabs();window.Session?.save();return true;
   }
   function moveTabToPane(tab,index,keepEmpty=false){
     if(typeof tab==='number')tab=tabs.find(t=>t.id===tab);
-    const target=paneLayout?.groups[index];if(!target||!tabs.includes(tab)||tab.reader||Modal.stack.length)return false;
+    const target=paneLayout?.groups[index];if(!target||!tabs.includes(tab)||tab.lockedBook||tab.reader||(currentWorkspaceKey==='bookshelf'&&index===0)||Modal.stack.length)return false;
     assignPaneTabs();const source=paneFor(tab);if(source===target){focusPane(target);activate(tabs.indexOf(tab));return true;}
     keepTab(tab);
     // 先卸下旧视图再建新视图，复用同一份正文及CM状态，避免产生双份保存身份。
@@ -124,6 +168,7 @@ const Viewer = (() => {
       group.generation++;
     }
     paneLayout.destroy(keep);paneLayout=null;tabbar.classList.remove('split-layout');storePane();
+    if(currentWorkspaceKey==='bookshelf')window.ReadingSpace?.syncSplitButton?.();
     if(!quiet){renderTabs();refreshSelectionStatus();App.refreshOutline(currentTab());focusEditor();}
     return true;
   }
@@ -157,15 +202,41 @@ const Viewer = (() => {
     enter: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"/></svg>',
     exit: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h4V2m8 4h-4V2M6 14v-4H2m8 4v-4h4"/></svg>',
   };
+  function toggleSplitDirection(direction = 'horizontal') {
+    if (paneLayout?.visible && paneLayout.orientation === direction) {
+      const keep = currentWorkspaceKey === 'bookshelf'
+        ? (paneLayout.groups.find((g) => g.tabIds.some((id) => tabs.find((t) => t.id === id)?.lockedBook)) || paneLayout.groups[0])
+        : activePane;
+      return collapsePanes(keep);
+    }
+    return Shortcuts.execute('editor-split-' + direction);
+  }
   function renderPaneActions(tabActions){
     const controls=document.createElement('div');controls.className='editor-pane-actions';
     if(window.EditorPanes){
-      for(const [direction,title]of [['horizontal',paneLayout?.visible?'左右排列':'向右拆分'],['vertical',paneLayout?.visible?'上下排列':'向下拆分']]){
-        const button=document.createElement('button');button.className='vt-btn';button.title=title;button.setAttribute('aria-label',title);button.setAttribute('aria-pressed',String(paneLayout?.visible&&paneLayout.orientation===direction));button.innerHTML=EditorPanes.icon(direction);
-        button.dataset.shortcutAction='editor-split-'+direction;
-        button.onclick=()=>Shortcuts.execute(button.dataset.shortcutAction);controls.append(button);
-      }
-      if(paneLayout?.visible){const button=document.createElement('button');button.className='vt-btn';button.title='合并编辑区';button.setAttribute('aria-label','合并编辑区');button.innerHTML=EditorPanes.icon('merge');button.dataset.shortcutAction='editor-unsplit';button.onclick=()=>Shortcuts.execute('editor-unsplit');controls.append(button);}
+      const hOn=!!(paneLayout?.visible&&paneLayout.orientation==='horizontal');
+      const hBtn=document.createElement('button');
+      hBtn.type='button';
+      hBtn.className='vt-btn';
+      hBtn.title=hOn?'再次点击合并回单栏':(paneLayout?.visible?'切换为左右分栏':'左右分栏');
+      hBtn.setAttribute('aria-label',hOn?'合并回单栏':'左右分栏');
+      hBtn.setAttribute('aria-pressed',String(hOn));
+      hBtn.innerHTML=EditorPanes.icon('horizontal');
+      hBtn.dataset.shortcutAction='editor-split-horizontal';
+      hBtn.onclick=()=>toggleSplitDirection('horizontal');
+      controls.append(hBtn);
+
+      const vOn=!!(paneLayout?.visible&&paneLayout.orientation==='vertical');
+      const vBtn=document.createElement('button');
+      vBtn.type='button';
+      vBtn.className='vt-btn';
+      vBtn.title=vOn?'再次点击合并回单栏':(paneLayout?.visible?'切换为上下分栏':'上下分栏');
+      vBtn.setAttribute('aria-label',vOn?'合并回单栏':'上下分栏');
+      vBtn.setAttribute('aria-pressed',String(vOn));
+      vBtn.innerHTML=EditorPanes.icon('vertical');
+      vBtn.dataset.shortcutAction='editor-split-vertical';
+      vBtn.onclick=()=>toggleSplitDirection('vertical');
+      controls.append(vBtn);
     }
     const fsActive=!!window.App?.isEditorFullscreen?.();
     const fsKeys=(window.Shortcuts?.effectiveKeys?.('editor-fullscreen')||['f11']).map(k=>k.split('+').map(p=>/^f\d+$/i.test(p)?p.toUpperCase():p[0].toUpperCase()+p.slice(1)).join('+')).join(' / ');
@@ -176,6 +247,19 @@ const Viewer = (() => {
     fsBtn.dataset.shortcutAction='editor-fullscreen';
     fsBtn.onclick=()=>window.Shortcuts?Shortcuts.execute('editor-fullscreen'):window.App?.toggleEditorFullscreen?.();
     controls.append(fsBtn);
+    if(currentWorkspaceKey==='study'){
+      const aiOn=!!window.App?.isAiVisible?.();
+      const aiBtn=document.createElement('button');
+      aiBtn.type='button';
+      aiBtn.className='vt-btn space-ai-toggle-btn'+(aiOn?' active':'');
+      aiBtn.dataset.spaceAiToggle='1';
+      aiBtn.title='展开/收起 AI 助手 (Alt+1)';
+      aiBtn.setAttribute('aria-label','AI 助手');
+      aiBtn.setAttribute('aria-pressed',String(aiOn));
+      aiBtn.innerHTML='<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 1.8l1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9L2.4 5.8l2.9-1.1z"/><path d="M11.9 9l.65 1.75L14.3 11.4l-1.75.65L11.9 13.8l-.65-1.75L9.5 11.4l1.75-.65z"/></svg>';
+      aiBtn.onclick=()=>window.App?.toggleAi?.();
+      controls.append(aiBtn);
+    }
     tabActions.append(controls);
   }
   function characterCount(text) {
@@ -219,13 +303,20 @@ const Viewer = (() => {
     try{localStorage.setItem('myide-preview-tabs',String(!!enabled));}catch(e){MI.toast('预览标签设置未保存：'+String(e.message||e),'err');return false;}
     previewSequence++;previewFeedback='';if(!enabled)for(const tab of tabs)tab.retention='regular';renderTabs();return true;
   }
-  function orderPinned(){tabs.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned));}
+  function orderPinned(){
+    tabs.sort((a,b)=>{
+      const ra=a.lockedBook?2:a.pinned?1:0;
+      const rb=b.lockedBook?2:b.pinned?1:0;
+      return rb-ra;
+    });
+  }
   function setPinned(tab=currentTab(),pinned=true){
     if(!tab||!tabs.includes(tab)||closePending.has(tab.id)||pathBusy(tab.path)){MI.toast('标签正在关闭或迁移，请完成后再固定', 'err');return false;}
+    if(tab.lockedBook&&!pinned)return false;
     tab.pinned=!!pinned;if(pinned)tab.retention='regular';orderPinned();renderTabs();return true;
   }
-  function closeUnpinned(){return requestClose(tabs.filter(tab=>!tab.pinned));}
-  function closeOthers(tab=currentTab()){return requestClose(tabs.filter(other=>other!==tab&&!other.pinned));}
+  function closeUnpinned(){return requestClose(tabs.filter(tab=>!tab.pinned&&!tab.lockedBook));}
+  function closeOthers(tab=currentTab()){return requestClose(tabs.filter(other=>other!==tab&&!other.pinned&&!other.lockedBook));}
   let saveTimer = null;
 
   function extOf(name) { return (name.split('.').pop() || '').toLowerCase(); }
@@ -248,7 +339,7 @@ const Viewer = (() => {
   }
   function canChooseEncoding(tab) {
     const ext = extOf(tab.name);
-    return !tab.reader && !tab.dir && !tab.tooLarge && !tab.htmlDiskPreview && tab.mode != null && !IMG_EXTS.has(ext) && !MEDIA_EXTS.has(ext) && !OFFICE_EXTS.has(ext) && !OFFICE_OLD_EXTS.has(ext);
+    return !isBookTab(tab) && !tab.dir && !tab.tooLarge && !tab.htmlDiskPreview && tab.mode != null && !IMG_EXTS.has(ext) && !MEDIA_EXTS.has(ext) && !OFFICE_EXTS.has(ext) && !OFFICE_OLD_EXTS.has(ext);
   }
   function updateFormatStatus(tab) {
     if (tab === currentTab() && window.App) App.updateStatusbar({
@@ -520,12 +611,22 @@ const Viewer = (() => {
     NavigationHistory.finish(ticket,captureLocation());return tab?.error?{ok:false,error:tab.error}:{ok:true};
   }
   async function openFileRaw(path, options = {}) {
-    if(paneLayout?.visible&&(options.reader||window.Reader?.archive(path)))collapsePanes(activePane,true);
+    if(paneLayout?.visible){
+      if(Number.isInteger(options.paneIndex)&&paneLayout.groups[options.paneIndex]){
+        focusPane(paneLayout.groups[options.paneIndex]);
+      }else if(options.lockedBook){
+        focusPane(paneLayout.groups[0]);
+      }else if(currentWorkspaceKey==='bookshelf'&&!options.reader&&!options.readingPdf&&!options.readingDocx){
+        focusPane(paneLayout.groups[1]||paneLayout.groups[0]);
+      }else if((options.reader||window.Reader?.archive(path))&&currentWorkspaceKey!=='bookshelf'){
+        collapsePanes(activePane,true);
+      }
+    }
     const existing=tabs.find(tab=>DocumentPaths.key(tab.path)===DocumentPaths.key(path));
     if(!existing&&pendingPreview?.isCurrent()&&!pendingPreview.settled&&DocumentPaths.key(pendingPreview.path)===DocumentPaths.key(path)){
       if(options.intent!=='browse')pendingPreview.keep=true;return pendingPreview.promise;
     }
-    if(options.intent==='browse'&&previewEnabled()&&!existing&&!options.reader&&!isDrawio(path)&&!window.Reader?.archive(path))return openPreviewFile(path,options);
+    if(options.intent==='browse'&&previewEnabled()&&!existing&&!options.reader&&!options.lockedBook&&!isDrawio(path)&&!window.Reader?.archive(path))return openPreviewFile(path,options);
     previewSequence++;previewFeedback='';
     if(pathBusy(path)){MI.toast('路径迁移正在进行，请完成后再打开', 'err');return;}
     // 占据主区的工具窗口（浏览器 / 任务依赖图）会盖住编辑区：打开文件先让位（PyCharm 式）
@@ -539,9 +640,18 @@ const Viewer = (() => {
     }
     recordRecent(path);
     const name = path.split(/[\\/]/).pop();
+    const replaceDirTab = (options.replaceDirTab && tabs.includes(options.replaceDirTab) && options.replaceDirTab.dir && !options.lockedBook && !options.reader && !options.readingPdf && !options.readingDocx) ? options.replaceDirTab : null;
+    const replacePane = (replaceDirTab && paneLayout?.visible) ? paneFor(replaceDirTab) : null;
+    if (replacePane) focusPane(replacePane);
     const i = tabs.findIndex((t) => DocumentPaths.key(t.path) === DocumentPaths.key(path));
     if (i >= 0) {
       const target=tabs[i],rootAtOpen=window.App?.root;
+      if(options.lockedBook){
+        target.lockedBook=true;target.pinned=true;target.retention='regular';
+        if(options.bookTitle)target.bookTitle=options.bookTitle;
+        if(options.bookId)target.bookId=options.bookId;
+        orderPinned();
+      }
       if(options.reader&&!target.reader){
         if(target.dirty||target.formatBusy||saveQueues.has(DocumentPaths.key(target.path))){MI.toast('请先保存 TXT，再切换阅读模式','err');return;}
         target.reader=true;target.binary=true;target.mode=null;target.content=null;target.cmState=null;if(target===currentTab())renderView();
@@ -550,18 +660,37 @@ const Viewer = (() => {
       }
       if(options.intent!=='browse')keepTab(target);
       if(options.focusRequest)navigationFocus.set(target.id,options.focusRequest);
+      if(replacePane && !replacePane.tabIds.includes(target.id)) replacePane.tabIds.push(target.id);
       if(target!==currentTab())activate(tabs.indexOf(target),{history:false});else renderTabActions();
+      if(replaceDirTab && tabs.includes(replaceDirTab) && replaceDirTab !== target && (!paneLayout?.visible || paneFor(target) === replacePane)) commitClose([replaceDirTab]);
       // 已打开的标签也要同步树高亮（否则高亮不切换）
       if (window.Tree&&options.reveal!==false) Tree.reveal(path);
       return;
     }
     const tab = { id: ++nextTabId, editRevision: 0, savedRevision: 0, path, name, retention:'regular', dirty: false, content: null, mode: null, error: null, tooLarge: false, binary: false, encoding: 'utf8' };
-    tab.reader=options.reader===true||!!window.Reader?.archive(path);
+    tab.reader=options.reader===true||(!options.readingPdf&&!options.readingDocx&&!!window.Reader?.archive(path));
+    if(options.readingPdf)tab.readingPdf=true;
+    if(options.readingDocx)tab.readingDocx=true;
+    if(options.lockedBook){
+      tab.lockedBook=true;
+      tab.pinned=true;
+      if(options.bookTitle)tab.bookTitle=options.bookTitle;
+      if(options.bookId)tab.bookId=options.bookId;
+    }
     if(options.focusRequest)navigationFocus.set(tab.id,options.focusRequest);
-    tabs.push(tab);
-    activate(tabs.length - 1,{history:false});
+    const replaceAt = replaceDirTab ? tabs.indexOf(replaceDirTab) : -1;
+    if (replaceAt >= 0) tabs.splice(replaceAt, 0, tab);
+    else tabs.push(tab);
+    if (replacePane && replaceDirTab) {
+      const pos = replacePane.tabIds.indexOf(replaceDirTab.id);
+      if (pos >= 0) replacePane.tabIds.splice(pos, 0, tab.id);
+      else replacePane.tabIds.push(tab.id);
+    }
+    orderPinned();
+    activate(tabs.indexOf(tab),{history:false});
+    if (replaceDirTab && tabs.includes(replaceDirTab)) commitClose([replaceDirTab]);
     // 树定位（打开文件后展开目录链并高亮）
-    if (window.Tree) Tree.reveal(path);
+    if (window.Tree&&options.reveal!==false) Tree.reveal(path);
     tab.loadPromise = MI.perf('viewer.openFile ' + name, () => loadTab(tab), 500);
     await tab.loadPromise;
   }
@@ -573,20 +702,26 @@ const Viewer = (() => {
       const tool = App.getTool();
       if (tool === 'browser' || tool === 'clipboard' || tool === 'quick-launch' || tool === 'bookshelf' || tool === 'remote') App.backToEditor();
     }
+    if (paneLayout?.visible && currentWorkspaceKey === 'bookshelf' && paneLayout.groups[1]) focusPane(paneLayout.groups[1]);
     const clean = dirPath.replace(/[\\/]+$/, '') || dirPath;
     const key = DocumentPaths.key(clean);
     const highlightPath = typeof options.highlightPath === 'string' ? options.highlightPath : '';
+    const replaceTab = (!options.newTab && options.replaceTab && tabs.includes(options.replaceTab) && canSilentlyReplaceTab(options.replaceTab)) ? options.replaceTab : null;
+    const replacePane = (replaceTab && paneLayout?.visible) ? paneFor(replaceTab) : null;
+    if (replacePane && !(currentWorkspaceKey === 'bookshelf' && replacePane.index === 0)) focusPane(replacePane);
     if (!options.newTab) {
       const existing = tabs.find(t => t.dir && DocumentPaths.key(t.path) === key);
       if (existing) {
         if (highlightPath) existing.pendingHighlight = highlightPath;
+        if (replacePane && !replacePane.tabIds.includes(existing.id)) replacePane.tabIds.push(existing.id);
         if (existing !== currentTab()) activate(tabs.indexOf(existing), { history: false });
         else { renderTabs(); window.DirGrid?.refreshVisible?.(); }
+        if (replaceTab && tabs.includes(replaceTab) && (!paneLayout?.visible || paneFor(existing) === replacePane)) commitClose([replaceTab]);
         if (highlightPath) window.DirGrid?.highlightPath?.(existing, highlightPath);
         return existing;
       }
       if (options.reuseDirTab) {
-        const reusable = [...tabs].reverse().find(t => t.dir);
+        const reusable = [...tabs].reverse().find(t => t.dir && (!paneLayout?.visible || paneFor(t) === activePane));
         if (reusable) {
           reusable.path = clean;
           reusable.name = clean.split(/[\\/]/).pop() || clean;
@@ -598,6 +733,7 @@ const Viewer = (() => {
           if (highlightPath) reusable.pendingHighlight = highlightPath;
           if (reusable !== currentTab()) activate(tabs.indexOf(reusable), { history: false });
           else { renderTabs(); window.DirGrid?.navigateTo?.(reusable, clean, highlightPath); }
+          if (replaceTab && tabs.includes(replaceTab) && (!paneLayout?.visible || paneFor(reusable) === replacePane)) commitClose([replaceTab]);
           return reusable;
         }
       }
@@ -610,8 +746,17 @@ const Viewer = (() => {
       tooLarge: false, binary: true, encoding: 'utf8',
       pendingHighlight: highlightPath || '',
     };
-    tabs.push(tab);
-    activate(tabs.length - 1, { history: false });
+    const replaceAt = replaceTab ? tabs.indexOf(replaceTab) : -1;
+    if (replaceAt >= 0) tabs.splice(replaceAt, 0, tab);
+    else tabs.push(tab);
+    if (replacePane && replaceTab) {
+      const pos = replacePane.tabIds.indexOf(replaceTab.id);
+      if (pos >= 0) replacePane.tabIds.splice(pos, 0, tab.id);
+      else replacePane.tabIds.push(tab.id);
+    }
+    orderPinned();
+    activate(tabs.indexOf(tab), { history: false });
+    if (replaceTab && tabs.includes(replaceTab)) commitClose([replaceTab]);
     return tab;
   }
   function syncTabMeta(tab) {
@@ -697,6 +842,14 @@ const Viewer = (() => {
       tab.binary=true;tab.content='';tab.mode='dir';tab.error=null;
       if(!detached)updateTabStateDom(tab);if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
     }
+    if(tab.readingPdf){
+      tab.binary=true;tab.content='';tab.mode='reading-pdf';tab.error=null;
+      if(!detached)updateTabStateDom(tab);if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
+    }
+    if(tab.readingDocx){
+      tab.binary=true;tab.content='';tab.mode='reading-docx';tab.error=null;
+      if(!detached)updateTabStateDom(tab);if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
+    }
     if(tab.reader||window.Reader?.archive(tab.path)){
       tab.reader=true;tab.binary=true;tab.content='';tab.mode='reader';
       try{await Reader.load(tab);}catch(e){tab.error=e.message;}
@@ -755,12 +908,12 @@ const Viewer = (() => {
   function activateRaw(i) {
     const target = tabs[i];
     if (!target) return;
-    if(target.reader&&paneLayout?.visible)collapsePanes(activePane,true);
+    if(target.reader&&paneLayout?.visible&&currentWorkspaceKey!=='bookshelf'&&!target.lockedBook)collapsePanes(activePane,true);
     if (['browser','clipboard','quick-launch','bookshelf','remote'].includes(window.App?.getTool())) App.backToEditor();
     previewSequence++;previewFeedback='';
-    const otherDrawioPane = isDrawio(target.name) && paneLayout?.groups.find(group => group !== activePane && group.tabId === target.id);
-    if (otherDrawioPane) {
-      focusPane(otherDrawioPane);
+    const otherLockedOrDrawioPane = (isDrawio(target.name) || isBookTab(target)) && paneLayout?.groups.find(group => group !== activePane && group.tabId === target.id);
+    if (otherLockedOrDrawioPane) {
+      focusPane(otherLockedOrDrawioPane);
       revealTab(target.id);
       return;
     }
@@ -797,11 +950,11 @@ const Viewer = (() => {
   }
   async function restoreSessionPosition(tab) {
     if(!tab.restoreLine&&tab.restoreScrollTop==null)return;
-    const top=tab.restoreScrollTop,root=window.App?.root,revision=tab.editRevision;
+    const top=tab.restoreScrollTop,root=window.App?.root,revision=tab.editRevision,revealSeq=tab.__revealSeq||0;
     if(tab.restoreLine)revealLine(tab.restoreLine);
     delete tab.restoreLine;delete tab.restoreScrollTop;
     if(top==null)return;
-    const valid=()=>tab===currentTab()&&window.App?.root===root&&tab.editRevision===revision;
+    const valid=()=>tab===currentTab()&&window.App?.root===root&&tab.editRevision===revision&&(tab.__revealSeq||0)===revealSeq;
     const apply=()=>{if(!valid())return;const {primary}=locationScrollers(tab);if(primary){primary.scrollTop=top;tab.scrollTop=primary.scrollTop;}};
     apply();
     // 光标恢复和CM挂载测量都可能滚动视口；布局结算后还原用户离开时的位置。
@@ -830,6 +983,12 @@ const Viewer = (() => {
   // 当前活动编辑器滚动到指定行（会话恢复用）
   function revealLine(n) {
     try {
+      const tab = currentTab();
+      if (tab) {
+        tab.__revealSeq = (tab.__revealSeq || 0) + 1;
+        delete tab.restoreLine;
+        delete tab.restoreScrollTop;
+      }
       if (cmApi && cmApi.gotoLine) cmApi.gotoLine(n);
     } catch {}
   }
@@ -1001,8 +1160,8 @@ const Viewer = (() => {
   const closePending = new Set();
   const closeDecisions = new Set();
   function closeTab(i) { const tab=tabs[i];return tab?closePaneTab(paneFor(tab),tab):requestClose([]); }
-  async function requestClose(candidates) {
-    const selected = [...new Set(candidates)].filter(t => tabs.includes(t));
+  async function requestClose(candidates, options = {}) {
+    const selected = [...new Set(candidates)].filter(t => tabs.includes(t) && (options.forceLocked === true || !t.lockedBook));
     if (!selected.length || selected.some(t => closePending.has(t.id))) return false;
     const root = MI.activeRoot;
     const snapshots = selected.map(t => ({ t, path: t.path, generation: t.pathGeneration || 0, revision: t.editRevision, content: t.content, pinned:!!t.pinned }));
@@ -1071,9 +1230,9 @@ const Viewer = (() => {
   }
   const tabWorkspaces = new Map();
   let currentWorkspaceKey = 'dev';
-  // 空间隔离切换（dev <-> study）：无损暂存/恢复当前空间的标签、未保存正文、选区与滚动位置，绝不关闭或销毁另一空间的标签。
+  // 空间隔离切换（dev / study / bookshelf）：无损暂存/恢复当前空间的标签、未保存正文、选区与滚动位置，绝不关闭或销毁另一空间的标签。
   function swapWorkspace(nextKey = 'dev') {
-    const key = nextKey === 'study' ? 'study' : 'dev';
+    const key = ['dev', 'study', 'bookshelf'].includes(nextKey) ? nextKey : 'dev';
     if (key === currentWorkspaceKey) return false;
     closeFind();
     clearTimeout(autosaveTimer);
@@ -1124,26 +1283,40 @@ const Viewer = (() => {
     renderView();
     return true;
   }
-  // 欢迎卡片属于未打开项目的工作台；项目内关完文件应留出空白编辑区。
+  // 欢迎卡片属于未打开项目的工作台；项目内或学习/阅读空间关完文件应留出空白编辑区。
   function syncEmptyState() {
-    empty.classList.toggle('visible', tabs.length === 0 && !window.App?.root);
+    empty.classList.toggle('visible', tabs.length === 0 && !window.App?.root && currentWorkspaceKey === 'dev');
   }
-  // 强制关闭全部标签（切换项目用，调用方负责 dirty 确认）
+  function releaseBookShells(tab) {
+    if (tab.reader || tab.readerInfo) window.Reader?.release?.(tab);
+    window.DirGrid?.release?.(tab);
+    try { (tab.pdfShell?.__realPdfDispose || tab.pdfShell?.__pdfDispose || tab.pdfShell?.previewDispose)?.(); } catch {}
+    try { tab.docxShell?.__docxDispose?.(); } catch {}
+    tab.pdfShell = null;
+    tab.docxShell = null;
+    tab.domEl = null;
+  }
+  // 强制关闭全部标签（切换项目或阅读空间换书用，调用方负责 dirty 确认）
   function closeAll() {
     previewSequence++;previewFeedback='';
     window.ClosedTabs?.reset();
     window.TabPicker?.invalidate();
     clearTimeout(autosaveTimer);
     for(const cancel of [...closeDecisions])cancel();
-    for(const tab of tabs){window.Reader?.release(tab);window.DirGrid?.release?.(tab);}
+    for(const tab of tabs)releaseBookShells(tab);
     collapsePanes(activePane,true);
     activePane.states.clear();activePane.modes.clear();
     tabs.length = 0;
     activeTabId = null;
+    focusedTabId = null;
+    if (cmApi) { cmApi.destroy(); cmApi = null; }
+    for (const child of [...viewer.children]) child.previewDispose?.();
+    viewer.innerHTML = '';
     syncEmptyState();
     renderTabs();
     renderView();
   }
+  function clearWorkspaceTabs() { closeAll(); }
   function doClose(i) {
     if(tabs[i])commitClose([tabs[i]]);
   }
@@ -1155,7 +1328,7 @@ const Viewer = (() => {
     const sameGroup=paneLayout?.visible?before.filter(t=>activePane.tabIds.includes(t.id)):before;
     const groupAt=sameGroup.indexOf(current);
     const successor=removed.has(current) ? sameGroup.slice(groupAt+1).find(t=>!removed.has(t)) || sameGroup.slice(0,groupAt).reverse().find(t=>!removed.has(t)) : current;
-    for(const tab of selected){window.Reader?.release(tab);window.DirGrid?.release?.(tab);}
+    for(const tab of selected)releaseBookShells(tab);
     for(let i=tabs.length-1;i>=0;i--)if(removed.has(tabs[i]))tabs.splice(i,1);
     if(paneLayout?.visible&&removed.has(current)){activeTabId=null;renderView();}
     else activeTabId=successor?.id ?? null;
@@ -1317,10 +1490,24 @@ const Viewer = (() => {
     const fileActions = paneLayout?.visible ? activePane.fileActions : mainFileActions;
     tabActions.replaceChildren();
     fileActions.replaceChildren();
-    renderPaneActions(tabActions);
+    const chromePane = paneLayout?.visible
+      ? (paneLayout.orientation === 'vertical' ? paneLayout.groups[0] : paneLayout.groups[paneLayout.groups.length - 1])
+      : null;
+    if (!paneLayout?.visible || activePane === chromePane) {
+      renderPaneActions(tabActions);
+    }
+    if (currentWorkspaceKey === 'bookshelf') {
+      try { window.ReadingSpace?.renderPaneChrome?.({ currentWorkspaceKey, tabbar, mainTabActions, paneLayout, group: activePane, chromePane, tabActions }); } catch {}
+    } else {
+      const pfx = document.getElementById('rs-tabbar-prefix');
+      if (pfx) { pfx.hidden = true; pfx.replaceChildren(); }
+      document.querySelectorAll('.editor-pane-head .rs-split-prefix').forEach((n) => n.remove());
+    }
     if(previewFeedback){const status=document.createElement('span');status.id='preview-tab-status';status.setAttribute('role','status');status.textContent=previewFeedback;status.title=previewFeedback;fileActions.appendChild(status);}
+    window.App?.syncFramelessChrome?.();
     const tab = currentTab();
     if (!tab || tab.dir) return;
+    if (tab.lockedBook) return;
     const filePath = document.createElement('div');
     filePath.className = 'file-actions-path';
     filePath.title = tab.path;
@@ -1341,6 +1528,7 @@ const Viewer = (() => {
           void openDir(seg.path, {
             newTab: !!(ev.ctrlKey || ev.metaKey),
             reuseDirTab: !(ev.ctrlKey || ev.metaKey),
+            replaceTab: !(ev.ctrlKey || ev.metaKey) ? tab : null,
             highlightPath: tab.path,
           });
         };
@@ -1731,7 +1919,7 @@ const Viewer = (() => {
       };
     }
     const { nameFont, pathFont } = cachedTabFonts;
-    const names=TabDescriptions.compact(entries.map(entry=>entry.name),nameWidth,value=>measure(value,nameFont));
+    const names=TabDescriptions.compact(entries.map((entry,i)=>tabs[i]?.lockedBook?(tabs[i].bookTitle||tabs[i].title||entry.name):entry.name),nameWidth,value=>measure(value,nameFont));
     const hints=TabDescriptions.compact(entries.map(entry=>entry.pathHint),hintWidth,value=>measure(value,pathFont));
     entries.forEach((entry,i)=>{const row=scope.querySelector('.tab[data-tab-id="'+entry.id+'"]');if(!row)return;
       const tnameEl=row.querySelector('.tname');if(tnameEl&&tnameEl.textContent!==names[i])tnameEl.textContent=names[i];
@@ -1838,6 +2026,7 @@ const Viewer = (() => {
     window.TabPicker?.refresh?.();
     if (wasTabFocus) focusTab(target.id);
     syncEmptyState();
+    window.App?.syncFramelessChrome?.();
     window.Tree?.syncOpenFiles?.();
     if (window.Session) Session.save();
     return true;
@@ -1856,38 +2045,43 @@ const Viewer = (() => {
     tabScroll.innerHTML = '';
     const renderTab=(t,i,owner)=>{
       const el = document.createElement('div');
-      el.className = 'tab' + (t.id === (owner?owner.tabId:activeTabId) ? ' active' : '')+(t.pinned?' pinned':'')+(t.retention==='preview'?' preview-tab':'');
-      const description=descriptors[i],select=document.createElement('button');select.type='button';select.className='tab-select';select.id='file-tab-'+t.id+(owner?'-'+owner.index:'');select.dataset.tabId=String(t.id);select.setAttribute('role','tab');select.setAttribute('aria-controls','viewer');select.setAttribute('aria-selected',String(t.id===(owner?owner.tabId:activeTabId)));select.setAttribute('aria-label',description.name+'，'+description.path+(description.status?'，'+description.status:''));select.tabIndex=t.id===(owner?(owner.tabIds.includes(focusedTabId)?focusedTabId:owner.tabId):focusedTabId)?0:-1;
+      const displayName = t.lockedBook ? (t.bookTitle || t.name) : t.name;
+      el.className = 'tab' + (t.id === (owner?owner.tabId:activeTabId) ? ' active' : '')+(t.pinned?' pinned':'')+(t.lockedBook?' locked-book':'')+(t.retention==='preview'?' preview-tab':'');
+      const description=descriptors[i],select=document.createElement('button');select.type='button';select.className='tab-select';select.id='file-tab-'+t.id+(owner?'-'+owner.index:'');select.dataset.tabId=String(t.id);select.setAttribute('role','tab');select.setAttribute('aria-controls','viewer');select.setAttribute('aria-selected',String(t.id===(owner?owner.tabId:activeTabId)));select.setAttribute('aria-label',displayName+'，'+description.path+(description.status?'，'+description.status:''));select.tabIndex=t.id===(owner?(owner.tabIds.includes(focusedTabId)?focusedTabId:owner.tabId):focusedTabId)?0:-1;
       select.onfocus=()=>{focusedTabId=t.id;for(const button of (owner?.strip||tabScroll).querySelectorAll('[role="tab"]'))button.tabIndex=button===select?0:-1;};
       const ti = document.createElement('span');
       ti.className = 'tic';
-      // 与侧栏树共用同一套类型图标（App.ftIcon），目录网格标签使用网格图标
+      // 与侧栏树共用同一套类型图标（App.ftIcon），目录网格标签使用网格图标，锁定书籍使用书本图标
       ti.innerHTML = t.dir
         ? '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" style="color:var(--accent)"><rect x="2.4" y="2.4" width="4.6" height="4.6" rx="1"/><rect x="9" y="2.4" width="4.6" height="4.6" rx="1"/><rect x="2.4" y="9" width="4.6" height="4.6" rx="1"/><rect x="9" y="9" width="4.6" height="4.6" rx="1"/></svg>'
-        : ((window.App && App.ftIcon) ? App.ftIcon(t.name) : ftIcon(t.name));
+        : t.lockedBook
+          ? '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5C5.8 2.1 3.5 2 1.5 2.8v10C3.6 12 5.8 12.2 8 13.5c2.2-1.3 4.4-1.5 6.5-.7v-10C12.5 2 10.2 2.1 8 3.5zM8 3.5v10"/></svg>'
+          : ((window.App && App.ftIcon) ? App.ftIcon(t.name) : ftIcon(t.name));
       ti.setAttribute('aria-hidden','true');select.appendChild(ti);
-      if(t.pinned){const pin=document.createElement('span');pin.className='tab-pin';pin.title='固定标签';pin.setAttribute('aria-hidden','true');pin.innerHTML='<svg class="ic" viewBox="0 0 16 16"><path d="M5 2.5h6M6 2.5v4L3.8 9h8.4L10 6.5v-4M8 9v4.5"/></svg>';select.appendChild(pin);}
+      if(t.pinned&&!t.lockedBook){const pin=document.createElement('span');pin.className='tab-pin';pin.title='固定标签';pin.setAttribute('aria-hidden','true');pin.innerHTML='<svg class="ic" viewBox="0 0 16 16"><path d="M5 2.5h6M6 2.5v4L3.8 9h8.4L10 6.5v-4M8 9v4.5"/></svg>';select.appendChild(pin);}
       const state=document.createElement('span');state.className='tab-state';state.setAttribute('aria-hidden','true');state.textContent=t.mode==null?'…':t.error||t.mode==='error'?'!':t.dirty?'●':'';state.title=t.mode==null?'加载中':t.error||t.mode==='error'?'读取失败':t.dirty?'未保存':'';select.appendChild(state);
       if(t.retention==='preview'){const note=document.createElement('span');note.className='tab-retention';note.textContent='临时预览';note.setAttribute('aria-hidden','true');select.appendChild(note);}
       const label=document.createElement('span');label.className='tab-label';
       const nm = document.createElement('span');
       nm.className = 'tname';
       // 中段省略：保住编号前缀与扩展名（末尾省略会让一排 tab 全长得一样）
-      nm.textContent = t.name;label.appendChild(nm);
-      if(description.pathHint){const hint=document.createElement('span');hint.className='tpath';hint.textContent=description.pathHint;label.appendChild(hint);}select.appendChild(label);el.appendChild(select);
-      const x = document.createElement('button');x.type='button';x.tabIndex=-1;x.setAttribute('aria-label','关闭 '+description.name+'，'+description.path);
-      x.className = 'tclose';
-      x.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" style="width:11px;height:11px"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
-      x.onclick = (e) => { e.stopPropagation(); closePaneTab(owner,t); };
-      el.appendChild(x);
+      nm.textContent = displayName;label.appendChild(nm);
+      if(description.pathHint&&!t.lockedBook){const hint=document.createElement('span');hint.className='tpath';hint.textContent=description.pathHint;label.appendChild(hint);}select.appendChild(label);el.appendChild(select);
+      if (!t.lockedBook) {
+        const x = document.createElement('button');x.type='button';x.tabIndex=-1;x.setAttribute('aria-label','关闭 '+description.name+'，'+description.path);
+        x.className = 'tclose';
+        x.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" style="width:11px;height:11px"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
+        x.onclick = (e) => { e.stopPropagation(); closePaneTab(owner,t); };
+        el.appendChild(x);
+      }
       el.onclick = e => { if(!tabs.includes(t))return;if(e.detail>=2)keepTab(t);if(owner&&owner!==activePane)focusPane(owner);if(t!==currentTab())activate(tabs.indexOf(t)); };
       el.ondblclick=e=>{if(!e.target.closest('.tclose'))keepTab(t);};
       // 拖拽排序（手动实现：mousedown → mousemove → mouseup）
       el.dataset.path = t.path;
       el.dataset.tabId = String(t.id);
       el.onmousedown = (e) => startDrag(e, el, t);
-      // 中键关闭（浏览器/PyCharm 习惯）
-      el.onauxclick = (e) => { if (e.button === 1) { e.preventDefault(); closePaneTab(owner,t); } };
+      // 中键关闭（浏览器/PyCharm 习惯；锁定书籍不可关闭）
+      el.onauxclick = (e) => { if (e.button === 1 && !t.lockedBook) { e.preventDefault(); closePaneTab(owner,t); } };
       el.oncontextmenu = (e) => { e.preventDefault(); if(owner)focusPane(owner);ctxTabMenu(e.clientX, e.clientY, t); };
       el.title = t.path;
       if(owner){const following=owner.tabIds.slice(owner.tabIds.indexOf(t.id)+1).map(id=>owner.strip.querySelector('.tab[data-tab-id="'+id+'"]')).find(Boolean);owner.strip.insertBefore(el,following||null);}else tabScroll.appendChild(el);
@@ -1907,12 +2101,24 @@ const Viewer = (() => {
     }
     renderTabActions();
     storePane();refreshPanes();
-    if(paneLayout?.visible){const original=activePane;for(const group of paneLayout.groups){usePane(group);renderTabActions();}usePane(original);}
+    if(paneLayout?.visible){
+      const original=activePane;
+      for(const group of paneLayout.groups){
+        if(group.closeBtn){
+          const hasLockedBook=currentWorkspaceKey==='bookshelf'&&group.tabIds.some((id)=>tabs.find((t)=>t.id===id)?.lockedBook);
+          group.closeBtn.hidden=hasLockedBook;
+        }
+        usePane(group);
+        renderTabActions();
+      }
+      usePane(original);
+    }
     for(const group of paneLayout?.groups||[activePane]){if(group.tabId!=null)group.view.setAttribute('aria-labelledby','file-tab-'+group.tabId+(paneLayout?.visible?'-'+group.index:''));else group.view.removeAttribute('aria-labelledby');}
     fitTabLabels();for(const group of paneLayout?.groups||[])revealTab(group.tabId);window.TabPicker?.refresh();
     if(wasTabFocus)focusTab(tabs.some(tab=>tab.id===focusId)?focusId:activeTabId);
     else if(wasAll)document.querySelector('#tab-scroll .tab-all,.editor-pane-tabs .tab-all')?.focus({preventScroll:true});
     syncEmptyState();
+    window.App?.syncFramelessChrome?.();
     window.Tree?.syncOpenFiles?.();
     if (window.Session) Session.save();
   }
@@ -1933,13 +2139,13 @@ const Viewer = (() => {
   }
   function startDrag(e, el, tab) {
     clickRelease?.();cancelDrag();
-    if(e.button!==0||e.target.closest('.tclose')||!tabs.includes(tab))return;
+    if(tab.lockedBook||e.button!==0||e.target.closest('.tclose')||!tabs.includes(tab))return;
     const strip=el.parentElement,state={el,tab,strip,startX:e.clientX,startY:e.clientY,moved:false,root:MI.activeRoot,cleanup:null,target:null};dragState=state;
     const hint=document.createElement('div');hint.className='editor-tab-drop';hint.setAttribute('aria-hidden','true');
     const inside=(r,p)=>p.clientX>=r.left&&p.clientX<=r.right&&p.clientY>=r.top&&p.clientY<=r.bottom;
     const targetAt=p=>{
-      if(tab.reader)return null;
-      if(paneLayout?.visible){for(const group of paneLayout.groups)if(inside(group.section.getBoundingClientRect(),p)&&group!==paneFor(tab))return {group,rect:group.section.getBoundingClientRect()};}
+      if(isBookTab(tab))return null;
+      if(paneLayout?.visible){for(const group of paneLayout.groups)if(!(currentWorkspaceKey==='bookshelf'&&group.index===0&&!tab.lockedBook)&&inside(group.section.getBoundingClientRect(),p)&&group!==paneFor(tab))return {group,rect:group.section.getBoundingClientRect()};}
       else{const r=viewer.getBoundingClientRect();if(inside(r,p)){
         if(p.clientX>r.left+r.width*.65)return {direction:'horizontal',rect:{left:r.left+r.width/2,top:r.top,width:r.width/2,height:r.height}};
         if(p.clientY>r.top+r.height*.65)return {direction:'vertical',rect:{left:r.left,top:r.top+r.height/2,width:r.width,height:r.height/2}};
@@ -1953,9 +2159,12 @@ const Viewer = (() => {
       state.last=ev;state.target=targetAt(ev);
       if(state.target){const r=state.target.rect;Object.assign(hint.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px'});if(!hint.isConnected)document.body.append(hint);return;}
       hint.remove();if(!inside(strip.getBoundingClientRect(),ev))return;
-      const rows=[...strip.querySelectorAll('.tab')].filter(row=>row!==el&&row.classList.contains('pinned')===!!tab.pinned);
+      const rows=[...strip.querySelectorAll('.tab')].filter(row=>row!==el&&!row.classList.contains('locked-book')&&row.classList.contains('pinned')===!!tab.pinned);
       const ref=rows.find(row=>{const r=row.getBoundingClientRect();return ev.clientX<r.left+r.width/2;});
-      strip.insertBefore(el,ref||(tab.pinned?strip.querySelector('.tab:not(.pinned)')||strip.querySelector('.tab-all'):strip.querySelector('.tab-all')));
+      const fallback=tab.pinned?(strip.querySelector('.tab:not(.pinned)')||strip.querySelector('.tab-all')):strip.querySelector('.tab-all');
+      const targetRef=ref||fallback;
+      if(targetRef&&targetRef.classList.contains('locked-book'))strip.insertBefore(el,targetRef.nextSibling);
+      else strip.insertBefore(el,targetRef);
     };
     const onUp=ev=>{
       if(dragState!==state)return;
@@ -1996,29 +2205,32 @@ const Viewer = (() => {
     };
     mk('📋 复制完整路径', () => { MI.copyText(tab.path); });
     mk('📄 查看完整路径', () => window.TabPicker.open(tabButton(tab.id),tab.id));
-    mk(tab.pinned?'📌 取消固定标签':'📌 固定标签',()=>Shortcuts.execute(tab.pinned?'unpin-tab':'pin-tab',Shortcuts.context(tab)));
+    if(!tab.lockedBook)mk(tab.pinned?'📌 取消固定标签':'📌 固定标签',()=>Shortcuts.execute(tab.pinned?'unpin-tab':'pin-tab',Shortcuts.context(tab)));
     if(tab.retention==='preview')mk('📄 保留标签',()=>Shortcuts.execute('keep-tab',Shortcuts.context(tab)));
-    if(!tab.reader){
+    if(!tab.reader||tab.lockedBook){
       mk('◫ 向右拆分',()=>{activate(tabs.indexOf(tab));return splitEditor('horizontal');});
       mk('⬒ 向下拆分',()=>{activate(tabs.indexOf(tab));return splitEditor('vertical');});
-      mk('◫ 向右拆分并移动',()=>{activate(tabs.indexOf(tab));return paneLayout?.visible?(paneLayout.setOrientation('horizontal'),moveTabToPane(tab,1)):splitEditor('horizontal',true);});
-      mk('⬒ 向下拆分并移动',()=>{activate(tabs.indexOf(tab));return paneLayout?.visible?(paneLayout.setOrientation('vertical'),moveTabToPane(tab,1)):splitEditor('vertical',true);});
-      if(paneLayout?.visible){mk('↔ 移动到另一编辑组',()=>moveTabToPane(tab,paneFor(tab)?.index===0?1:0));mk('◻ 合并编辑区',()=>collapsePanes());}
+      if(!isBookTab(tab)){
+        mk('◫ 向右拆分并移动',()=>{activate(tabs.indexOf(tab));return paneLayout?.visible?(paneLayout.setOrientation('horizontal'),moveTabToPane(tab,1)):splitEditor('horizontal',true);});
+        mk('⬒ 向下拆分并移动',()=>{activate(tabs.indexOf(tab));return paneLayout?.visible?(paneLayout.setOrientation('vertical'),moveTabToPane(tab,1)):splitEditor('vertical',true);});
+        if(paneLayout?.visible)mk('↔ 移动到另一编辑组',()=>moveTabToPane(tab,paneFor(tab)?.index===0?1:0));
+      }
+      if(paneLayout?.visible)mk('◻ 合并编辑区',()=>collapsePanes());
     }
-    if (window.GitLog && GitLog.showFileHistory) mk('🕘 显示文件历史', () => Shortcuts.execute('file-history', Shortcuts.context(tab)));
+    if (window.GitLog && GitLog.showFileHistory && !tab.lockedBook) mk('🕘 显示文件历史', () => Shortcuts.execute('file-history', Shortcuts.context(tab)));
     if (tab.mode === 'edit') mk('⑂ Blame 注解', () => { if (tab !== currentTab()) activate(tabs.indexOf(tab)); toggleBlame(); });
-    // 以所在文件夹为项目根打开；文件就在当前项目根下时无意义，不显示
+    // 以所在文件夹为项目根打开；文件就在当前项目根下或锁定书籍时不显示
     const pdir = (tab.path || '').replace(/[\\/][^\\/]+$/, '');
-    if (pdir && pdir !== MI.activeRoot) mk('🗃 作为项目打开（所在文件夹）', () => { if (window.App) App.openProject(tab.path.replace(/[\\/][^\\/]+$/, '')); });
+    if (pdir && pdir !== MI.activeRoot && !tab.lockedBook && currentWorkspaceKey !== 'bookshelf') mk('🗃 作为项目打开（所在文件夹）', () => { if (window.App) App.openProject(tab.path.replace(/[\\/][^\\/]+$/, '')); });
     // 导出为 HTML：只在 Markdown 文件上出现（导出器复用预览的渲染管线，
     // 保证导出的就是所见的东西）。注意正则要 `\.` —— 写成 `.` 会匹配任意字符。
-    if (/\.(md|markdown)$/i.test(tab.name) && window.MdExport) mk('⇩ 导出为 HTML', () => MdExport.exportTab(tab));
-    mk('✕ 关闭', () => closePaneTab(paneFor(tab),tab));
-    const hasPinned=tabs.some(t=>t.pinned);
+    if (/\.(md|markdown)$/i.test(tab.name) && !tab.lockedBook && window.MdExport) mk('⇩ 导出为 HTML', () => MdExport.exportTab(tab));
+    if(!tab.lockedBook)mk('✕ 关闭', () => closePaneTab(paneFor(tab),tab));
+    const hasPinned=tabs.some(t=>t.pinned&&!t.lockedBook);
     mk(hasPinned?'🗂 关闭其他（保留固定）':'🗂 关闭其他', () => closeOthers(tab));
     mk(hasPinned?'🗑 关闭未固定标签':'🗑 关闭全部', () => closeUnpinned());
-    if(hasPinned)mk('🗑 关闭全部（含固定）', () => requestClose([...tabs]));
-    if(ClosedTabs.state().count)mk('↶ 重新打开关闭的文件', () => Shortcuts.execute('reopen-closed-file'));
+    if(hasPinned&&!tabs.every(t=>t.lockedBook))mk('🗑 关闭全部（含固定）', () => requestClose([...tabs]));
+    if(ClosedTabs.state().count&&currentWorkspaceKey!=='bookshelf')mk('↶ 重新打开关闭的文件', () => Shortcuts.execute('reopen-closed-file'));
     menu.classList.remove('hidden');
     const mw = menu.offsetWidth || 180, mh = menu.offsetHeight || 220;
     menu.style.left = Math.max(8, Math.min(x, window.innerWidth - mw - 8)) + 'px';
@@ -2095,7 +2307,9 @@ const Viewer = (() => {
     if (window.App) App.refreshOutline(tab);
 
     if(tab.dir){window.DirGrid?.mount?.(tab,viewer);return;}
-    if(tab.reader){Reader.mount(tab,viewer);return;}
+    if(tab.readingPdf){window.ReadingSpace?.mountPdfBook?.(tab,viewer);return;}
+    if(tab.readingDocx){window.ReadingSpace?.mountDocxBook?.(tab,viewer);return;}
+    if(tab.reader){Reader.mount(tab,viewer);tab.domEl=viewer.firstElementChild||null;return;}
     if (tab.mode === 'error') {
       const msg = document.createElement('div');
       msg.className = 'viewer-msg';
@@ -2826,6 +3040,10 @@ const Viewer = (() => {
       window.StudyPanel?.seekFromLink?.(ref);
       return;
     }
+    if (/^kira-book:\/\//i.test(String(href || '').trim())) {
+      void window.Reader?.navigateBookAnchor?.(href);
+      return;
+    }
     if (/^(https?:|mailto:)/i.test(href)) {
       if (window.myIDE && window.myIDE.shell) window.myIDE.shell.openExternal(href);
       return;
@@ -3006,7 +3224,7 @@ const Viewer = (() => {
     if(!paneLayout?.visible||tab.__syncing)return;
     tab.__syncing=true;
     try{for(const group of paneLayout.groups){
-      const source=group===activePane?(cmApi?.__tab===tab?cmApi.getValue():group.view.querySelector('textarea.editor')?.value):null;
+      const source=(group.cm?.__tab===tab?group.cm.getValue():null)??(group===activePane?(cmApi?.__tab===tab?cmApi.getValue():group.view.querySelector('textarea.editor')?.value):null);
       if(source!=null&&source.replace(/\r\n|\r/g,'\n')===tab.content.replace(/\r\n|\r/g,'\n'))continue;
       const api=group.cm?.__tab===tab?group.cm:null,stored=group.states.get(tab.id);
       if(api){
@@ -3287,7 +3505,7 @@ const Viewer = (() => {
   }
   function canExternalReload(t) {
     if (!t || t.dirty || t.error || t.binary || t.tooLarge || t.formatBusy || pathBusy(t.path) || saveQueues.has(DocumentPaths.key(t.path))) return false;
-    if (t.content == null || t.reader || t.dir) return false;
+    if (t.content == null || isBookTab(t) || t.dir) return false;
     const ext = extOf(t.name);
     if (IMG_EXTS.has(ext) || MEDIA_EXTS.has(ext) || OFFICE_EXTS.has(ext) || OFFICE_OLD_EXTS.has(ext)) return false;
     return true;
@@ -3504,13 +3722,41 @@ const Viewer = (() => {
     renderView();
   }
 
-  // 外部工具（如学习工作台 Frontmatter / 笔记速记）在内存视图中无损更新正文，避免写盘冲突
-  function replaceTabContent(filePath, nextContent, { changes = null } = {}) {
+  // 外部工具（如学习工作台 Frontmatter / 笔记速记 / 伴读静态追加）在内存视图中无损更新正文，避免写盘冲突
+  function replaceTabContent(filePath, nextContent, { changes = null, silentExternal = false, diskVersion = null } = {}) {
     const key = DocumentPaths.key(filePath);
     const tab = tabs.find((t) => DocumentPaths.key(t.path) === key);
-    if (!tab || tab.content == null || tab.error || tab.binary || tab.tooLarge || tab.reader || tab.dir || pathBusy(tab.path)) return false;
+    if (!tab || tab.content == null || tab.error || tab.binary || tab.tooLarge || isBookTab(tab) || tab.dir || pathBusy(tab.path)) return false;
     const text = String(nextContent == null ? '' : nextContent);
     const api = cmApi?.__tab === tab ? cmApi : paneLayout?.groups.find((g) => g.cm?.__tab === tab)?.cm;
+    if (silentExternal && !tab.dirty) {
+      tab.content = text;
+      tab.__hadContent = String(text).trim() !== '';
+      tab.__loadRevision = tab.editRevision;
+      if (diskVersion) tab.diskVersion = diskVersion;
+      if (tab !== currentTab()) tab.cmState = null;
+      if (api) {
+        tab.__extLoading = true;
+        try {
+          if (typeof api.setValue === 'function') api.setValue(text);
+          else if (api.view) api.view.dispatch({ changes: changes || { from: 0, to: api.view.state.doc.length, insert: text }, effects: TextLines.reset(text) });
+        } finally { tab.__extLoading = false; }
+      } else if (tab.ta?.isConnected) {
+        tab.__extLoading = true;
+        try {
+          const start = tab.ta.selectionStart, end = tab.ta.selectionEnd;
+          tab.ta.value = text;
+          tab.ta.setSelectionRange(Math.min(start, text.length), Math.min(end, text.length));
+          tab.ta.dispatchEvent(new Event('input', { bubbles: true }));
+        } finally { tab.__extLoading = false; }
+      } else if (tab === currentTab() && tab.mode === 'preview') {
+        renderView();
+      }
+      syncPaneDocument(tab);
+      updateFormatStatus(tab);
+      if (tab === currentTab() && window.App) App.refreshOutline(tab);
+      return true;
+    }
     if (api?.view) {
       const docLen = api.view.state.doc.length;
       const specChanges = changes || { from: 0, to: docLen, insert: text };
@@ -3546,6 +3792,9 @@ const Viewer = (() => {
   return {
     editorFor:tab=>cmApi?.__tab===tab?cmApi:paneLayout?.groups.find(group=>group.cm?.__tab===tab)?.cm,
     replaceTabContent,
+    clearWorkspaceTabs,
+    isSplit: () => !!paneLayout?.visible,
+    getPaneCount: () => paneLayout?.visible ? paneLayout.groups.length : 1,
     splitEditor, moveTabToPane, collapsePanes, paneState, restorePanes, focusPaneByIndex, leaveReader, openFile, openDir, syncTabMeta, navigateTo, closeTab, closeAll, activate, addLazyTab, batchTabs, saveTab, saveAllDirty, openFind, recentFiles, revealLine, navigateToHit, captureLocation, restoreLocation, focusTab, focusEditor, reopenClosed, setPinned, closeUnpinned, closeOthers, keepTab, previewEnabled, setPreviewEnabled,
     zoomFont, applyFontSize, syncFontLabel, toggleMdMode, markdownInsertState, insertMarkdown, moveMarkdownLines, refreshSelectionStatus, renamed, withPathChange, withCreatedPathRemoval, withCopyChange, toggleBlame, showEncoding, saveWithEncoding, reopenWithEncoding, showSaveRecovery, saveCopy,
     get cm() { return cmApi; },

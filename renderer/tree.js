@@ -326,6 +326,7 @@ const Tree = (() => {
       try { window.myIDE.fs.watch(p); } catch {}
     }
     if (!isOpenView()) syncOpenFiles();
+    invalidateAll();
     render();
   }
 
@@ -2495,7 +2496,7 @@ const Tree = (() => {
     // 自检/调试用：跟踪清单是否可用 + 条数（区分「未知」与「空」）
     get gitTrackedCount() { return gitTrackedKnown ? gitTracked.size : -1; },
     endSearch,
-    refresh: render,
+    refresh: () => { invalidateAll(); return render(); },
     get sortMode() { return sortMode; },
     setSortMode: (m) => {
       if (!SORT_LABELS[m] || m === sortMode) return;

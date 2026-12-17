@@ -1,26 +1,21 @@
-// reading-space.js —— KiraKira 阅读空间 V2（多书标签栏 + 伴读目录树/闪卡双 Tab 抽屉 + 原生独立 AI 伴读栏 + 大屏伴读标签页 + DOCX 直读）
-// 书架态：左侧书库卡片+分类导航 | 右侧清爽书架网格
-// 阅读态：顶部多书与伴读大屏标签栏（最多12个） | 左侧目录/笔记/书签 | 中央沉浸正文或大屏伴读 | 右侧伴读抽屉 | 最右侧独立 AI 伴读栏
+// reading-space.js —— KiraKira 阅读空间原生工作台协调器（主工作台 #sidebar + #content/Viewer + EditorPanes + #ai-panel）
 window.ReadingSpace = (() => {
-  const RAIL_WIDTH_KEY = 'myide-reading-rail-width:v1';
-  const RAIL_COLLAPSED_KEY = 'myide-reading-rail-collapsed:v1';
-  const DRAWER_WIDTH_KEY = 'myide-reading-drawer-width:v1';
-  const COMP_TREE_VISIBLE_KEY = 'myide-reading-comp-tree:v1';
-  const MAX_OPEN_TABS = 12;
   const normalize = (p) => String(p || '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
   const escHtml = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const joinAbs = (baseDir, relPath) => {
+    const base = String(baseDir || '').replace(/[\\/]+$/, '');
+    const rel = String(relPath || '').replace(/^[\\/]+/, '');
+    if (!base) return rel;
+    return base.includes('\\') ? `${base}\\${rel.replace(/\//g, '\\')}` : `${base}/${rel}`;
+  };
 
   let rootEl = null;
+  let bookPanelRoot = null;
   let initialized = false;
   let active = false;
   let viewMode = 'shelf'; // 'shelf' | 'book'
-  let bookTab = 'toc'; // 'toc' | 'notes' | 'bookmarks'
-  let railCollapsed = false;
-  let railPinned = true;
-  let railWidth = 252;
-  let drawerOpen = false;
-  let drawerTab = 'companion'; // 'companion' | 'glossary'
-  let drawerWidth = 460;
+  let bookTab = 'files'; // 'files' | 'toc' | 'thumbs' | 'notes' | 'bookmarks'
+  let studyOverlayOpen = false;
   let studySubTab = 'flashcards'; // 'flashcards' | 'glossary'
   const flashcardState = {
     bookKey: '',
@@ -45,20 +40,11 @@ window.ReadingSpace = (() => {
     draft: null,
   };
   let thumbObserver = null;
-  try {
-    const sw = Number(localStorage.getItem(RAIL_WIDTH_KEY));
-    if (Number.isFinite(sw) && sw >= 200 && sw <= 420) railWidth = sw;
-    if (localStorage.getItem(RAIL_COLLAPSED_KEY) === '1') railCollapsed = true;
-    const dw = Number(localStorage.getItem(DRAWER_WIDTH_KEY));
-    if (Number.isFinite(dw) && dw >= 320 && dw <= 640) drawerWidth = dw;
-  } catch {}
 
-  const openTabs = [];
   let currentBook = null;
-  let bookSeq = 1;
   const collapsedTocNodes = new Set();
 
-  // 伴读目录状态（按当前书籍上下文实时加载，持久 DOM 局部更新，杜绝丢光标与丢字）
+  // 伴读目录树状态（固定绑定当前书籍伴读目录）
   const compState = {
     bookKey: '',
     ctx: null,
@@ -66,64 +52,56 @@ window.ReadingSpace = (() => {
     files: [],
     folders: [],
     tree: [],
-    activeFile: 'index.md',
     selectedFolder: '',
+    selectedPath: '',
+    filterQuery: '',
+    sortBy: 'name',
+    clipboard: null,
     collapsedDirs: new Set(),
-    treeVisible: true,
-    fileContent: '',
-    fileVersion: null,
-    fileExt: '.md',
-    fmRaw: '',
-    fmPairs: [],
-    fmExpanded: false,
-    mdMode: 'preview', // 'preview' | 'edit' | 'split'
-    dirty: false,
-    saving: false,
-    savePromise: null,
-    saveTimer: null,
     loadSeq: 0,
-    inlineOp: null, // { mode, parentDir, targetRelPath, targetType, initialValue }
-    pendingDelete: null, // { relPath, type }
     moreMenuOpen: false,
     dom: null,
   };
-  try {
-    if (localStorage.getItem(COMP_TREE_VISIBLE_KEY) === '0') compState.treeVisible = false;
-  } catch {}
 
-  let railEl = null;
-  let resizerEl = null;
-  let shelfRailWrap = null;
-  let bookRailWrap = null;
-  let railShelfSlot = null;
   let bookMetaEl = null;
   let bookPanelBodyEl = null;
+  let shelfLibCardEl = null;
   let libSelectEl = null;
   let libTriggerEl = null;
   let libLabelEl = null;
   let libMenuEl = null;
-  let tabbarEl = null;
-  let tabListEl = null;
-  let shelfStageSlot = null;
-  let bookStageSlot = null;
-  let drawerEl = null;
-  let drawerResizerEl = null;
-  let drawerBodyEl = null;
-  let drawerToggleBtn = null;
+  let tabbarPrefixHost = null;
+  let studyOverlayEl = null;
+  let studyBodyEl = null;
+  let splitToggleBtn = null;
+  let studyToggleBtn = null;
+  let pipToggleBtn = null;
   let aiToggleBtn = null;
 
-  let origPanelParent = null;
-  let origPanelNext = null;
-  let origHostParent = null;
-  let origHostNext = null;
-
-  function getEffectiveBook(tab = currentBook) {
-    if (!tab) return null;
-    if (tab.isCompanionTab) {
-      if (tab.sourceBook && openTabs.includes(tab.sourceBook)) return tab.sourceBook;
-      return tab.sourceBook || openTabs.find((t) => !t.isCompanionTab) || null;
+  function syncViewModeAttr() {
+    if (!document?.body) return;
+    if (active && window.App?.getSpaceMode?.() === 'bookshelf') {
+      document.body.dataset.readingView = viewMode;
+    } else {
+      delete document.body.dataset.readingView;
     }
-    return tab;
+  }
+
+  function releaseBookshelfOverlay() {
+    window.Bookshelf?.hide?.();
+    for (const id of ['editor-panes', 'viewer', 'tabbar', 'empty-state']) {
+      const el = document.getElementById(id);
+      if (el && el.inert) el.inert = false;
+    }
+  }
+
+  function getPinnedBookTab() {
+    const vTabs = window.Viewer?.openTabs || [];
+    return vTabs.find((t) => t.lockedBook) || (currentBook && vTabs.includes(currentBook) ? currentBook : null) || null;
+  }
+
+  function getEffectiveBook(tab = null) {
+    return getPinnedBookTab() || tab || currentBook || null;
   }
 
   function isActive() {
@@ -131,7 +109,10 @@ window.ReadingSpace = (() => {
   }
 
   function activeTab() {
-    return active && viewMode === 'book' ? currentBook : null;
+    if (!active || viewMode !== 'book') return null;
+    const pinned = getPinnedBookTab();
+    if (pinned) currentBook = pinned;
+    return pinned;
   }
 
   function formatBadgeOf(file) {
@@ -147,93 +128,116 @@ window.ReadingSpace = (() => {
     return 'TXT';
   }
 
+  function ensureShelfLibCard() {
+    if (shelfLibCardEl) return shelfLibCardEl;
+    const card = document.createElement('div');
+    card.className = 'rs-lib-card';
+    card.innerHTML =
+      '<span class="rs-lib-icon" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><path d="M8 3.5C5.8 2.1 3.5 2 1.5 2.8v10C3.6 12 5.8 12.2 8 13.5c2.2-1.3 4.4-1.5 6.5-.7v-10C12.5 2 10.2 2.1 8 3.5zM8 3.5v10"/></svg></span>' +
+      '<button type="button" class="rs-lib-trigger" data-rs-lib-trigger aria-haspopup="menu" aria-expanded="false">' +
+        '<span class="rs-lib-label" data-rs-lib-label>书库</span>' +
+        '<svg class="ic rs-lib-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>' +
+      '</button>' +
+      '<select class="rs-lib-select" data-rs-lib-select aria-label="切换书库" hidden></select>' +
+      '<button type="button" class="rs-icon-btn" data-rs-lib-add title="添加本地书库目录" aria-label="添加书库"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>' +
+      '<button type="button" class="rs-icon-btn" data-rs-rail-collapse title="收起侧栏" aria-label="收起侧栏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M6 2.5v11"/></svg></button>' +
+      '<div class="rs-lib-menu" data-rs-lib-menu role="menu" aria-label="切换书库" hidden></div>';
+    shelfLibCardEl = card;
+    libSelectEl = card.querySelector('[data-rs-lib-select]');
+    libTriggerEl = card.querySelector('[data-rs-lib-trigger]');
+    libLabelEl = card.querySelector('[data-rs-lib-label]');
+    libMenuEl = card.querySelector('[data-rs-lib-menu]');
+
+    const closeLibMenu = () => {
+      if (libMenuEl) libMenuEl.hidden = true;
+      if (libTriggerEl) libTriggerEl.setAttribute('aria-expanded', 'false');
+    };
+    libTriggerEl.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = libMenuEl.hidden;
+      if (willOpen) refreshLibraries();
+      libMenuEl.hidden = !willOpen;
+      libTriggerEl.setAttribute('aria-expanded', String(willOpen));
+    };
+    document.addEventListener('pointerdown', (e) => {
+      if (libMenuEl && !libMenuEl.hidden && !card.contains(e.target)) closeLibMenu();
+    }, true);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && libMenuEl && !libMenuEl.hidden) closeLibMenu();
+    }, true);
+    window.addEventListener('blur', () => {
+      if (libMenuEl && !libMenuEl.hidden) closeLibMenu();
+    });
+    libSelectEl.onchange = () => {
+      if (libSelectEl.value) void window.App?.openBookshelfLibrary?.(libSelectEl.value);
+    };
+    card.querySelector('[data-rs-lib-add]').onclick = () => { void window.App?.openBookshelfFolder?.(); };
+    card.querySelector('[data-rs-rail-collapse]').onclick = () => { window.App?.toggleSidebar?.(true); };
+    return card;
+  }
+
+  function mountShelfLibCard(panel = document.getElementById('panel-bookshelf')) {
+    if (!panel) return;
+    const card = ensureShelfLibCard();
+    const head = panel.querySelector(':scope > .panel-title');
+    if (head) {
+      if (head.nextElementSibling !== card) panel.insertBefore(card, head.nextSibling);
+    } else if (panel.firstElementChild !== card) {
+      panel.prepend(card);
+    }
+    refreshLibraries();
+  }
+
   function ensureInit() {
     if (initialized) return !!rootEl;
     rootEl = document.getElementById('reading-space');
+    bookPanelRoot = document.getElementById('panel-reading');
+    tabbarPrefixHost = document.getElementById('rs-tabbar-prefix');
     if (!rootEl) return false;
     initialized = true;
 
-    rootEl.innerHTML =
-      '<div class="rs-workspace">' +
-        '<aside class="rs-rail" aria-label="阅读侧栏">' +
-          // 1. 书架模式侧栏
-          '<div class="rs-rail-shelf-wrap">' +
-            '<div class="rs-lib-card">' +
-              '<span class="rs-lib-icon" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><path d="M8 3.5C5.8 2.1 3.5 2 1.5 2.8v10C3.6 12 5.8 12.2 8 13.5c2.2-1.3 4.4-1.5 6.5-.7v-10C12.5 2 10.2 2.1 8 3.5zM8 3.5v10"/></svg></span>' +
-              '<button type="button" class="rs-lib-trigger" data-rs-lib-trigger aria-haspopup="menu" aria-expanded="false">' +
-                '<span class="rs-lib-label" data-rs-lib-label>书库</span>' +
-                '<svg class="ic rs-lib-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>' +
-              '</button>' +
-              '<select class="rs-lib-select" data-rs-lib-select aria-label="切换书库" hidden></select>' +
-              '<button type="button" class="rs-icon-btn" data-rs-lib-add title="添加本地书库目录" aria-label="添加书库"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>' +
-              '<button type="button" class="rs-icon-btn" data-rs-rail-collapse title="收起侧栏" aria-label="收起侧栏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M6 2.5v11"/></svg></button>' +
-              '<div class="rs-lib-menu" data-rs-lib-menu role="menu" aria-label="切换书库" hidden></div>' +
-            '</div>' +
-            '<div class="rs-rail-shelf"></div>' +
-          '</div>' +
-          // 2. 阅读模式侧栏
-          '<div class="rs-rail-book-wrap" hidden>' +
-            '<div class="rs-book-rail-head">' +
-              '<button type="button" class="rs-icon-btn" data-rs-book-collapse title="收起侧栏" aria-label="收起侧栏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M6 2.5v11"/></svg></button>' +
-              '<span class="rs-spacer"></span>' +
-              '<button type="button" class="rs-icon-btn" data-rs-book-search title="全书搜索 (Ctrl+F)" aria-label="全书搜索"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4"/><path d="M10.5 10.5l3 3"/></svg></button>' +
-              '<button type="button" class="rs-icon-btn active" data-rs-book-pin title="固定侧栏" aria-label="固定侧栏" aria-pressed="true"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 4.2 2.3 2v1.3H4V8.7l2.3-2zM8 10v4"/></svg></button>' +
-            '</div>' +
-            '<div class="rs-book-meta"></div>' +
-            '<div class="rs-book-panel-body"></div>' +
-            '<div class="rs-book-rail-foot" role="tablist" aria-label="书籍导航">' +
-              '<button type="button" class="rs-foot-tab active" data-rs-btab="toc" role="tab" title="目录" aria-label="目录"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 4.2h10.4M2.8 8h10.4M2.8 11.8h6.4"/></svg></button>' +
-              '<button type="button" class="rs-foot-tab" data-rs-btab="thumbs" role="tab" title="页面缩略图" aria-label="页面缩略图" hidden><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1"/><rect x="9" y="9" width="4.8" height="4.8" rx="1"/></svg></button>' +
-              '<button type="button" class="rs-foot-tab" data-rs-btab="notes" role="tab" title="笔记与摘录" aria-label="笔记与摘录"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.2" width="10" height="11.6" rx="1.4"/><path d="M5.5 5.6h5M5.5 8.2h5M5.5 10.8h3"/></svg></button>' +
-              '<button type="button" class="rs-foot-tab" data-rs-btab="bookmarks" role="tab" title="书签" aria-label="书签"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.4h7.6v11.2L8 10.6l-3.8 3z"/></svg></button>' +
-            '</div>' +
-          '</div>' +
-        '</aside>' +
-        '<div class="rs-resizer" role="separator" aria-orientation="vertical" title="拖动调整侧栏宽度"></div>' +
-        '<div class="rs-stage">' +
-          '<button type="button" class="rs-floating-expand" data-rs-expand hidden title="展开侧栏" aria-label="展开侧栏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M6 2.5v11"/></svg></button>' +
-          // 顶部极轻多书标签栏（仅在已打开书籍时呈现）
-          '<div class="rs-tabbar" role="tablist" aria-label="已打开书籍" hidden>' +
-            '<button type="button" class="rs-tab-shelf-btn" data-rs-tab-shelf title="返回书架" aria-label="返回书架">' +
-              '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h2.8v10H3zM6.6 3h2.8v10H6.6zM10.4 3.4l2.7-.6 1.2 9.8-2.7.5z"/></svg>' +
-              '<span>书架</span>' +
-            '</button>' +
-            '<div class="rs-tab-list" data-rs-tab-list></div>' +
-            '<div class="rs-tabbar-right">' +
-              '<button type="button" class="rs-pip-toggle-btn" data-rs-pip-toggle aria-expanded="false" title="打开可拖拽悬浮视频小窗（支持 B 站 BV 号 / URL 与时间戳记笔记）">' +
-                '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><path d="M6.6 6.1L10.3 8 6.6 9.9z"/></svg>' +
-                '<span>视频小窗</span>' +
-              '</button>' +
-              '<button type="button" class="rs-drawer-toggle-btn" data-rs-drawer-toggle aria-expanded="false" title="展开右侧伴读抽屉（伴读目录 / 闪卡与术语）">' +
-                '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M10 2.5v11"/></svg>' +
-                '<span>伴读</span>' +
-              '</button>' +
-              '<button type="button" class="rs-ai-toggle-btn" data-rs-ai-toggle aria-expanded="false" title="展开/收起独立 AI 伴读栏 (Alt+1)">' +
-                '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.4 4.1L13.5 7.5l-4.1 1.4L8 13l-1.4-4.1L2.5 7.5l4.1-1.4z"/></svg>' +
-                '<span>AI 伴读</span>' +
-              '</button>' +
-            '</div>' +
-          '</div>' +
-          // 主体区：左侧正文 + 右侧可折叠双 Tab 伴读抽屉
-          '<div class="rs-body-split">' +
-            '<div class="rs-main-col">' +
-              '<div class="rs-pane-shelf"></div>' +
-              '<div class="rs-pane-book" hidden></div>' +
-            '</div>' +
-            '<div class="rs-drawer-resizer" role="separator" aria-orientation="vertical" title="拖动调整伴读抽屉宽度" hidden></div>' +
-            '<aside class="rs-drawer" aria-label="阅读伴读抽屉" hidden>' +
-              '<div class="rs-drawer-head">' +
-                '<div class="rs-drawer-tabs" role="tablist" aria-label="伴读抽屉标签">' +
-                  '<button type="button" class="rs-drawer-tab active" data-rs-dtab="companion" role="tab" aria-selected="true">伴读目录</button>' +
-                  '<button type="button" class="rs-drawer-tab" data-rs-dtab="glossary" role="tab" aria-selected="false">闪卡与术语</button>' +
-                '</div>' +
-                '<button type="button" class="rs-icon-btn" data-rs-drawer-close title="收起伴读抽屉" aria-label="收起伴读抽屉"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>' +
-              '</div>' +
-              '<div class="rs-drawer-body" data-rs-drawer-body></div>' +
-            '</aside>' +
-          '</div>' +
+    if (bookPanelRoot) {
+      bookPanelRoot.innerHTML =
+        '<div class="rs-book-rail-head">' +
+          '<button type="button" class="rs-icon-btn" data-rs-book-collapse title="收起侧栏" aria-label="收起侧栏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M6 2.5v11"/></svg></button>' +
+          '<span class="rs-book-head-title" data-rs-book-title></span>' +
+          '<button type="button" class="rs-icon-btn" data-rs-book-search title="全书搜索 (Ctrl+F)" aria-label="全书搜索"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4"/><path d="M10.5 10.5l3 3"/></svg></button>' +
         '</div>' +
-      '</div>' +
+        '<div class="rs-book-rail-tabs" role="tablist" aria-label="书籍与伴读导航">' +
+          '<button type="button" class="rs-rail-tab active" data-rs-btab="files" role="tab" aria-selected="true" title="本书伴读文件目录">文件</button>' +
+          '<button type="button" class="rs-rail-tab" data-rs-btab="toc" role="tab" aria-selected="false" title="书籍目录">目录</button>' +
+          '<button type="button" class="rs-rail-tab" data-rs-btab="thumbs" role="tab" aria-selected="false" title="页面缩略图" hidden>缩略图</button>' +
+          '<button type="button" class="rs-rail-tab" data-rs-btab="notes" role="tab" aria-selected="false" title="笔记与摘录">笔记</button>' +
+          '<button type="button" class="rs-rail-tab" data-rs-btab="bookmarks" role="tab" aria-selected="false" title="书签">书签</button>' +
+        '</div>' +
+        '<div class="rs-book-panel-body"></div>';
+      bookMetaEl = bookPanelRoot.querySelector('[data-rs-book-title]');
+      bookPanelBodyEl = bookPanelRoot.querySelector('.rs-book-panel-body');
+      bookPanelRoot.querySelector('[data-rs-book-collapse]')?.addEventListener('click', () => window.App?.toggleSidebar?.(true));
+      bookPanelRoot.querySelector('[data-rs-book-search]')?.addEventListener('click', () => {
+        const eff = getEffectiveBook();
+        const target = eff?.domEl || document.querySelector('#viewer .pdf-reader-shell, #viewer .reader-view');
+        if (target) {
+          target.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+        }
+      });
+      bookPanelRoot.querySelectorAll('[data-rs-btab]').forEach((btn) => {
+        btn.onclick = () => {
+          bookTab = btn.dataset.rsBtab;
+          syncBookRailTabs();
+          void renderBookRailContent();
+        };
+      });
+    }
+
+    rootEl.innerHTML =
+      '<aside class="rs-study-overlay" data-rs-study-overlay aria-label="闪卡与术语" hidden>' +
+        '<div class="rs-study-overlay-head">' +
+          '<span class="rs-study-overlay-title">闪卡与术语</span>' +
+          '<button type="button" class="rs-icon-btn" data-rs-study-close title="关闭闪卡与术语" aria-label="关闭闪卡与术语"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>' +
+        '</div>' +
+        '<div class="rs-study-overlay-body" data-rs-study-body></div>' +
+      '</aside>' +
       '<div class="rs-pip-shell" data-rs-pip-shell hidden>' +
         '<div class="rs-pip-header" data-rs-pip-drag title="按住拖动小窗位置">' +
           '<div class="rs-pip-title-group">' +
@@ -257,184 +261,165 @@ window.ReadingSpace = (() => {
         '<div class="rs-pip-resize" data-rs-pip-resize title="拖动调整小窗大小" aria-hidden="true"></div>' +
       '</div>';
 
-    railEl = rootEl.querySelector('.rs-rail');
-    resizerEl = rootEl.querySelector('.rs-resizer');
-    shelfRailWrap = rootEl.querySelector('.rs-rail-shelf-wrap');
-    bookRailWrap = rootEl.querySelector('.rs-rail-book-wrap');
-    railShelfSlot = rootEl.querySelector('.rs-rail-shelf');
-    bookMetaEl = rootEl.querySelector('.rs-book-meta');
-    bookPanelBodyEl = rootEl.querySelector('.rs-book-panel-body');
-    libSelectEl = rootEl.querySelector('[data-rs-lib-select]');
-    libTriggerEl = rootEl.querySelector('[data-rs-lib-trigger]');
-    libLabelEl = rootEl.querySelector('[data-rs-lib-label]');
-    libMenuEl = rootEl.querySelector('[data-rs-lib-menu]');
-    tabbarEl = rootEl.querySelector('.rs-tabbar');
-    tabListEl = rootEl.querySelector('[data-rs-tab-list]');
-    shelfStageSlot = rootEl.querySelector('.rs-pane-shelf');
-    bookStageSlot = rootEl.querySelector('.rs-pane-book');
-    drawerEl = rootEl.querySelector('.rs-drawer');
-    drawerResizerEl = rootEl.querySelector('.rs-drawer-resizer');
-    drawerBodyEl = rootEl.querySelector('[data-rs-drawer-body]');
-    drawerToggleBtn = rootEl.querySelector('[data-rs-drawer-toggle]');
-    aiToggleBtn = rootEl.querySelector('[data-rs-ai-toggle]');
-    initPipVideoUi();
-
-    const closeLibMenu = () => {
-      if (libMenuEl) libMenuEl.hidden = true;
-      if (libTriggerEl) libTriggerEl.setAttribute('aria-expanded', 'false');
-    };
-    libTriggerEl.onclick = (e) => {
-      e.stopPropagation();
-      const willOpen = libMenuEl.hidden;
-      if (willOpen) refreshLibraries();
-      libMenuEl.hidden = !willOpen;
-      libTriggerEl.setAttribute('aria-expanded', String(willOpen));
-    };
-    document.addEventListener('pointerdown', (e) => {
-      if (libMenuEl && !libMenuEl.hidden && !rootEl.querySelector('.rs-lib-card')?.contains(e.target)) closeLibMenu();
-    }, true);
+    studyOverlayEl = rootEl.querySelector('[data-rs-study-overlay]');
+    studyBodyEl = rootEl.querySelector('[data-rs-study-body]');
+    rootEl.querySelector('[data-rs-study-close]')?.addEventListener('click', () => closeStudyPanel());
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && libMenuEl && !libMenuEl.hidden) closeLibMenu();
-    }, true);
-    window.addEventListener('blur', () => {
-      if (libMenuEl && !libMenuEl.hidden) closeLibMenu();
-    });
-
-    libSelectEl.onchange = () => {
-      if (libSelectEl.value) void window.App?.openBookshelfLibrary?.(libSelectEl.value);
-    };
-    rootEl.querySelector('[data-rs-lib-add]').onclick = () => { void window.App?.openBookshelfFolder?.(); };
-    rootEl.querySelector('[data-rs-rail-collapse]').onclick = () => setRailCollapsed(true);
-    rootEl.querySelector('[data-rs-book-collapse]').onclick = () => setRailCollapsed(true);
-    rootEl.querySelector('[data-rs-expand]').onclick = () => setRailCollapsed(false);
-    rootEl.querySelector('[data-rs-tab-shelf]').onclick = () => showShelf();
-    drawerToggleBtn.onclick = () => toggleCompanionDrawer();
-    if (aiToggleBtn) {
-      aiToggleBtn.onclick = () => {
-        window.App?.toggleAi?.();
-      };
-    }
-    rootEl.querySelector('[data-rs-drawer-close]').onclick = () => setDrawerOpen(false);
-
-    rootEl.querySelectorAll('[data-rs-dtab]').forEach((btn) => {
-      btn.onclick = () => {
-        const next = btn.dataset.rsDtab;
-        if (!['companion', 'glossary'].includes(next)) return;
-        drawerTab = next;
-        drawerOpen = true;
-        syncUi();
-        void renderDrawerContent();
-      };
-    });
-
-    const pinBtn = rootEl.querySelector('[data-rs-book-pin]');
-    pinBtn.onclick = () => {
-      railPinned = !railPinned;
-      pinBtn.classList.toggle('active', railPinned);
-      pinBtn.setAttribute('aria-pressed', String(railPinned));
-    };
-
-    rootEl.querySelector('[data-rs-book-search]').onclick = () => {
-      if (!currentBook) return;
-      const target = bookStageSlot.querySelector('.pdf-reader-shell, .reader-view');
-      if (target) {
-        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+      if (e.key === 'Escape' && studyOverlayOpen && !window.Modal?.stack?.length) {
+        e.preventDefault();
+        closeStudyPanel();
       }
-    };
-
-    rootEl.querySelectorAll('[data-rs-btab]').forEach((btn) => {
-      btn.onclick = () => {
-        bookTab = btn.dataset.rsBtab;
-        syncBookRailTabs();
-        void renderBookRailContent();
-      };
-    });
-
-    // 左侧侧栏拖拽调宽
-    resizerEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || railCollapsed) return;
-      e.preventDefault();
-      resizerEl.classList.add('dragging');
-      const startX = e.clientX;
-      const startW = railWidth;
-      const onMove = (ev) => {
-        railWidth = Math.max(200, Math.min(420, Math.round(startW + (ev.clientX - startX))));
-        railEl.style.width = railWidth + 'px';
-      };
-      const onUp = () => {
-        resizerEl.classList.remove('dragging');
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        try { localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth)); } catch {}
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-    });
-
-    // 右侧三合一抽屉拖拽调宽（320~640px）
-    drawerResizerEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || !drawerOpen) return;
-      e.preventDefault();
-      drawerResizerEl.classList.add('dragging');
-      const startX = e.clientX;
-      const startW = drawerWidth;
-      const onMove = (ev) => {
-        drawerWidth = Math.max(320, Math.min(640, Math.round(startW - (ev.clientX - startX))));
-        drawerEl.style.width = drawerWidth + 'px';
-      };
-      const onUp = () => {
-        drawerResizerEl.classList.remove('dragging');
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        try { localStorage.setItem(DRAWER_WIDTH_KEY, String(drawerWidth)); } catch {}
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-    });
-
-    railShelfSlot.addEventListener('click', (e) => {
-      if (e.target.closest('button') && viewMode !== 'shelf') showShelf();
-    });
-
+    }, true);
+    const contentEl = document.getElementById('content');
+    if (contentEl && !document.querySelector('#content > [data-rs-expand]')) {
+      const expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.className = 'rs-floating-expand rs-rail-expand';
+      expandBtn.dataset.rsExpand = '1';
+      expandBtn.title = '展开侧栏';
+      expandBtn.setAttribute('aria-label', '展开侧栏');
+      expandBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M6 2.5v11"/></svg>';
+      expandBtn.onclick = () => window.App?.toggleSidebar?.(false);
+      contentEl.appendChild(expandBtn);
+    }
+    initPipVideoUi();
+    ensureShelfLibCard();
     syncUi();
     return true;
   }
 
-  function setRailCollapsed(next) {
-    railCollapsed = !!next;
-    try { localStorage.setItem(RAIL_COLLAPSED_KEY, railCollapsed ? '1' : '0'); } catch {}
-    syncUi();
+  function makeShelfReturnButton() {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'rs-workbench-pill rs-tab-shelf-btn';
+    b.dataset.rsTabShelf = '1';
+    b.title = '返回书架';
+    b.setAttribute('aria-label', '返回书架');
+    b.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h2.8v10H3zM6.6 3h2.8v10H6.6zM10.4 3.4l2.7-.6 1.2 9.8-2.7.5z"/></svg><span>书架</span>';
+    b.onclick = (e) => { e.stopPropagation(); showShelf(); };
+    return b;
   }
 
-  function adoptBookshelfDom() {
-    if (!ensureInit()) return;
-    const panel = document.getElementById('panel-bookshelf');
-    if (panel && panel.parentElement !== railShelfSlot) {
-      origPanelParent = panel.parentElement;
-      origPanelNext = panel.nextSibling;
-      panel.classList.remove('hidden');
-      railShelfSlot.appendChild(panel);
+  function buildReadingToolPills() {
+    splitToggleBtn = null;
+    const stBtn = document.createElement('button');
+    stBtn.type = 'button';
+    stBtn.className = 'rs-workbench-pill rs-study-toggle-btn' + (studyOverlayOpen ? ' active' : '');
+    stBtn.dataset.rsStudyToggle = '1';
+    stBtn.setAttribute('aria-expanded', String(studyOverlayOpen));
+    stBtn.title = '打开/收起闪卡与术语表';
+    stBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.2" width="11" height="9.6" rx="1.4"/><path d="M5 6.4h6M5 9.6h4"/></svg><span>闪卡/术语</span>';
+    stBtn.onclick = (e) => { e.stopPropagation(); toggleStudyPanel(); };
+    studyToggleBtn = stBtn;
+
+    const pBtn = document.createElement('button');
+    pBtn.type = 'button';
+    pBtn.className = 'rs-workbench-pill rs-pip-toggle-btn' + (pipState.open ? ' active' : '');
+    pBtn.dataset.rsPipToggle = '1';
+    pBtn.setAttribute('aria-expanded', String(!!pipState.open));
+    pBtn.title = '打开可拖拽悬浮视频小窗（支持 B 站 BV 号 / URL 与时间戳记笔记）';
+    pBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><path d="M6.6 6.1L10.3 8 6.6 9.9z"/></svg><span>视频小窗</span>';
+    pBtn.onclick = (e) => { e.stopPropagation(); togglePipVideo(); };
+    pipToggleBtn = pBtn;
+
+    const aiOn = typeof window.App?.isAiVisible === 'function' ? window.App.isAiVisible() : false;
+    const aBtn = document.createElement('button');
+    aBtn.type = 'button';
+    aBtn.className = 'rs-workbench-pill rs-ai-toggle-btn' + (aiOn ? ' active' : '');
+    aBtn.dataset.rsAiToggle = '1';
+    aBtn.setAttribute('aria-expanded', String(aiOn));
+    aBtn.title = '展开/收起 AI 伴读栏 (Alt+1)';
+    aBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.4 4.1L13.5 7.5l-4.1 1.4L8 13l-1.4-4.1L2.5 7.5l4.1-1.4z"/></svg><span>AI 伴读</span>';
+    aBtn.onclick = (e) => { e.stopPropagation(); window.App?.toggleAi?.(); };
+    aiToggleBtn = aBtn;
+
+    return [stBtn, pBtn, aBtn];
+  }
+
+  function clearTabbarChrome() {
+    if (!tabbarPrefixHost) tabbarPrefixHost = document.getElementById('rs-tabbar-prefix');
+    if (tabbarPrefixHost) {
+      tabbarPrefixHost.hidden = true;
+      tabbarPrefixHost.replaceChildren();
     }
-    const host = document.getElementById('bookshelf-main');
-    if (host && host.parentElement !== shelfStageSlot) {
-      origHostParent = host.parentElement;
-      origHostNext = host.nextSibling;
-      shelfStageSlot.appendChild(host);
+    document.querySelectorAll('.editor-pane-head .rs-split-prefix').forEach((n) => n.remove());
+    document.querySelectorAll('#tab-common-actions [data-shortcut-action="editor-split-horizontal"].rs-workbench-pill, .pane-tab-actions [data-shortcut-action="editor-split-horizontal"].rs-workbench-pill').forEach((btn) => {
+      btn.classList.remove('rs-workbench-pill', 'active');
+      btn.querySelector('.rs-split-label')?.remove();
+      const paneActions = btn.parentElement?.querySelector('.editor-pane-actions');
+      if (paneActions) paneActions.prepend(btn);
+    });
+    document.querySelectorAll('#tab-common-actions .rs-workbench-pill, .pane-tab-actions .rs-workbench-pill').forEach((n) => n.remove());
+  }
+
+  function injectReadingPills(actionsHost) {
+    if (!actionsHost) return;
+    for (const el of actionsHost.querySelectorAll('.rs-workbench-pill:not([data-shortcut-action])')) el.remove();
+    const anchor = actionsHost.querySelector('.editor-pane-actions');
+    const splitBtn = anchor?.querySelector('[data-shortcut-action="editor-split-horizontal"]')
+      || actionsHost.querySelector('[data-shortcut-action="editor-split-horizontal"]');
+    if (splitBtn) {
+      splitBtn.classList.add('rs-workbench-pill');
+      splitBtn.classList.toggle('active', splitBtn.getAttribute('aria-pressed') === 'true');
+      if (!splitBtn.querySelector('.rs-split-label')) {
+        const lbl = document.createElement('span');
+        lbl.className = 'rs-split-label';
+        lbl.textContent = '分栏';
+        splitBtn.append(lbl);
+      }
+      if (anchor) actionsHost.insertBefore(splitBtn, anchor);
+      else actionsHost.prepend(splitBtn);
+    }
+    for (const pill of buildReadingToolPills()) {
+      if (anchor) actionsHost.insertBefore(pill, anchor);
+      else actionsHost.append(pill);
     }
   }
 
-  function restoreBookshelfDom() {
-    const panel = document.getElementById('panel-bookshelf');
-    if (panel && origPanelParent && panel.parentElement === railShelfSlot) {
-      panel.classList.add('hidden');
-      if (origPanelNext && origPanelNext.parentElement === origPanelParent) origPanelParent.insertBefore(panel, origPanelNext);
-      else origPanelParent.appendChild(panel);
+  function renderPaneChrome({ currentWorkspaceKey, tabbar, mainTabActions, paneLayout, group, chromePane, tabActions } = {}) {
+    if (!initialized && !ensureInit()) return;
+    const inBook = isActive() && viewMode === 'book' && currentWorkspaceKey === 'bookshelf' && !!getPinnedBookTab();
+    if (!tabbarPrefixHost) tabbarPrefixHost = document.getElementById('rs-tabbar-prefix');
+    if (tabbarPrefixHost) {
+      tabbarPrefixHost.hidden = !inBook || !!paneLayout?.visible;
+      if (!tabbarPrefixHost.hidden) {
+        if (!tabbarPrefixHost.querySelector('[data-rs-tab-shelf]')) {
+          tabbarPrefixHost.replaceChildren(makeShelfReturnButton());
+        }
+      } else {
+        tabbarPrefixHost.replaceChildren();
+      }
     }
-    const host = document.getElementById('bookshelf-main');
-    if (host && origHostParent && host.parentElement === shelfStageSlot) {
-      if (origHostNext && origHostNext.parentElement === origHostParent) origHostParent.insertBefore(host, origHostNext);
-      else origHostParent.appendChild(host);
+    if (!inBook) {
+      clearTabbarChrome();
+      return;
     }
+    if (paneLayout?.visible) {
+      const g0 = paneLayout.groups[0];
+      if (g0?.head && !g0.head.querySelector('.rs-split-prefix')) {
+        const prefixWrap = document.createElement('div');
+        prefixWrap.className = 'rs-tabbar-prefix rs-split-prefix';
+        prefixWrap.append(makeShelfReturnButton());
+        g0.head.insertBefore(prefixWrap, g0.strip);
+      }
+      const targetGroup = chromePane || (paneLayout.orientation === 'vertical' ? paneLayout.groups[0] : paneLayout.groups[paneLayout.groups.length - 1]);
+      if (group && targetGroup && group === targetGroup && tabActions) {
+        injectReadingPills(tabActions);
+      }
+    } else if (mainTabActions) {
+      injectReadingPills(mainTabActions);
+    }
+  }
+
+  function syncSplitButton() {
+    const isSplit = !!window.Viewer?.isSplit?.();
+    if (splitToggleBtn) {
+      splitToggleBtn.classList.toggle('active', isSplit && viewMode === 'book');
+      splitToggleBtn.setAttribute('aria-expanded', String(isSplit && viewMode === 'book'));
+    }
+    document.querySelectorAll('[data-shortcut-action="editor-split-horizontal"].rs-workbench-pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('aria-pressed') === 'true');
+    });
   }
 
   function mountAiQuickBar() {
@@ -465,7 +450,8 @@ window.ReadingSpace = (() => {
   }
 
   function refreshLibraries() {
-    if (!initialized || !libSelectEl) return;
+    ensureShelfLibCard();
+    if (!libSelectEl) return;
     const libs = window.App?.getBookshelfLibraries?.() || [];
     const activeRoot = window.App?.getBookshelfRoot?.() || window.Reader?.workspaceInfo?.()?.root || '';
     const seen = new Set();
@@ -544,103 +530,19 @@ window.ReadingSpace = (() => {
     }
   }
 
-  function renderTabbar() {
-    if (!tabbarEl || !tabListEl) return;
-    const hasTabs = openTabs.length > 0;
-    tabbarEl.hidden = !hasTabs;
-    if (!hasTabs) return;
-    const shelfBtn = tabbarEl.querySelector('[data-rs-tab-shelf]');
-    if (shelfBtn) {
-      shelfBtn.classList.toggle('active', viewMode === 'shelf');
-      shelfBtn.setAttribute('aria-selected', String(viewMode === 'shelf'));
-    }
-    tabListEl.replaceChildren();
-    for (const tab of openTabs) {
-      const isCur = viewMode === 'book' && currentBook === tab;
-      const pill = document.createElement('div');
-      pill.className = 'rs-tab-item' + (isCur ? ' active' : '');
-      pill.dataset.rsTabPath = tab.path;
-      pill.setAttribute('role', 'tab');
-      pill.setAttribute('aria-selected', String(isCur));
-      pill.title = tab.title || tab.name;
-
-      const badge = document.createElement('span');
-      badge.className = 'rs-tab-badge';
-      badge.dataset.fmt = tab.format;
-      badge.textContent = tab.format;
-
-      const label = document.createElement('span');
-      label.className = 'rs-tab-title';
-      label.textContent = tab.readerInfo?.title || tab.title || tab.name;
-
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'rs-tab-close';
-      closeBtn.setAttribute('aria-label', '关闭标签 ' + (tab.title || tab.name));
-      closeBtn.title = '关闭标签';
-      closeBtn.textContent = '×';
-      closeBtn.onclick = (e) => {
-        e.stopPropagation();
-        void closeBook(tab.path);
-      };
-
-      pill.onclick = () => {
-        void activateTab(tab);
-      };
-      pill.append(badge, label, closeBtn);
-      tabListEl.append(pill);
-    }
-    if (drawerToggleBtn) {
-      drawerToggleBtn.hidden = viewMode !== 'book';
-      drawerToggleBtn.classList.toggle('active', drawerOpen && viewMode === 'book');
-      drawerToggleBtn.setAttribute('aria-expanded', String(drawerOpen && viewMode === 'book'));
-    }
-    if (aiToggleBtn) {
-      const aiOn = typeof window.App?.isAiVisible === 'function' ? window.App.isAiVisible() : false;
-      aiToggleBtn.classList.toggle('active', aiOn);
-      aiToggleBtn.setAttribute('aria-expanded', String(aiOn));
-    }
-  }
-
   function renderBookMeta() {
     if (!bookMetaEl) return;
-    bookMetaEl.replaceChildren();
     const effBook = getEffectiveBook();
-    if (!effBook) return;
-    const libRec = (window.Reader?.library?.(true) || []).find((b) => normalize(b.path) === normalize(effBook.path));
-    const title = effBook.readerInfo?.title || libRec?.title || effBook.title || effBook.name;
-    const author = effBook.readerInfo?.author || libRec?.author || (effBook.isPdf ? 'PDF 文档' : effBook.isDocx ? 'Word 文档' : '');
-    const coverUrl = libRec?.coverUrl || window.ReaderPlus?.getCachedPdfCover?.(effBook.path) || '';
-
-    const coverBox = document.createElement('div');
-    coverBox.className = 'rs-meta-cover';
-    const applyMetaCover = (url) => {
-      if (!url || !coverBox.isConnected) return;
-      const img = document.createElement('img');
-      img.src = url;
-      img.alt = title;
-      coverBox.replaceChildren(img);
-    };
-    if (coverUrl) {
-      applyMetaCover(coverUrl);
-    } else {
-      coverBox.textContent = [...String(title || '书')][0] || '书';
-      const asyncCover = effBook.isPdf
-        ? window.ReaderPlus?.getPdfCoverThumb?.(effBook.path)
-        : (libRec?.id ? window.Reader?.getBookCover?.(libRec.id) : null);
-      if (asyncCover?.then) asyncCover.then(applyMetaCover).catch(() => {});
+    if (!effBook) {
+      bookMetaEl.textContent = '';
+      bookMetaEl.removeAttribute('title');
+      return;
     }
-    const info = document.createElement('div');
-    info.className = 'rs-meta-info';
-    const tEl = document.createElement('div');
-    tEl.className = 'rs-meta-title';
-    tEl.textContent = title;
-    tEl.title = title;
-    const aEl = document.createElement('div');
-    aEl.className = 'rs-meta-author';
-    aEl.textContent = author || (effBook.isPdf ? 'PDF' : effBook.isDocx ? 'DOCX' : '电子书');
-    info.append(tEl, aEl);
-    bookMetaEl.append(coverBox, info);
+    const libRec = (window.Reader?.library?.(true) || []).find((b) => normalize(b.path) === normalize(effBook.path));
+    const title = effBook.readerInfo?.title || libRec?.title || effBook.title || effBook.name || '';
+    const author = effBook.readerInfo?.author || libRec?.author || '';
+    bookMetaEl.textContent = title;
+    bookMetaEl.title = author ? `${title} · ${author}` : title;
   }
 
   function renderCollapsibleTree(nodesList, currentIdx, onJump, unitPrefix = '', keyPrefix = '') {
@@ -693,7 +595,6 @@ window.ReadingSpace = (() => {
           btn.append(num);
           btn.onclick = () => {
             onJump(idx);
-            if (!railPinned) setRailCollapsed(true);
           };
         } else {
           btn.disabled = true;
@@ -712,11 +613,11 @@ window.ReadingSpace = (() => {
   }
 
   function syncBookRailTabs() {
-    if (!initialized) return;
+    if (!initialized || !bookPanelRoot) return;
     const effBook = getEffectiveBook();
     const isPdf = Boolean(effBook?.isPdf);
     if (!isPdf && bookTab === 'thumbs') bookTab = 'toc';
-    rootEl.querySelectorAll('[data-rs-btab]').forEach((b) => {
+    bookPanelRoot.querySelectorAll('[data-rs-btab]').forEach((b) => {
       if (b.dataset.rsBtab === 'thumbs') b.hidden = !isPdf;
       const on = b.dataset.rsBtab === bookTab;
       b.classList.toggle('active', on);
@@ -727,13 +628,36 @@ window.ReadingSpace = (() => {
   async function renderBookRailContent() {
     if (!bookPanelBodyEl) return;
     if (thumbObserver) { thumbObserver.disconnect(); thumbObserver = null; }
-    bookPanelBodyEl.replaceChildren();
     const effBook = getEffectiveBook();
     if (!effBook) {
-      bookPanelBodyEl.innerHTML = '<div class="rs-outline-empty">打开书籍后此处显示目录、笔记与书签</div>';
+      bookPanelBodyEl.replaceChildren();
+      bookPanelBodyEl.innerHTML = '<div class="rs-outline-empty">打开书籍后此处显示伴读文件、目录、笔记与书签</div>';
       return;
     }
     renderBookMeta();
+
+    if (bookTab === 'files') {
+      const ctx = window.Reader?.notesContext?.(effBook);
+      if (!ctx || !window.myIDE?.reader?.companionListFiles) {
+        bookPanelBodyEl.replaceChildren();
+        bookPanelBodyEl.innerHTML = '<div class="rs-outline-empty">将当前书籍纳入书库工作区后，将自动绑定固定伴读目录与笔记。</div>';
+        return;
+      }
+      const expectedKey = `${normalize(ctx.root)}|${ctx.book}`;
+      if (compState.bookKey !== expectedKey || !compState.binding) {
+        if (!compState.dom?.root?.isConnected) {
+          bookPanelBodyEl.innerHTML = '<div class="rs-loading">正在载入伴读文件…</div>';
+        }
+        await loadCompanionDirectory();
+        if (!bookPanelBodyEl.isConnected || bookTab !== 'files' || viewMode !== 'book') return;
+      }
+      ensureCompanionFilesPanel();
+      syncCompanionRailHeader();
+      renderCompanionTree();
+      return;
+    }
+
+    bookPanelBodyEl.replaceChildren();
 
     if (bookTab === 'thumbs' && effBook.isPdf) {
       const pdfApi = effBook.domEl?.__pdfApi;
@@ -796,13 +720,15 @@ window.ReadingSpace = (() => {
         num.textContent = String(i + 1);
         card.append(canvasWrap, num);
         card.onclick = () => {
-          window.Reader?.gotoPdfPage?.(currentBook.path, i);
-          grid.querySelectorAll('.rs-pdf-thumb-card').forEach((el) => {
-            const on = Number(el.dataset.thumbPage) === i;
-            el.classList.toggle('active', on);
-            el.setAttribute('aria-selected', String(on));
+          void activateBookTab(effBook).then(() => {
+            window.Reader?.gotoPdfPage?.(effBook.path, i);
+            grid.querySelectorAll('.rs-pdf-thumb-card').forEach((el) => {
+              const on = Number(el.dataset.thumbPage) === i;
+              el.classList.toggle('active', on);
+              el.setAttribute('aria-selected', String(on));
+            });
+            head.textContent = `共 ${total} 页 · 当前第 ${i + 1} 页`;
           });
-          head.textContent = `共 ${total} 页 · 当前第 ${i + 1} 页`;
         };
         frag.append(card);
         if (thumbObserver) thumbObserver.observe(card);
@@ -820,11 +746,7 @@ window.ReadingSpace = (() => {
 
     if (bookTab === 'toc') {
       const jumpToSource = (fn) => {
-        if (currentBook !== effBook) {
-          void activateTab(effBook).then(() => fn());
-        } else {
-          fn();
-        }
+        void activateBookTab(effBook).then(() => fn());
       };
       if (effBook.isPdf) {
         const st = window.Reader?.getPdfState?.(effBook.path) || { index: 0, total: 0 };
@@ -877,12 +799,12 @@ window.ReadingSpace = (() => {
       addBm.textContent = '+ 添加当前位置书签';
       addBm.onclick = () => {
         try {
-          if (currentBook.isPdf) {
-            const st = window.Reader?.getPdfState?.(currentBook.path);
-            window.Reader?.addPdfBookmark?.(currentBook.path, st?.index || 0);
-          } else if (currentBook.isDocx) {
-            const st = window.Reader?.getDocxState?.(currentBook.path);
-            window.Reader?.addDocxBookmark?.(currentBook.path, st?.index || 0);
+          if (effBook.isPdf) {
+            const st = window.Reader?.getPdfState?.(effBook.path);
+            window.Reader?.addPdfBookmark?.(effBook.path, st?.index || 0);
+          } else if (effBook.isDocx) {
+            const st = window.Reader?.getDocxState?.(effBook.path);
+            window.Reader?.addDocxBookmark?.(effBook.path, st?.index || 0);
           } else {
             window.Reader?.bookmark?.();
           }
@@ -915,9 +837,11 @@ window.ReadingSpace = (() => {
         go.className = 'rs-toc-btn';
         go.textContent = bm.title || `第 ${(bm.index || 0) + 1} 节`;
         go.onclick = () => {
-          if (currentBook.isPdf) window.Reader?.gotoPdfPage?.(currentBook.path, bm.index);
-          else if (currentBook.isDocx) window.Reader?.gotoDocxHeading?.(currentBook.path, bm.index);
-          else void window.Reader?.goto?.(bm.index, bm.anchor || null);
+          void activateBookTab(effBook).then(() => {
+            if (effBook.isPdf) window.Reader?.gotoPdfPage?.(effBook.path, bm.index);
+            else if (effBook.isDocx) window.Reader?.gotoDocxHeading?.(effBook.path, bm.index);
+            else void window.Reader?.goto?.(bm.index, bm.anchor || null);
+          });
         };
         const del = document.createElement('button');
         del.type = 'button';
@@ -925,8 +849,8 @@ window.ReadingSpace = (() => {
         del.textContent = '×';
         del.title = '删除书签';
         del.onclick = () => {
-          if (currentBook.isPdf) window.Reader?.removePdfBookmark?.(currentBook.path, bm.id);
-          else if (currentBook.isDocx) window.Reader?.removeDocxBookmark?.(currentBook.path, bm.id);
+          if (effBook.isPdf) window.Reader?.removePdfBookmark?.(effBook.path, bm.id);
+          else if (effBook.isDocx) window.Reader?.removeDocxBookmark?.(effBook.path, bm.id);
           else window.Reader?.bookmark?.(true, bm.id);
           void renderBookRailContent();
         };
@@ -937,14 +861,14 @@ window.ReadingSpace = (() => {
     }
 
     if (bookTab === 'notes') {
-      const ctx = window.Reader?.notesContext?.(currentBook);
+      const ctx = window.Reader?.notesContext?.(effBook);
       const head = document.createElement('div');
       head.className = 'rs-sub-actions';
       const openCompBtn = document.createElement('button');
       openCompBtn.type = 'button';
       openCompBtn.className = 'rs-sub-btn';
       openCompBtn.textContent = '打开伴读笔记';
-      openCompBtn.onclick = () => openCompanionDrawer('companion', 'index.md');
+      openCompBtn.onclick = () => void openCompanionFile('index.md');
       const expBtn = document.createElement('button');
       expBtn.type = 'button';
       expBtn.className = 'rs-sub-btn';
@@ -963,7 +887,7 @@ window.ReadingSpace = (() => {
       if (!bookPanelBodyEl.isConnected || bookTab !== 'notes') return;
       const list = res?.ok && Array.isArray(res.notes) ? res.notes : [];
       expBtn.onclick = () => {
-        void window.ReaderPlus?.exportNotesMarkdown?.({ title: currentBook.title || currentBook.name, format: currentBook.format }, list);
+        void window.ReaderPlus?.exportNotesMarkdown?.({ title: effBook.title || effBook.name, format: effBook.format }, list);
       };
       if (!list.length) {
         const empty = document.createElement('div');
@@ -993,9 +917,11 @@ window.ReadingSpace = (() => {
           card.append(b);
         }
         card.onclick = () => {
-          if (currentBook.isPdf) window.Reader?.gotoPdfPage?.(currentBook.path, n.source?.index || 0);
-          else if (currentBook.isDocx) window.Reader?.gotoDocxHeading?.(currentBook.path, n.source?.index || 0);
-          else void window.Reader?.goto?.(n.source?.index || 0, n.source?.anchor || null);
+          void activateBookTab(effBook).then(() => {
+            if (effBook.isPdf) window.Reader?.gotoPdfPage?.(effBook.path, n.source?.index || 0);
+            else if (effBook.isDocx) window.Reader?.gotoDocxHeading?.(effBook.path, n.source?.index || 0);
+            else void window.Reader?.goto?.(n.source?.index || 0, n.source?.anchor || null);
+          });
         };
         bookPanelBodyEl.append(card);
       }
@@ -1003,7 +929,7 @@ window.ReadingSpace = (() => {
   }
 
   // ---------- DOCX 阅读器壳层（复用 docx-preview + 大纲 + 缩放 + 深浅主题 + 划词联动） ----------
-  function mountDocxBook(file, tab) {
+  function createDocxBookShell(file, tab) {
     const shell = document.createElement('section');
     shell.className = 'rs-docx-shell';
     shell.dataset.docxPath = file;
@@ -1197,7 +1123,7 @@ window.ReadingSpace = (() => {
           ch: activeHeadingIdx,
         });
         if (res?.ok) {
-          openCompanionDrawer('companion', 'index.md');
+          void notifyCompanionUpdated('index.md');
           window.MI?.toast?.('已带锚点记入 index.md');
         } else {
           window.MI?.toast?.(res?.error || '写入失败', 'err');
@@ -1268,7 +1194,7 @@ window.ReadingSpace = (() => {
       }
     })();
 
-    shell.previewDispose = () => {
+    shell.__docxDispose = () => {
       disposed = true;
       clearTimeout(scrollTimer);
       scroll.removeEventListener('scroll', onScroll);
@@ -1276,204 +1202,48 @@ window.ReadingSpace = (() => {
     return shell;
   }
 
-  // ---------- 右侧双 Tab 伴读抽屉（伴读目录树 + 闪卡与术语）与大屏伴读标签页 ----------
-  function splitFrontmatter(raw) {
-    const src = String(raw || '').replace(/\r\n?/g, '\n');
-    const fmMatch = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(src);
-    if (!fmMatch) return { fmRaw: '', fmPairs: [], body: src };
-    const fmPairs = [];
-    for (const line of fmMatch[1].split('\n')) {
-      const m = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line.trim());
-      if (m) fmPairs.push([m[1], m[2].replace(/^["']|["']$/g, '')]);
+  function mountPdfBook(tab, container) {
+    if (!tab || !container) return;
+    if (!tab.pdfShell) {
+      const existingPdf = window.Reader?.getPdfState?.(tab.path);
+      if (Number.isSafeInteger(existingPdf?.index) && existingPdf.index > 0) {
+        window.Reader?.setPendingPdfPage?.(tab.path, existingPdf.index);
+      }
+      const shell = window.PdfReader.mount({ path: tab.path });
+      if (shell) {
+        shell.__realPdfDispose = shell.previewDispose || shell.__pdfDispose || null;
+        shell.previewDispose = () => {};
+      }
+      tab.pdfShell = shell;
     }
-    if (!fmPairs.length) return { fmRaw: '', fmPairs: [], body: src };
-    const fmRaw = fmMatch[0].replace(/\n+$/, '\n');
-    const body = src.slice(fmMatch[0].length).replace(/^\n/, '');
-    return { fmRaw, fmPairs, body };
+    tab.domEl = tab.pdfShell;
+    container.replaceChildren(tab.pdfShell);
   }
 
-  function joinFrontmatter(fmRaw, body) {
-    const cleanBody = String(body || '').replace(/\r\n?/g, '\n');
-    if (!fmRaw || !String(fmRaw).trim()) return cleanBody;
-    const head = String(fmRaw).replace(/\r\n?/g, '\n').replace(/\n*$/, '\n');
-    return head + '\n' + cleanBody.replace(/^\n+/, '');
-  }
-
-  function bindMarkdownEditorKeys(textarea, onChanged, onSaveNow) {
-    textarea.addEventListener('keydown', (e) => {
-      const mod = e.ctrlKey || e.metaKey;
-      const key = e.key.toLowerCase();
-      if (mod && key === 's') {
-        e.preventDefault();
-        void onSaveNow();
-        return;
+  function mountDocxBook(tab, container) {
+    if (!tab || !container) return;
+    if (!tab.docxShell) {
+      const shell = createDocxBookShell(tab.path, tab);
+      if (shell) {
+        shell.previewDispose = () => {
+          const sc = tab.docxShell?.querySelector?.('.rs-docx-scroll');
+          if (sc) tab.savedScrollTop = sc.scrollTop;
+        };
       }
-      if (mod && (key === 'b' || key === 'i') && !e.altKey && !e.shiftKey) {
-        e.preventDefault();
-        const marker = key === 'b' ? '**' : '*';
-        const val = textarea.value;
-        const start = textarea.selectionStart ?? 0;
-        const end = textarea.selectionEnd ?? start;
-        const selected = val.slice(start, end);
-        const before = val.slice(Math.max(0, start - marker.length), start);
-        const after = val.slice(end, end + marker.length);
-        let nextVal;
-        let nextStart;
-        let nextEnd;
-        if (before === marker && after === marker) {
-          nextVal = val.slice(0, start - marker.length) + selected + val.slice(end + marker.length);
-          nextStart = start - marker.length;
-          nextEnd = end - marker.length;
-        } else {
-          nextVal = val.slice(0, start) + marker + selected + marker + val.slice(end);
-          nextStart = start + marker.length;
-          nextEnd = end + marker.length;
-        }
-        textarea.value = nextVal;
-        textarea.setSelectionRange(nextStart, nextEnd);
-        onChanged();
-        return;
-      }
-      if (e.key === 'Tab' && !mod && !e.altKey) {
-        e.preventDefault();
-        const val = textarea.value;
-        const start = textarea.selectionStart ?? 0;
-        const end = textarea.selectionEnd ?? start;
-        if (start === end && !e.shiftKey) {
-          textarea.value = val.slice(0, start) + '  ' + val.slice(end);
-          textarea.setSelectionRange(start + 2, start + 2);
-          onChanged();
-          return;
-        }
-        const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-        const lineEndIdx = val.indexOf('\n', end);
-        const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
-        const block = val.slice(lineStart, lineEnd);
-        const lines = block.split('\n');
-        let deltaStart = 0;
-        let deltaTotal = 0;
-        const mapped = lines.map((line, idx) => {
-          if (e.shiftKey) {
-            const m = /^(?: {1,2}|\t)/.exec(line);
-            const cut = m ? m[0].length : 0;
-            if (idx === 0) deltaStart = -cut;
-            deltaTotal -= cut;
-            return line.slice(cut);
-          }
-          if (idx === 0) deltaStart = 2;
-          deltaTotal += 2;
-          return '  ' + line;
-        });
-        textarea.value = val.slice(0, lineStart) + mapped.join('\n') + val.slice(lineEnd);
-        const nextStart = Math.max(lineStart, start + deltaStart);
-        const nextEnd = Math.max(nextStart, end + deltaTotal);
-        textarea.setSelectionRange(nextStart, nextEnd);
-        onChanged();
-      }
-    });
-  }
-
-  async function flushCompanionTabSave(tab) {
-    if (!tab || !tab.isCompanionTab) return;
-    clearTimeout(tab.saveTimer);
-    tab.saveTimer = null;
-    if (!tab.dirty || !tab.companionCtx || !window.myIDE?.reader?.companionWriteFile) return;
-    const { root, book } = tab.companionCtx;
-    const relPath = tab.companionRelPath;
-    const content = tab.content;
-    tab.saving = true;
-    const statusEl = tab.domEl?.querySelector?.('[data-rs-bigcomp-status]');
-    if (statusEl) statusEl.textContent = '保存中…';
-    try {
-      const res = await window.myIDE.reader.companionWriteFile(root, book, relPath, content);
-      if (res?.ok) {
-        tab.dirty = false;
-        tab.version = res.version || tab.version;
-        if (statusEl) statusEl.textContent = '已保存';
-        if (compState.ctx && normalize(compState.ctx.root) === normalize(root) && compState.ctx.book === book && compState.activeFile === relPath) {
-          compState.fileContent = content;
-          compState.fileVersion = res.version || compState.fileVersion;
-          compState.dirty = false;
-          const parsed = splitFrontmatter(content);
-          compState.fmRaw = parsed.fmRaw;
-          compState.fmPairs = parsed.fmPairs;
-          if (drawerOpen && drawerTab === 'companion' && compState.dom?.root?.isConnected) {
-            syncCompanionStageContent({ preserveScroll: true });
-          }
-        }
-      } else {
-        if (statusEl) statusEl.textContent = '保存失败';
-        window.MI?.toast?.(res?.error || '伴读文件保存失败', 'err');
-      }
-    } catch (e) {
-      if (statusEl) statusEl.textContent = '保存失败';
-      window.MI?.toast?.(e?.message || '伴读文件保存失败', 'err');
-    } finally {
-      tab.saving = false;
+      tab.docxShell = shell;
+    }
+    tab.domEl = tab.docxShell;
+    container.replaceChildren(tab.docxShell);
+    if (Number.isFinite(tab.savedScrollTop)) {
+      const sc = tab.docxShell.querySelector('.rs-docx-scroll');
+      if (sc) sc.scrollTop = tab.savedScrollTop;
     }
   }
 
   async function flushCompanionSave() {
-    clearTimeout(compState.saveTimer);
-    compState.saveTimer = null;
-    // 先落盘大屏伴读标签页中的未保存内容
-    for (const tab of openTabs) {
-      if (tab.isCompanionTab && tab.dirty) {
-        await flushCompanionTabSave(tab);
-      }
+    if (window.Viewer?.saveAllDirty) {
+      try { await window.Viewer.saveAllDirty(); } catch {}
     }
-    if (compState.savePromise) {
-      try { await compState.savePromise; } catch {}
-    }
-    if (!compState.dirty || !compState.ctx || !compState.activeFile || !window.myIDE?.reader?.companionWriteFile) return;
-
-    const doFlush = async () => {
-      while (compState.dirty && compState.ctx && compState.activeFile) {
-        const { root, book } = compState.ctx;
-        const file = compState.activeFile;
-        const content = compState.fileContent;
-        compState.saving = true;
-        updateCompanionSaveStatus('保存中…');
-        try {
-          const res = await window.myIDE.reader.companionWriteFile(root, book, file, content);
-          if (res?.ok) {
-            // 仅当写入期间没有再次产生新输入时清除 dirty
-            if (compState.fileContent === content && compState.activeFile === file) {
-              compState.dirty = false;
-            }
-            compState.fileVersion = res.version || compState.fileVersion;
-            updateCompanionSaveStatus(compState.dirty ? '未保存…' : '已保存');
-          } else {
-            updateCompanionSaveStatus('保存失败');
-            window.MI?.toast?.(res?.error || '伴读文件保存失败', 'err');
-            break;
-          }
-        } catch (e) {
-          updateCompanionSaveStatus('保存失败');
-          window.MI?.toast?.(e?.message || '伴读文件保存失败', 'err');
-          break;
-        } finally {
-          compState.saving = false;
-        }
-      }
-    };
-
-    compState.savePromise = doFlush().finally(() => {
-      compState.savePromise = null;
-    });
-    await compState.savePromise;
-  }
-
-  function scheduleCompanionSave(delayMs = 500) {
-    compState.dirty = true;
-    updateCompanionSaveStatus('未保存…');
-    clearTimeout(compState.saveTimer);
-    compState.saveTimer = setTimeout(() => { void flushCompanionSave(); }, delayMs);
-  }
-
-  function updateCompanionSaveStatus(label) {
-    const el = compState.dom?.statusEl || drawerBodyEl?.querySelector('[data-rs-comp-status]');
-    if (el) el.textContent = label;
   }
 
   function normalizeCompanionTree(res) {
@@ -1533,152 +1303,9 @@ window.ReadingSpace = (() => {
     return rootNodes;
   }
 
-  function renderMarkdownPreviewHtml(containerEl, rawMarkdown) {
-    const parsed = splitFrontmatter(rawMarkdown);
-    const src = parsed.body;
-    const fmPairs = parsed.fmPairs;
-    let html = '';
-    if (window.marked?.parse) {
-      try { html = window.marked.parse(src, { gfm: true, breaks: true }); }
-      catch { html = '<p>' + escHtml(src).replace(/\n/g, '<br>') + '</p>'; }
-    } else {
-      html = '<p>' + escHtml(src).replace(/\n/g, '<br>') + '</p>';
-    }
-    const tpl = document.createElement('template');
-    tpl.innerHTML = html;
-    const frag = tpl.content;
-    frag.querySelectorAll('script,iframe,object,embed,style,form').forEach((el) => el.remove());
-    frag.querySelectorAll('*').forEach((el) => {
-      for (const attr of [...el.attributes]) {
-        if (/^on/i.test(attr.name) || ((attr.name === 'href' || attr.name === 'src') && /^\s*javascript:/i.test(attr.value))) {
-          el.removeAttribute(attr.name);
-        }
-      }
-    });
-    const mmdJobs = [];
-    frag.querySelectorAll('pre').forEach((pre) => {
-      const code = pre.querySelector('code');
-      if (!code) return;
-      const raw = code.textContent || '';
-      const cls = code.className || '';
-      if (/(?:^|\s)(?:language|lang)-mermaid(?:\s|$)/i.test(cls)) {
-        const box = document.createElement('div');
-        box.className = 'rs-comp-mermaid is-loading';
-        box.textContent = '正在渲染图表…';
-        pre.replaceWith(box);
-        mmdJobs.push({ box, raw });
-        return;
-      }
-      pre.classList.add('rs-comp-code');
-      if (window.hljs) {
-        try {
-          const lm = /(?:language-|lang-)([a-z0-9_+-]+)/i.exec(cls);
-          const lang = lm ? lm[1].toLowerCase() : '';
-          const res = lang && window.hljs.getLanguage?.(lang)
-            ? window.hljs.highlight(raw, { language: lang, ignoreIllegals: true })
-            : window.hljs.highlightAuto(raw);
-          code.innerHTML = res.value;
-          code.classList.add('hljs');
-        } catch {}
-      }
-    });
-    frag.querySelectorAll('a[href]').forEach((a) => {
-      const href = a.getAttribute('href') || '';
-      if (/^kira-book:\/\//i.test(href)) {
-        a.className = 'rs-anchor-pill';
-        a.dataset.bookAnchor = href;
-        a.onclick = (e) => {
-          e.preventDefault();
-          void window.Reader?.navigateBookAnchor?.(href);
-        };
-      } else if (/^https?:\/\//i.test(href)) {
-        a.onclick = (e) => {
-          e.preventDefault();
-          window.myIDE?.shell?.openExternal?.(href);
-        };
-      }
-    });
-    containerEl.replaceChildren();
-    if (fmPairs.length) {
-      const fmBar = document.createElement('div');
-      fmBar.className = 'rs-comp-fm';
-      for (const [k, v] of fmPairs.slice(0, 5)) {
-        if (k === 'book_id' || k === 'tags') continue;
-        const chip = document.createElement('span');
-        chip.className = 'rs-comp-fm-chip';
-        chip.textContent = `${k}: ${v}`;
-        fmBar.append(chip);
-      }
-      if (fmBar.children.length) containerEl.append(fmBar);
-    }
-    containerEl.append(frag);
-    if (mmdJobs.length) {
-      (async () => {
-        for (const job of mmdJobs) {
-          if (!job.box.isConnected) return;
-          try {
-            const svg = window.MI?.MermaidLayout?.render ? await window.MI.MermaidLayout.render(job.raw) : '';
-            if (svg && job.box.isConnected) {
-              job.box.classList.remove('is-loading');
-              job.box.innerHTML = svg;
-            }
-          } catch {
-            if (job.box.isConnected) job.box.textContent = job.raw;
-          }
-        }
-      })();
-    }
-  }
-
-  async function renderDrawioReadonlyPreview(canvasEl, xml, metaEl = null) {
-    if (!canvasEl) return;
-    const drawioMod = window.DrawioEditor || (typeof DrawioEditor !== 'undefined' ? DrawioEditor : null);
-    if (!drawioMod?.parseDocument || !drawioMod?.renderSvg) {
-      canvasEl.innerHTML = '<div class="rs-comp-drawio-empty">离线 Draw.io 预览模块未加载，可点击「展开大屏编辑」打开。</div>';
-      return;
-    }
-    try {
-      const parsed = await drawioMod.parseDocument(xml || '');
-      if (!canvasEl.isConnected) return;
-      if (!parsed?.ok || !parsed.pages?.length) {
-        canvasEl.innerHTML = `<div class="rs-comp-drawio-empty">${escHtml(parsed?.error || '空白概念图，点击「展开大屏编辑」开始绘制')}</div>`;
-        if (metaEl) metaEl.textContent = '空白图表';
-        return;
-      }
-      const page = parsed.pages[0];
-      const rendered = drawioMod.renderSvg(page);
-      const b = rendered.bounds || { minX: 0, minY: 0, width: 400, height: 240 };
-      const pad = 28;
-      const vbX = b.minX - pad;
-      const vbY = b.minY - pad;
-      const vbW = Math.max(120, Math.ceil(b.width + pad * 2));
-      const vbH = Math.max(80, Math.ceil(b.height + pad * 2));
-      const svg = rendered.svg;
-      svg.setAttribute('viewBox', `${vbX.toFixed(1)} ${vbY.toFixed(1)} ${vbW} ${vbH}`);
-      svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-      svg.removeAttribute('width');
-      svg.removeAttribute('height');
-      svg.classList.add('rs-comp-drawio-svg');
-      rendered.stage?.removeAttribute?.('transform');
-      canvasEl.replaceChildren(svg);
-      if (metaEl) {
-        const nodeCount = Array.isArray(page.vertices)
-          ? page.vertices.length
-          : (Array.isArray(page.cells) ? page.cells.filter((c) => c.vertex).length : 0);
-        const pageInfo = parsed.pages.length > 1 ? `${parsed.pages.length} 页 · ` : '';
-        metaEl.textContent = `${pageInfo}${nodeCount ? nodeCount + ' 个节点' : '只读预览'}`;
-      }
-    } catch {
-      if (canvasEl.isConnected) {
-        canvasEl.innerHTML = '<div class="rs-comp-drawio-empty">图表预览渲染失败，可点击「展开大屏编辑」查看</div>';
-      }
-    }
-  }
-
-  async function loadCompanionDirectory(preferredFile = null) {
+  async function loadCompanionDirectory() {
     const effBook = getEffectiveBook();
     if (!effBook) return;
-    if (compState.dirty) await flushCompanionSave();
     const ctx = window.Reader?.notesContext?.(effBook);
     const seq = ++compState.loadSeq;
     compState.ctx = ctx || null;
@@ -1703,39 +1330,13 @@ window.ReadingSpace = (() => {
     compState.binding = {
       dir: res.dir,
       dirName: res.dirName,
-      isCustom: !!res.isCustom,
-      defaultRoot: res.defaultRoot || '',
+      isCustom: false,
+      defaultRoot: '',
       effectiveDefaultRoot: res.effectiveDefaultRoot || '',
     };
     compState.files = Array.isArray(res.files) ? res.files : [];
     compState.folders = Array.isArray(res.folders) ? res.folders : [];
     compState.tree = normalizeCompanionTree(res);
-    const targetFile = preferredFile && compState.files.some((f) => f.relPath === preferredFile)
-      ? preferredFile
-      : (compState.files.some((f) => f.relPath === compState.activeFile) ? compState.activeFile : (compState.files[0]?.relPath || 'index.md'));
-    await openCompanionFileInternal(targetFile, seq);
-  }
-
-  async function openCompanionFileInternal(relPath, seq = compState.loadSeq) {
-    if (!compState.ctx || !relPath || !window.myIDE?.reader?.companionReadFile) return;
-    if (compState.dirty && compState.activeFile && compState.activeFile !== relPath) {
-      await flushCompanionSave();
-    }
-    const res = await window.myIDE.reader.companionReadFile(compState.ctx.root, compState.ctx.book, relPath);
-    if (seq !== compState.loadSeq) return;
-    if (!res?.ok) {
-      window.MI?.toast?.(res?.error || '读取伴读文件失败', 'err');
-      return;
-    }
-    compState.activeFile = res.relPath;
-    compState.fileContent = res.content || '';
-    compState.fileVersion = res.version || null;
-    compState.fileExt = (res.ext || '').toLowerCase();
-    const parsed = splitFrontmatter(compState.fileContent);
-    compState.fmRaw = parsed.fmRaw;
-    compState.fmPairs = parsed.fmPairs;
-    compState.fmExpanded = false;
-    compState.dirty = false;
   }
 
   function closeCompanionMoreMenu() {
@@ -1744,202 +1345,607 @@ window.ReadingSpace = (() => {
     compState.dom?.moreBtn?.setAttribute('aria-expanded', 'false');
   }
 
-  function startCompanionInlineOp(op) {
-    compState.inlineOp = op;
-    compState.pendingDelete = null;
-    if (!compState.treeVisible) {
-      compState.treeVisible = true;
-      try { localStorage.setItem(COMP_TREE_VISIBLE_KEY, '1'); } catch {}
-      compState.dom?.mainEl?.classList.remove('is-tree-collapsed');
-      compState.dom?.treeToggleBtn?.classList.add('active');
-    }
-    if (op?.parentDir) compState.collapsedDirs.delete(op.parentDir);
-    renderCompanionTree();
-    requestAnimationFrame(() => {
-      const inp = compState.dom?.treeEl?.querySelector('.rs-comp-inline-input');
-      if (inp) {
-        inp.focus();
-        const val = inp.value || '';
-        const dot = op?.mode === 'rename' && op?.targetType === 'file' ? val.lastIndexOf('.') : (op?.mode === 'create-md' || op?.mode === 'create-drawio' ? val.lastIndexOf('.') : -1);
-        if (dot > 0) inp.setSelectionRange(0, dot);
-        else inp.select();
+  const STUDY_TREE_SVG = {
+    chevronRight: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>',
+    folder: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4.5l1.5 1.5H14v7H2z"/></svg>',
+    note: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5V13.5H4z"/><path d="M9.5 2.5v3h3"/><path d="M6 8h4M6 10.5h3"/></svg>',
+    diagram: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.5" width="4.6" height="3.4" rx=".8"/><rect x="9.2" y="10.1" width="4.6" height="3.4" rx=".8"/><path d="M6.8 4.2h2.2v6h.2"/></svg>',
+    file: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5V13.5H4z"/><path d="M9.5 2.5v3h3"/></svg>',
+    filePlus: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h5.5l3 3v8h-8.5z"/><path d="M9 2.5v3h3"/><path d="M7.75 7.5v3.5M6 9.25h3.5"/></svg>',
+    folderPlus: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4.5l1.5 1.5H14v7H2z"/><path d="M8 7.5v3.5M6.25 9.25h3.5"/></svg>',
+    sort: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M5 13l-2.1-2.1M5 13l2.1-2.1M11 13V3M11 3l-2.1 2.1M11 3l2.1 2.1"/></svg>',
+    refresh: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.3-3.4"/><path d="M13 2.8v2.6h-2.6"/></svg>',
+    more: '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.1" fill="currentColor" stroke="none"/></svg>',
+  };
+
+  const COMP_CTX_ICONS = {
+    grid: '<rect x="2.4" y="2.4" width="4.6" height="4.6" rx="1"/><rect x="9" y="2.4" width="4.6" height="4.6" rx="1"/><rect x="2.4" y="9" width="4.6" height="4.6" rx="1"/><rect x="9" y="9" width="4.6" height="4.6" rx="1"/>',
+    file: '<path d="M9 1.8H4.6a1 1 0 0 0-1 1v10.4a1 1 0 0 0 1 1h6.8a1 1 0 0 0 1-1V5.2z"/><path d="M9 1.8v3.4h3.4"/>',
+    diagram: '<rect x="2" y="2" width="5" height="4" rx=".7"/><rect x="9" y="10" width="5" height="4" rx=".7"/><path d="M4.5 6v6H9"/>',
+    folder: '<path d="M1.8 4h4l1.2 1.6h7.2v6.9a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"/>',
+    copy: '<rect x="5.4" y="5.4" width="8" height="8" rx="1"/><path d="M10.6 5.4V3.2a1 1 0 0 0-1-1H3.2a1 1 0 0 0-1 1v6.4a1 1 0 0 0 1 1h2.2"/>',
+    cut: '<circle cx="4.6" cy="11.4" r="1.8"/><circle cx="11.4" cy="11.4" r="1.8"/><path d="M5.9 10.1 12 3M10.1 10.1 4 3"/>',
+    paste: '<path d="M6 2.6h4M5.2 4.2H3.6a1 1 0 0 0-1 1v8.2a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1V5.2a1 1 0 0 0-1-1h-1.6"/><rect x="5.6" y="1.6" width="4.8" height="2.6" rx=".8"/>',
+    rename: '<path d="M2.4 8h1.4M4.4 4.6V11.4M11 8h2.6"/><path d="M9.6 4.6H6.2a3.4 3.4 0 0 0 0 6.8h3.4"/>',
+    path: '<path d="M6.6 9.4a2.6 2.6 0 0 0 3.7 0l2.1-2.1a2.6 2.6 0 0 0-3.7-3.7l-1 1"/><path d="M9.4 6.6a2.6 2.6 0 0 0-3.7 0L3.6 8.7a2.6 2.6 0 0 0 3.7 3.7l1-1"/>',
+    reveal: '<path d="M2.2 4h4.2l1.2 1.6h6.2v6.6a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1z"/><path d="M8 7.4v3.4M6.6 8.8 8 7.4l1.4 1.4"/>',
+    export: '<path d="M8 1.8v7.6M5.2 6.6 8 9.4l2.8-2.8"/><path d="M2.4 10.6v2.2a1 1 0 0 0 1 1h9.2a1 1 0 0 0 1-1v-2.2"/>',
+    trash: '<path d="M2.6 4.6h10.8M5.6 4.6V2.8h4.8v1.8M4 4.6l.6 8.6h6.8l.6-8.6"/>',
+  };
+
+  function compCtxIcon(name) {
+    return '<span class="ctx-item-ic">' + (COMP_CTX_ICONS[name]
+      ? '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + COMP_CTX_ICONS[name] + '</svg>'
+      : '') + '</span>';
+  }
+
+  function findCompanionNode(relPath, nodes = compState.tree) {
+    if (!relPath) return null;
+    for (const n of nodes) {
+      if (n.relPath === relPath) return n;
+      if (n.children) {
+        const hit = findCompanionNode(relPath, n.children);
+        if (hit) return hit;
       }
+    }
+    return null;
+  }
+
+  function companionTargetFolder(explicitDir = '') {
+    if (explicitDir) return explicitDir;
+    if (compState.selectedFolder) return compState.selectedFolder;
+    return '';
+  }
+
+  function companionParentDir(relPath = '') {
+    const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const idx = clean.lastIndexOf('/');
+    return idx > 0 ? clean.slice(0, idx) : '';
+  }
+
+  async function createCompanionFile(parentDir = '') {
+    const ctx = compState.ctx;
+    if (!ctx?.root || !ctx?.book) return { ok: false };
+    if (!compState.binding?.dir) await loadCompanionDirectory();
+    const compDir = compState.binding?.dir || '';
+    const baseDir = companionTargetFolder(parentDir);
+    const locLabel = baseDir ? `所在子目录：${baseDir}` : `伴读目录：${compState.binding?.dirName || '根目录'}`;
+    const rawName = (await window.Modal?.prompt?.(
+      '新建文件',
+      locLabel,
+      '',
+      { placeholder: '输入文件名（支持任意格式，如 笔记.md、图.drawio、script.py；无后缀默认 .md）' }
+    ))?.trim();
+    if (!rawName) return { ok: false, cancelled: true };
+    const clean = rawName.replace(/[\\/]+$/, '').trim();
+    if (!clean || clean === '.' || clean === '..') return { ok: false, cancelled: true };
+    const finalName = clean.includes('.') ? clean : `${clean}.md`;
+    const targetRel = clean.includes('/') || clean.includes('\\')
+      ? finalName.replace(/\\/g, '/')
+      : (baseDir ? `${baseDir}/${finalName}` : finalName);
+    let createdRel = '';
+    // .drawio 使用带 <mxfile> 初始模板的专用创建通道；其余任意扩展名走通用 fs.createItem，无该通道时回退 companionCreateFile
+    if (!/\.drawio$/i.test(targetRel) && compDir && window.myIDE?.fs?.createItem) {
+      const targetParentAbs = targetRel.includes('/') ? joinAbs(compDir, targetRel.slice(0, targetRel.lastIndexOf('/'))) : compDir;
+      const leafName = targetRel.includes('/') ? targetRel.slice(targetRel.lastIndexOf('/') + 1) : targetRel;
+      const res = await window.myIDE.fs.createItem(compDir, targetParentAbs, leafName, 'file');
+      if (res?.ok) createdRel = targetRel;
+      else if (res?.error) {
+        window.MI?.toast?.(res.error, 'err');
+        return { ok: false, error: res.error };
+      }
+    }
+    if (!createdRel) {
+      if (!window.myIDE?.reader?.companionCreateFile) return { ok: false };
+      const tpl = /\.drawio$/i.test(targetRel) ? 'drawio' : 'md';
+      const r = await window.myIDE.reader.companionCreateFile(ctx.root, ctx.book, targetRel, tpl);
+      if (!r?.ok) {
+        window.MI?.toast?.(r?.error || '创建文件失败', 'err');
+        return { ok: false, error: r?.error };
+      }
+      createdRel = r.relPath;
+    }
+    if (baseDir) compState.collapsedDirs.delete(baseDir);
+    compState.selectedPath = createdRel;
+    await loadCompanionDirectory();
+    syncCompanionRailHeader();
+    renderCompanionTree();
+    await openCompanionFile(createdRel);
+    return { ok: true, relPath: createdRel };
+  }
+
+  async function createCompanionFolder(parentDir = '') {
+    const ctx = compState.ctx;
+    if (!ctx?.root || !ctx?.book) return { ok: false };
+    if (!compState.binding?.dir) await loadCompanionDirectory();
+    const compDir = compState.binding?.dir || '';
+    const baseDir = companionTargetFolder(parentDir);
+    const locLabel = baseDir ? `所在子目录：${baseDir}` : `伴读目录：${compState.binding?.dirName || '根目录'}`;
+    const rawName = (await window.Modal?.prompt?.(
+      '新建目录',
+      locLabel,
+      '',
+      { placeholder: '输入文件夹名称' }
+    ))?.trim();
+    if (!rawName) return { ok: false, cancelled: true };
+    const clean = rawName.replace(/[\\/]+$/, '').trim();
+    if (!clean || clean === '.' || clean === '..') return { ok: false, cancelled: true };
+    const targetRel = clean.includes('/') || clean.includes('\\')
+      ? clean.replace(/\\/g, '/')
+      : (baseDir ? `${baseDir}/${clean}` : clean);
+    let createdRel = '';
+    if (compDir && window.myIDE?.fs?.createItem) {
+      const targetParentAbs = targetRel.includes('/') ? joinAbs(compDir, targetRel.slice(0, targetRel.lastIndexOf('/'))) : compDir;
+      const leafName = targetRel.includes('/') ? targetRel.slice(targetRel.lastIndexOf('/') + 1) : targetRel;
+      const res = await window.myIDE.fs.createItem(compDir, targetParentAbs, leafName, 'dir');
+      if (res?.ok) createdRel = targetRel;
+      else if (res?.error) {
+        window.MI?.toast?.(res.error, 'err');
+        return { ok: false, error: res.error };
+      }
+    }
+    if (!createdRel) {
+      if (!window.myIDE?.reader?.companionCreateFolder) return { ok: false };
+      const r = await window.myIDE.reader.companionCreateFolder(ctx.root, ctx.book, targetRel);
+      if (!r?.ok) {
+        window.MI?.toast?.(r?.error || '创建文件夹失败', 'err');
+        return { ok: false, error: r?.error };
+      }
+      createdRel = r.relPath;
+    }
+    if (baseDir) compState.collapsedDirs.delete(baseDir);
+    compState.selectedFolder = createdRel;
+    compState.selectedPath = createdRel;
+    await loadCompanionDirectory();
+    syncCompanionRailHeader();
+    renderCompanionTree();
+    return { ok: true, relPath: createdRel };
+  }
+
+  async function renameCompanionEntry(node) {
+    const ctx = compState.ctx;
+    if (!ctx?.root || !ctx?.book || !node?.relPath || node.isIndex) {
+      return { ok: false };
+    }
+    const compDir = compState.binding?.dir || '';
+    const nextName = (await window.Modal?.prompt?.(
+      '重命名',
+      '新名称',
+      node.name,
+      { splitExtension: node.type !== 'dir' }
+    ))?.trim();
+    if (!nextName || nextName === node.name) return { ok: false, cancelled: true };
+    await flushCompanionSave();
+    const oldRel = node.relPath;
+    const slashIdx = oldRel.lastIndexOf('/');
+    const dirPrefix = slashIdx > 0 ? oldRel.slice(0, slashIdx + 1) : '';
+    const nextRel = nextName.includes('/') || nextName.includes('\\') ? nextName.replace(/\\/g, '/') : (dirPrefix + nextName);
+    let finalRel = '';
+    if (compDir && window.myIDE?.fs?.rename && !nextName.includes('/') && !nextName.includes('\\')) {
+      const oldAbs = joinAbs(compDir, oldRel);
+      const r = await window.myIDE.fs.rename(oldAbs, nextName);
+      if (r?.ok) {
+        finalRel = nextRel;
+        const newAbs = r.path || joinAbs(compDir, finalRel);
+        window.Viewer?.renamed?.(oldAbs, newAbs);
+      } else if (r?.error) {
+        window.MI?.toast?.(r.error, 'err');
+        return { ok: false, error: r.error };
+      }
+    }
+    if (!finalRel) {
+      if (!window.myIDE?.reader?.companionRenameEntry) return { ok: false };
+      const r = await window.myIDE.reader.companionRenameEntry(ctx.root, ctx.book, oldRel, nextRel);
+      if (!r?.ok) {
+        window.MI?.toast?.(r?.error || '重命名失败', 'err');
+        return { ok: false, error: r?.error };
+      }
+      finalRel = r.relPath;
+      if (compDir) {
+        window.Viewer?.renamed?.(joinAbs(compDir, oldRel), joinAbs(compDir, finalRel));
+      }
+    }
+    if (node.type === 'dir' && compState.selectedFolder === oldRel) {
+      compState.selectedFolder = finalRel;
+    }
+    if (compState.selectedPath === oldRel) {
+      compState.selectedPath = finalRel;
+    }
+    await loadCompanionDirectory();
+    syncCompanionRailHeader();
+    renderCompanionTree();
+    return { ok: true, relPath: finalRel };
+  }
+
+  async function deleteCompanionEntry(node) {
+    const ctx = compState.ctx;
+    if (!ctx?.root || !ctx?.book || !node?.relPath || node.isIndex) return { ok: false };
+    const isDir = node.type === 'dir';
+    const kindLabel = isDir ? '目录' : '文件';
+    const confirmed = await window.Modal?.confirm?.(
+      `删除${kindLabel}「${node.name}」`,
+      isDir
+        ? `确定要删除目录「${node.name}」及其中的全部内容吗？`
+        : `确定要删除文件「${node.name}」吗？`,
+      { okText: '移到回收站', cancelText: '取消', tone: 'danger', danger: true }
+    );
+    if (!confirmed) return { ok: false, cancelled: true };
+    const compDir = compState.binding?.dir || '';
+    const absTarget = compDir ? joinAbs(compDir, node.relPath) : '';
+    let deleted = false;
+    if (compDir && absTarget && window.myIDE?.fs?.trashPlan && window.myIDE?.fs?.trashCommit) {
+      try {
+        const plan = await window.myIDE.fs.trashPlan(compDir, [absTarget]);
+        if (plan?.ok !== false) {
+          const r = await window.myIDE.fs.trashCommit(compDir, plan);
+          if (r?.ok) deleted = true;
+        }
+      } catch {}
+    }
+    if (!deleted) {
+      const r = isDir
+        ? await window.myIDE?.reader?.companionDeleteFolder?.(ctx.root, ctx.book, node.relPath)
+        : await window.myIDE?.reader?.companionDeleteFile?.(ctx.root, ctx.book, node.relPath);
+      if (!r?.ok) {
+        window.MI?.toast?.(r?.error || '删除失败', 'err');
+        return { ok: false, error: r?.error };
+      }
+    }
+    if (compState.selectedFolder === node.relPath) compState.selectedFolder = '';
+    if (compState.selectedPath === node.relPath) compState.selectedPath = '';
+    if (absTarget && window.Viewer?.openTabs && window.DocumentPaths) {
+      const victimTabs = window.Viewer.openTabs.filter((t) => !t.lockedBook && (
+        isDir
+          ? window.DocumentPaths.contains(absTarget, t.path)
+          : window.DocumentPaths.key(t.path) === window.DocumentPaths.key(absTarget)
+      ));
+      for (const vt of victimTabs) {
+        const idx = window.Viewer.openTabs.indexOf(vt);
+        if (idx >= 0) await window.Viewer.closeTab(idx);
+      }
+    }
+    await loadCompanionDirectory();
+    syncCompanionRailHeader();
+    renderCompanionTree();
+    return { ok: true };
+  }
+
+  function revealCompanionItemInExplorer(node = null) {
+    const ctx = compState.ctx;
+    if (!ctx) return;
+    const baseDir = compState.binding?.dir || '';
+    if (node?.relPath && baseDir && window.myIDE?.shell?.showInFolder) {
+      window.myIDE.shell.showInFolder(`${baseDir.replace(/[\\/]+$/, '')}/${node.relPath}`);
+      return;
+    }
+    void window.myIDE?.reader?.companionOpenInExplorer?.(ctx.root, ctx.book).then((r) => {
+      if (r && !r.ok) window.MI?.toast?.(r.error || '打开目录失败', 'err');
     });
   }
 
-  async function commitCompanionInlineOp(rawInput) {
-    const op = compState.inlineOp;
+  async function createCompanionDrawio(parentDir = '') {
     const ctx = compState.ctx;
-    if (!op || !ctx) {
-      compState.inlineOp = null;
-      renderCompanionTree();
-      return;
-    }
-    const clean = String(rawInput || '').trim();
-    if (!clean) {
-      compState.inlineOp = null;
-      renderCompanionTree();
-      return;
-    }
-    const prefix = op.parentDir ? op.parentDir + '/' : '';
-    try {
-      if (op.mode === 'create-md' || op.mode === 'create-drawio') {
-        const tpl = op.mode === 'create-drawio' ? 'drawio' : 'md';
-        const targetPath = clean.includes('/') || clean.includes('\\') ? clean : (prefix + clean);
-        const r = await window.myIDE.reader.companionCreateFile(ctx.root, ctx.book, targetPath, tpl);
-        if (!r?.ok) { window.MI?.toast?.(r?.error || '创建文件失败', 'err'); return; }
-        compState.inlineOp = null;
-        if (tpl === 'md') compState.mdMode = 'edit';
-        await loadCompanionDirectory(r.relPath);
-        syncCompanionTopbar();
-        renderCompanionTree();
-        syncCompanionStageContent({ focusEditor: tpl === 'md' });
-      } else if (op.mode === 'create-folder') {
-        if (!window.myIDE?.reader?.companionCreateFolder) {
-          window.MI?.toast?.('当前环境不支持新建文件夹', 'err');
-          compState.inlineOp = null;
-          renderCompanionTree();
-          return;
-        }
-        const targetPath = clean.includes('/') || clean.includes('\\') ? clean : (prefix + clean);
-        const r = await window.myIDE.reader.companionCreateFolder(ctx.root, ctx.book, targetPath);
-        if (!r?.ok) { window.MI?.toast?.(r?.error || '创建文件夹失败', 'err'); return; }
-        compState.inlineOp = null;
-        compState.selectedFolder = r.relPath;
-        compState.collapsedDirs.delete(r.relPath);
-        await loadCompanionDirectory(compState.activeFile);
-        syncCompanionTopbar();
-        renderCompanionTree();
-      } else if (op.mode === 'rename') {
-        if (!window.myIDE?.reader?.companionRenameEntry) {
-          window.MI?.toast?.('当前环境不支持重命名', 'err');
-          compState.inlineOp = null;
-          renderCompanionTree();
-          return;
-        }
-        await flushCompanionSave();
-        const oldRel = op.targetRelPath;
-        const slashIdx = oldRel.lastIndexOf('/');
-        const dirPrefix = slashIdx > 0 ? oldRel.slice(0, slashIdx + 1) : '';
-        const nextRel = clean.includes('/') || clean.includes('\\') ? clean : (dirPrefix + clean);
-        const r = await window.myIDE.reader.companionRenameEntry(ctx.root, ctx.book, oldRel, nextRel);
-        if (!r?.ok) { window.MI?.toast?.(r?.error || '重命名失败', 'err'); return; }
-        compState.inlineOp = null;
-        let nextActive = compState.activeFile;
-        if (op.targetType === 'file' && compState.activeFile === oldRel) {
-          nextActive = r.relPath;
-        } else if (op.targetType === 'dir' && compState.activeFile.startsWith(oldRel + '/')) {
-          nextActive = r.relPath + compState.activeFile.slice(oldRel.length);
-        }
-        if (op.targetType === 'dir' && compState.selectedFolder === oldRel) {
-          compState.selectedFolder = r.relPath;
-        }
-        // 同步更新已打开的大屏伴读标签页路径
-        for (const tab of openTabs) {
-          if (!tab.isCompanionTab || tab.companionCtx?.book !== ctx.book) continue;
-          if (op.targetType === 'file' && tab.companionRelPath === oldRel) {
-            tab.companionRelPath = r.relPath;
-            tab.path = `companion://${ctx.book}/${r.relPath}`;
-            tab.name = r.name;
-            tab.title = r.name;
-          } else if (op.targetType === 'dir' && tab.companionRelPath.startsWith(oldRel + '/')) {
-            const mapped = r.relPath + tab.companionRelPath.slice(oldRel.length);
-            tab.companionRelPath = mapped;
-            tab.path = `companion://${ctx.book}/${mapped}`;
-          }
-        }
-        renderTabbar();
-        await loadCompanionDirectory(nextActive);
-        syncCompanionTopbar();
-        renderCompanionTree();
-        syncCompanionStageContent();
+    if (!ctx?.root || !ctx?.book) return { ok: false };
+    if (!compState.binding?.dir) await loadCompanionDirectory();
+    const baseDir = companionTargetFolder(parentDir);
+    const locLabel = baseDir ? `所在子目录：${baseDir}` : `伴读目录：${compState.binding?.dirName || '根目录'}`;
+    const rawName = (await window.Modal?.prompt?.(
+      '新建 draw.io 图表',
+      locLabel,
+      '',
+      { placeholder: '输入图表名称（自动补全 .drawio）' }
+    ))?.trim();
+    if (!rawName) return { ok: false, cancelled: true };
+    const clean = rawName.replace(/[\\/]+$/, '').trim();
+    if (!clean || clean === '.' || clean === '..') return { ok: false, cancelled: true };
+    const finalName = /\.drawio$/i.test(clean) ? clean : `${clean}.drawio`;
+    const targetRel = clean.includes('/') || clean.includes('\\')
+      ? finalName.replace(/\\/g, '/')
+      : (baseDir ? `${baseDir}/${finalName}` : finalName);
+    let createdRel = '';
+    if (window.myIDE?.reader?.companionCreateFile) {
+      const r = await window.myIDE.reader.companionCreateFile(ctx.root, ctx.book, targetRel, 'drawio');
+      if (!r?.ok) {
+        window.MI?.toast?.(r?.error || '创建图表失败', 'err');
+        return { ok: false, error: r?.error };
       }
-    } catch (e) {
-      window.MI?.toast?.(e?.message || '操作失败', 'err');
+      createdRel = r.relPath || targetRel;
+    } else if (compState.binding?.dir && window.myIDE?.fs?.createItem) {
+      const compDir = compState.binding.dir;
+      const targetParentAbs = targetRel.includes('/') ? joinAbs(compDir, companionParentDir(targetRel)) : compDir;
+      const leafName = targetRel.includes('/') ? targetRel.slice(targetRel.lastIndexOf('/') + 1) : targetRel;
+      const res = await window.myIDE.fs.createItem(compDir, targetParentAbs, leafName, 'drawio');
+      if (!res?.ok) {
+        window.MI?.toast?.(res?.error || '创建图表失败', 'err');
+        return { ok: false, error: res?.error };
+      }
+      createdRel = targetRel;
+    }
+    if (!createdRel) return { ok: false };
+    if (baseDir) compState.collapsedDirs.delete(baseDir);
+    compState.selectedPath = createdRel;
+    await loadCompanionDirectory();
+    syncCompanionRailHeader();
+    renderCompanionTree();
+    await openCompanionFile(createdRel);
+    return { ok: true, relPath: createdRel };
+  }
+
+  function copyCompanionEntry(node, mode = 'copy') {
+    if (!node?.relPath) return false;
+    if (mode === 'cut' && node.isIndex) {
+      window.MI?.toast?.('index.md 为主伴读笔记，不可剪切', 'err');
+      return false;
+    }
+    const compDir = compState.binding?.dir || '';
+    compState.clipboard = {
+      mode,
+      relPath: node.relPath,
+      absPath: compDir ? joinAbs(compDir, node.relPath) : '',
+      name: node.name,
+      type: node.type,
+    };
+    window.MI?.toast?.(`已${mode === 'cut' ? '剪切' : '复制'}「${node.name}」`, 'ok');
+    return true;
+  }
+
+  async function moveCompanionPath(srcRel, destDirRel = '') {
+    const compDir = compState.binding?.dir || '';
+    if (!compDir || !srcRel) return false;
+    if (srcRel.toLowerCase() === 'index.md') {
+      window.MI?.toast?.('index.md 为主伴读笔记，不可移动', 'err');
+      return false;
+    }
+    const srcParent = companionParentDir(srcRel);
+    const cleanDest = String(destDirRel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (srcParent === cleanDest || srcRel === cleanDest || (cleanDest && cleanDest.startsWith(srcRel + '/'))) return false;
+    if (!window.myIDE?.fs?.move) return false;
+    await flushCompanionSave();
+    const srcAbs = joinAbs(compDir, srcRel);
+    const destAbs = cleanDest ? joinAbs(compDir, cleanDest) : compDir;
+    const res = await window.myIDE.fs.move(srcAbs, destAbs);
+    if (!res?.ok) {
+      window.MI?.toast?.(res?.error || '移动失败', 'err');
+      return false;
+    }
+    const leaf = srcRel.includes('/') ? srcRel.slice(srcRel.lastIndexOf('/') + 1) : srcRel;
+    const nextRel = cleanDest ? `${cleanDest}/${leaf}` : leaf;
+    window.Viewer?.renamed?.(srcAbs, res.path || joinAbs(compDir, nextRel));
+    if (compState.selectedPath === srcRel) compState.selectedPath = nextRel;
+    if (compState.selectedFolder === srcRel) compState.selectedFolder = nextRel;
+    if (cleanDest) compState.collapsedDirs.delete(cleanDest);
+    await loadCompanionDirectory();
+    syncCompanionRailHeader();
+    renderCompanionTree();
+    return true;
+  }
+
+  async function copyExternalPathsIntoCompanion(sources, destDirRel = '') {
+    const compDir = compState.binding?.dir || '';
+    const cleanList = (sources || []).filter(Boolean);
+    if (!compDir || !cleanList.length || !window.myIDE?.fs?.copyPrepare || !window.myIDE?.fs?.copyCommit) return false;
+    const cleanDest = String(destDirRel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const destAbs = cleanDest ? joinAbs(compDir, cleanDest) : compDir;
+    const prepared = await window.myIDE.fs.copyPrepare(compDir, cleanList, destAbs);
+    if (!prepared?.ok) {
+      window.MI?.toast?.(prepared?.error || '复制准备失败', 'err');
+      return false;
+    }
+    let overwrite = false;
+    if (prepared.conflicts?.length) {
+      overwrite = !!(await window.Modal?.confirm?.(
+        '覆盖同名文件？',
+        `目标目录已存在 ${prepared.conflicts.length} 个同名项，是否覆盖？`,
+        { okText: '确定覆盖', cancelText: '取消' }
+      ));
+      if (!overwrite) {
+        if (prepared.operationId) await window.myIDE.fs.copyClear?.(compDir, prepared.operationId).catch(() => {});
+        return false;
+      }
+    }
+    const result = await window.myIDE.fs.copyCommit(compDir, prepared.operationId, overwrite);
+    if (!result?.ok) {
+      window.MI?.toast?.(result?.error || '复制失败', 'err');
+      return false;
+    }
+    if (cleanDest) compState.collapsedDirs.delete(cleanDest);
+    await loadCompanionDirectory();
+    syncCompanionRailHeader();
+    renderCompanionTree();
+    return true;
+  }
+
+  async function pasteCompanionInto(destDirRel = '') {
+    const clip = compState.clipboard;
+    const compDir = compState.binding?.dir || '';
+    if (!clip || !compDir) {
+      window.MI?.toast?.('剪贴板为空', 'err');
+      return false;
+    }
+    const cleanDest = String(destDirRel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (clip.mode === 'cut') {
+      const moved = await moveCompanionPath(clip.relPath, cleanDest);
+      if (moved) compState.clipboard = null;
+      return moved;
+    }
+    const srcParent = companionParentDir(clip.relPath);
+    if (srcParent === cleanDest && clip.type === 'file' && window.myIDE?.fs?.readFile && window.myIDE?.fs?.writeFile) {
+      const srcAbs = joinAbs(compDir, clip.relPath);
+      const read = await window.myIDE.fs.readFile(srcAbs);
+      if (read?.error) {
+        window.MI?.toast?.(read.error, 'err');
+        return false;
+      }
+      const dot = clip.name.lastIndexOf('.');
+      const stem = dot > 0 ? clip.name.slice(0, dot) : clip.name;
+      const ext = dot > 0 ? clip.name.slice(dot) : '';
+      let copyName = `${stem} 副本${ext}`;
+      let copyRel = cleanDest ? `${cleanDest}/${copyName}` : copyName;
+      let idx = 2;
+      while (compState.files.some((f) => f.relPath.toLowerCase() === copyRel.toLowerCase())) {
+        copyName = `${stem} 副本 ${idx++}${ext}`;
+        copyRel = cleanDest ? `${cleanDest}/${copyName}` : copyName;
+      }
+      const destParentAbs = cleanDest ? joinAbs(compDir, cleanDest) : compDir;
+      if (window.myIDE.fs.createItem) {
+        await window.myIDE.fs.createItem(compDir, destParentAbs, copyName, 'file');
+      }
+      await window.myIDE.fs.writeFile(joinAbs(compDir, copyRel), read?.content ?? '');
+      compState.selectedPath = copyRel;
+      await loadCompanionDirectory();
+      syncCompanionRailHeader();
+      renderCompanionTree();
+      return true;
+    }
+    return copyExternalPathsIntoCompanion([clip.absPath || joinAbs(compDir, clip.relPath)], cleanDest);
+  }
+
+  function openCompanionItemMenu(node, anchorOrPos) {
+    const compDir = compState.binding?.dir || '';
+    const targetDir = node ? (node.type === 'dir' ? node.relPath : companionParentDir(node.relPath)) : '';
+    const items = [];
+    let hasSection = false;
+    const add = (entry) => { items.push(entry); hasSection = true; };
+    const sep = () => { if (hasSection) { items.push({ sep: true }); hasSection = false; } };
+
+    if (node?.type === 'dir' && compDir && window.Viewer?.openDir) {
+      add({ icon: 'grid', label: '以网格视图打开', act: () => { void window.Viewer.openDir(joinAbs(compDir, node.relPath)); } });
+    } else if (!node && compDir && window.Viewer?.openDir) {
+      add({ icon: 'grid', label: '以网格视图打开', act: () => { void window.Viewer.openDir(compDir); } });
+    }
+
+    sep();
+    add({ icon: 'file', label: '新建文件', act: () => { void createCompanionFile(targetDir); } });
+    add({ icon: 'diagram', label: '新建 draw.io 图表', act: () => { void createCompanionDrawio(targetDir); } });
+    add({ icon: 'folder', label: '新建文件夹', act: () => { void createCompanionFolder(targetDir); } });
+
+    sep();
+    if (node) {
+      add({ icon: 'copy', label: '复制', act: () => { copyCompanionEntry(node, 'copy'); } });
+      if (!node.isIndex) add({ icon: 'cut', label: '剪切', act: () => { copyCompanionEntry(node, 'cut'); } });
+    }
+    add({ icon: 'paste', label: '粘贴到此处', act: () => { void pasteCompanionInto(targetDir); } });
+    if (node && !node.isIndex) {
+      add({ icon: 'rename', label: '重命名', act: () => { void renameCompanionEntry(node); } });
+    }
+
+    sep();
+    const absTarget = node?.relPath && compDir ? joinAbs(compDir, node.relPath) : compDir;
+    if (absTarget) {
+      add({
+        icon: 'path',
+        label: '复制完整路径',
+        act: () => {
+          void window.MI?.copyText?.(absTarget);
+          window.MI?.toast?.('已复制完整路径', 'ok');
+        },
+      });
+    }
+    add({ icon: 'reveal', label: '在资源管理器中显示', act: () => { revealCompanionItemInExplorer(node); } });
+    if (node?.type === 'file' && /\.(md|markdown)$/i.test(node.name || '') && window.MdExport && absTarget && window.myIDE?.fs?.readFile) {
+      add({
+        icon: 'export',
+        label: '导出为 HTML',
+        act: async () => {
+          try {
+            const read = await window.myIDE.fs.readFile(absTarget);
+            if (read?.error) throw Error(read.error);
+            await window.MdExport.exportTab({ path: absTarget, name: node.name, content: read?.content ?? '' }, { nextToSource: true });
+          } catch (err) {
+            window.MI?.toast?.('导出失败：' + (err?.message || err), 'err');
+          }
+        },
+      });
+    }
+
+    if (node && !node.isIndex) {
+      sep();
+      add({ icon: 'trash', label: '移到系统回收站', danger: true, act: () => { void deleteCompanionEntry(node); } });
+    }
+
+    while (items.length && items[items.length - 1].sep) items.pop();
+
+    const menu = window.App?.resetCtxMenu?.('') || document.getElementById('ctx-menu');
+    if (!menu) return;
+    menu.innerHTML = '';
+    for (const it of items) {
+      if (it.sep) {
+        const sepEl = document.createElement('div');
+        sepEl.className = 'ctx-sep';
+        menu.appendChild(sepEl);
+        continue;
+      }
+      const btn = document.createElement('div');
+      btn.className = 'ctx-item with-icon' + (it.danger ? ' danger' : '');
+      btn.innerHTML = compCtxIcon(it.icon) + '<span class="ctx-label"></span>';
+      btn.querySelector('.ctx-label').textContent = it.label;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        menu.classList.add('hidden');
+        it.act?.();
+      };
+      menu.appendChild(btn);
+    }
+    menu.classList.remove('hidden');
+    let x = Number(anchorOrPos?.clientX) || 20;
+    let y = Number(anchorOrPos?.clientY) || 20;
+    if (anchorOrPos && typeof anchorOrPos.getBoundingClientRect === 'function') {
+      const r = anchorOrPos.getBoundingClientRect();
+      x = r.right - 8;
+      y = r.bottom + 4;
+    }
+    const w = menu.offsetWidth || 184;
+    const h = menu.offsetHeight || 160;
+    const vw = typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : 1200;
+    const vh = typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : 800;
+    menu.style.left = Math.max(8, Math.min(x, vw - w - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(y, vh - h - 8)) + 'px';
+    if (!menu.__rsCloseBound) {
+      menu.__rsCloseBound = true;
+      document.addEventListener('pointerdown', (e) => {
+        if (!menu.classList.contains('hidden') && !menu.contains(e.target) && !e.target.closest?.('.study-file-more')) {
+          menu.classList.add('hidden');
+        }
+      }, true);
     }
   }
 
-  function showCompanionMigrateBanner(targetDir, labelText) {
-    const dom = compState.dom;
-    if (!dom?.bannerEl || !compState.ctx) return;
-    const ctx = compState.ctx;
-    dom.bannerEl.replaceChildren();
-    dom.bannerEl.hidden = false;
-    const msg = document.createElement('span');
-    msg.className = 'rs-comp-banner-msg';
-    msg.textContent = labelText;
-    const acts = document.createElement('div');
-    acts.className = 'rs-comp-banner-acts';
-    const runBind = async (migrateExisting) => {
-      await flushCompanionSave();
-      dom.bannerEl.hidden = true;
-      const res = await window.myIDE.reader.companionSetBinding(ctx.root, ctx.book, targetDir, { migrateExisting });
-      if (!res?.ok) { window.MI?.toast?.(res?.error || '切换伴读目录失败', 'err'); return; }
-      compState.selectedFolder = '';
-      await loadCompanionDirectory('index.md');
-      syncCompanionTopbar();
-      renderCompanionTree();
-      syncCompanionStageContent();
-      const migHint = migrateExisting && res.migratedCount ? `（已迁移 ${res.migratedCount} 份笔记）` : '';
-      window.MI?.toast?.((targetDir ? '已换绑伴读目录：' : '已恢复默认伴读目录：') + res.dirName + migHint);
-    };
-    const bMig = document.createElement('button');
-    bMig.type = 'button';
-    bMig.className = 'rs-comp-btn accent';
-    bMig.dataset.rsCompMigrateYes = '1';
-    bMig.textContent = '迁移旧笔记并切换';
-    bMig.onclick = () => void runBind(true);
-    const bOnly = document.createElement('button');
-    bOnly.type = 'button';
-    bOnly.className = 'rs-comp-btn';
-    bOnly.dataset.rsCompMigrateNo = '1';
-    bOnly.textContent = '仅切换';
-    bOnly.onclick = () => void runBind(false);
-    const bCancel = document.createElement('button');
-    bCancel.type = 'button';
-    bCancel.className = 'rs-comp-btn';
-    bCancel.textContent = '取消';
-    bCancel.onclick = () => { dom.bannerEl.hidden = true; };
-    acts.append(bMig, bOnly, bCancel);
-    dom.bannerEl.append(msg, acts);
-  }
-
-  function ensureCompanionDom() {
-    if (compState.dom?.root && compState.dom.root.isConnected && compState.dom.root.parentElement === drawerBodyEl) {
+  function ensureCompanionFilesPanel() {
+    if (compState.dom?.root && compState.dom.root.isConnected && compState.dom.root.parentElement === bookPanelBodyEl) {
       return compState.dom;
     }
     const compWrap = document.createElement('div');
-    compWrap.className = 'rs-comp-wrap';
+    compWrap.className = 'rs-comp-rail-wrap';
 
-    // 1. 极简 1 行顶栏
     const topbar = document.createElement('div');
-    topbar.className = 'rs-comp-topbar';
+    topbar.className = 'rs-comp-rail-head';
 
-    const treeToggleBtn = document.createElement('button');
-    treeToggleBtn.type = 'button';
-    treeToggleBtn.className = 'rs-comp-ic-btn' + (compState.treeVisible ? ' active' : '');
-    treeToggleBtn.dataset.rsCompTreeToggle = '1';
-    treeToggleBtn.title = '折叠 / 展开伴读文件树';
-    treeToggleBtn.setAttribute('aria-label', '折叠或展开伴读文件树');
-    treeToggleBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M6 2.5v11"/></svg>';
-    treeToggleBtn.onclick = () => {
-      compState.treeVisible = !compState.treeVisible;
-      try { localStorage.setItem(COMP_TREE_VISIBLE_KEY, compState.treeVisible ? '1' : '0'); } catch {}
-      mainEl.classList.toggle('is-tree-collapsed', !compState.treeVisible);
-      treeToggleBtn.classList.toggle('active', compState.treeVisible);
+    const filterInput = document.createElement('input');
+    filterInput.type = 'search';
+    filterInput.className = 'rs-comp-filter';
+    filterInput.dataset.rsCompFilter = '1';
+    filterInput.placeholder = '筛选文件…';
+    filterInput.setAttribute('aria-label', '筛选伴读文件');
+    filterInput.value = compState.filterQuery || '';
+    filterInput.oninput = () => {
+      compState.filterQuery = filterInput.value;
+      renderCompanionTree();
     };
-
-    const dirInfo = document.createElement('div');
-    dirInfo.className = 'rs-comp-dir';
-    dirInfo.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V3.5h4l1.5 1.5H14v7.5H2z"/></svg><span class="rs-comp-dir-name"></span>';
-    const dirNameEl = dirInfo.querySelector('.rs-comp-dir-name');
+    filterInput.onkeydown = (e) => {
+      if (e.key === 'Escape' && filterInput.value) {
+        e.stopPropagation();
+        filterInput.value = '';
+        compState.filterQuery = '';
+        renderCompanionTree();
+      }
+    };
 
     const acts = document.createElement('div');
     acts.className = 'rs-comp-acts';
-    const mkIcBtn = (attr, title, svg, onClick, cls = '') => {
+    const mkIcBtn = (attr, title, svg, onClick) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'rs-comp-ic-btn' + (cls ? ' ' + cls : '');
+      b.className = 'study-ic-btn';
       b.dataset[attr] = '1';
       b.title = title;
       b.setAttribute('aria-label', title);
@@ -1948,25 +1954,20 @@ window.ReadingSpace = (() => {
       return b;
     };
 
-    const newMdBtn = mkIcBtn('rsCompNewMd', '新建 Markdown 笔记',
-      '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h5.8l3.2 3.2v7.8h-9z"/><path d="M9.3 2.5v3.2h3.2M8 7.6v4M6 9.6h4"/></svg>',
-      () => startCompanionInlineOp({ mode: 'create-md', parentDir: compState.selectedFolder, initialValue: '读书笔记.md' }));
-
-    const newDrawioBtn = mkIcBtn('rsCompNewDrawio', '新建 Draw.io 概念图',
-      '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.4" width="4.5" height="3.2" rx=".7"/><rect x="9.5" y="10.4" width="4.5" height="3.2" rx=".7"/><path d="M6.5 4h2.5v4.5h2.7M11.7 3.2v3.6M9.9 5h3.6"/></svg>',
-      () => startCompanionInlineOp({ mode: 'create-drawio', parentDir: compState.selectedFolder, initialValue: '概念图.drawio' }));
-
-    const newFolderBtn = mkIcBtn('rsCompNewFolder', '新建子文件夹',
-      '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V3.5h4l1.5 1.5H14v7.5H2z"/><path d="M8 7.2v3.6M6.2 9h3.6"/></svg>',
-      () => startCompanionInlineOp({ mode: 'create-folder', parentDir: compState.selectedFolder, initialValue: '新文件夹' }));
-
-    const popoutBtn = mkIcBtn('rsCompPopout', '在主阅读区大屏标签页中打开当前文件',
-      '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 8.5 7.5M6.5 13.5h-4v-4M2.5 13.5l5-5"/></svg>',
-      () => {
-        if (compState.ctx && compState.activeFile) {
-          void openCompanionInBigTab(compState.ctx, compState.activeFile);
-        }
-      });
+    const newFileBtn = mkIcBtn('rsCompNewFile', '新建文件', STUDY_TREE_SVG.filePlus, () => createCompanionFile(''));
+    const newFolderBtn = mkIcBtn('rsCompNewFolder', '新建目录', STUDY_TREE_SVG.folderPlus, () => createCompanionFolder(''));
+    const sortBtn = mkIcBtn('rsCompSort', compState.sortBy === 'mtime' ? '按修改时间排序（点击切回名称排序）' : '按名称排序（点击按修改时间排序）', STUDY_TREE_SVG.sort, () => {
+      compState.sortBy = compState.sortBy === 'mtime' ? 'name' : 'mtime';
+      sortBtn.classList.toggle('active', compState.sortBy === 'mtime');
+      sortBtn.title = compState.sortBy === 'mtime' ? '按修改时间排序（点击切回名称排序）' : '按名称排序（点击按修改时间排序）';
+      renderCompanionTree();
+    });
+    sortBtn.classList.toggle('active', compState.sortBy === 'mtime');
+    const refreshBtn = mkIcBtn('rsCompRefresh', '刷新目录', STUDY_TREE_SVG.refresh, async () => {
+      await loadCompanionDirectory();
+      syncCompanionRailHeader();
+      renderCompanionTree();
+    });
 
     const moreWrap = document.createElement('div');
     moreWrap.className = 'rs-comp-more-wrap';
@@ -1975,218 +1976,111 @@ window.ReadingSpace = (() => {
     moreMenu.setAttribute('role', 'menu');
     moreMenu.hidden = true;
 
-    const moreBtn = mkIcBtn('rsCompMore', '更多伴读目录操作',
-      '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.1" fill="currentColor" stroke="none"/></svg>',
-      () => {
-        compState.moreMenuOpen = !compState.moreMenuOpen;
-        moreMenu.hidden = !compState.moreMenuOpen;
-        moreBtn.setAttribute('aria-expanded', String(compState.moreMenuOpen));
-        if (compState.moreMenuOpen) syncCompanionMoreMenu();
-      });
+    const moreBtn = mkIcBtn('rsCompMore', '伴读目录设置', STUDY_TREE_SVG.more, () => {
+      compState.moreMenuOpen = !compState.moreMenuOpen;
+      moreMenu.hidden = !compState.moreMenuOpen;
+      moreBtn.setAttribute('aria-expanded', String(compState.moreMenuOpen));
+      if (compState.moreMenuOpen) syncCompanionMoreMenu();
+    });
     moreBtn.setAttribute('aria-haspopup', 'menu');
     moreBtn.setAttribute('aria-expanded', 'false');
     moreWrap.append(moreBtn, moreMenu);
 
-    acts.append(newMdBtn, newDrawioBtn, newFolderBtn, popoutBtn, moreWrap);
-    topbar.append(treeToggleBtn, dirInfo, acts);
-
-    // 轻量换绑/迁移确认条（默认隐藏，不弹全局阻断弹窗）
-    const bannerEl = document.createElement('div');
-    bannerEl.className = 'rs-comp-banner';
-    bannerEl.hidden = true;
-
-    // 2. 主体区：左侧可折叠目录树 + 右侧编辑/预览区
-    const mainEl = document.createElement('div');
-    mainEl.className = 'rs-comp-main' + (compState.treeVisible ? '' : ' is-tree-collapsed');
+    acts.append(newFileBtn, newFolderBtn, sortBtn, refreshBtn, moreWrap);
+    topbar.append(filterInput, acts);
 
     const treeEl = document.createElement('div');
-    treeEl.className = 'rs-comp-tree';
+    treeEl.className = 'study-file-tree rs-comp-rail-tree';
     treeEl.setAttribute('role', 'tree');
-    treeEl.setAttribute('aria-label', '伴读目录树');
+    treeEl.setAttribute('aria-label', '伴读目录文件');
     treeEl.tabIndex = 0;
     treeEl.addEventListener('keydown', (e) => {
-      if (e.key === 'F2' && !compState.inlineOp) {
-        const activeRow = treeEl.querySelector('.rs-comp-tree-row.active');
-        const rel = activeRow?.dataset.compPath;
-        const type = activeRow?.dataset.compType;
-        if (rel && rel.toLowerCase() !== 'index.md') {
-          e.preventDefault();
-          const baseName = rel.split('/').pop() || rel;
-          startCompanionInlineOp({ mode: 'rename', targetRelPath: rel, targetType: type || 'file', initialValue: baseName });
-        }
+      const selNode = findCompanionNode(compState.selectedPath);
+      if (e.key === 'F2' && selNode && !selNode.isIndex) {
+        e.preventDefault();
+        void renameCompanionEntry(selNode);
+      } else if (e.key === 'Delete' && selNode && !selNode.isIndex) {
+        e.preventDefault();
+        void deleteCompanionEntry(selNode);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selNode) {
+        e.preventDefault();
+        copyCompanionEntry(selNode, 'copy');
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x' && selNode && !selNode.isIndex) {
+        e.preventDefault();
+        copyCompanionEntry(selNode, 'cut');
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        const dest = selNode ? (selNode.type === 'dir' ? selNode.relPath : companionParentDir(selNode.relPath)) : '';
+        void pasteCompanionInto(dest);
+      }
+    });
+    treeEl.addEventListener('dragover', (e) => {
+      if (e.target.closest?.('.study-file-row.is-dir')) return;
+      if (e.dataTransfer?.types?.includes('application/x-myide-comp-path') || e.dataTransfer?.files?.length) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = e.dataTransfer.files?.length ? 'copy' : 'move';
+      }
+    });
+    treeEl.addEventListener('drop', (e) => {
+      if (e.target.closest?.('.study-file-row.is-dir')) return;
+      const internalRel = e.dataTransfer?.getData?.('application/x-myide-comp-path') || '';
+      const extFiles = [...(e.dataTransfer?.files || [])].map((f) => window.myIDE?.getPathForFile?.(f) || f.path).filter(Boolean);
+      if (internalRel) {
+        e.preventDefault();
+        void moveCompanionPath(internalRel, '');
+      } else if (extFiles.length) {
+        e.preventDefault();
+        void copyExternalPathsIntoCompanion(extFiles, '');
       }
     });
     treeEl.addEventListener('click', (e) => {
-      if (e.target === treeEl) {
+      if (e.target.closest('.study-file-row')) return;
+      if (compState.selectedFolder || compState.selectedPath) {
         compState.selectedFolder = '';
+        compState.selectedPath = '';
         renderCompanionTree();
       }
     });
-
-    const stageEl = document.createElement('div');
-    stageEl.className = 'rs-comp-stage';
-
-    const subbarEl = document.createElement('div');
-    subbarEl.className = 'rs-comp-subbar';
-    const subNameEl = document.createElement('span');
-    subNameEl.className = 'rs-comp-sub-name';
-    const modeSegEl = document.createElement('div');
-    modeSegEl.className = 'rs-comp-mode-seg';
-    const modeBtns = {};
-    for (const [m, lbl] of [['preview', '预览'], ['edit', '编辑'], ['split', '分栏']]) {
-      const mb = document.createElement('button');
-      mb.type = 'button';
-      mb.className = 'rs-comp-mode-btn' + (compState.mdMode === m ? ' active' : '');
-      mb.dataset.compMode = m;
-      mb.textContent = lbl;
-      mb.onclick = () => {
-        if (compState.mdMode === m) return;
-        compState.mdMode = m;
-        syncCompanionModeOnly();
-      };
-      modeBtns[m] = mb;
-      modeSegEl.append(mb);
-    }
-    const statusEl = document.createElement('span');
-    statusEl.className = 'rs-comp-status';
-    statusEl.dataset.rsCompStatus = '';
-    statusEl.textContent = '已保存';
-    subbarEl.append(subNameEl, modeSegEl, statusEl);
-
-    // Markdown 编辑态 Frontmatter 折叠条
-    const fmBarEl = document.createElement('div');
-    fmBarEl.className = 'rs-comp-fm-editor-bar';
-    fmBarEl.hidden = true;
-    const fmSummaryRow = document.createElement('div');
-    fmSummaryRow.className = 'rs-comp-fm-summary';
-    const fmChipsEl = document.createElement('div');
-    fmChipsEl.className = 'rs-comp-fm-chips';
-    const fmToggleBtn = document.createElement('button');
-    fmToggleBtn.type = 'button';
-    fmToggleBtn.className = 'rs-comp-fm-toggle';
-    fmToggleBtn.textContent = '元信息 ▸';
-    const fmTextarea = document.createElement('textarea');
-    fmTextarea.className = 'rs-comp-fm-raw';
-    fmTextarea.spellcheck = false;
-    fmTextarea.rows = 4;
-    fmTextarea.hidden = true;
-    fmToggleBtn.onclick = () => {
-      compState.fmExpanded = !compState.fmExpanded;
-      fmTextarea.hidden = !compState.fmExpanded;
-      fmToggleBtn.textContent = compState.fmExpanded ? '收起元信息 ▾' : '元信息 ▸';
-    };
-    fmTextarea.addEventListener('input', () => {
-      compState.fmRaw = fmTextarea.value;
-      compState.fileContent = joinFrontmatter(compState.fmRaw, editorEl.value);
-      if (compState.mdMode === 'split') renderMarkdownPreviewHtml(previewEl, compState.fileContent);
-      scheduleCompanionSave(550);
+    treeEl.addEventListener('contextmenu', (e) => {
+      if (e.target.closest('.study-file-row')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openCompanionItemMenu(null, e);
     });
-    fmSummaryRow.append(fmChipsEl, fmToggleBtn);
-    fmBarEl.append(fmSummaryRow, fmTextarea);
 
-    const mdAreaEl = document.createElement('div');
-    mdAreaEl.className = 'rs-comp-md-area mode-' + compState.mdMode;
+    compWrap.append(topbar, treeEl);
+    bookPanelBodyEl.replaceChildren(compWrap);
 
-    const editorWrapEl = document.createElement('div');
-    editorWrapEl.className = 'rs-comp-editor-col';
-    const editorEl = document.createElement('textarea');
-    editorEl.className = 'rs-comp-md-editor';
-    editorEl.spellcheck = false;
-    editorEl.placeholder = '在此记录本书笔记，支持 Tab 缩进、Ctrl+B 加粗、Ctrl+I 斜体、Ctrl+S 保存…';
-    const onEditorChanged = () => {
-      compState.fileContent = joinFrontmatter(compState.fmRaw, editorEl.value);
-      if (compState.mdMode === 'split') renderMarkdownPreviewHtml(previewEl, compState.fileContent);
-      scheduleCompanionSave(550);
-    };
-    editorEl.addEventListener('input', onEditorChanged);
-    bindMarkdownEditorKeys(editorEl, onEditorChanged, () => flushCompanionSave());
-    editorWrapEl.append(fmBarEl, editorEl);
-
-    const previewEl = document.createElement('div');
-    previewEl.className = 'rs-comp-md-preview';
-    mdAreaEl.append(editorWrapEl, previewEl);
-
-    // Drawio 窄抽屉清爽只读预览区
-    const drawioPreviewWrap = document.createElement('div');
-    drawioPreviewWrap.className = 'rs-comp-drawio-preview-wrap';
-    drawioPreviewWrap.hidden = true;
-    const drawioCanvasEl = document.createElement('div');
-    drawioCanvasEl.className = 'rs-comp-drawio-canvas';
-    const drawioFootEl = document.createElement('div');
-    drawioFootEl.className = 'rs-comp-drawio-foot';
-    const drawioMetaEl = document.createElement('span');
-    drawioMetaEl.className = 'rs-comp-drawio-meta';
-    drawioMetaEl.textContent = '只读预览';
-    const drawioOpenBigBtn = document.createElement('button');
-    drawioOpenBigBtn.type = 'button';
-    drawioOpenBigBtn.className = 'rs-comp-btn accent rs-comp-open-big-btn';
-    drawioOpenBigBtn.dataset.rsCompOpenBig = '1';
-    drawioOpenBigBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 8.5 7.5M6.5 13.5h-4v-4M2.5 13.5l5-5"/></svg><span>展开大屏编辑</span>';
-    drawioOpenBigBtn.onclick = () => {
-      if (compState.ctx && compState.activeFile) {
-        void openCompanionInBigTab(compState.ctx, compState.activeFile);
-      }
-    };
-    drawioFootEl.append(drawioMetaEl, drawioOpenBigBtn);
-    drawioPreviewWrap.append(drawioCanvasEl, drawioFootEl);
-
-    stageEl.append(subbarEl, mdAreaEl, drawioPreviewWrap);
-    mainEl.append(treeEl, stageEl);
-    compWrap.append(topbar, bannerEl, mainEl);
-    drawerBodyEl.replaceChildren(compWrap);
-
-    if (!rootEl.__compMoreOutsideBound) {
-      rootEl.__compMoreOutsideBound = true;
+    if (bookPanelRoot && !bookPanelRoot.__compMoreOutsideBound) {
+      bookPanelRoot.__compMoreOutsideBound = true;
       document.addEventListener('pointerdown', (e) => {
         if (compState.moreMenuOpen && compState.dom?.moreWrap && !compState.dom.moreWrap.contains(e.target)) {
           closeCompanionMoreMenu();
-        }
-        if (compState.pendingDelete && !e.target.closest?.('.rs-comp-del-confirm')) {
-          compState.pendingDelete = null;
-          renderCompanionTree();
         }
       }, true);
     }
 
     compState.dom = {
       root: compWrap,
-      treeToggleBtn,
-      dirInfo,
-      dirNameEl,
+      filterInput,
+      sortBtn,
       moreWrap,
       moreBtn,
       moreMenu,
-      bannerEl,
-      mainEl,
       treeEl,
-      stageEl,
-      subNameEl,
-      modeSegEl,
-      modeBtns,
-      statusEl,
-      fmBarEl,
-      fmChipsEl,
-      fmToggleBtn,
-      fmTextarea,
-      mdAreaEl,
-      editorWrapEl,
-      editorEl,
-      previewEl,
-      drawioPreviewWrap,
-      drawioCanvasEl,
-      drawioMetaEl,
-      drawioOpenBigBtn,
     };
     return compState.dom;
   }
 
-  function syncCompanionTopbar() {
+  function syncCompanionRailHeader() {
     const dom = compState.dom;
     if (!dom) return;
-    dom.dirInfo.title = compState.binding?.dir || '';
-    dom.dirNameEl.textContent = compState.binding?.dirName || '阅读笔记';
-    dom.mainEl.classList.toggle('is-tree-collapsed', !compState.treeVisible);
-    dom.treeToggleBtn.classList.toggle('active', compState.treeVisible);
+    if (dom.filterInput) {
+      dom.filterInput.title = compState.binding?.dir ? `当前伴读目录：${compState.binding.dir}` : '筛选伴读文件';
+    }
+    if (dom.root) {
+      dom.root.dataset.compDir = compState.binding?.dirName || '阅读笔记';
+    }
   }
 
   function syncCompanionMoreMenu() {
@@ -2208,95 +2102,57 @@ window.ReadingSpace = (() => {
     const sep = document.createElement('div');
     sep.className = 'rs-comp-menu-sep';
 
-    const mkMenuBtn = (text, onClick, { disabled = false, attr = '' } = {}) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'rs-comp-menu-item';
-      b.setAttribute('role', 'menuitem');
-      if (attr) b.dataset[attr] = '1';
-      b.disabled = disabled;
-      b.textContent = text;
-      b.onclick = () => {
-        closeCompanionMoreMenu();
-        void onClick();
-      };
-      return b;
+    const openDirBtn = document.createElement('button');
+    openDirBtn.type = 'button';
+    openDirBtn.className = 'rs-comp-menu-item';
+    openDirBtn.setAttribute('role', 'menuitem');
+    openDirBtn.dataset.rsCompOpenExplorer = '1';
+    openDirBtn.textContent = '在资源管理器中打开';
+    openDirBtn.onclick = async () => {
+      closeCompanionMoreMenu();
+      const r = await window.myIDE?.reader?.companionOpenInExplorer?.(ctx.root, ctx.book);
+      if (!r?.ok) window.MI?.toast?.(r?.error || '打开目录失败', 'err');
     };
 
-    const rebindBtn = mkMenuBtn('换绑伴读目录…', async () => {
-      const picked = await window.myIDE.reader.companionPickFolder({ title: '选择本书伴读目录', defaultPath: compState.binding?.dir });
-      if (!picked?.ok || !picked.dir) return;
-      showCompanionMigrateBanner(picked.dir, `换绑到「${picked.dir.split(/[\\/]/).filter(Boolean).pop() || picked.dir}」？`);
-    }, { attr: 'rsCompRebind' });
-
-    const resetBtn = mkMenuBtn('恢复默认目录', async () => {
-      showCompanionMigrateBanner('', '恢复为默认伴读目录？');
-    }, { disabled: !compState.binding?.isCustom, attr: 'rsCompResetBinding' });
-
-    const openDirBtn = mkMenuBtn('在资源管理器中打开', async () => {
-      const r = await window.myIDE.reader.companionOpenInExplorer(ctx.root, ctx.book);
-      if (!r?.ok) window.MI?.toast?.(r?.error || '打开目录失败', 'err');
-    }, { attr: 'rsCompOpenExplorer' });
-
-    dom.moreMenu.append(syncItem, sep, rebindBtn, resetBtn, openDirBtn);
+    dom.moreMenu.append(syncItem, sep, openDirBtn);
   }
 
-  function renderInlineInputRow(depth, mode, initialValue) {
-    const row = document.createElement('div');
-    row.className = 'rs-comp-inline-row';
-    row.style.paddingLeft = (8 + depth * 12) + 'px';
-    const ic = document.createElement('span');
-    ic.className = 'rs-comp-tree-ic';
-    ic.innerHTML = mode === 'create-folder'
-      ? '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V3.5h4l1.5 1.5H14v7.5H2z"/></svg>'
-      : mode === 'create-drawio'
-        ? '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.6" width="4.4" height="3.2" rx=".6"/><rect x="9.4" y="10.2" width="4.4" height="3.2" rx=".6"/><path d="M6.6 4.2H11v6"/></svg>'
-        : '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3"/></svg>';
-    const inp = document.createElement('input');
-    inp.type = 'text';
-    inp.className = 'rs-comp-inline-input';
-    inp.dataset.rsCompInlineInput = mode;
-    inp.value = initialValue || '';
-    inp.spellcheck = false;
-    inp.autocomplete = 'off';
-    let settled = false;
-    const submit = () => {
-      if (settled) return;
-      settled = true;
-      void commitCompanionInlineOp(inp.value);
-    };
-    const cancel = () => {
-      if (settled) return;
-      settled = true;
-      compState.inlineOp = null;
-      renderCompanionTree();
-    };
-    inp.addEventListener('keydown', (e) => {
-      e.stopPropagation();
-      if (e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault();
-        submit();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        cancel();
+  function companionFileIcon(node) {
+    if (node.type === 'dir') return STUDY_TREE_SVG.folder;
+    if (typeof window.App?.ftIcon === 'function') return window.App.ftIcon(node.name || '');
+    const lower = String(node.name || '').toLowerCase();
+    if (/\.(md|markdown|txt)$/i.test(lower)) return STUDY_TREE_SVG.note;
+    if (/\.drawio$/i.test(lower)) return STUDY_TREE_SVG.diagram;
+    return STUDY_TREE_SVG.file;
+  }
+
+  function filterAndSortCompanionNodes(nodes, depth = 0) {
+    const q = String(compState.filterQuery || '').trim().toLowerCase();
+    const out = [];
+    for (const node of nodes || []) {
+      const isDir = node.type === 'dir';
+      const filteredKids = isDir ? filterAndSortCompanionNodes(node.children || [], depth + 1) : [];
+      const selfHit = !q || String(node.name || '').toLowerCase().includes(q) || String(node.relPath || '').toLowerCase().includes(q);
+      if (!q || selfHit || filteredKids.length) {
+        out.push(isDir ? { ...node, children: filteredKids } : node);
       }
+    }
+    out.sort((a, b) => {
+      if (depth === 0) {
+        if (a.isIndex && !b.isIndex) return -1;
+        if (!a.isIndex && b.isIndex) return 1;
+      }
+      const ad = a.type === 'dir' ? 0 : 1;
+      const bd = b.type === 'dir' ? 0 : 1;
+      if (ad !== bd) return ad - bd;
+      if (compState.sortBy === 'mtime') {
+        const am = Number(a.mtimeMs || a.mtime || 0);
+        const bm = Number(b.mtimeMs || b.mtime || 0);
+        if (am !== bm) return bm - am;
+      }
+      return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN', { numeric: true });
     });
-    const okBtn = document.createElement('button');
-    okBtn.type = 'button';
-    okBtn.className = 'rs-comp-inline-act ok';
-    okBtn.title = '确认 (Enter)';
-    okBtn.textContent = '✓';
-    okBtn.onmousedown = (e) => e.preventDefault();
-    okBtn.onclick = (e) => { e.stopPropagation(); submit(); };
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'rs-comp-inline-act';
-    cancelBtn.title = '取消 (Esc)';
-    cancelBtn.textContent = '×';
-    cancelBtn.onmousedown = (e) => e.preventDefault();
-    cancelBtn.onclick = (e) => { e.stopPropagation(); cancel(); };
-    row.append(ic, inp, okBtn, cancelBtn);
-    return row;
+    return out;
   }
 
   function renderCompanionTree() {
@@ -2304,310 +2160,242 @@ window.ReadingSpace = (() => {
     if (!dom?.treeEl) return;
     const prevScroll = dom.treeEl.scrollTop;
     const frag = document.createDocumentFragment();
-    const ctx = compState.ctx;
-    const op = compState.inlineOp;
+    const curViewerPath = window.Viewer?.activeTab && !window.Viewer.activeTab.lockedBook ? window.Viewer.activeTab.path : '';
+    const baseDirNorm = compState.binding?.dir ? normalize(compState.binding.dir) : '';
+    let activeCompFile = '';
+    if (curViewerPath && baseDirNorm && normalize(curViewerPath).startsWith(baseDirNorm + '/')) {
+      activeCompFile = String(curViewerPath).replace(/\\/g, '/').slice(compState.binding.dir.replace(/[\\/]+$/, '').length + 1);
+    }
+    const filtering = !!String(compState.filterQuery || '').trim();
+    const visibleTree = filterAndSortCompanionNodes(compState.tree);
 
     const appendNodes = (nodes, depth) => {
       for (const node of nodes) {
         const isDir = node.type === 'dir';
-        const isCollapsed = isDir && compState.collapsedDirs.has(node.relPath);
-        const isActive = !isDir && node.relPath === compState.activeFile;
-        const isSelectedDir = isDir && compState.selectedFolder === node.relPath;
-        const isRenaming = op?.mode === 'rename' && op.targetRelPath === node.relPath;
-        const isDelConfirm = compState.pendingDelete && compState.pendingDelete.relPath === node.relPath;
+        const isExpanded = isDir && (filtering ? (node.children?.length > 0 || !compState.collapsedDirs.has(node.relPath)) : !compState.collapsedDirs.has(node.relPath));
+        const isActive = !isDir && node.relPath === activeCompFile;
+        const isSelected = compState.selectedPath === node.relPath;
 
-        if (isRenaming) {
-          frag.append(renderInlineInputRow(depth, 'rename', op.initialValue));
-        } else {
-          const row = document.createElement('div');
-          row.className = 'rs-comp-tree-row'
-            + (isDir ? ' is-dir' : ' is-file')
-            + (isActive ? ' active' : '')
-            + (isSelectedDir ? ' is-selected-dir' : '')
-            + (node.isIndex ? ' is-index' : '');
-          row.dataset.compPath = node.relPath;
-          row.dataset.compFile = isDir ? '' : node.relPath;
-          row.dataset.compType = node.type;
-          row.setAttribute('role', 'treeitem');
-          row.setAttribute('aria-selected', String(isActive || isSelectedDir));
-          row.title = node.relPath;
-          row.style.paddingLeft = (6 + depth * 12) + 'px';
-
-          if (isDir) {
-            const caret = document.createElement('span');
-            caret.className = 'rs-comp-caret';
-            caret.textContent = isCollapsed ? '▸' : '▾';
-            row.append(caret);
-          }
-
-          const ic = document.createElement('span');
-          ic.className = 'rs-comp-tree-ic';
-          if (isDir) {
-            ic.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V3.5h4l1.5 1.5H14v7.5H2z"/></svg>';
-          } else if (node.isIndex) {
-            ic.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5C5.8 2.1 3.5 2 1.5 2.8v10C3.6 12 5.8 12.2 8 13.5c2.2-1.3 4.4-1.5 6.5-.7v-10C12.5 2 10.2 2.1 8 3.5zM8 3.5v10"/></svg>';
-          } else if (node.ext === '.drawio') {
-            ic.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.6" width="4.4" height="3.2" rx=".6"/><rect x="9.4" y="10.2" width="4.4" height="3.2" rx=".6"/><path d="M6.6 4.2H11v6"/></svg>';
-          } else {
-            ic.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M9.5 2.5v3h3"/></svg>';
-          }
-
-          const nameSpan = document.createElement('span');
-          nameSpan.className = 'rs-comp-tree-name';
-          nameSpan.textContent = node.name;
-          row.append(ic, nameSpan);
-
-          if (!node.isIndex) {
-            if (isDelConfirm) {
-              const cf = document.createElement('span');
-              cf.className = 'rs-comp-del-confirm';
-              const yes = document.createElement('button');
-              yes.type = 'button';
-              yes.className = 'rs-comp-del-yes';
-              yes.dataset.rsCompDelConfirm = node.relPath;
-              yes.textContent = '删除';
-              yes.onclick = async (e) => {
-                e.stopPropagation();
-                if (!ctx) return;
-                compState.pendingDelete = null;
-                const r = isDir
-                  ? await window.myIDE.reader.companionDeleteFolder?.(ctx.root, ctx.book, node.relPath)
-                  : await window.myIDE.reader.companionDeleteFile(ctx.root, ctx.book, node.relPath);
-                if (!r?.ok) { window.MI?.toast?.(r?.error || '删除失败', 'err'); renderCompanionTree(); return; }
-                if (compState.selectedFolder === node.relPath) compState.selectedFolder = '';
-                const deletedActive = compState.activeFile === node.relPath || (isDir && compState.activeFile.startsWith(node.relPath + '/'));
-                await loadCompanionDirectory(deletedActive ? 'index.md' : compState.activeFile);
-                renderCompanionTree();
-                if (deletedActive) syncCompanionStageContent();
-              };
-              const no = document.createElement('button');
-              no.type = 'button';
-              no.className = 'rs-comp-del-no';
-              no.dataset.rsCompDelCancel = '1';
-              no.textContent = '取消';
-              no.onclick = (e) => {
-                e.stopPropagation();
-                compState.pendingDelete = null;
-                renderCompanionTree();
-              };
-              cf.append(yes, no);
-              row.append(cf);
-            } else {
-              const rowActs = document.createElement('span');
-              rowActs.className = 'rs-comp-row-acts';
-              const renBtn = document.createElement('button');
-              renBtn.type = 'button';
-              renBtn.className = 'rs-comp-row-act';
-              renBtn.dataset.rsCompRename = node.relPath;
-              renBtn.title = '重命名 (F2 / 双击)';
-              renBtn.setAttribute('aria-label', '重命名 ' + node.name);
-              renBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.8 2.8l2.4 2.4-7.2 7.2H3.6V10z"/></svg>';
-              renBtn.onclick = (e) => {
-                e.stopPropagation();
-                startCompanionInlineOp({ mode: 'rename', targetRelPath: node.relPath, targetType: node.type, initialValue: node.name });
-              };
-              const delBtn = document.createElement('button');
-              delBtn.type = 'button';
-              delBtn.className = 'rs-comp-row-act is-del';
-              delBtn.dataset.rsCompDel = node.relPath;
-              delBtn.title = isDir ? '删除文件夹' : '删除文件';
-              delBtn.setAttribute('aria-label', '删除 ' + node.name);
-              delBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
-              delBtn.onclick = (e) => {
-                e.stopPropagation();
-                compState.pendingDelete = { relPath: node.relPath, type: node.type };
-                renderCompanionTree();
-              };
-              rowActs.append(renBtn, delBtn);
-              row.append(rowActs);
-            }
-          }
-
-          row.onclick = async () => {
-            if (isDir) {
-              compState.selectedFolder = node.relPath;
-              if (compState.collapsedDirs.has(node.relPath)) compState.collapsedDirs.delete(node.relPath);
-              else compState.collapsedDirs.add(node.relPath);
-              renderCompanionTree();
-              return;
-            }
-            const slashIdx = node.relPath.lastIndexOf('/');
-            compState.selectedFolder = slashIdx > 0 ? node.relPath.slice(0, slashIdx) : '';
-            if (node.relPath === compState.activeFile) {
-              renderCompanionTree();
-              return;
-            }
-            await openCompanionFileInternal(node.relPath);
-            renderCompanionTree();
-            syncCompanionStageContent();
+        const row = document.createElement('div');
+        row.className = 'study-file-row'
+          + (isDir ? ' is-dir' : '')
+          + (isExpanded ? ' expanded' : '')
+          + (isActive ? ' active' : '')
+          + (isSelected ? ' selected' : '');
+        row.dataset.compPath = node.relPath;
+        row.dataset.compFile = isDir ? '' : node.relPath;
+        row.dataset.compType = node.type;
+        row.setAttribute('role', 'treeitem');
+        if (isDir) row.setAttribute('aria-expanded', String(isExpanded));
+        row.setAttribute('aria-selected', String(isActive || isSelected));
+        row.tabIndex = 0;
+        row.style.paddingLeft = `${8 + depth * 14}px`;
+        row.title = node.relPath;
+        if (!node.isIndex) {
+          row.draggable = true;
+          row.ondragstart = (e) => {
+            e.dataTransfer?.setData?.('application/x-myide-comp-path', node.relPath);
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
           };
-          if (!node.isIndex) {
-            row.ondblclick = (e) => {
+        }
+        if (isDir) {
+          row.ondragover = (e) => {
+            if (e.dataTransfer?.types?.includes('application/x-myide-comp-path') || e.dataTransfer?.files?.length) {
+              e.preventDefault();
               e.stopPropagation();
-              startCompanionInlineOp({ mode: 'rename', targetRelPath: node.relPath, targetType: node.type, initialValue: node.name });
-            };
-          }
-          frag.append(row);
+              row.classList.add('drop-target');
+              if (e.dataTransfer) e.dataTransfer.dropEffect = e.dataTransfer.files?.length ? 'copy' : 'move';
+            }
+          };
+          row.ondragleave = () => { row.classList.remove('drop-target'); };
+          row.ondrop = (e) => {
+            row.classList.remove('drop-target');
+            const internalRel = e.dataTransfer?.getData?.('application/x-myide-comp-path') || '';
+            const extFiles = [...(e.dataTransfer?.files || [])].map((f) => window.myIDE?.getPathForFile?.(f) || f.path).filter(Boolean);
+            if (internalRel) {
+              e.preventDefault();
+              e.stopPropagation();
+              void moveCompanionPath(internalRel, node.relPath);
+            } else if (extFiles.length) {
+              e.preventDefault();
+              e.stopPropagation();
+              void copyExternalPathsIntoCompanion(extFiles, node.relPath);
+            }
+          };
         }
 
-        if (isDir && !isCollapsed) {
-          if (op && op.mode !== 'rename' && op.parentDir === node.relPath) {
-            frag.append(renderInlineInputRow(depth + 1, op.mode, op.initialValue));
+        const caret = document.createElement('span');
+        caret.className = 'study-file-caret' + (isDir ? '' : ' is-leaf');
+        if (isDir) caret.innerHTML = STUDY_TREE_SVG.chevronRight;
+
+        const icon = document.createElement('span');
+        icon.className = 'study-file-ic';
+        icon.innerHTML = companionFileIcon(node);
+
+        const name = document.createElement('span');
+        name.className = 'study-file-name';
+        name.textContent = node.name;
+
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'study-file-more';
+        more.dataset.rsCompItemMore = node.relPath;
+        more.title = '更多操作';
+        more.setAttribute('aria-label', `${node.name} 更多操作`);
+        more.innerHTML = STUDY_TREE_SVG.more;
+        more.onclick = (e) => {
+          e.stopPropagation();
+          compState.selectedPath = node.relPath;
+          if (isDir) compState.selectedFolder = node.relPath;
+          renderCompanionTree();
+          openCompanionItemMenu(node, e.currentTarget);
+        };
+
+        if (isDir) {
+          const addFileBtn = document.createElement('button');
+          addFileBtn.type = 'button';
+          addFileBtn.className = 'study-file-act';
+          addFileBtn.dataset.action = 'new-file';
+          addFileBtn.title = `在「${node.name}」内新建文件`;
+          addFileBtn.setAttribute('aria-label', `在 ${node.name} 内新建文件`);
+          addFileBtn.innerHTML = STUDY_TREE_SVG.filePlus;
+          addFileBtn.onclick = (e) => {
+            e.stopPropagation();
+            void createCompanionFile(node.relPath);
+          };
+
+          const addDirBtn = document.createElement('button');
+          addDirBtn.type = 'button';
+          addDirBtn.className = 'study-file-act';
+          addDirBtn.dataset.action = 'new-dir';
+          addDirBtn.title = `在「${node.name}」内新建子目录`;
+          addDirBtn.setAttribute('aria-label', `在 ${node.name} 内新建子目录`);
+          addDirBtn.innerHTML = STUDY_TREE_SVG.folderPlus;
+          addDirBtn.onclick = (e) => {
+            e.stopPropagation();
+            void createCompanionFolder(node.relPath);
+          };
+
+          row.append(caret, icon, name, addFileBtn, addDirBtn, more);
+        } else {
+          row.append(caret, icon, name, more);
+        }
+
+        row.onclick = async () => {
+          compState.selectedPath = node.relPath;
+          if (isDir) {
+            compState.selectedFolder = node.relPath;
+            if (compState.collapsedDirs.has(node.relPath)) compState.collapsedDirs.delete(node.relPath);
+            else compState.collapsedDirs.add(node.relPath);
+            renderCompanionTree();
+            return;
           }
-          if (Array.isArray(node.children) && node.children.length) {
-            appendNodes(node.children, depth + 1);
+          compState.selectedFolder = companionParentDir(node.relPath);
+          await openCompanionFile(node.relPath);
+          renderCompanionTree();
+        };
+        row.onkeydown = (e) => {
+          if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            void row.click();
+          } else if (isDir && e.key === 'ArrowRight' && !isExpanded) {
+            e.preventDefault();
+            void row.click();
+          } else if (isDir && e.key === 'ArrowLeft' && isExpanded) {
+            e.preventDefault();
+            void row.click();
           }
+        };
+        row.oncontextmenu = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          compState.selectedPath = node.relPath;
+          if (isDir) compState.selectedFolder = node.relPath;
+          renderCompanionTree();
+          openCompanionItemMenu(node, e);
+        };
+        frag.append(row);
+
+        if (isDir && isExpanded && Array.isArray(node.children) && node.children.length) {
+          appendNodes(node.children, depth + 1);
         }
       }
     };
 
-    if (op && op.mode !== 'rename' && !op.parentDir) {
-      frag.append(renderInlineInputRow(0, op.mode, op.initialValue));
-    }
-    appendNodes(compState.tree, 0);
+    appendNodes(visibleTree, 0);
     dom.treeEl.replaceChildren(frag);
     dom.treeEl.scrollTop = prevScroll;
   }
 
-  function syncCompanionModeOnly() {
-    const dom = compState.dom;
-    if (!dom) return;
-    const isDrawio = compState.fileExt === '.drawio';
-    dom.modeSegEl.hidden = isDrawio;
-    dom.mdAreaEl.hidden = isDrawio;
-    dom.drawioPreviewWrap.hidden = !isDrawio;
-    if (isDrawio) return;
-
-    for (const [m, btn] of Object.entries(dom.modeBtns)) {
-      btn.classList.toggle('active', compState.mdMode === m);
+  async function focusBookTabAndJump(bookTabTarget, opts = {}) {
+    if (!bookTabTarget || !window.Viewer) return;
+    if (window.Viewer.activeTab !== bookTabTarget) {
+      const idx = window.Viewer.openTabs.indexOf(bookTabTarget);
+      if (idx >= 0) window.Viewer.activate(idx, { history: false });
     }
-    dom.mdAreaEl.classList.remove('mode-preview', 'mode-edit', 'mode-split');
-    dom.mdAreaEl.classList.add('mode-' + compState.mdMode);
-    dom.editorWrapEl.hidden = compState.mdMode === 'preview';
-    dom.previewEl.hidden = compState.mdMode === 'edit';
-    if (compState.mdMode === 'preview' || compState.mdMode === 'split') {
-      renderMarkdownPreviewHtml(dom.previewEl, compState.fileContent);
+    if (bookTabTarget.isPdf && Number.isSafeInteger(opts?.pageIndex) && opts.pageIndex >= 0) {
+      window.Reader?.gotoPdfPage?.(bookTabTarget.path, opts.pageIndex);
+    } else if (bookTabTarget.isDocx && Number.isSafeInteger(opts?.chapterIndex) && opts.chapterIndex >= 0) {
+      window.Reader?.gotoDocxHeading?.(bookTabTarget.path, opts.chapterIndex);
+    } else if (!bookTabTarget.isPdf && !bookTabTarget.isDocx && Number.isSafeInteger(opts?.chapterIndex) && opts.chapterIndex >= 0) {
+      try { await window.Reader?.goto?.(opts.chapterIndex, opts.anchor || null); } catch {}
     }
   }
 
-  function syncCompanionStageContent({ preserveScroll = false, focusEditor = false } = {}) {
-    const dom = compState.dom;
-    if (!dom) return;
-    const isDrawio = compState.fileExt === '.drawio';
-    dom.subNameEl.textContent = compState.activeFile || 'index.md';
-    dom.subNameEl.title = compState.activeFile || '';
-    dom.statusEl.textContent = compState.dirty ? '未保存…' : '已保存';
-
-    syncCompanionModeOnly();
-
-    if (isDrawio) {
-      void renderDrawioReadonlyPreview(dom.drawioCanvasEl, compState.fileContent, dom.drawioMetaEl);
-      return;
-    }
-
-    const parsed = splitFrontmatter(compState.fileContent);
-    compState.fmRaw = parsed.fmRaw;
-    compState.fmPairs = parsed.fmPairs;
-
-    // Frontmatter 折叠条：编辑态默认仅展示清爽芯片，textarea 绝不塞入机器 YAML 头
-    if (parsed.fmPairs.length) {
-      dom.fmBarEl.hidden = false;
-      dom.fmChipsEl.replaceChildren();
-      for (const [k, v] of parsed.fmPairs.slice(0, 3)) {
-        if (k === 'book_id' || k === 'tags') continue;
-        const ch = document.createElement('span');
-        ch.className = 'rs-comp-fm-chip';
-        ch.textContent = `${k}: ${v}`;
-        dom.fmChipsEl.append(ch);
-      }
-      dom.fmTextarea.value = compState.fmRaw;
-      dom.fmTextarea.hidden = !compState.fmExpanded;
-      dom.fmToggleBtn.textContent = compState.fmExpanded ? '收起元信息 ▾' : '元信息 ▸';
-    } else {
-      dom.fmBarEl.hidden = true;
-      dom.fmTextarea.value = '';
-      dom.fmTextarea.hidden = true;
-    }
-
-    const prevEditorScroll = dom.editorEl.scrollTop;
-    const prevSelStart = dom.editorEl.selectionStart;
-    const prevSelEnd = dom.editorEl.selectionEnd;
-    if (dom.editorEl.value !== parsed.body) {
-      dom.editorEl.value = parsed.body;
-      if (preserveScroll) {
-        dom.editorEl.scrollTop = prevEditorScroll;
-        try {
-          const maxLen = parsed.body.length;
-          dom.editorEl.setSelectionRange(Math.min(prevSelStart, maxLen), Math.min(prevSelEnd, maxLen));
-        } catch {}
-      }
-    }
-    if (compState.mdMode === 'preview' || compState.mdMode === 'split') {
-      const prevPreviewScroll = dom.previewEl.scrollTop;
-      renderMarkdownPreviewHtml(dom.previewEl, compState.fileContent);
-      if (preserveScroll) dom.previewEl.scrollTop = prevPreviewScroll;
-    }
-    if (focusEditor && compState.mdMode !== 'preview') {
-      requestAnimationFrame(() => { try { dom.editorEl.focus(); } catch {} });
-    }
+  async function activateBookTab(tab, opts = {}) {
+    const target = tab || getPinnedBookTab();
+    if (!target) return { ok: false };
+    releaseBookshelfOverlay();
+    viewMode = 'book';
+    syncViewModeAttr();
+    window.App?.renderToolStrip?.();
+    await focusBookTabAndJump(target, opts);
+    syncUi();
+    return { ok: true, tab: target };
   }
 
-  async function renderDrawerContent() {
-    if (!drawerBodyEl || !drawerOpen || viewMode !== 'book') return;
-    if (drawerTab !== 'companion' && drawerTab !== 'glossary') drawerTab = 'companion';
-    rootEl.querySelectorAll('[data-rs-dtab]').forEach((b) => {
-      const on = b.dataset.rsDtab === drawerTab;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-selected', String(on));
-    });
+  function closeStudyPanel() {
+    if (!studyOverlayOpen) return;
+    studyOverlayOpen = false;
+    syncUi();
+  }
 
+  async function renderStudyOverlay() {
+    if (!studyBodyEl || !studyOverlayOpen || viewMode !== 'book') return;
     const effBook = getEffectiveBook();
     if (!effBook) {
-      compState.dom = null;
-      drawerBodyEl.innerHTML = '<div class="rs-drawer-empty">打开一本书后即可使用伴读功能</div>';
+      studyBodyEl.innerHTML = '<div class="rs-drawer-empty">打开一本书后即可使用闪卡与术语功能</div>';
       return;
     }
-
     const ctx = window.Reader?.notesContext?.(effBook);
-    if (!ctx || !window.myIDE?.reader?.companionListFiles) {
-      compState.dom = null;
-      drawerBodyEl.innerHTML = '<div class="rs-drawer-empty">将当前书籍纳入书库工作区后，将自动绑定独立伴读目录与笔记。</div>';
+    if (!ctx || !window.myIDE?.reader?.flashcardsList) {
+      studyBodyEl.innerHTML = '<div class="rs-drawer-empty">将当前书籍纳入书库工作区后，将自动保存闪卡与术语表。</div>';
       return;
     }
-
-    // Tab 2: 闪卡与术语（间隔复习闪卡 + 全书术语表）
-    if (drawerTab === 'glossary') {
-      compState.dom = null;
-      drawerBodyEl.replaceChildren();
-      await renderStudyDrawerTab(ctx);
-      return;
-    }
-
-    // Tab 1: 伴读目录（持久 DOM 局部更新，绝不整抽屉 replaceChildren 销毁重建）
-    const expectedKey = `${normalize(ctx.root)}|${ctx.book}`;
-    const needLoad = compState.bookKey !== expectedKey || !compState.binding;
-    if (needLoad) {
-      if (!compState.dom?.root?.isConnected) {
-        drawerBodyEl.innerHTML = '<div class="rs-loading">正在载入伴读目录…</div>';
-      }
-      await loadCompanionDirectory();
-      if (!drawerOpen || viewMode !== 'book' || drawerTab !== 'companion' || !drawerBodyEl.isConnected) return;
-    }
-
-    ensureCompanionDom();
-    syncCompanionTopbar();
-    renderCompanionTree();
-    syncCompanionStageContent({ preserveScroll: !needLoad });
+    studyBodyEl.replaceChildren();
+    await renderStudyDrawerTab(ctx);
   }
 
-  function setDrawerOpen(next) {
-    drawerOpen = !!next;
-    if (!drawerOpen) {
-      void flushCompanionSave();
-      closeCompanionMoreMenu();
-    }
+  function openStudyPanel(subTab = null) {
+    if (!ensureInit()) return;
+    if (subTab === 'flashcards' || subTab === 'glossary') studySubTab = subTab;
+    studyOverlayOpen = true;
     syncUi();
-    if (drawerOpen && viewMode === 'book') void renderDrawerContent();
+    if (viewMode === 'book') void renderStudyOverlay();
+  }
+
+  function toggleStudyPanel(subTab = null) {
+    if (!ensureInit()) return;
+    if (subTab && ['flashcards', 'glossary'].includes(subTab)) {
+      if (studyOverlayOpen && studySubTab === subTab) {
+        closeStudyPanel();
+      } else {
+        openStudyPanel(subTab);
+      }
+      return;
+    }
+    if (studyOverlayOpen) closeStudyPanel();
+    else openStudyPanel();
   }
 
   function toggleCompanionDrawer(tabName = null) {
@@ -2616,16 +2404,11 @@ window.ReadingSpace = (() => {
       window.App?.toggleAi?.();
       return;
     }
-    if (tabName && ['companion', 'glossary'].includes(tabName)) {
-      if (drawerOpen && drawerTab === tabName) {
-        setDrawerOpen(false);
-      } else {
-        drawerTab = tabName;
-        setDrawerOpen(true);
-      }
+    if (tabName === 'glossary') {
+      toggleStudyPanel();
       return;
     }
-    setDrawerOpen(!drawerOpen);
+    void toggleSplitView();
   }
 
   function openCompanionDrawer(tabName = 'companion', fileToOpen = null) {
@@ -2634,278 +2417,140 @@ window.ReadingSpace = (() => {
       window.App?.showAi?.();
       return;
     }
-    if (['companion', 'glossary'].includes(tabName)) drawerTab = tabName;
-    drawerOpen = true;
-    syncUi();
-    if (fileToOpen && viewMode === 'book') {
-      void loadCompanionDirectory(fileToOpen).then(() => {
-        if (!drawerOpen || viewMode !== 'book' || drawerTab !== 'companion') return;
-        ensureCompanionDom();
-        syncCompanionTopbar();
-        renderCompanionTree();
-        syncCompanionStageContent({ preserveScroll: true });
-      });
-    } else if (viewMode === 'book') {
-      void renderDrawerContent();
+    if (tabName === 'glossary') {
+      openStudyPanel();
+      return;
+    }
+    if (fileToOpen) {
+      void notifyCompanionUpdated(fileToOpen);
     }
   }
 
-  async function openCompanionFile(relPath, mode = null) {
-    if (!ensureInit()) return;
-    drawerTab = 'companion';
-    drawerOpen = true;
-    if (mode && ['preview', 'edit', 'split'].includes(mode)) compState.mdMode = mode;
-    syncUi();
-    await loadCompanionDirectory(relPath);
-    if (!drawerOpen || viewMode !== 'book') return;
-    ensureCompanionDom();
-    syncCompanionTopbar();
+  async function onSplitOpened(rightGroup) {
+    const pinnedBook = getPinnedBookTab();
+    if (!pinnedBook || !window.Viewer) return;
+    const existingComp = window.Viewer.openTabs.slice().reverse().find((t) => !t.lockedBook);
+    if (existingComp) {
+      window.Viewer.moveTabToPane?.(existingComp, 1);
+      syncSplitButton();
+      return;
+    }
+    if (!compState.binding?.dir) await loadCompanionDirectory();
+    if (compState.binding?.dir) {
+      const indexAbs = joinAbs(compState.binding.dir, 'index.md');
+      await window.Viewer.openFile(indexAbs, { paneIndex: 1, reveal: false });
+      compState.selectedPath = 'index.md';
+      renderCompanionTree();
+    }
+    syncSplitButton();
+  }
+
+  async function toggleSplitView(forceState = null) {
+    if (!ensureInit()) return false;
+    const pinnedBook = getPinnedBookTab();
+    if (!pinnedBook || !window.Viewer) return false;
+    const curSplit = !!window.Viewer.isSplit?.();
+    const next = forceState == null ? !curSplit : !!forceState;
+    if (!next) {
+      if (!curSplit) return false;
+      window.Viewer.focusPaneByIndex?.(0);
+      window.Viewer.collapsePanes?.();
+      syncSplitButton();
+      return false;
+    }
+    if (curSplit) return true;
+    if (window.Viewer.activeTab !== pinnedBook) {
+      const idx = window.Viewer.openTabs.indexOf(pinnedBook);
+      if (idx >= 0) window.Viewer.activate(idx, { history: false });
+    }
+    const ok = window.Viewer.splitEditor?.('horizontal');
+    syncSplitButton();
+    return !!ok;
+  }
+
+  async function openCompanionFile(relPathOrAbs, mode = null, opts = {}) {
+    if (!ensureInit() || !relPathOrAbs) return { ok: false };
+    const effBook = getEffectiveBook();
+    const ctx = effBook ? window.Reader?.notesContext?.(effBook) : null;
+    if (!ctx?.root || !ctx?.book) {
+      window.MI?.toast?.('请先将书籍放入书库工作区', 'err');
+      return { ok: false };
+    }
+    if (!compState.binding?.dir) await loadCompanionDirectory();
+    const baseDir = compState.binding?.dir || '';
+    const isAbs = /^[a-zA-Z]:[\\/]|^\//.test(String(relPathOrAbs));
+    const absPath = isAbs ? String(relPathOrAbs) : (baseDir ? joinAbs(baseDir, relPathOrAbs) : '');
+    if (!absPath) {
+      window.MI?.toast?.('无法定位伴读目录路径', 'err');
+      return { ok: false };
+    }
+    if (window.App?.getSpaceMode?.() === 'bookshelf' && window.Viewer?.getWorkspaceKey?.() !== 'bookshelf') {
+      window.Viewer?.swapWorkspace?.('bookshelf');
+    }
+    releaseBookshelfOverlay();
+    viewMode = 'book';
+    syncViewModeAttr();
+    window.App?.renderToolStrip?.();
+    const openOpts = { reveal: false };
+    if (window.Viewer?.isSplit?.() && !opts?.forceFullTab) openOpts.paneIndex = 1;
+    await window.Viewer?.openFile?.(absPath, openOpts);
+    if (!isAbs) compState.selectedPath = relPathOrAbs;
     renderCompanionTree();
-    syncCompanionStageContent({ focusEditor: compState.mdMode !== 'preview' });
+    return { ok: true, path: absPath };
+  }
+
+  async function notifyCompanionUpdated(relPath = 'index.md') {
+    if (!initialized) return;
+    const effBook = getEffectiveBook();
+    const ctx = effBook ? window.Reader?.notesContext?.(effBook) : null;
+    if (!ctx?.root || !ctx?.book) return;
+    await loadCompanionDirectory();
+    if (viewMode === 'book' && bookTab === 'files') {
+      ensureCompanionFilesPanel();
+      syncCompanionRailHeader();
+      renderCompanionTree();
+    }
+    const targetPath = String(relPath || 'index.md').trim();
+    const compDir = compState.binding?.dir || '';
+    if (compDir && targetPath && window.myIDE?.reader?.companionReadFile) {
+      const readRes = await window.myIDE.reader.companionReadFile(ctx.root, ctx.book, targetPath);
+      if (readRes?.ok && typeof readRes.content === 'string') {
+        const absPath = joinAbs(compDir, targetPath);
+        window.Viewer?.replaceTabContent?.(absPath, readRes.content, {
+          silentExternal: true,
+          diskVersion: readRes.version || null,
+        });
+      }
+    }
   }
 
   async function refreshCompanion(preferredFile = null) {
     if (!initialized || !getEffectiveBook()) return;
     await flushCompanionSave();
-    const targetFile = preferredFile || compState.activeFile;
-    compState.bookKey = '';
-    if (drawerOpen && viewMode === 'book' && drawerTab === 'companion') {
-      await loadCompanionDirectory(targetFile);
-      if (!drawerOpen || viewMode !== 'book' || drawerTab !== 'companion') return;
-      ensureCompanionDom();
-      syncCompanionTopbar();
-      renderCompanionTree();
-      syncCompanionStageContent({ preserveScroll: true });
-    } else if (drawerOpen && viewMode === 'book' && drawerTab === 'glossary') {
-      await loadCompanionDirectory(targetFile);
-      await renderDrawerContent();
+    await notifyCompanionUpdated(preferredFile || '');
+    if (studyOverlayOpen && viewMode === 'book') {
+      await renderStudyOverlay();
     }
   }
 
-  // ---------- 大屏伴读标签页（在顶部多书标签栏全幅打开 .drawio 或长 .md） ----------
-  function mountCompanionBigTab(tab) {
-    const shell = document.createElement('div');
-    shell.className = 'rs-bigcomp-shell';
-    shell.dataset.rsBigcompKind = tab.companionKind;
-    shell.dataset.rsBigcompFile = tab.companionRelPath;
-
-    const head = document.createElement('div');
-    head.className = 'rs-bigcomp-head';
-    const left = document.createElement('div');
-    left.className = 'rs-bigcomp-title-wrap';
-    const badge = document.createElement('span');
-    badge.className = 'rs-tab-badge';
-    badge.dataset.fmt = tab.format;
-    badge.textContent = tab.format;
-    const titleEl = document.createElement('span');
-    titleEl.className = 'rs-bigcomp-title';
-    titleEl.textContent = tab.companionRelPath;
-    titleEl.title = tab.companionRelPath;
-    left.append(badge, titleEl);
-
-    const right = document.createElement('div');
-    right.className = 'rs-bigcomp-acts';
-    const statusEl = document.createElement('span');
-    statusEl.className = 'rs-comp-status';
-    statusEl.dataset.rsBigcompStatus = '';
-    statusEl.textContent = '已保存';
-
-    const saveBtn = document.createElement('button');
-    saveBtn.type = 'button';
-    saveBtn.className = 'rs-comp-btn';
-    saveBtn.textContent = '保存';
-    saveBtn.title = '立即保存到伴读目录 (Ctrl+S)';
-    saveBtn.onclick = () => void flushCompanionTabSave(tab);
-
-    const backBookBtn = tab.sourceBook && openTabs.includes(tab.sourceBook) ? document.createElement('button') : null;
-    if (backBookBtn) {
-      backBookBtn.type = 'button';
-      backBookBtn.className = 'rs-comp-btn accent';
-      backBookBtn.dataset.rsBigcompBackBook = '1';
-      backBookBtn.textContent = '返回《' + (tab.sourceBook.title || tab.sourceBook.name) + '》';
-      backBookBtn.onclick = () => void activateTab(tab.sourceBook);
-    }
-
-    const body = document.createElement('div');
-    body.className = 'rs-bigcomp-body';
-
-    if (tab.companionKind === 'drawio') {
-      right.append(statusEl, saveBtn);
-      if (backBookBtn) right.append(backBookBtn);
-      head.append(left, right);
-      const canvasHost = document.createElement('div');
-      canvasHost.className = 'rs-bigcomp-drawio-host';
-      body.append(canvasHost);
-      shell.append(head, body);
-
-      const drawioMod = window.DrawioEditor || (typeof DrawioEditor !== 'undefined' ? DrawioEditor : null);
-      if (drawioMod?.mount) {
-        tab.drawioPanel = drawioMod.mount(canvasHost, {
-          getXml: () => tab.content,
-          title: tab.name,
-          onChange: (xml, immediateSave) => {
-            if (typeof xml !== 'string' || !xml.trim()) return;
-            tab.content = xml;
-            tab.dirty = true;
-            statusEl.textContent = '未保存…';
-            if (immediateSave) {
-              void flushCompanionTabSave(tab);
-            } else {
-              clearTimeout(tab.saveTimer);
-              tab.saveTimer = setTimeout(() => void flushCompanionTabSave(tab), 450);
-            }
-          },
-          onDispose: () => {},
-        });
-      } else {
-        canvasHost.innerHTML = '<div class="rs-drawer-empty">Draw.io 离线编辑器未加载</div>';
-      }
-      shell.previewDispose = () => {
-        clearTimeout(tab.saveTimer);
-        if (tab.drawioPanel) {
-          try { tab.drawioPanel.previewDispose?.(); } catch {}
-          tab.drawioPanel = null;
-        }
-      };
-      return shell;
-    }
-
-    // Markdown 大屏编辑态（左右分栏 / 纯编辑 / 纯预览）
-    let bigMode = 'split';
-    const modeSeg = document.createElement('div');
-    modeSeg.className = 'rs-comp-mode-seg';
-    const modeBtns = {};
-    const parsed = splitFrontmatter(tab.content);
-    tab.fmRaw = parsed.fmRaw;
-
-    const mdArea = document.createElement('div');
-    mdArea.className = 'rs-bigcomp-md-area mode-split';
-    const editorCol = document.createElement('div');
-    editorCol.className = 'rs-comp-editor-col';
-    const editorEl = document.createElement('textarea');
-    editorEl.className = 'rs-comp-md-editor rs-bigcomp-md-editor';
-    editorEl.spellcheck = false;
-    editorEl.value = parsed.body;
-    editorEl.placeholder = '大屏专注写作，支持 Tab 缩进、Ctrl+B 加粗、Ctrl+I 斜体、Ctrl+S 保存…';
-
-    const previewEl = document.createElement('div');
-    previewEl.className = 'rs-comp-md-preview rs-bigcomp-md-preview';
-    renderMarkdownPreviewHtml(previewEl, tab.content);
-
-    const onBigChanged = () => {
-      tab.content = joinFrontmatter(tab.fmRaw, editorEl.value);
-      tab.dirty = true;
-      statusEl.textContent = '未保存…';
-      if (bigMode !== 'edit') renderMarkdownPreviewHtml(previewEl, tab.content);
-      clearTimeout(tab.saveTimer);
-      tab.saveTimer = setTimeout(() => void flushCompanionTabSave(tab), 500);
-    };
-    editorEl.addEventListener('input', onBigChanged);
-    bindMarkdownEditorKeys(editorEl, onBigChanged, () => flushCompanionTabSave(tab));
-
-    if (parsed.fmPairs.length) {
-      const fmBar = document.createElement('div');
-      fmBar.className = 'rs-comp-fm-editor-bar';
-      const chips = document.createElement('div');
-      chips.className = 'rs-comp-fm-chips';
-      for (const [k, v] of parsed.fmPairs.slice(0, 4)) {
-        if (k === 'book_id' || k === 'tags') continue;
-        const ch = document.createElement('span');
-        ch.className = 'rs-comp-fm-chip';
-        ch.textContent = `${k}: ${v}`;
-        chips.append(ch);
-      }
-      fmBar.append(chips);
-      editorCol.append(fmBar);
-    }
-    editorCol.append(editorEl);
-    mdArea.append(editorCol, previewEl);
-
-    const applyBigMode = (m) => {
-      bigMode = m;
-      for (const [k, b] of Object.entries(modeBtns)) b.classList.toggle('active', k === m);
-      mdArea.classList.remove('mode-edit', 'mode-split', 'mode-preview');
-      mdArea.classList.add('mode-' + m);
-      editorCol.hidden = m === 'preview';
-      previewEl.hidden = m === 'edit';
-      if (m !== 'edit') renderMarkdownPreviewHtml(previewEl, tab.content);
-    };
-    for (const [m, lbl] of [['edit', '编辑'], ['split', '左右分栏'], ['preview', '预览']]) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'rs-comp-mode-btn' + (m === bigMode ? ' active' : '');
-      b.textContent = lbl;
-      b.onclick = () => applyBigMode(m);
-      modeBtns[m] = b;
-      modeSeg.append(b);
-    }
-    right.append(modeSeg, statusEl, saveBtn);
-    if (backBookBtn) right.append(backBookBtn);
-    head.append(left, right);
-    body.append(mdArea);
-    shell.append(head, body);
-    shell.previewDispose = () => { clearTimeout(tab.saveTimer); };
-    return shell;
-  }
-
-  async function openCompanionInBigTab(ctx, relPath) {
-    if (!ensureInit() || !ctx?.root || !ctx?.book || !relPath) return { ok: false };
-    await flushCompanionSave();
-    const tabKey = `companion://${ctx.book}/${relPath}`;
-    const existing = openTabs.find((t) => normalize(t.path) === normalize(tabKey));
-    if (existing) {
-      return activateTab(existing);
-    }
-
-    const readRes = await window.myIDE?.reader?.companionReadFile?.(ctx.root, ctx.book, relPath);
-    if (!readRes?.ok) {
-      window.MI?.toast?.(readRes?.error || '无法读取伴读文件', 'err');
-      return { ok: false };
-    }
-
-    while (openTabs.length >= MAX_OPEN_TABS) {
-      const victimIdx = openTabs.findIndex((t) => t !== currentBook);
-      const victim = openTabs.splice(victimIdx >= 0 ? victimIdx : 0, 1)[0];
-      if (victim) await disposeTabResources(victim);
-    }
-
-    const isDrawio = /\.drawio$/i.test(relPath);
-    const name = relPath.split('/').pop() || relPath;
-    const sourceBook = getEffectiveBook();
-    const tab = {
-      id: 'rs-comp-' + (bookSeq++),
-      path: tabKey,
-      isCompanionTab: true,
-      companionKind: isDrawio ? 'drawio' : 'md',
-      companionCtx: { root: ctx.root, book: ctx.book },
-      companionRelPath: relPath,
-      sourceBook,
-      name,
-      title: name,
-      format: isDrawio ? 'DRAWIO' : 'MD',
-      isPdf: false,
-      isDocx: false,
-      reader: false,
-      content: readRes.content || '',
-      version: readRes.version || null,
-      fmRaw: '',
-      dirty: false,
-      saving: false,
-      saveTimer: null,
-      drawioPanel: null,
-      domEl: null,
-      savedScrollTop: 0,
-      mounted: false,
-    };
-    openTabs.push(tab);
-    return activateTab(tab);
+  async function openCompanionInBigTab(ctx, relPath, opts = {}) {
+    return openCompanionFile(relPath, opts?.mode || null, { forceFullTab: opts?.forceFullTab === true });
   }
 
   async function appendToActiveCompanionNote(text, ctx = null) {
     const useCtx = ctx || window.Reader?.notesContext?.(getEffectiveBook());
     if (!useCtx?.root || !useCtx?.book || !window.myIDE?.reader?.companionAppendExcerpt) return { ok: false };
     await flushCompanionSave();
-    const targetFile = compState.activeFile && /\.(md|markdown)$/i.test(compState.activeFile) ? compState.activeFile : 'index.md';
+    const vActive = window.Viewer?.activeTab;
+    const compDir = compState.binding?.dir || '';
+    let targetFile = 'index.md';
+    if (vActive && !vActive.lockedBook && /\.(md|markdown)$/i.test(vActive.name || '') && compDir) {
+      const baseNorm = normalize(compDir);
+      const tabNorm = normalize(vActive.path);
+      if (tabNorm.startsWith(baseNorm + '/')) {
+        targetFile = String(vActive.path).replace(/\\/g, '/').slice(compDir.replace(/[\\/]+$/, '').length + 1) || 'index.md';
+      }
+    }
     if (targetFile === 'index.md') {
       const r = await window.myIDE.reader.companionAppendExcerpt(useCtx.root, useCtx.book, {
         note: text,
@@ -2914,7 +2559,7 @@ window.ReadingSpace = (() => {
         block: useCtx.anchor?.block || 0,
         page: useCtx.isPdf ? (useCtx.index + 1) : undefined,
       });
-      if (r?.ok) await refreshCompanion('index.md');
+      if (r?.ok) await notifyCompanionUpdated('index.md');
       return r;
     }
     const readRes = await window.myIDE.reader.companionReadFile(useCtx.root, useCtx.book, targetFile);
@@ -2922,7 +2567,7 @@ window.ReadingSpace = (() => {
     const base = String(readRes.content || '');
     const sep = base && !base.endsWith('\n') ? '\n\n' : (base ? '\n' : '');
     const wRes = await window.myIDE.reader.companionWriteFile(useCtx.root, useCtx.book, targetFile, base + sep + text + '\n');
-    if (wRes?.ok) await refreshCompanion(targetFile);
+    if (wRes?.ok) await notifyCompanionUpdated(targetFile);
     return wRes;
   }
 
@@ -2984,7 +2629,7 @@ window.ReadingSpace = (() => {
   }
 
   async function renderStudyDrawerTab(ctx) {
-    if (!drawerBodyEl || !ctx) return;
+    if (!studyBodyEl || !ctx) return;
     const wrap = document.createElement('div');
     wrap.className = 'rs-study-wrap';
 
@@ -3003,7 +2648,7 @@ window.ReadingSpace = (() => {
       btn.onclick = () => {
         if (studySubTab === id) return;
         studySubTab = id;
-        void renderDrawerContent();
+        void renderStudyOverlay();
       };
       subHeader.append(btn);
     }
@@ -3011,15 +2656,15 @@ window.ReadingSpace = (() => {
     const content = document.createElement('div');
     content.className = 'rs-study-content';
     wrap.append(subHeader, content);
-    drawerBodyEl.append(wrap);
+    studyBodyEl.append(wrap);
 
     if (studySubTab === 'flashcards') {
       await loadFlashcardsForBook(ctx, { force: true });
-      if (!content.isConnected || drawerTab !== 'glossary' || studySubTab !== 'flashcards') return;
+      if (!content.isConnected || !studyOverlayOpen || studySubTab !== 'flashcards') return;
       renderFlashcardsPane(content, ctx);
     } else {
       await loadGlossaryForBook(ctx, { force: true });
-      if (!content.isConnected || drawerTab !== 'glossary' || studySubTab !== 'glossary') return;
+      if (!content.isConnected || !studyOverlayOpen || studySubTab !== 'glossary') return;
       renderGlossaryPane(content, ctx);
     }
   }
@@ -3572,16 +3217,15 @@ window.ReadingSpace = (() => {
 
   function openFlashcardCreator({ front = '', back = '', sourceQuote = '', anchorUri = '', tags = '', cardType = 'basic' } = {}) {
     if (!ensureInit()) return false;
-    drawerTab = 'glossary';
     studySubTab = 'flashcards';
-    drawerOpen = true;
+    studyOverlayOpen = true;
     flashcardState.reviewing = false;
     flashcardState.editingId = null;
     flashcardState.creating = true;
     flashcardState.draft = { front, back, sourceQuote, anchorUri, tags, cardType };
     syncUi();
-    void renderDrawerContent().then(() => {
-      const inp = drawerBodyEl?.querySelector('[data-fc-front]');
+    void renderStudyOverlay().then(() => {
+      const inp = studyBodyEl?.querySelector('[data-fc-front]');
       if (inp) inp.focus();
     });
     return true;
@@ -3589,15 +3233,14 @@ window.ReadingSpace = (() => {
 
   function openGlossaryCreator({ term = '', aliases = '', category = '概念', definition = '', anchorUri = '' } = {}) {
     if (!ensureInit()) return false;
-    drawerTab = 'glossary';
     studySubTab = 'glossary';
-    drawerOpen = true;
+    studyOverlayOpen = true;
     glossaryState.editingTerm = null;
     glossaryState.creating = true;
     glossaryState.draft = { term, aliases, category, definition, anchorUri };
     syncUi();
-    void renderDrawerContent().then(() => {
-      const inp = drawerBodyEl?.querySelector('[data-gl-def]');
+    void renderStudyOverlay().then(() => {
+      const inp = studyBodyEl?.querySelector('[data-gl-def]');
       if (inp) inp.focus();
     });
     return true;
@@ -3610,85 +3253,23 @@ window.ReadingSpace = (() => {
 
   function syncUi() {
     if (!initialized) return;
+    syncViewModeAttr();
     const isBook = viewMode === 'book';
-    shelfStageSlot.hidden = isBook;
-    bookStageSlot.hidden = !isBook;
-    shelfRailWrap.hidden = isBook;
-    bookRailWrap.hidden = !isBook;
-
-    railEl.style.width = railWidth + 'px';
-    railEl.hidden = railCollapsed;
-    resizerEl.hidden = railCollapsed;
-    rootEl.classList.toggle('is-rail-collapsed', railCollapsed);
-    rootEl.classList.toggle('is-book-mode', isBook);
-    rootEl.classList.toggle('is-drawer-open', isBook && drawerOpen);
-    const expBtn = rootEl.querySelector('[data-rs-expand]');
-    if (expBtn) expBtn.hidden = !railCollapsed;
-
-    const showDrawer = isBook && drawerOpen;
-    drawerEl.hidden = !showDrawer;
-    drawerResizerEl.hidden = !showDrawer;
-    drawerEl.style.width = drawerWidth + 'px';
-
-    renderTabbar();
+    if (studyOverlayEl) studyOverlayEl.hidden = !(isBook && studyOverlayOpen);
+    syncSplitButton();
+    if (studyToggleBtn) {
+      studyToggleBtn.classList.toggle('active', studyOverlayOpen && isBook);
+      studyToggleBtn.setAttribute('aria-expanded', String(studyOverlayOpen && isBook));
+    }
 
     if (!isBook) {
+      mountShelfLibCard();
       window.Bookshelf?.syncSidebarVisible?.(true);
     } else {
       syncBookRailTabs();
       void renderBookRailContent();
     }
-  }
-
-  // 挂起当前活跃标签（切到别的标签或切回书架时，保留进度与缓存，不关闭标签）
-  function suspendActiveView() {
-    if (!currentBook) return;
-    const prev = currentBook;
-    if (prev.isPdf || prev.isDocx || prev.isCompanionTab) {
-      const child = bookStageSlot?.firstElementChild;
-      if (child) {
-        if (prev.isDocx) {
-          const sc = child.querySelector('.rs-docx-scroll');
-          if (sc) prev.savedScrollTop = sc.scrollTop;
-        }
-        prev.domEl = child;
-        child.remove();
-      }
-    } else {
-      try { window.Reader?.flush?.(); } catch {}
-      const child = bookStageSlot?.firstElementChild;
-      if (child?.previewDispose) {
-        try { child.previewDispose(); } catch {}
-      }
-      bookStageSlot?.replaceChildren();
-    }
-  }
-
-  async function disposeTabResources(tab) {
-    if (!tab) return;
-    if (tab.isCompanionTab) {
-      await flushCompanionTabSave(tab);
-    }
-    if (currentBook === tab) {
-      await flushCompanionSave();
-      try { await window.Reader?.sync?.(); } catch {}
-      const child = bookStageSlot?.firstElementChild;
-      if (child?.previewDispose) {
-        try { child.previewDispose(); } catch {}
-      }
-      bookStageSlot?.replaceChildren();
-    }
-    if (tab.domEl) {
-      if (tab.domEl.previewDispose) {
-        try { tab.domEl.previewDispose(); } catch {}
-      }
-      tab.domEl.remove();
-      tab.domEl = null;
-    }
-    if (!tab.isPdf && !tab.isDocx && !tab.isCompanionTab) {
-      try { window.Reader?.release?.(tab); } catch {}
-    }
-    tab.mounted = false;
+    window.App?.syncFramelessChrome?.();
   }
 
   function showShelf() {
@@ -3698,211 +3279,148 @@ window.ReadingSpace = (() => {
     window.Reader?.flush?.();
     suspendPipForShelf();
     viewMode = 'shelf';
-    railCollapsed = false;
+    clearTabbarChrome();
     syncUi();
+    window.App?.renderToolStrip?.();
+    window.Bookshelf?.show?.();
     window.Bookshelf?.refresh?.();
     window.Shortcuts?.invalidateContext?.();
   }
 
   function showOutline(tabName = 'toc') {
     if (!ensureInit()) return;
-    bookTab = ['toc', 'thumbs', 'notes', 'bookmarks'].includes(tabName) ? tabName : 'toc';
-    setRailCollapsed(false);
+    bookTab = ['files', 'toc', 'thumbs', 'notes', 'bookmarks'].includes(tabName) ? tabName : 'toc';
+    if (document.body.classList.contains('sidebar-collapsed')) {
+      window.App?.toggleSidebar?.(false);
+    }
+    syncUi();
   }
 
-  async function mountTabIntoStage(tab, opts = {}) {
-    if (tab.isCompanionTab) {
-      if (tab.domEl) {
-        bookStageSlot.replaceChildren(tab.domEl);
-      } else {
-        const shell = mountCompanionBigTab(tab);
-        tab.domEl = shell;
-        bookStageSlot.replaceChildren(shell);
-      }
-      tab.mounted = true;
-      return;
-    }
-
-    if (tab.isPdf) {
-      if (tab.domEl) {
-        bookStageSlot.replaceChildren(tab.domEl);
-      } else {
-        const existingPdf = window.Reader?.getPdfState?.(tab.path);
-        const targetPage = Number.isSafeInteger(opts?.pageIndex) && opts.pageIndex >= 0
-          ? opts.pageIndex
-          : (Number.isSafeInteger(existingPdf?.index) && existingPdf.index > 0 ? existingPdf.index : null);
-        if (targetPage != null) window.Reader?.setPendingPdfPage?.(tab.path, targetPage);
-        const shell = window.PdfReader.mount({ path: tab.path });
-        tab.domEl = shell;
-        bookStageSlot.replaceChildren(shell);
-        if (targetPage != null) window.Reader?.gotoPdfPage?.(tab.path, targetPage);
-      }
-      if (Number.isSafeInteger(opts?.pageIndex) && opts.pageIndex >= 0) {
-        window.Reader?.gotoPdfPage?.(tab.path, opts.pageIndex);
-      }
-      tab.mounted = true;
-      return;
-    }
-
-    if (tab.isDocx) {
-      if (tab.domEl) {
-        bookStageSlot.replaceChildren(tab.domEl);
-        if (Number.isFinite(tab.savedScrollTop)) {
-          const sc = tab.domEl.querySelector('.rs-docx-scroll');
-          if (sc) sc.scrollTop = tab.savedScrollTop;
-        }
-      } else {
-        const shell = mountDocxBook(tab.path, tab);
-        tab.domEl = shell;
-        bookStageSlot.replaceChildren(shell);
-      }
-      if (Number.isSafeInteger(opts?.chapterIndex) && opts.chapterIndex >= 0) {
-        window.Reader?.gotoDocxHeading?.(tab.path, opts.chapterIndex);
-      }
-      tab.mounted = true;
-      return;
-    }
-
-    if (!tab.readerInfo) {
-      bookStageSlot.innerHTML = '<div class="rs-loading">正在打开书籍…</div>';
-      try {
-        await window.Reader.load(tab);
-        tab.title = tab.readerInfo?.title || tab.name;
-      } catch (err) {
-        tab.error = String(err?.message || err);
-      }
-      if (currentBook !== tab) return;
-    }
-    bookStageSlot.replaceChildren();
-    window.Reader.mount(tab, bookStageSlot);
-    tab.mounted = true;
-    if (Number.isSafeInteger(opts?.chapterIndex) && opts.chapterIndex >= 0) {
-      try { await window.Reader.goto(opts.chapterIndex, opts.anchor || null); } catch {}
-    }
-  }
-
-  async function activateTab(tab, opts = {}) {
-    if (!tab) return { ok: false };
-    await flushCompanionSave();
-    void window.ReaderPlus?.flushReadingStats?.();
-    if (currentBook === tab && viewMode === 'book' && bookStageSlot.firstElementChild) {
-      if (tab.isPdf && Number.isSafeInteger(opts?.pageIndex) && opts.pageIndex >= 0) {
-        window.Reader?.gotoPdfPage?.(tab.path, opts.pageIndex);
-      } else if (tab.isDocx && Number.isSafeInteger(opts?.chapterIndex) && opts.chapterIndex >= 0) {
-        window.Reader?.gotoDocxHeading?.(tab.path, opts.chapterIndex);
-      } else if (!tab.isPdf && !tab.isDocx && Number.isSafeInteger(opts?.chapterIndex) && opts.chapterIndex >= 0) {
-        try { await window.Reader.goto(opts.chapterIndex, opts.anchor || null); } catch {}
-      }
-      syncUi();
-      return { ok: true, tab };
-    }
-    if (currentBook && currentBook !== tab) {
-      suspendActiveView();
-    }
-    currentBook = tab;
-    viewMode = 'book';
-    syncUi();
-    if (!bookStageSlot.firstElementChild || currentBook.domEl !== bookStageSlot.firstElementChild) {
-      await mountTabIntoStage(tab, opts);
-    } else if (opts?.pageIndex != null || opts?.chapterIndex != null) {
-      await mountTabIntoStage(tab, opts);
-    }
-    if (currentBook !== tab) return { ok: true, tab };
-    syncUi();
-    if (drawerOpen) {
-      const effBook = getEffectiveBook();
-      const ctx = effBook ? window.Reader?.notesContext?.(effBook) : null;
-      const expectedKey = ctx ? `${normalize(ctx.root)}|${ctx.book}` : '';
-      if (compState.bookKey !== expectedKey) compState.bookKey = '';
-      void renderDrawerContent();
-    }
-    window.AiPanel?.onPageChange?.();
-    scheduleReaderContextSync();
-    window.Shortcuts?.invalidateContext?.();
-    return { ok: true, tab };
+  function resetBookWorkspaceState() {
+    studyOverlayOpen = false;
+    currentBook = null;
+    compState.bookKey = '';
+    compState.ctx = null;
+    compState.binding = null;
+    compState.files = [];
+    compState.folders = [];
+    compState.tree = [];
+    compState.selectedFolder = '';
+    compState.selectedPath = '';
+    compState.dom = null;
+    flashcardState.bookKey = '';
+    glossaryState.bookKey = '';
   }
 
   async function openBook(file, opts = {}) {
     if (!ensureInit()) return { ok: false, error: '阅读空间未就绪' };
     const nf = normalize(file);
-    const existing = openTabs.find((t) => normalize(t.path) === nf);
-    if (existing) {
-      return activateTab(existing, opts);
+    if (window.App?.getSpaceMode?.() === 'bookshelf' && window.Viewer?.getWorkspaceKey?.() !== 'bookshelf') {
+      window.Viewer?.swapWorkspace?.('bookshelf');
+    }
+    const existingBook = getPinnedBookTab();
+    if (existingBook && normalize(existingBook.path) === nf) {
+      releaseBookshelfOverlay();
+      viewMode = 'book';
+      syncViewModeAttr();
+      window.App?.renderToolStrip?.();
+      await focusBookTabAndJump(existingBook, opts);
+      syncUi();
+      return { ok: true, tab: existingBook };
     }
 
-    // 超出多书标签上限（12）时，自动回收最早打开且非当前的标签
-    while (openTabs.length >= MAX_OPEN_TABS) {
-      const victimIdx = openTabs.findIndex((t) => t !== currentBook);
-      const victim = openTabs.splice(victimIdx >= 0 ? victimIdx : 0, 1)[0];
-      if (victim) await disposeTabResources(victim);
-    }
+    // 单书硬约束：切换新书前先保存所有脏标签、清理旧书与旧伴读标签，绝不影响开发/学习工作区
+    await flushCompanionSave();
+    try { await window.Reader?.sync?.(); } catch {}
+    window.Viewer?.clearWorkspaceTabs?.();
+    resetBookWorkspaceState();
 
     const isPdf = /\.pdf$/i.test(file);
     const isDocx = /\.docx$/i.test(file);
+    const isReader = !isPdf && !isDocx;
     const name = String(file).split(/[\\/]/).pop() || '书籍';
-    const title = name.replace(/\.(txt|epub|cbz|cbr|zip|mobi|azw3|pdf|md|markdown|docx)$/i, '');
-    const tab = {
-      id: 'rs-book-' + (bookSeq++),
-      path: file,
-      name,
-      title,
-      format: formatBadgeOf(file),
-      isPdf,
-      isDocx,
-      reader: !isPdf && !isDocx,
-      readerInfo: null,
-      readerIndex: 0,
-      readerPage: null,
-      readerWorkspace: null,
-      readerGeneration: 0,
-      error: null,
-      paneEl: bookStageSlot,
-      domEl: null,
-      savedScrollTop: 0,
-      mounted: false,
-    };
-    openTabs.push(tab);
-    bookTab = 'toc';
-    return activateTab(tab, opts);
+    const libRec = (window.Reader?.library?.(true) || []).find((b) => normalize(b.path) === nf);
+    const title = libRec?.title || name.replace(/\.(txt|epub|cbz|cbr|zip|mobi|azw3|pdf|md|markdown|docx)$/i, '');
+
+    if (isPdf && Number.isSafeInteger(opts?.pageIndex) && opts.pageIndex >= 0) {
+      window.Reader?.setPendingPdfPage?.(file, opts.pageIndex);
+    }
+
+    releaseBookshelfOverlay();
+    viewMode = 'book';
+    bookTab = 'files';
+    syncViewModeAttr();
+    window.App?.renderToolStrip?.();
+
+    const openRes = await window.Viewer?.openFile?.(file, {
+      lockedBook: true,
+      reader: isReader,
+      readingPdf: isPdf,
+      readingDocx: isDocx,
+      bookTitle: title,
+      bookId: libRec?.id || '',
+      reveal: false,
+      history: false,
+    });
+    const tab = getPinnedBookTab();
+    if (tab) {
+      tab.title = tab.readerInfo?.title || title || tab.name;
+      tab.format = formatBadgeOf(tab.path);
+      tab.isPdf = isPdf;
+      tab.isDocx = isDocx;
+      currentBook = tab;
+      if (Number.isSafeInteger(opts?.chapterIndex) && opts.chapterIndex >= 0 && !isPdf) {
+        if (isDocx) window.Reader?.gotoDocxHeading?.(tab.path, opts.chapterIndex);
+        else { try { await window.Reader?.goto?.(opts.chapterIndex, opts.anchor || null); } catch {} }
+      } else if (isPdf && Number.isSafeInteger(opts?.pageIndex) && opts.pageIndex >= 0) {
+        window.Reader?.gotoPdfPage?.(tab.path, opts.pageIndex);
+      }
+    }
+    syncUi();
+    if (studyOverlayOpen) void renderStudyOverlay();
+    window.AiPanel?.onPageChange?.();
+    scheduleReaderContextSync();
+    window.Shortcuts?.invalidateContext?.();
+    if (openRes?.ok === false && (!tab || tab.error)) {
+      return { ok: false, error: tab?.error || openRes?.error || '打开书籍失败' };
+    }
+    return { ok: true, tab };
   }
 
   async function closeBook(targetPath = null) {
-    const tab = targetPath
-      ? openTabs.find((t) => normalize(t.path) === normalize(targetPath))
-      : currentBook;
-    if (!tab) {
-      showShelf();
-      return;
-    }
-    const idx = openTabs.indexOf(tab);
-    const wasCurrent = currentBook === tab;
-    if (idx >= 0) openTabs.splice(idx, 1);
-    await disposeTabResources(tab);
-
-    if (wasCurrent) {
-      currentBook = null;
-      compState.bookKey = '';
-      if (openTabs.length > 0) {
-        const nextTab = openTabs[Math.min(idx, openTabs.length - 1)];
-        await activateTab(nextTab);
-      } else {
-        setDrawerOpen(false);
-        showShelf();
+    if (!window.Viewer) { showShelf(); return; }
+    if (targetPath) {
+      const targetTab = window.Viewer.openTabs.find((t) => normalize(t.path) === normalize(targetPath));
+      if (targetTab && !targetTab.lockedBook) {
+        const idx = window.Viewer.openTabs.indexOf(targetTab);
+        if (idx >= 0) await window.Viewer.closeTab(idx);
+        return;
       }
-    } else {
-      renderTabbar();
     }
+    await flushCompanionSave();
+    try { await window.Reader?.sync?.(); } catch {}
+    window.Viewer.clearWorkspaceTabs?.();
+    resetBookWorkspaceState();
+    showShelf();
   }
 
   function enter({ showHome = false } = {}) {
     if (!ensureInit()) return;
     active = true;
-    window.Bookshelf?.show?.();
-    adoptBookshelfDom();
     refreshLibraries();
     rootEl.classList.remove('hidden');
-    if (showHome || !currentBook) viewMode = 'shelf';
+    const pinned = getPinnedBookTab();
+    if (showHome || !pinned) {
+      viewMode = 'shelf';
+      currentBook = null;
+      window.Bookshelf?.show?.();
+    } else {
+      currentBook = pinned;
+      viewMode = 'book';
+      releaseBookshelfOverlay();
+    }
     syncUi();
+    window.Viewer?.renderActive?.();
     mountAiQuickBar();
     syncAiButtonState(typeof window.App?.isAiVisible === 'function' ? window.App.isAiVisible() : false);
     void window.ReaderPlus?.migrateLegacyReadingStats?.(
@@ -3918,10 +3436,11 @@ window.ReadingSpace = (() => {
     window.Reader?.flush?.();
     closeCompanionMoreMenu();
     active = false;
+    delete document.body.dataset.readingView;
+    clearTabbarChrome();
     const quickBar = document.getElementById('ai-reader-quickbar');
     if (quickBar) quickBar.hidden = true;
     rootEl.classList.add('hidden');
-    restoreBookshelfDom();
     window.Bookshelf?.hide?.();
   }
 
@@ -3980,7 +3499,7 @@ window.ReadingSpace = (() => {
       if (!pageLabel && total > 0) pageLabel = `${ch + 1}/${total} 章`;
       if (!excerpt) {
         try {
-          const article = bookStageSlot?.querySelector?.('.reader-article') || document.querySelector('.reader-view .reader-article');
+          const article = getEffectiveBook()?.domEl?.querySelector?.('.reader-article') || document.querySelector('#viewer .reader-view .reader-article, .reader-view .reader-article');
           if (article) {
             const scrollEl = article.closest('.reader-scroll');
             if (scrollEl) {
@@ -4590,7 +4109,6 @@ window.ReadingSpace = (() => {
     positioned: false,
     urlBarOpen: true,
   };
-  let pipToggleBtn = null;
   let pipShellEl = null;
   let pipHeaderEl = null;
   let pipTitleEl = null;
@@ -4812,7 +4330,7 @@ window.ReadingSpace = (() => {
     const videoUrl = info.url || pipState.url;
     const videoTitle = (info.title || pipState.title || '视频').replace(/[\[\]]/g, '');
     try { await window.Reader?.sync?.(); } catch {}
-    const ctx = window.Reader?.notesContext?.(currentBook);
+    const ctx = window.Reader?.notesContext?.(getEffectiveBook());
     if (!ctx?.root || !ctx?.book) {
       window.MI?.toast?.('请先打开一本书后再记录视频时间戳', 'err');
       return { ok: false, error: '无当前书籍上下文' };
@@ -4831,7 +4349,7 @@ window.ReadingSpace = (() => {
       const next = prev ? `${prev.replace(/\s*$/, '')}\n\n${line}\n` : `# ${getEffectiveBook()?.title || '伴读笔记'}\n\n${line}\n`;
       const writeRes = await api.companionWriteFile(ctx.root, ctx.book, 'index.md', next);
       if (!writeRes?.ok) throw Error(writeRes?.error || '写入伴读笔记失败');
-      await refreshCompanion('index.md');
+      await notifyCompanionUpdated('index.md');
       window.MI?.toast?.(`已记入时间戳 [${ts}] 到伴读笔记 index.md`, 'ok');
       return { ok: true, formattedTime: ts, line, url: videoUrl };
     } catch (err) {
@@ -4841,7 +4359,6 @@ window.ReadingSpace = (() => {
   }
 
   function initPipVideoUi() {
-    pipToggleBtn = rootEl.querySelector('[data-rs-pip-toggle]');
     pipShellEl = rootEl.querySelector('[data-rs-pip-shell]');
     pipHeaderEl = rootEl.querySelector('[data-rs-pip-drag]');
     pipTitleEl = rootEl.querySelector('[data-rs-pip-title]');
@@ -4850,9 +4367,8 @@ window.ReadingSpace = (() => {
     pipStageEl = rootEl.querySelector('[data-rs-pip-stage]');
     pipEmptyEl = rootEl.querySelector('[data-rs-pip-empty]');
     pipResizeEl = rootEl.querySelector('[data-rs-pip-resize]');
-    if (!pipShellEl || !pipToggleBtn) return;
+    if (!pipShellEl) return;
 
-    pipToggleBtn.onclick = () => togglePipVideo();
     rootEl.querySelector('[data-rs-pip-close]').onclick = () => void closePipVideo();
     rootEl.querySelector('[data-rs-pip-timestamp]').onclick = () => void recordPipTimestamp();
     rootEl.querySelector('[data-rs-pip-urlbar-toggle]').onclick = () => {
@@ -4958,27 +4474,41 @@ window.ReadingSpace = (() => {
 
   return {
     isActive,
+    getViewMode: () => viewMode,
     activeTab,
-    currentBook: () => currentBook,
-    openTabs: () => openTabs.slice(),
+    currentBook: () => getPinnedBookTab(),
+    openTabs: () => (window.Viewer?.openTabs ? window.Viewer.openTabs.slice() : []),
     enter,
     leave,
     openBook,
     closeBook,
-    activateTab,
+    activateTab: activateBookTab,
+    mountPdfBook,
+    mountDocxBook,
+    mountShelfLibCard,
+    renderPaneChrome,
+    onSplitOpened,
+    syncSplitButton,
     showShelf,
     showOutline,
-    toggleRail: () => setRailCollapsed(!railCollapsed),
+    toggleRail: () => window.App?.toggleSidebar?.(),
+    toggleSplitView,
+    isSplitMode: () => !!window.Viewer?.isSplit?.(),
+    toggleStudyPanel,
+    openStudyPanel,
+    closeStudyPanel,
+    isStudyPanelOpen: () => studyOverlayOpen,
     toggleCompanionDrawer,
     openCompanionDrawer,
     openCompanionFile,
     openCompanionInBigTab,
+    notifyCompanionUpdated,
     flushCompanionSave,
     refreshCompanion,
     appendToActiveCompanionNote,
     syncAiButtonState,
     mountAiQuickBar,
-    isDrawerOpen: () => drawerOpen,
+    isDrawerOpen: () => studyOverlayOpen,
     refreshOutline,
     refreshLibraries,
     notifyLocationChanged,
@@ -4996,7 +4526,7 @@ window.ReadingSpace = (() => {
     setStudySubTab: (sub) => {
       if (sub === 'flashcards' || sub === 'glossary') {
         studySubTab = sub;
-        if (drawerOpen && drawerTab === 'glossary') void renderDrawerContent();
+        if (studyOverlayOpen) void renderStudyOverlay();
       }
     },
   };

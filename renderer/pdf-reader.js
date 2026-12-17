@@ -425,7 +425,24 @@ window.PdfReader = (() => {
     let disposed = false;
     let outlineTree = [];
     let boxMode = false;
-    let activeMarkStyle = 'highlight';
+    const PDF_MARK_PREF_KEY = 'myide-reader-mark-pref:v1';
+    const loadPdfMarkPref = () => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(PDF_MARK_PREF_KEY) || '{}');
+        return {
+          style: ['highlight', 'underline', 'squiggly'].includes(raw.style) ? raw.style : 'highlight',
+          color: HIGHLIGHT_COLORS.includes(raw.color) ? raw.color : 'yellow',
+        };
+      } catch {
+        return { style: 'highlight', color: 'yellow' };
+      }
+    };
+    const savePdfMarkPref = (style, color) => {
+      try { localStorage.setItem(PDF_MARK_PREF_KEY, JSON.stringify({ style, color })); } catch {}
+    };
+    const initMarkPref = loadPdfMarkPref();
+    let activeMarkStyle = initMarkPref.style;
+    let activeMarkColor = initMarkPref.color;
     let noteFilter = 'all';
     let bookNotes = [];
     let notesVersion = null;
@@ -461,7 +478,7 @@ window.PdfReader = (() => {
 
     const navGroup = document.createElement('div');
     navGroup.className = 'pdf-bar-group';
-    if (!embedded && window.ReadingSpace?.isActive?.()) {
+    if (!embedded && window.ReadingSpace?.isActive?.() && !document.getElementById('rs-tabbar-prefix')) {
       const backShelfBtn = mkBtn('← 书架', '返回书架');
       backShelfBtn.onclick = () => window.ReadingSpace.showShelf();
       navGroup.append(backShelfBtn);
@@ -858,7 +875,7 @@ window.PdfReader = (() => {
         page: currentIndex + 1,
       });
       if (r?.ok) {
-        window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+        window.ReadingSpace?.notifyCompanionUpdated?.('index.md');
         window.MI?.toast?.('已将本页译文存入伴读 index.md');
       } else {
         window.MI?.toast?.(r?.error || '写入伴读失败', 'err');
@@ -970,6 +987,9 @@ window.PdfReader = (() => {
     function showSelPopAt(clientX, clientY, mode) {
       selPop.replaceChildren();
       if (mode === 'text') {
+        const latestPref = loadPdfMarkPref();
+        activeMarkStyle = latestPref.style;
+        activeMarkColor = latestPref.color;
         const styleGroup = document.createElement('span');
         styleGroup.className = 'rp-style-group';
         for (const [st, lbl] of [['highlight', '高亮'], ['underline', '下划'], ['squiggly', '波浪']]) {
@@ -981,11 +1001,13 @@ window.PdfReader = (() => {
           sb.setAttribute('aria-pressed', String(st === activeMarkStyle));
           sb.onclick = () => {
             activeMarkStyle = st;
+            savePdfMarkPref(activeMarkStyle, activeMarkColor);
             styleGroup.querySelectorAll('.rp-style-btn').forEach((x) => {
               const on = x.dataset.markStyle === st;
               x.classList.toggle('active', on);
               x.setAttribute('aria-pressed', String(on));
             });
+            void saveHighlightNote({ color: activeMarkColor, style: st, openDrawer: false });
           };
           styleGroup.append(sb);
         }
@@ -993,10 +1015,21 @@ window.PdfReader = (() => {
         for (const col of HIGHLIGHT_COLORS) {
           const dot = document.createElement('button');
           dot.type = 'button';
-          dot.className = 'pdf-color-dot';
+          const isCur = col === activeMarkColor;
+          dot.className = 'pdf-color-dot' + (isCur ? ' active' : '');
           dot.dataset.color = col;
+          dot.setAttribute('aria-pressed', String(isCur));
           dot.title = '标记（' + ({ yellow: '黄', green: '绿', blue: '蓝', pink: '粉' }[col]) + '）';
-          dot.onclick = () => { void saveHighlightNote({ color: col, style: activeMarkStyle, openDrawer: false }); };
+          dot.onclick = () => {
+            activeMarkColor = col;
+            savePdfMarkPref(activeMarkStyle, activeMarkColor);
+            selPop.querySelectorAll('.pdf-color-dot').forEach((d) => {
+              const on = d.dataset.color === col;
+              d.classList.toggle('active', on);
+              d.setAttribute('aria-pressed', String(on));
+            });
+            void saveHighlightNote({ color: col, style: activeMarkStyle, openDrawer: false });
+          };
           selPop.append(dot);
         }
         const sep = document.createElement('span'); sep.className = 'pdf-bar-sep';
@@ -1031,7 +1064,7 @@ window.PdfReader = (() => {
                   page: sel.pageIndex + 1,
                 });
                 if (!res?.ok) throw Error(res?.error || '写入伴读笔记失败');
-                window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+                window.ReadingSpace?.notifyCompanionUpdated?.('index.md');
                 window.MI?.toast?.('已将译文带页码锚点存入伴读 index.md');
               } : null,
               onAskAi: () => { void askAiWithSelection(sel); },
@@ -1058,7 +1091,7 @@ window.PdfReader = (() => {
             page: sel.pageIndex + 1,
           });
           if (res?.ok) {
-            window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+            window.ReadingSpace?.notifyCompanionUpdated?.('index.md');
             window.MI?.toast?.('已带页码锚点记入 index.md');
           } else {
             window.MI?.toast?.(res?.error || '写入伴读笔记失败', 'err');
@@ -1850,7 +1883,8 @@ window.PdfReader = (() => {
           });
           if (r?.ok) {
             closeOcrModal();
-            window.ReadingSpace?.openCompanionDrawer?.('companion', 'index.md');
+            window.ReadingSpace?.notifyCompanionUpdated?.('index.md');
+            window.MI?.toast?.('已将 OCR 摘录记入伴读 index.md');
           } else {
             window.MI?.toast?.(r?.error || '写入伴读失败', 'err');
           }

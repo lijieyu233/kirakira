@@ -799,7 +799,7 @@ async function runTest(name, fn, options) {
     assert.equal(biliSeeks.length, 0, '速记输入框内按空格不触发播放快捷键');
   });
 
-  await runTest('7. 字幕滚动暂停/回跳胶囊、XSS 安全高亮、快速大纲与 study:fs-changed 隐藏缓存热刷新', async ({ w, d, cacheStore, getScopeInfo, triggerStudyFsChanged }) => {
+  await runTest('7. 字幕滚动暂停/回跳胶囊、XSS 安全高亮、快速大纲与 study:fs-changed 隐藏缓存热刷新', async ({ w, d, files, openedFiles, cacheStore, getScopeInfo, triggerStudyFsChanged, normKey }) => {
     await w.StudyPanel.importLocalVideo(['D:\\courses\\lecture1.mp4']);
     w.StudyPanel.setSubView('cues');
     const subList = d.getElementById('study-sub-list');
@@ -844,6 +844,18 @@ async function runTest(name, fn, options) {
     triggerStudyFsChanged({ source: 'cache', scopeId, path: 'outline-v1.json', paths: ['outline-v1.json'] });
     await tick(280);
     assert.equal(w.StudyPanel.getState().outlineCount, 2, 'study:fs-changed 命中缓存作用域后自动热刷新大纲');
+
+    // 大纲工具栏应包含「打开文档」按钮并可保存为独立可视化 Markdown 文档并打开
+    const openDocBtn = [...d.querySelectorAll('.study-outline-acts .study-mini-btn')].find((b) => b.textContent.trim() === '打开文档');
+    assert(openDocBtn, '大纲工具栏应渲染「打开文档」按钮');
+    openDocBtn.click();
+    await tick(40);
+    const savedDocPath = openedFiles.at(-1);
+    assert(savedDocPath && savedDocPath.endsWith('-大纲.md'), '点击打开文档应生成并打开 *-大纲.md');
+    const savedDocMd = files.get(normKey(savedDocPath)) || '';
+    assert(savedDocMd.includes('```mermaid') && savedDocMd.includes('flowchart LR'), '独立大纲文档应包含 Mermaid 脉络图');
+    assert(savedDocMd.includes('| 时间段 | 章节 | 核心要点 | 关键词 |'), '独立大纲文档应包含章节速览表');
+    assert(savedDocMd.includes('#study-seek='), '独立大纲文档表格应包含可点击时间戳链接');
   });
 
   await runTest('8. 向下兼容旧项目：只读迁移 .study/ + YAML Frontmatter 无损读写 + 普通 .md 不打断清单', async ({ w, files, normKey }) => {
@@ -1123,8 +1135,26 @@ async function runTest(name, fn, options) {
     assert.equal(normKey(ctxAttachment.playlistAbsPath), normKey(scopeDir + '\\playlist.json'));
     assert.equal(normKey(ctxAttachment.transcriptAbsPath), normKey(scopeDir + '\\transcript-v1.json'));
     assert.equal(normKey(ctxAttachment.outlineAbsPath), normKey(scopeDir + '\\outline-v1.json'));
+    assert(ctxAttachment.outlineDocAbsPath && ctxAttachment.outlineDocAbsPath.endsWith('-大纲.md'), '上下文应携带独立大纲文档路径');
     assert.equal(ctxAttachment.playlist.length, 1);
+    assert(typeof ctxAttachment.outputPreference === 'string' && ctxAttachment.outputPreference.includes('Mermaid') && ctxAttachment.outputPreference.includes('图表'), '上下文应附带结构化与图表优先输出偏好');
     assert(aiCalls[0].prompt.includes(ctxAttachment.outlineAbsPath), '提示词携带大纲绝对缓存路径');
+    assert(aiCalls[0].prompt.includes(ctxAttachment.outlineDocAbsPath), '大纲提示词同时携带独立大纲文档路径');
+
+    // 验证大纲独立文档不覆盖已存在内容 + insertOutlineIntoNotes 输出 Mermaid 与表格
+    await w.StudyPanel.generateQuickOutline();
+    const docFirst = await w.StudyPanel.openOutlineDoc();
+    assert.equal(docFirst.ok, true);
+    assert.equal(docFirst.created, true);
+    files.set(normKey(docFirst.absPath), '# 自定义保留大纲');
+    const docSecond = await w.StudyPanel.openOrCreateArtifact('outline-doc');
+    assert.equal(docSecond.ok, true);
+    assert.equal(docSecond.created, false, '大纲文档已存在时直接打开，不覆盖用户或 AI 内容');
+    assert.equal(files.get(normKey(docFirst.absPath)), '# 自定义保留大纲');
+    const noteRes = await w.StudyPanel.insertOutlineIntoNotes();
+    assert.equal(noteRes.ok, true);
+    const noteContent = files.get(normKey('D:\\study_proj\\notes.md')) || '';
+    assert(noteContent.includes('```mermaid') && noteContent.includes('| 时间段 | 章节 | 核心要点 | 关键词 |'), '写入笔记的大纲也应包含 Mermaid 图与速览表');
 
     // AiWorkbench study_* 5 工具校验
     const ctx = { rootId: 'D:\\study_proj' };
@@ -1288,6 +1318,36 @@ async function runTest(name, fn, options) {
       d.getElementById('study-file-new-dir').click();
       await tick(25);
       assert([...d.querySelectorAll('.study-file-row')].some((el) => el.querySelector('.study-file-name').textContent === '资料集' && el.dataset.type === 'dir'));
+
+      // 3b) 文件树快捷筛选、排序切换与 Dev 同款 SVG 分组右键菜单（零 emoji）
+      const studyFilter = d.getElementById('study-file-filter');
+      assert(studyFilter, '学习文件栏提供快捷筛选输入');
+      assert(d.getElementById('study-file-sort'), '学习文件栏提供排序按钮');
+      studyFilter.value = '资料集';
+      studyFilter.dispatchEvent(new w.Event('input', { bubbles: true }));
+      await tick(10);
+      assert([...d.querySelectorAll('.study-file-row')].some((el) => el.querySelector('.study-file-name').textContent === '资料集'));
+      assert.equal([...d.querySelectorAll('.study-file-row')].some((el) => el.querySelector('.study-file-name').textContent === '课堂总结.md'), false);
+      studyFilter.value = '';
+      studyFilter.dispatchEvent(new w.Event('input', { bubbles: true }));
+      await tick(10);
+
+      w.Viewer.openDir = w.Viewer.openDir || (() => {});
+      const dirMoreBtn = [...d.querySelectorAll('.study-file-row')]
+        .find((el) => el.dataset.type === 'dir' && el.querySelector('.study-file-name')?.textContent === '资料集')
+        ?.querySelector('.study-file-more');
+      assert(dirMoreBtn, '目录行存在更多菜单按钮');
+      dirMoreBtn.click();
+      await tick(10);
+      const studyCtxMenu = d.getElementById('ctx-menu');
+      assert(!studyCtxMenu.classList.contains('hidden'));
+      assert(studyCtxMenu.querySelector('.ctx-item.with-icon .ctx-item-ic svg.ic'), '学习空间文件右键使用 SVG 图标');
+      assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(studyCtxMenu.textContent), false, '学习空间文件右键禁用 emoji');
+      const menuLabels = [...studyCtxMenu.querySelectorAll('.ctx-item')].map((el) => el.textContent);
+      assert(menuLabels.some((t) => t.includes('以网格视图打开')));
+      assert(menuLabels.some((t) => t.includes('新建 draw.io 图表')));
+      assert(menuLabels.some((t) => t.includes('粘贴到此处')));
+      studyCtxMenu.classList.add('hidden');
 
       // 4) 重命名与删除（必须触发 Modal.confirm 并写明对象名称）
       promptQueue.push('课堂复盘.md');

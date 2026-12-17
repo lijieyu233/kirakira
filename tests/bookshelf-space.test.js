@@ -274,12 +274,59 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     await tick(30);
     assert.equal(w.App.getSpaceMode(), 'bookshelf');
     assert.equal(d.getElementById('space-mode-badge').textContent, '阅读空间');
+    // 从阅读空间切回学习空间：隐藏书架与阅读导航面板，且 study 空间内 App.setTool('bookshelf') 被拦截
+    d.getElementById('tool-study').click();
+    await tick(30);
+    assert.equal(w.App.getSpaceMode(), 'study');
+    assert.equal(d.getElementById('panel-bookshelf').classList.contains('hidden'), true, '切入学习空间必须隐藏 #panel-bookshelf');
+    assert.equal(d.getElementById('panel-reading').classList.contains('hidden'), true, '切入学习空间必须隐藏 #panel-reading');
+    w.App.setTool('bookshelf');
+    await tick(10);
+    assert.equal(d.getElementById('panel-bookshelf').classList.contains('hidden'), true, '学习空间内禁止恢复 #panel-bookshelf');
+    assert.notEqual(w.App.getTool(), 'bookshelf');
     aiEditorProjectChanges.length = 0;
     d.getElementById('tool-git').click();
     await tick(35);
     assert(aiEditorProjectChanges.some(c => c === null || c?.followEditor !== true), '从阅读空间点开发工具返回开发应恢复开发锚点会话');
     assert.equal(w.App.getSpaceMode(), 'dev');
     assert.equal(w.App.root, 'D:/dev-proj');
+
+    // 6. 非开发空间无顶栏：窗口三键 .win-btns 自动吸附右上角，开发恢复回 #toolbar，#statusbar 零新增按钮
+    const sbButtonsBefore = d.querySelectorAll('#statusbar button').length;
+    const winBtns = d.querySelector('#toolbar .win-btns');
+    assert(winBtns, '#toolbar 初始存在 .win-btns');
+    assert.equal(winBtns.classList.contains('is-docked'), false);
+
+    d.getElementById('tool-bookshelf').click();
+    await tick(30);
+    w.App.setAiOpen(false);
+    await tick(10);
+    assert.equal(winBtns.classList.contains('is-docked'), true, '书架空间窗口三键启用 .is-docked');
+    assert.equal(winBtns.parentElement?.classList.contains('shelf-actions'), true, 'AI 关闭时书架窗口三键自动吸附在 .shelf-actions 最右');
+    const shelfAiBtn = d.querySelector('[data-shelf-ai-toggle]');
+    const shelfAddBtn = d.querySelector('.shelf-actions [data-shelf-add]');
+    assert(shelfAiBtn, '书架右上角提供轻量化 AI 开关');
+    assert.equal(shelfAiBtn.classList.contains('shelf-button') && shelfAiBtn.classList.contains('shelf-ghost'), true, 'AI 开关继承 shelf-button 幽灵按钮样式');
+    assert(shelfAddBtn, '书架右上角提供刷新按钮');
+    assert.equal(shelfAddBtn.classList.contains('shelf-ghost') && !shelfAddBtn.classList.contains('shelf-soft-accent'), true, '刷新按钮使用幽灵态，避免与 AI 激活态形成双高亮框');
+    assert.equal(d.querySelectorAll('#statusbar button').length, sbButtonsBefore, '底部状态栏不新增任何按钮');
+
+    w.App.setAiOpen(true);
+    await tick(10);
+    assert.equal(winBtns.parentElement?.closest('#ai-panel') !== null, true, 'AI 展开时窗口三键自动吸附在 #ai-panel 顶栏最右');
+
+    d.getElementById('tool-study').click();
+    await tick(30);
+    w.App.setAiOpen(false);
+    await tick(10);
+    assert.equal(winBtns.classList.contains('is-docked'), true);
+    assert.equal(winBtns.parentElement?.id, 'tab-common-actions', '学习空间默认布局 AI 关闭时窗口三键吸附在 #tab-common-actions');
+
+    d.getElementById('tool-git').click();
+    await tick(30);
+    assert.equal(w.App.getSpaceMode(), 'dev');
+    assert.equal(winBtns.parentElement?.id, 'toolbar', '切回开发空间后窗口三键归还 #toolbar');
+    assert.equal(winBtns.classList.contains('is-docked'), false);
   } finally {
     close();
   }
@@ -421,6 +468,14 @@ test('书架左侧导航、空侧栏根治、拖拽书单、目录树、系列�
     await tick(30);
     assert.equal(jumpedGotos.at(-1).idx, 5);
     w.Reader.goto = origGoto;
+
+    // 7. 连续调用两次 Bookshelf.show() 后再 hide() 仍能恢复 #viewer/#tabbar 的可交互状态
+    w.Bookshelf.show();
+    w.Bookshelf.show();
+    assert.equal(d.getElementById('viewer').inert, true);
+    w.Bookshelf.hide();
+    assert.equal(Boolean(d.getElementById('viewer').inert), false, '重复 show 后 hide 不得把 #viewer 锁死在 inert=true');
+    assert.equal(Boolean(d.getElementById('tabbar').inert), false, '重复 show 后 hide 不得把 #tabbar 锁死在 inert=true');
   } finally {
     close();
   }

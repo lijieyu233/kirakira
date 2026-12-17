@@ -883,6 +883,7 @@ window.Bookshelf = (() => {
     head.className = 'panel-title';
     head.append(text('span', '书架导航'));
     panel.append(head);
+    window.ReadingSpace?.mountShelfLibCard?.(panel);
 
     const scroll = document.createElement('div');
     scroll.className = 'bs-side-scroll';
@@ -2511,10 +2512,23 @@ window.Bookshelf = (() => {
     cfgBtn.setAttribute('aria-label', '书库与扫描过滤设置');
     cfgBtn.setAttribute('aria-expanded', 'false');
     actions.append(cfgBtn);
-    const addButton = button('刷新', add, 'refresh', 'shelf-soft-accent');
+    const addButton = button('刷新', add, 'refresh', 'shelf-ghost');
     addButton.dataset.shelfAdd = '';
     addButton.title = '重新扫描当前书库 (Ctrl+R)';
     actions.append(addButton);
+
+    const aiBtn = document.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = 'shelf-button shelf-ghost shelf-ai-toggle';
+    aiBtn.dataset.shelfAiToggle = '1';
+    aiBtn.title = '展开/收起 AI 助手 (Alt+1)';
+    aiBtn.setAttribute('aria-label', 'AI 助手');
+    const aiVisible = !!window.App?.isAiVisible?.();
+    aiBtn.setAttribute('aria-pressed', String(aiVisible));
+    aiBtn.classList.toggle('active', aiVisible);
+    aiBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 1.8l1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9L2.4 5.8l2.9-1.1z"/><path d="M11.9 9l.65 1.75L14.3 11.4l-1.75.65L11.9 13.8l-.65-1.75L9.5 11.4l1.75-.65z"/></svg><span>AI 助手</span>';
+    aiBtn.onclick = () => window.App?.toggleAi?.();
+    actions.append(aiBtn);
 
     for (const [id, label] of [['all', '全部'], ['novel', '小说'], ['comic', '漫画'], ['pdf', 'PDF'], ['doc', '文档']]) {
       const b = button(label, () => { filter = id; if (smartView === 'hidden') smartView = 'all'; refresh(); }, null, 'shelf-seg-btn');
@@ -2625,10 +2639,11 @@ window.Bookshelf = (() => {
     origin = document.activeElement;
     for (const id of ['editor-panes', 'viewer', 'tabbar', 'empty-state']) {
       const el = document.getElementById(id);
-      if (el) { inert.set(el, el.inert); el.inert = true; }
+      if (el) { if (!inert.has(el)) inert.set(el, !!el.inert); el.inert = true; }
     }
     host.classList.remove('hidden');
     refresh();
+    window.App?.syncFramelessChrome?.();
     if (Reader.workspaceInfo().root) {
       add().catch(error => feedback(error.message, true));
       if (smartView === 'dashboard') void loadDashboardData(true);

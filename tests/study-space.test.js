@@ -23,6 +23,8 @@ function createSpaceFixture() {
   const cacheStore = new Map();
   const setRecentCalls = [];
   const treeRoots = [];
+  let treeRefreshes = 0;
+  const watchCalls = [];
   const gitRefreshes = [];
   const viewerEvents = [];
   const popoutCalls = [];
@@ -67,7 +69,7 @@ function createSpaceFixture() {
     expanded: [],
     setRoot(r) { this.root = r; treeRoots.push(r); },
     setFontPx() {},
-    refresh() {},
+    refresh() { treeRefreshes++; },
     collapseAll() {},
     expandAll() {},
     scrollSelectedIntoView() {},
@@ -156,7 +158,7 @@ function createSpaceFixture() {
       inspectDirectory: async (p) => ({ ok: validDirs.has(norm(p)), error: validDirs.has(norm(p)) ? '' : '目录不存在' }),
       getRecent: async () => null,
       setRecent: async (p) => { setRecentCalls.push(p); return { ok: true }; },
-      watch: async () => ({ ok: true }),
+      watch: async (p) => { watchCalls.push(p); return { ok: true }; },
       mkdir: async () => ({ ok: true }),
       readDir: async (dir) => {
         const prefix = norm(dir) + '/';
@@ -219,7 +221,9 @@ function createSpaceFixture() {
   w.App.init();
 
   return {
-    w, d, validDirs, files, setRecentCalls, treeRoots, gitRefreshes, viewerEvents, popoutCalls, aiEvents,
+    w, d, validDirs, files, setRecentCalls, treeRoots, gitRefreshes, viewerEvents, popoutCalls, aiEvents, watchCalls,
+    getTreeRefreshes: () => treeRefreshes,
+    resetTreeRefreshes: () => { treeRefreshes = 0; },
     close: () => { w.StudyPanel?.syncVisible?.(false); w.close(); },
   };
 }
@@ -356,7 +360,7 @@ function createSpaceFixture() {
     assert.equal(w.App.root, 'D:/dev-proj-2');
   });
 
-  await run('3. 零侵入解耦：开发↔学习切换不关开发标签、不重建文件树/Git、不打断右侧 AI，且浮岛学习目录卡可切换', async ({ w, d, treeRoots, gitRefreshes, viewerEvents, aiEvents }) => {
+  await run('3. 零侵入解耦：开发↔学习切换不关开发标签、不重建文件树/Git、不打断右侧 AI，且浮岛学习目录卡可切换', async ({ w, d, treeRoots, gitRefreshes, viewerEvents, aiEvents, watchCalls, resetTreeRefreshes, getTreeRefreshes }) => {
     await w.App.openProject('D:/dev-proj');
     await tick(20);
     await w.Viewer.openFile('D:/dev-proj/main.js');
@@ -393,9 +397,11 @@ function createSpaceFixture() {
     assert.equal(dirMenu.hidden, true, '点击外部自动收起学习目录菜单');
     assert(/\.rs-lib-menu\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/.test(read('renderer/reader-plus.css')), '.rs-lib-menu[hidden] 规则在 #reading-space 外同样生效');
 
-    // 切回开发空间：0ms 还原 main.js 标签，不触发 Tree/Git 重建、不重置 AI
+    // 切回开发空间：0ms 还原 main.js 标签，不触发 Tree/Git 重建、不重置 AI，同时恢复 devRoot 文件监听与局部刷新
     viewerEvents.length = 0;
     aiEvents.length = 0;
+    watchCalls.length = 0;
+    resetTreeRefreshes();
     await w.App.leaveStudySpace();
     await tick(25);
     assert.equal(w.App.getSpaceMode(), 'dev');
@@ -405,6 +411,8 @@ function createSpaceFixture() {
     assert.equal(viewerEvents.filter((e) => e.op === 'closeAll').length, 0, '离开学习空间不调用 closeAll');
     assert.equal(treeRoots.length, 0, '返回开发空间不重建文件树');
     assert.equal(gitRefreshes.length, 0, '返回开发空间不重扫 Git');
+    assert.equal(watchCalls.at(-1), 'D:/dev-proj', '离开学习空间返回开发应恢复 devRoot 文件监听');
+    assert.equal(getTreeRefreshes() >= 1, true, '离开学习空间返回开发应轻刷新文件树缓存');
     assert.equal(aiEvents.filter((e) => e.op === 'before').length, 0, '离开学习空间不覆盖开发锚点');
     assert(aiEvents.some((e) => e.op === 'after' && e.opts?.followEditor !== true), '离开学习空间返回开发恢复开发锚点会话');
 
@@ -549,6 +557,42 @@ function createSpaceFixture() {
     assert.equal(w.App.isSidePanelVisible('study'), false);
     assert.equal(w.StudyPanel.getState().biliDockMounted, false);
     assert.notEqual(w.App.getTool(), 'study');
+  });
+
+  await run('6. 浏览器空间与开发内嵌浏览器自动跟随开发空间项目 devRoot，返回学习空间后恢复 studyRoot', async ({ w }) => {
+    await w.App.openProject('D:/dev-proj');
+    await tick(20);
+    await w.App.openStudyProject('D:/study-a');
+    await tick(25);
+    assert.equal(w.App.getSpaceMode(), 'study');
+    assert.equal(w.App.root, 'D:/study-a');
+
+    // 从学习空间切换到底部「浏览器」独立空间：应继承开发空间项目 devRoot
+    await w.App.enterBrowserSpace({ fromSpace: 'study' });
+    await tick(15);
+    assert.equal(w.App.getSpaceMode(), 'browser');
+    assert.equal(w.App.root, 'D:/dev-proj', '浏览器空间应继承开发空间当前项目');
+    const browserCtx = w.App.getPageContext();
+    assert.equal(browserCtx.id, 'browser');
+    assert.equal(browserCtx.projectContext, true, '浏览器空间应开启项目上下文');
+    assert.equal(browserCtx.projectRoot, 'D:/dev-proj');
+    assert.equal(browserCtx.spaceMode, 'browser');
+
+    // 返回学习空间后，App.root 恢复学习目录
+    await w.App.returnFromBrowserSpace();
+    await tick(15);
+    assert.equal(w.App.getSpaceMode(), 'study');
+    assert.equal(w.App.root, 'D:/study-a');
+
+    // 在开发空间内打开内置浏览器工具同样继承 devRoot
+    await w.App.leaveStudySpace();
+    await tick(20);
+    w.App.showTool('browser');
+    await tick(10);
+    const devBrowserCtx = w.App.getPageContext();
+    assert.equal(devBrowserCtx.id, 'browser');
+    assert.equal(devBrowserCtx.projectContext, true, '开发空间内嵌浏览器同样保留项目上下文');
+    assert.equal(devBrowserCtx.projectRoot, 'D:/dev-proj');
   });
 
   console.log(`\n全部通过 (${passed}/${passed})`);

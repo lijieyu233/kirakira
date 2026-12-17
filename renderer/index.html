@@ -240,6 +240,7 @@
     </div>
     <div id="panel-study" class="hidden" role="region" aria-label="学习工作台"></div>
     <div id="panel-bookshelf" class="hidden" role="region" aria-label="书架导航"></div>
+    <div id="panel-reading" class="hidden" role="region" aria-label="书籍伴读导航"></div>
     <!-- 启动面板（侧栏；终端/脚本的启停与日志。后台保留：关 my_ide 不停止） -->
     <div id="panel-launch" class="hidden">
       <div class="panel-title">服务进程
@@ -308,6 +309,7 @@
   <div id="content">
     <div id="bg-layer" aria-hidden="true"></div>
     <div id="tabbar">
+      <div id="rs-tabbar-prefix" class="rs-tabbar-prefix" hidden></div>
       <div id="tab-scroll" role="tablist" aria-label="打开的文件"></div>
       <div id="tab-common-actions"></div>
       <div id="tab-actions" class="file-actions" role="group" aria-label="当前文件操作"></div>
@@ -386,6 +388,7 @@
           <button id="bw-fullscreen" class="vt-btn" title="浏览器全屏 (F11)" aria-label="浏览器全屏" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"/></svg></button>
           <button id="bw-popout" type="button" class="vt-btn" title="在独立小窗中预览当前网页（不离开当前空间）" aria-label="独立小窗预览" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4"/><rect x="7.4" y="6.8" width="5" height="4.4" rx=".8"/></svg></button>
           <button id="bw-open-default" class="vt-btn" title="用默认浏览器打开" aria-label="用默认浏览器打开" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2h5v5m0-5L7 9M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg></button>
+          <button id="bw-ai-toggle" type="button" class="vt-btn bw-ai-toggle" title="展开/收起 AI 助手 (Alt+1)" aria-label="AI 助手" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 1.8l1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9L2.4 5.8l2.9-1.1z"/><path d="M11.9 9l.65 1.75L14.3 11.4l-1.75.65L11.9 13.8l-.65-1.75L9.5 11.4l1.75-.65z"/></svg></button>
           <span class="bw-toolbar-sep" aria-hidden="true"></span>
           <button id="bw-close" class="vt-btn" title="关闭内置浏览器" aria-label="关闭内置浏览器"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
         </div>
@@ -672,7 +675,7 @@
       </div>
     </div>
   </div>
-  <section id="reading-space" class="hidden" aria-label="独立阅读空间"></section>
+  <section id="reading-space" class="hidden" aria-label="阅读辅助浮层"></section>
   <!-- AI 助手（右侧停靠对话窗口，PyCharm AI Assistant 式；#main 直接子元素，编辑区自动让位） -->
   <div id="ai-panel" class="hidden">
     <div id="ai-resize" title="拖动调整宽度"></div>
