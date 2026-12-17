@@ -19,14 +19,46 @@
   //     · 加一条 6px 的横向中线当基准 —— 有没有它，直接决定用户把图形读成
   //       「某个图标」还是「向里/向外」；
   //     · 展开 = 箭头头朝外（背离中线），收起 = 箭头头朝里（指向中线）。
-  const MID = '<path d="M5 8h6" opacity=".55"/>';
-  const expandAll = wrap(MID + '<path d="M5.6 6.1 8 3.7l2.4 2.4"/><path d="M5.6 9.9 8 12.3l2.4-2.4"/>');
-  const collapseAll = wrap(MID + '<path d="M5.6 3.7 8 6.1l2.4-2.4"/><path d="M5.6 12.3 8 9.9l2.4 2.4"/>');
+  const MID = '<path d="M3.6 8h8.8" opacity=".75"/>';
+  const expandAll = wrap(MID + '<path d="M4.8 5.6 8 2.4l3.2 3.2"/><path d="M4.8 10.4 8 13.6l3.2-3.2"/>');
+  const collapseAll = wrap(MID + '<path d="M4.8 2.6 8 5.8l3.2-3.2"/><path d="M4.8 13.4 8 10.2l3.2 3.2"/>');
 
   // 单层的展开/收起（用于可折叠的单个块，如搜索面板的一组结果）。
-  const foldOpen = wrap('<path d="M4.4 6.2 8 9.8l3.6-3.6"/>');
-  const foldClose = wrap('<path d="M4.4 9.8 8 6.2l3.6 3.6"/>');
+  const foldOpen = wrap('<path d="M4 6 8 10l4-4"/>');
+  const foldClose = wrap('<path d="M4 10 8 6l4 4"/>');
 
-  const api = { expandAll, collapseAll, foldOpen, foldClose };
+  // 顶栏「收起/展开编辑区」按钮（侧栏轮廓 + 清晰单向推拉箭头，避免 16px 下多竖线与双折线粘连）。
+  const EDITOR_COLLAPSE_BODY = '<rect x="2" y="2.8" width="12" height="10.4" rx="1.5"/><rect class="fill" x="2.4" y="3.2" width="3.1" height="9.6" opacity=".26"/>';
+  const EDITOR_COLLAPSE_PATH_IN = 'M5.6 2.8v10.4M11.6 8H7.8M9.6 6.2 7.8 8l1.8 1.8';
+  const EDITOR_COLLAPSE_PATH_OUT = 'M5.6 2.8v10.4M7.8 8h3.8M9.8 6.2 11.6 8l-1.8 1.8';
+  const editorCollapse = wrap(EDITOR_COLLAPSE_BODY + '<path d="' + EDITOR_COLLAPSE_PATH_IN + '"/>');
+  const editorExpand = wrap(EDITOR_COLLAPSE_BODY + '<path d="' + EDITOR_COLLAPSE_PATH_OUT + '"/>');
+
+  if (typeof document !== 'undefined') {
+    let obs = null;
+    const syncEditorCollapseIcon = (btn) => {
+      if (!btn) return;
+      const collapsed = btn.dataset.collapseIcon === 'out' || btn.getAttribute('aria-expanded') === 'false';
+      const wantPath = collapsed ? EDITOR_COLLAPSE_PATH_OUT : EDITOR_COLLAPSE_PATH_IN;
+      const curPath = btn.querySelector('path')?.getAttribute('d') || '';
+      if (curPath === wantPath) return;
+      btn.innerHTML = collapsed ? editorExpand : editorCollapse;
+      if (obs) obs.takeRecords();
+    };
+    const bindEditorCollapseIcon = () => {
+      const btn = document.getElementById('btn-editor-collapse');
+      if (!btn || btn.__iconsSynced) return;
+      btn.__iconsSynced = true;
+      syncEditorCollapseIcon(btn);
+      if (typeof MutationObserver !== 'undefined') {
+        obs = new MutationObserver(() => syncEditorCollapseIcon(btn));
+        obs.observe(btn, { attributes: true, attributeFilter: ['data-collapse-icon', 'aria-expanded'], childList: true });
+      }
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindEditorCollapseIcon, { once: true });
+    bindEditorCollapseIcon();
+  }
+
+  const api = { expandAll, collapseAll, foldOpen, foldClose, editorCollapse, editorExpand };
   if (typeof module !== 'undefined') module.exports = api; else host.Icons = api;
 })(typeof window === 'undefined' ? globalThis : window);
