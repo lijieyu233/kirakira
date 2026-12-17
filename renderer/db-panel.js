@@ -316,6 +316,7 @@ window.DbPanel = (() => {
     allTables = []; tableFilter = ''; internalTablesOpen = false;
     sortCol = ''; sortDir = ''; filterCol = ''; filterText = '';
     lastGridData = null; inspector = { open: false, ri: -1, col: '' };
+    ER.expanded.clear(); ER.highlight = null; ER.hoverEdge = null;
     const tf = document.getElementById('db-table-filter');
     if (tf) tf.value = '';
     document.getElementById('db-table-filter-clear')?.classList.add('hidden');
@@ -330,12 +331,14 @@ window.DbPanel = (() => {
     allTables = []; tableFilter = ''; internalTablesOpen = false;
     sortCol = ''; sortDir = ''; filterCol = ''; filterText = '';
     lastGridData = null; inspector = { open: false, ri: -1, col: '' };
+    ER.expanded.clear(); ER.highlight = null; ER.hoverEdge = null;
     const tf = document.getElementById('db-table-filter');
     if (tf) tf.value = '';
     document.getElementById('db-table-filter-clear')?.classList.add('hidden');
     schema = { tables: [], cols: {} };
     if (erOnMove) { window.removeEventListener('mousemove', erOnMove); erOnMove = null; }
     if (erOnUp) { window.removeEventListener('mouseup', erOnUp); erOnUp = null; }
+    if (erFontObserver) { erFontObserver.disconnect(); erFontObserver = null; }
     document.getElementById('db-tables').innerHTML = dbEmptyHtml('尚未连接数据库', '连接数据库后此处显示表列表');
     document.getElementById('db-data').innerHTML = '<div class="db-hint">选择左侧表查看数据</div>';
     document.getElementById('db-ddl').innerHTML = '<div class="db-hint">选择左侧表查看结构</div>';
@@ -1796,18 +1799,116 @@ window.DbPanel = (() => {
   }
 
   // ---------- ER 图（PyCharm 式：表节点 + FK 连线 + 拖拽/缩放画布） ----------
-  // 节点尺寸：列名 22px 行高、标题栏 26px；列超 12 截断显示「…还有 N 列」
+  // 节点默认基准尺寸：卡片宽 244px、表头 28px、列行高 22px；超 12 列折叠并支持内联展开/收起
   const ER = {
-    W_COL: 170, H_TITLE: 26, H_COL: 20, MAX_COLS: 12, PAD: 60,
+    W_COL: 244, H_TITLE: 28, H_COL: 22, PAD: 80, PAD_Y: 6, MAX_COLS: 12,
     data: null,        // erSchema 结果 {tables, relations}
     pos: {},           // 表名 -> {x,y}（拖拽后更新；布局键持久化）
     scale: 1, pan: { x: 0, y: 0 }, panConnId: null,
     dragging: null,    // {table, dx, dy} 节点拖拽
     panning: null,     // {x,y} 画布平移
     highlight: null,   // hover/选中的表名（高亮其连线）
+    hoverEdge: null,   // 当前悬停的外键连线索引
+    expanded: new Set(), // 已内联展开全部列的表名
     hideInternal: true, // 默认隐藏 SQLite FTS 影子表
   };
-  let erOnMove = null, erOnUp = null;
+  let erOnMove = null, erOnUp = null, erFontObserver = null, erMeasureCtx = null;
+
+  function erReadUiFontPx(el) {
+    try {
+      const target = el || document.getElementById('db-er') || document.documentElement;
+      if (target && typeof getComputedStyle === 'function') {
+        const raw = getComputedStyle(target).getPropertyValue('--ui-font-size')
+          || getComputedStyle(document.documentElement).getPropertyValue('--ui-font-size');
+        const v = parseFloat(raw);
+        if (Number.isFinite(v) && v > 0) return Math.min(22, Math.max(9, v));
+      }
+    } catch {}
+    return 13;
+  }
+
+  function erMetrics(uiFontPx) {
+    const base = Number.isFinite(uiFontPx) && uiFontPx > 0 ? uiFontPx : erReadUiFontPx();
+    const rowScale = Math.max(0.92, Math.min(1.26, base / 13));
+    const widthScale = Math.max(0.95, Math.min(1.22, base / 13));
+    return {
+      uiFontPx: base,
+      w: Math.round(ER.W_COL * widthScale),
+      hTitle: Math.round(ER.H_TITLE * rowScale),
+      hCol: Math.round(ER.H_COL * rowScale),
+      padX: 10,
+      padY: Math.round(ER.PAD_Y * rowScale),
+      titleFontPx: +(base * 0.92).toFixed(2),
+      colFontPx: +(base * 0.85).toFixed(2),
+      typeFontPx: +(base * 0.77).toFixed(2),
+      badgeFontPx: +(base * 0.65).toFixed(2),
+      moreFontPx: +(base * 0.81).toFixed(2),
+    };
+  }
+
+  function erGetMeasureCtx() {
+    if (erMeasureCtx !== null) return erMeasureCtx;
+    if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '')) {
+      erMeasureCtx = false;
+      return false;
+    }
+    try {
+      const c = document.createElement('canvas');
+      const ctx = c && c.getContext ? c.getContext('2d') : null;
+      erMeasureCtx = ctx && typeof ctx.measureText === 'function' ? ctx : false;
+    } catch {
+      erMeasureCtx = false;
+    }
+    return erMeasureCtx;
+  }
+
+  function erMeasureText(text, fontSizePx, opts = {}) {
+    const s = String(text ?? '');
+    if (!s) return 0;
+    const ctx = erGetMeasureCtx();
+    if (ctx) {
+      const weight = opts.bold ? '600' : '400';
+      const family = (opts.fontFamily || (opts.mono ? 'Consolas, "Courier New", monospace' : '"Segoe UI", "Microsoft YaHei", system-ui, sans-serif'))
+        .replace(/var\([^)]*\)/g, '').trim() || 'sans-serif';
+      ctx.font = `${weight} ${fontSizePx}px ${family}`;
+      const measured = ctx.measureText(s).width;
+      if (Number.isFinite(measured) && measured > 0) return measured + 0.5;
+    }
+    // 无 Canvas 2D 环境（如 jsdom）下的确定性字符宽度估算
+    let width = 0;
+    const mono = !!opts.mono;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code >= 0x2E80) {
+        width += fontSizePx * 1.02;
+      } else if (mono) {
+        width += fontSizePx * 0.61;
+      } else {
+        const ch = s[i];
+        if ('MW@#%&'.includes(ch)) width += fontSizePx * 0.82;
+        else if ("iIl1.,:;|!' ".includes(ch)) width += fontSizePx * 0.36;
+        else if (code >= 65 && code <= 90) width += fontSizePx * 0.68;
+        else width += fontSizePx * 0.56;
+      }
+    }
+    return opts.bold ? width * 1.05 : width;
+  }
+
+  function erTruncateText(text, maxWidth, fontSizePx, opts = {}) {
+    const s = String(text ?? '');
+    if (!s) return '';
+    if (maxWidth <= 0) return '';
+    if (erMeasureText(s, fontSizePx, opts) <= maxWidth) return s;
+    const ell = '…';
+    if (erMeasureText(ell, fontSizePx, opts) > maxWidth) return '';
+    let lo = 0, hi = s.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (erMeasureText(s.slice(0, mid) + ell, fontSizePx, opts) <= maxWidth) lo = mid;
+      else hi = mid - 1;
+    }
+    return s.slice(0, lo) + ell;
+  }
 
   function erKey() {
     if (!connCfg) return null;
@@ -1822,6 +1923,45 @@ window.DbPanel = (() => {
     try { localStorage.setItem(erKey(), JSON.stringify(ER.pos)); } catch {}
   }
 
+  function erIsExpanded(tableName, expandedSet = ER.expanded) {
+    return !!(expandedSet && expandedSet.has(tableName));
+  }
+
+  function erHasMoreRow(t, maxCols = ER.MAX_COLS) {
+    return !!(t && Array.isArray(t.columns) && t.columns.length > maxCols);
+  }
+
+  function erVisibleColCount(t, expandedSet = ER.expanded, maxCols = ER.MAX_COLS) {
+    const totalCols = (t && Array.isArray(t.columns)) ? t.columns.length : 0;
+    if (totalCols <= maxCols || erIsExpanded(t.name, expandedSet)) return totalCols;
+    return maxCols;
+  }
+
+  // 节点实际尺寸（动态响应折叠/展开与 --ui-font-size）
+  function erNodeSize(t, opts = {}) {
+    const m = opts.metrics || erMetrics(opts.uiFontPx);
+    const expandedSet = opts.expanded || ER.expanded;
+    const maxCols = opts.maxCols || ER.MAX_COLS;
+    const visCols = erVisibleColCount(t, expandedSet, maxCols);
+    const hasMore = erHasMoreRow(t, maxCols);
+    const rowCount = visCols + (hasMore ? 1 : 0);
+    const bodyH = rowCount > 0 ? m.padY + rowCount * m.hCol + m.padY : m.padY * 2;
+    return { w: m.w, h: m.hTitle + bodyH };
+  }
+
+  // 列在节点内的 y 坐标（用于连线锚点；折叠列落到提示行，展开后落到真实列行）
+  function erColY(t, colName, opts = {}) {
+    const m = opts.metrics || erMetrics(opts.uiFontPx);
+    const expandedSet = opts.expanded || ER.expanded;
+    const maxCols = opts.maxCols || ER.MAX_COLS;
+    if (!t || !Array.isArray(t.columns)) return m.hTitle / 2;
+    const i = t.columns.findIndex((c) => c.name === colName);
+    if (i < 0) return m.hTitle / 2;
+    const expanded = erIsExpanded(t.name, expandedSet);
+    const rowIdx = (!expanded && t.columns.length > maxCols && i >= maxCols) ? maxCols : i;
+    return m.hTitle + m.padY + rowIdx * m.hCol + m.hCol / 2;
+  }
+
   // 自动布局：按 FK 依赖分层（被引用表在上），同层横向网格
   function erAutoLayout() {
     const d = ER.data;
@@ -1832,27 +1972,28 @@ window.DbPanel = (() => {
       if (seen.has(name)) return 0; // 环
       seen.add(name);
       let dep = 0;
-      for (const r of d.relations) if (r.from === name) dep = Math.max(dep, calc(r.to, seen) + 1);
+      for (const r of d.relations) {
+        if (r.from === name && r.to !== name) dep = Math.max(dep, calc(r.to, seen) + 1);
+      }
       depth[name] = dep;
       return dep;
     };
     d.tables.forEach((t) => calc(t.name, new Set()));
     // 同层排网格
     const layers = {};
-    let maxW = 0;
     d.tables.forEach((t) => {
       const l = depth[t.name] || 0;
       (layers[l] = layers[l] || []).push(t);
-      maxW = Math.max(maxW, (layers[l] || []).length);
     });
     ER.pos = {};
-    const COL_GAP = ER.W_COL + ER.PAD;
+    const m = erMetrics();
+    const COL_GAP = m.w + ER.PAD;
     const layerNames = Object.keys(layers).map(Number).sort((a, b) => a - b);
     let y = 0;
     for (const l of layerNames) {
       let layerH = 0;
       layers[l].forEach((t, i) => {
-        const h = ER.H_TITLE + Math.min(t.columns.length, ER.MAX_COLS) * ER.H_COL + 10;
+        const { h } = erNodeSize(t, { metrics: m });
         layerH = Math.max(layerH, h);
         ER.pos[t.name] = { x: i * COL_GAP, y };
       });
@@ -1861,15 +2002,238 @@ window.DbPanel = (() => {
     erSavePos();
   }
 
-  // 节点实际尺寸
-  function erNodeSize(t) {
-    return { w: ER.W_COL, h: ER.H_TITLE + Math.min(t.columns.length, ER.MAX_COLS) * ER.H_COL + 10 };
+  // 外键连线几何计算：修复 toLeft 反向端点，并处理重叠与自关联同侧外凸绕线
+  function erEdgeGeometry({ a, b, wa, wb, y1, y2, selfRef = false, pairIndex = 0, pairTotal = 1 }) {
+    const aLeft = a.x, aRight = a.x + wa;
+    const bLeft = b.x, bRight = b.x + wb;
+    const bezier = (mode, sx, sy, c1x, c1y, c2x, c2y, tx, ty) => ({
+      mode,
+      sx, sy, c1x, c1y, c2x, c2y, tx, ty,
+      d: `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`,
+      labelX: 0.125 * sx + 0.375 * c1x + 0.375 * c2x + 0.125 * tx,
+      labelY: 0.125 * sy + 0.375 * c1y + 0.375 * c2y + 0.125 * ty,
+    });
+
+    // 目标表在左侧（b.x + w < a.x：from 左缘 → to 右缘）或右侧（b.x > a.x + w：from 右缘 → to 左缘）
+    if (!selfRef && (bRight < aLeft || bLeft > aRight)) {
+      const toLeft = bRight < aLeft;
+      const sx = toLeft ? aLeft : aRight;
+      const tx = toLeft ? bRight : bLeft;
+      const dx = Math.abs(tx - sx);
+      const fan = pairTotal > 1 ? (pairIndex - (pairTotal - 1) / 2) * 10 : 0;
+      const maxOff = dx * 0.75;
+      const minOff = Math.min(maxOff, 20);
+      const off = Math.min(140, Math.min(maxOff, Math.max(minOff, dx * 0.5 + fan)));
+      const dir = toLeft ? -1 : 1;
+      return bezier(toLeft ? 'left' : 'right', sx, y1, sx + dir * off, y1, tx - dir * off, y2, tx, y2);
+    }
+
+    // 横向重叠或自关联（from === to）：统一走右侧外凸弧线绕出，避免穿过表框内部
+    const sx = aRight, sy = y1;
+    const tx = bRight, ty = y2;
+    const sameRowLoop = Math.abs(sy - ty) < 10;
+    const arcOut = (sameRowLoop ? 48 : Math.max(42, Math.min(96, Math.abs(sy - ty) * 0.24 + 34))) + pairIndex * 14;
+    const outerX = Math.max(sx, tx) + arcOut;
+    const c1y = sameRowLoop ? sy - 22 : sy;
+    const c2y = sameRowLoop ? ty + 22 : ty;
+    return bezier(selfRef ? 'self-right' : 'overlap-right', sx, sy, outerX, c1y, outerX, c2y, tx, ty);
   }
-  // 列在节点内的 y 坐标（用于连线锚点）
-  function erColY(t, colName) {
-    const i = t.columns.findIndex((c) => c.name === colName);
-    if (i < 0) return ER.H_TITLE / 2;
-    return ER.H_TITLE + Math.min(i, ER.MAX_COLS - 1) * ER.H_COL + ER.H_COL / 2;
+
+  function erBuildEdgePairs(relations) {
+    const counts = new Map();
+    const indices = relations.map((r) => {
+      const k = r.from <= r.to ? r.from + '\0' + r.to : r.to + '\0' + r.from;
+      const idx = counts.get(k) || 0;
+      counts.set(k, idx + 1);
+      return { key: k, pairIndex: idx };
+    });
+    return indices.map((item) => ({ pairIndex: item.pairIndex, pairTotal: counts.get(item.key) || 1 }));
+  }
+
+  // 颜色解析与混合（用于导出独立 SVG 时消解 var() / color-mix()）
+  function erParseColor(str) {
+    const s = String(str || '').trim();
+    let m = /^#([0-9a-f]{3})$/i.exec(s);
+    if (m) {
+      const h = m[1];
+      return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+    }
+    m = /^#([0-9a-f]{6})$/i.exec(s);
+    if (m) {
+      const h = m[1];
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    }
+    m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+    if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+    return null;
+  }
+
+  function erAlphaColor(color, alpha, fallback) {
+    const rgb = erParseColor(color);
+    if (!rgb) return fallback || color;
+    return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+  }
+
+  function erMixColor(colorA, weightA, colorB) {
+    const a = erParseColor(colorA), b = erParseColor(colorB);
+    if (!a || !b) return colorA;
+    const w = Math.max(0, Math.min(1, weightA));
+    const r = Math.round(a[0] * w + b[0] * (1 - w));
+    const g = Math.round(a[1] * w + b[1] * (1 - w));
+    const bl = Math.round(a[2] * w + b[2] * (1 - w));
+    return `rgb(${r}, ${g}, ${bl})`;
+  }
+
+  function erCollectThemeColors(targetEl) {
+    const el = targetEl || document.getElementById('db-er') || document.body || document.documentElement;
+    const cs = (el && typeof getComputedStyle === 'function') ? getComputedStyle(el) : null;
+    const read = (name, fb) => {
+      const v = cs ? cs.getPropertyValue(name).trim() : '';
+      return v || fb;
+    };
+    const isLight = !!(
+      (window.Theme && typeof window.Theme.isLight === 'function' && window.Theme.isLight()) ||
+      document.body?.classList?.contains('theme-light-family')
+    );
+    const fb = isLight ? {
+      bg: '#ffffff', bgPanel: '#f5f5f5', bgInput: '#ffffff', border: '#e8e8ea',
+      borderMid: '#d4d4d8', text: '#262626', textBright: '#111111', textDim: '#737373',
+      accent: '#18181b', yellow: '#ca8a04',
+    } : {
+      bg: '#212121', bgPanel: '#171717', bgInput: '#232323', border: '#101010',
+      borderMid: '#3a3a3a', text: '#b8b8b8', textBright: '#e4e4e4', textDim: '#8b8b8b',
+      accent: '#4f9cd6', yellow: '#c9a24a',
+    };
+    return {
+      isLight,
+      bg: read('--bg', fb.bg),
+      bgPanel: read('--bg-panel', fb.bgPanel),
+      bgInput: read('--bg-input', fb.bgInput),
+      border: read('--border', fb.border),
+      borderMid: read('--border-mid', fb.borderMid),
+      text: read('--text', fb.text),
+      textBright: read('--text-bright', fb.textBright),
+      textDim: read('--text-dim', fb.textDim),
+      accent: read('--accent', fb.accent),
+      yellow: read('--yellow', fb.yellow),
+      fontSans: ((cs && cs.fontFamily) || '"Segoe UI", "Microsoft YaHei", system-ui, sans-serif').trim(),
+      fontMono: read('--font-mono', 'Consolas, "Courier New", monospace'),
+      uiFontPx: parseFloat(read('--ui-font-size', String(erReadUiFontPx(el)))) || 13,
+    };
+  }
+
+  function erBuildExportCss(colors, metrics) {
+    const c = colors || erCollectThemeColors();
+    const m = metrics || erMetrics(c.uiFontPx);
+    const fkCol = erMixColor(c.accent, 0.68, c.textBright);
+    const fkRowBg = erAlphaColor(c.accent, 0.05, c.bgPanel);
+    const pkBg = erAlphaColor(c.yellow, 0.16, c.bgPanel);
+    const pkStroke = erAlphaColor(c.yellow, 0.45, c.yellow);
+    const fkBg = erAlphaColor(c.accent, 0.16, c.bgPanel);
+    const fkStroke = erAlphaColor(c.accent, 0.45, c.accent);
+    return [
+      `.er-export-bg{fill:${c.bgInput}}`,
+      `.er-node-bg{fill:${c.bg};stroke:none}`,
+      `.er-node-border{fill:none;stroke:${c.borderMid};stroke-width:1}`,
+      `.er-node.hl .er-node-border{stroke:${c.accent};stroke-width:2}`,
+      `.er-title-bg{fill:${c.bgPanel}}`,
+      `.er-title-sep{stroke:${c.borderMid};stroke-width:1}`,
+      `.er-title{fill:${c.textBright};font-family:${c.fontSans};font-size:${m.titleFontPx}px;font-weight:600}`,
+      `.er-col-row.fk .er-col-row-bg{fill:${fkRowBg}}`,
+      `.er-col,.er-col-name{fill:${c.text};font-family:${c.fontMono};font-size:${m.colFontPx}px}`,
+      `.er-col.pk,.er-col-name.pk{fill:${c.yellow};font-weight:600}`,
+      `.er-col.fk,.er-col-name.fk{fill:${fkCol}}`,
+      `.er-col-type{fill:${c.textDim};font-family:${c.fontMono};font-size:${m.typeFontPx}px}`,
+      `.er-badge{stroke-width:0.75}`,
+      `.er-badge-pk{fill:${pkBg};stroke:${pkStroke}}`,
+      `.er-badge-fk{fill:${fkBg};stroke:${fkStroke}}`,
+      `.er-badge-tx{font-family:${c.fontMono};font-size:${m.badgeFontPx}px;font-weight:700}`,
+      `.er-badge-tx-pk{fill:${c.yellow}}`,
+      `.er-badge-tx-fk{fill:${c.accent}}`,
+      `.er-more{fill:${c.textDim};font-family:${c.fontSans};font-size:${m.moreFontPx}px;font-style:italic}`,
+      `.er-edge{fill:none;stroke:${c.textDim};stroke-width:1.5;stroke-dasharray:5 3;opacity:.75}`,
+      `.er-edge.hl{stroke:${c.accent};stroke-width:2.2;opacity:1;stroke-dasharray:none}`,
+      `.er-marker-path,.er-marker-dot{fill:${c.textDim}}`,
+      `.er-marker-path.hl,.er-marker-dot.hl{fill:${c.accent}}`,
+    ].join('');
+  }
+
+  function erExportBounds(tables, relations, pos, opts = {}) {
+    const m = opts.metrics || erMetrics(opts.uiFontPx);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const t of tables || []) {
+      const p = pos && pos[t.name];
+      if (!p) continue;
+      const { w, h } = erNodeSize(t, { metrics: m, expanded: opts.expanded });
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + w);
+      maxY = Math.max(maxY, p.y + h);
+    }
+    const pairs = erBuildEdgePairs(relations || []);
+    (relations || []).forEach((r, idx) => {
+      const a = pos && pos[r.from], b = pos && pos[r.to];
+      const ta = (tables || []).find((t) => t.name === r.from);
+      const tb = (tables || []).find((t) => t.name === r.to);
+      if (!a || !b || !ta || !tb) return;
+      const sa = erNodeSize(ta, { metrics: m, expanded: opts.expanded });
+      const sb = erNodeSize(tb, { metrics: m, expanded: opts.expanded });
+      const g = erEdgeGeometry({
+        a, b, wa: sa.w, wb: sb.w,
+        y1: a.y + erColY(ta, r.fromCol, { metrics: m, expanded: opts.expanded }),
+        y2: b.y + erColY(tb, r.toCol, { metrics: m, expanded: opts.expanded }),
+        selfRef: r.from === r.to,
+        pairIndex: pairs[idx].pairIndex,
+        pairTotal: pairs[idx].pairTotal,
+      });
+      minX = Math.min(minX, g.sx, g.tx, g.c1x, g.c2x);
+      maxX = Math.max(maxX, g.sx, g.tx, g.c1x, g.c2x);
+      minY = Math.min(minY, g.sy, g.ty, g.c1y, g.c2y);
+      maxY = Math.max(maxY, g.sy, g.ty, g.c1y, g.c2y);
+    });
+    if (minX === Infinity) return { x: 0, y: 0, width: 800, height: 600 };
+    const margin = 36;
+    return {
+      x: Math.floor(minX - margin),
+      y: Math.floor(minY - margin),
+      width: Math.max(240, Math.ceil(maxX - minX + margin * 2)),
+      height: Math.max(180, Math.ceil(maxY - minY + margin * 2)),
+    };
+  }
+
+  function erBuildExportSvg(svgEl, opts = {}) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const colors = opts.colors || erCollectThemeColors(opts.themeEl);
+    const metrics = opts.metrics || erMetrics(colors.uiFontPx);
+    const clone = svgEl.cloneNode(true);
+    clone.setAttribute('xmlns', NS);
+    clone.removeAttribute('style');
+    const vb = erExportBounds(opts.tables, opts.relations, opts.pos, { metrics, expanded: opts.expanded });
+    clone.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.width} ${vb.height}`);
+    clone.setAttribute('width', String(vb.width));
+    clone.setAttribute('height', String(vb.height));
+    clone.querySelectorAll('.er-edge-hit').forEach((n) => n.remove());
+    const root = clone.querySelector('g.er-root');
+    if (root) root.removeAttribute('transform');
+    const style = document.createElementNS(NS, 'style');
+    style.textContent = erBuildExportCss(colors, metrics);
+    const bgRect = document.createElementNS(NS, 'rect');
+    bgRect.setAttribute('class', 'er-export-bg');
+    bgRect.setAttribute('x', String(vb.x));
+    bgRect.setAttribute('y', String(vb.y));
+    bgRect.setAttribute('width', String(vb.width));
+    bgRect.setAttribute('height', String(vb.height));
+    bgRect.setAttribute('fill', colors.bgInput);
+    const defs = clone.querySelector('defs');
+    if (defs) {
+      defs.after(style);
+      style.after(bgRect);
+    } else {
+      clone.insertBefore(bgRect, clone.firstChild);
+      clone.insertBefore(style, bgRect);
+    }
+    const XS = typeof XMLSerializer !== 'undefined' ? XMLSerializer : window.XMLSerializer;
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XS().serializeToString(clone);
   }
 
   function renderEr() {
@@ -1896,7 +2260,7 @@ window.DbPanel = (() => {
   }
 
   function erDraw(el) {
-    const raw = ER.data;
+    const raw = ER.data || { tables: [], relations: [] };
     const d = erVisibleData();
     const internalCount = raw.tables.filter((t) => isInternalTable(t.name)).length;
     el.innerHTML = '';
@@ -1918,90 +2282,457 @@ window.DbPanel = (() => {
     canvas.className = 'er-canvas';
     el.appendChild(canvas);
 
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'er-svg');
+    svg.style.width = '100%';
+    svg.style.height = '100%';
+    canvas.appendChild(svg);
+
+    const tooltip = document.createElement('div');
+    tooltip.className = 'er-tooltip hidden';
+    tooltip.setAttribute('role', 'status');
+    tooltip.setAttribute('aria-live', 'polite');
+    canvas.appendChild(tooltip);
+
+    let edgeGeometries = [];
+    const tableMap = new Map(d.tables.map((t) => [t.name, t]));
+    const fkColsByTable = new Map();
+    for (const r of (raw.relations || d.relations)) {
+      if (!fkColsByTable.has(r.from)) fkColsByTable.set(r.from, new Set());
+      fkColsByTable.get(r.from).add(r.fromCol);
+    }
+
+    const hideTooltip = () => {
+      tooltip.classList.add('hidden');
+    };
+
+    const showTooltip = (rel, clientX, clientY, idx) => {
+      if (!rel) { hideTooltip(); return; }
+      tooltip.replaceChildren();
+      const fromEl = document.createElement('span');
+      fromEl.className = 'er-tt-from';
+      fromEl.textContent = rel.from + '.' + rel.fromCol;
+      const arrowEl = document.createElement('span');
+      arrowEl.className = 'er-tt-arrow';
+      arrowEl.textContent = ' → ';
+      const toEl = document.createElement('span');
+      toEl.className = 'er-tt-to';
+      toEl.textContent = rel.to + '.' + rel.toCol;
+      tooltip.append(fromEl, arrowEl, toEl);
+      tooltip.classList.remove('hidden');
+
+      const rect = canvas.getBoundingClientRect();
+      const cw = rect.width || canvas.clientWidth || 800;
+      const ch = rect.height || canvas.clientHeight || 500;
+      const tw = tooltip.offsetWidth || 180;
+      const th = tooltip.offsetHeight || 26;
+      const g = edgeGeometries[idx];
+      let rx, ry;
+      if (clientX || clientY) {
+        rx = clientX - rect.left + 12;
+        ry = clientY - rect.top + 14;
+      } else if (g) {
+        rx = g.labelX * ER.scale + ER.pan.x + 8;
+        ry = g.labelY * ER.scale + ER.pan.y - th - 6;
+      } else {
+        rx = 16; ry = 16;
+      }
+      const left = Math.max(8, Math.min(rx, Math.max(8, cw - tw - 8)));
+      const top = Math.max(8, Math.min(ry, Math.max(8, ch - th - 8)));
+      tooltip.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+    };
+
+    const applyHighlight = () => {
+      const hasEdge = ER.hoverEdge !== null && d.relations[ER.hoverEdge];
+      const activeRel = hasEdge ? d.relations[ER.hoverEdge] : null;
+      svg.querySelectorAll('g.er-edge-group').forEach((grp) => {
+        const idx = Number(grp.dataset.edgeIdx);
+        const r = d.relations[idx];
+        const on = activeRel
+          ? idx === ER.hoverEdge
+          : (!!ER.highlight && !!r && (ER.highlight === r.from || ER.highlight === r.to));
+        const path = grp.querySelector('path.er-edge');
+        if (!path) return;
+        path.classList.toggle('hl', on);
+        path.setAttribute('marker-end', on ? 'url(#er-arrow-hl)' : 'url(#er-arrow)');
+        path.setAttribute('marker-start', on ? 'url(#er-origin-hl)' : 'url(#er-origin)');
+      });
+      svg.querySelectorAll('g.er-node').forEach((node) => {
+        const name = node.dataset.table;
+        const on = activeRel
+          ? (name === activeRel.from || name === activeRel.to)
+          : ER.highlight === name;
+        node.classList.toggle('hl', on);
+        node.querySelectorAll('g.er-col-row').forEach((row) => {
+          const col = row.dataset.col;
+          const colOn = !!activeRel && (
+            (name === activeRel.from && col === activeRel.fromCol) ||
+            (name === activeRel.to && col === activeRel.toCol)
+          );
+          row.classList.toggle('hl', colOn);
+        });
+      });
+    };
+
+    const makeMarker = (id, pathD, cls, size, refX, refY) => {
+      const mk = document.createElementNS(NS, 'marker');
+      mk.setAttribute('id', id);
+      mk.setAttribute('viewBox', '0 0 10 10');
+      mk.setAttribute('refX', String(refX));
+      mk.setAttribute('refY', String(refY));
+      mk.setAttribute('markerWidth', String(size));
+      mk.setAttribute('markerHeight', String(size));
+      mk.setAttribute('orient', 'auto');
+      mk.setAttribute('markerUnits', 'userSpaceOnUse');
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', pathD);
+      p.setAttribute('class', cls);
+      mk.appendChild(p);
+      return mk;
+    };
+
+    const makeOriginMarker = (id, cls, size, rRadius) => {
+      const mk = document.createElementNS(NS, 'marker');
+      mk.setAttribute('id', id);
+      mk.setAttribute('viewBox', '0 0 8 8');
+      mk.setAttribute('refX', '4');
+      mk.setAttribute('refY', '4');
+      mk.setAttribute('markerWidth', String(size));
+      mk.setAttribute('markerHeight', String(size));
+      mk.setAttribute('orient', 'auto');
+      mk.setAttribute('markerUnits', 'userSpaceOnUse');
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', '4');
+      c.setAttribute('cy', '4');
+      c.setAttribute('r', String(rRadius));
+      c.setAttribute('class', cls);
+      mk.appendChild(c);
+      return mk;
+    };
+
     const draw = () => {
-      canvas.innerHTML = '';
-      const NS = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(NS, 'svg');
-      svg.setAttribute('class', 'er-svg');
-      svg.style.width = '100%'; svg.style.height = '100%';
-      canvas.appendChild(svg);
+      svg.replaceChildren();
+      const uiFontPx = erReadUiFontPx(el);
+      const m = erMetrics(uiFontPx);
+      const colors = erCollectThemeColors(el);
+      const defs = document.createElementNS(NS, 'defs');
+      defs.appendChild(makeMarker('er-arrow', 'M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 z', 'er-marker-path', 8, 8.5, 5));
+      defs.appendChild(makeMarker('er-arrow-hl', 'M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 z', 'er-marker-path hl', 9, 8.5, 5));
+      defs.appendChild(makeOriginMarker('er-origin', 'er-marker-dot', 5, 2.2));
+      defs.appendChild(makeOriginMarker('er-origin-hl', 'er-marker-dot hl', 6, 2.5));
+      svg.appendChild(defs);
+
       const root = document.createElementNS(NS, 'g');
+      root.setAttribute('class', 'er-root');
       root.setAttribute('transform', 'translate(' + ER.pan.x + ',' + ER.pan.y + ') scale(' + ER.scale + ')');
       svg.appendChild(root);
-      // 连线（画在节点下层）
-      for (const r of d.relations) {
+
+      const edgesLayer = document.createElementNS(NS, 'g');
+      edgesLayer.setAttribute('class', 'er-edges-layer');
+      const nodesLayer = document.createElementNS(NS, 'g');
+      nodesLayer.setAttribute('class', 'er-nodes-layer');
+      root.append(edgesLayer, nodesLayer);
+
+      // 连线（下层）
+      const pairs = erBuildEdgePairs(d.relations);
+      edgeGeometries = new Array(d.relations.length);
+      d.relations.forEach((r, idx) => {
         const a = ER.pos[r.from], b = ER.pos[r.to];
-        if (!a || !b) continue;
-        const ta = d.tables.find((t) => t.name === r.from);
-        const y1 = a.y + erColY(ta, r.fromCol);
-        const x1 = a.x + ER.W_COL;
-        // 从 from 右缘连到 to 左缘；若 to 在左侧则反向
-        const toLeft = b.x < a.x;
-        const x2 = toLeft ? b.x + ER.W_COL : b.x;
-        const y2 = b.y + erColY(d.tables.find((t) => t.name === r.to), r.toCol);
-        const mid = (x1 + x2) / 2;
+        if (!a || !b) return;
+        const ta = tableMap.get(r.from);
+        const tb = tableMap.get(r.to);
+        if (!ta || !tb) return;
+        const sa = erNodeSize(ta, { metrics: m });
+        const sb = erNodeSize(tb, { metrics: m });
+        const geom = erEdgeGeometry({
+          a, b, wa: sa.w, wb: sb.w,
+          y1: a.y + erColY(ta, r.fromCol, { metrics: m }),
+          y2: b.y + erColY(tb, r.toCol, { metrics: m }),
+          selfRef: r.from === r.to,
+          pairIndex: pairs[idx].pairIndex,
+          pairTotal: pairs[idx].pairTotal,
+        });
+        edgeGeometries[idx] = geom;
+
+        const grp = document.createElementNS(NS, 'g');
+        grp.setAttribute('class', 'er-edge-group');
+        grp.dataset.edgeIdx = String(idx);
+        grp.dataset.from = r.from;
+        grp.dataset.fromCol = r.fromCol;
+        grp.dataset.to = r.to;
+        grp.dataset.toCol = r.toCol;
+
         const line = document.createElementNS(NS, 'path');
-        line.setAttribute('d', 'M' + (toLeft ? x2 : x1) + ' ' + (toLeft ? y2 : y1) + ' C ' + mid + ' ' + (toLeft ? y2 : y1) + ', ' + mid + ' ' + (toLeft ? y1 : y2) + ', ' + (toLeft ? x1 : x2) + ' ' + (toLeft ? y1 : y2));
-        line.setAttribute('class', 'er-edge' + (ER.highlight === r.from || ER.highlight === r.to ? ' hl' : ''));
-        const t = document.createElementNS(NS, 'title');
-        t.textContent = r.from + '.' + r.fromCol + ' → ' + r.to + '.' + r.toCol;
-        line.appendChild(t);
-        root.appendChild(line);
-      }
-      // 表节点
-      for (const t of d.tables) {
+        line.setAttribute('d', geom.d);
+        line.setAttribute('class', 'er-edge');
+        line.setAttribute('marker-start', 'url(#er-origin)');
+        line.setAttribute('marker-end', 'url(#er-arrow)');
+        const titleEl = document.createElementNS(NS, 'title');
+        titleEl.textContent = r.from + '.' + r.fromCol + ' → ' + r.to + '.' + r.toCol;
+        line.appendChild(titleEl);
+
+        const hit = document.createElementNS(NS, 'path');
+        hit.setAttribute('d', geom.d);
+        hit.setAttribute('class', 'er-edge-hit');
+        hit.dataset.edgeIdx = String(idx);
+
+        grp.append(line, hit);
+        edgesLayer.appendChild(grp);
+      });
+
+      // 表节点（上层，每节点独立 clipPath 防文字溢出）
+      const badgeW = Math.round(m.badgeFontPx * 2.3 + 7);
+      const badgeH = Math.round(m.colFontPx * 1.18);
+      d.tables.forEach((t, nodeIdx) => {
         const p = ER.pos[t.name];
-        if (!p) continue;
-        const { w, h } = erNodeSize(t);
+        if (!p) return;
+        const { w, h } = erNodeSize(t, { metrics: m });
+        const clipId = 'er-clip-' + nodeIdx;
+        const cp = document.createElementNS(NS, 'clipPath');
+        cp.setAttribute('id', clipId);
+        cp.setAttribute('clipPathUnits', 'userSpaceOnUse');
+        const cpRect = document.createElementNS(NS, 'rect');
+        cpRect.setAttribute('x', '0');
+        cpRect.setAttribute('y', '0');
+        cpRect.setAttribute('width', String(w));
+        cpRect.setAttribute('height', String(h));
+        cpRect.setAttribute('rx', '6');
+        cpRect.setAttribute('ry', '6');
+        cp.appendChild(cpRect);
+        defs.appendChild(cp);
+
         const g = document.createElementNS(NS, 'g');
         g.setAttribute('transform', 'translate(' + p.x + ',' + p.y + ')');
-        g.setAttribute('class', 'er-node' + (ER.highlight === t.name ? ' hl' : ''));
+        g.setAttribute('class', 'er-node');
         g.dataset.table = t.name;
-        const box = document.createElementNS(NS, 'rect');
-        box.setAttribute('width', w); box.setAttribute('height', h);
-        box.setAttribute('rx', 4);
-        g.appendChild(box);
+
+        const bg = document.createElementNS(NS, 'rect');
+        bg.setAttribute('class', 'er-node-bg');
+        bg.setAttribute('width', String(w));
+        bg.setAttribute('height', String(h));
+        bg.setAttribute('rx', '6');
+        bg.setAttribute('ry', '6');
+        g.appendChild(bg);
+
+        const clipped = document.createElementNS(NS, 'g');
+        clipped.setAttribute('class', 'er-node-clip');
+        clipped.setAttribute('clip-path', 'url(#' + clipId + ')');
+        g.appendChild(clipped);
+
+        const titleWrap = document.createElementNS(NS, 'g');
+        titleWrap.setAttribute('class', 'er-title-wrap');
+        const titleHint = document.createElementNS(NS, 'title');
+        titleHint.textContent = t.name;
+        titleWrap.appendChild(titleHint);
+
+        const titleBg = document.createElementNS(NS, 'rect');
+        titleBg.setAttribute('class', 'er-title-bg');
+        titleBg.setAttribute('x', '0');
+        titleBg.setAttribute('y', '0');
+        titleBg.setAttribute('width', String(w));
+        titleBg.setAttribute('height', String(m.hTitle));
+        titleWrap.appendChild(titleBg);
+
+        const sep = document.createElementNS(NS, 'line');
+        sep.setAttribute('class', 'er-title-sep');
+        sep.setAttribute('x1', '0');
+        sep.setAttribute('y1', String(m.hTitle));
+        sep.setAttribute('x2', String(w));
+        sep.setAttribute('y2', String(m.hTitle));
+        titleWrap.appendChild(sep);
+
         const title = document.createElementNS(NS, 'text');
-        title.setAttribute('x', 8); title.setAttribute('y', 17);
+        title.setAttribute('x', String(m.padX));
+        title.setAttribute('y', String(Math.round(m.hTitle / 2 + m.titleFontPx * 0.35)));
         title.setAttribute('class', 'er-title');
-        title.textContent = t.name;
-        g.appendChild(title);
-        const n = Math.min(t.columns.length, ER.MAX_COLS);
-        for (let i = 0; i < n; i++) {
+        title.textContent = erTruncateText(t.name, w - m.padX * 2, m.titleFontPx, {
+          bold: true, mono: false, fontFamily: colors.fontSans,
+        });
+        titleWrap.appendChild(title);
+        clipped.appendChild(titleWrap);
+
+        const fkSet = fkColsByTable.get(t.name) || new Set();
+        const expanded = erIsExpanded(t.name);
+        const visCols = erVisibleColCount(t, ER.expanded, ER.MAX_COLS);
+        const tableHasKeys = t.columns.slice(0, visCols).some((c) => c.pk || fkSet.has(c.name));
+        const keyGutter = tableHasKeys ? badgeW + 5 : 0;
+        const rightX = w - m.padX;
+
+        for (let i = 0; i < visCols; i++) {
           const c = t.columns[i];
+          const isPk = !!c.pk;
+          const isFk = fkSet.has(c.name);
+          const rowY = m.hTitle + m.padY + i * m.hCol;
+          const cy = rowY + m.hCol / 2;
+          const colRow = document.createElementNS(NS, 'g');
+          colRow.setAttribute('class', 'er-col-row' + (isPk ? ' pk' : '') + (isFk ? ' fk' : ''));
+          colRow.dataset.col = c.name;
+
+          const rowBg = document.createElementNS(NS, 'rect');
+          rowBg.setAttribute('class', 'er-col-row-bg');
+          rowBg.setAttribute('x', '0');
+          rowBg.setAttribute('y', String(rowY));
+          rowBg.setAttribute('width', String(w));
+          rowBg.setAttribute('height', String(m.hCol));
+          colRow.appendChild(rowBg);
+
+          let curX = m.padX;
+          const appendBadge = (label, kind) => {
+            const bx = curX;
+            const by = Math.round(cy - badgeH / 2);
+            const br = document.createElementNS(NS, 'rect');
+            br.setAttribute('class', 'er-badge er-badge-' + kind);
+            br.setAttribute('x', String(bx));
+            br.setAttribute('y', String(by));
+            br.setAttribute('width', String(badgeW));
+            br.setAttribute('height', String(badgeH));
+            br.setAttribute('rx', '3');
+            const bt = document.createElementNS(NS, 'text');
+            bt.setAttribute('class', 'er-badge-tx er-badge-tx-' + kind);
+            bt.setAttribute('x', String(bx + badgeW / 2));
+            bt.setAttribute('y', String(Math.round(cy + m.badgeFontPx * 0.35)));
+            bt.setAttribute('text-anchor', 'middle');
+            bt.textContent = label;
+            colRow.append(br, bt);
+            curX += badgeW + 4;
+          };
+          if (isPk) appendBadge('PK', 'pk');
+          if (isFk) appendBadge('FK', 'fk');
+
+          const nameX = Math.max(curX, m.padX + keyGutter);
+          const typeStr = String(c.type || '').trim();
+          const gap = typeStr ? 8 : 0;
+          const avail = Math.max(16, rightX - nameX - gap);
+          let nameMaxW = avail, typeMaxW = 0;
+          if (typeStr) {
+            const natNameW = erMeasureText(c.name, m.colFontPx, { bold: isPk, mono: true, fontFamily: colors.fontMono });
+            const natTypeW = erMeasureText(typeStr, m.typeFontPx, { mono: true, fontFamily: colors.fontMono });
+            const typeTarget = Math.floor(avail * 0.38);
+            const nameTarget = avail - typeTarget;
+            if (natTypeW <= typeTarget) {
+              typeMaxW = natTypeW;
+              nameMaxW = avail - typeMaxW;
+            } else if (natNameW <= nameTarget) {
+              nameMaxW = natNameW;
+              typeMaxW = avail - nameMaxW;
+            } else {
+              nameMaxW = nameTarget;
+              typeMaxW = typeTarget;
+            }
+          }
+
           const tx = document.createElementNS(NS, 'text');
-          tx.setAttribute('x', 8); tx.setAttribute('y', ER.H_TITLE + i * ER.H_COL + 14);
-          tx.setAttribute('class', 'er-col' + (c.pk ? ' pk' : ''));
-          tx.textContent = (c.pk ? 'PK ' : '') + c.name + '  ' + (c.type || '');
-          g.appendChild(tx);
+          tx.setAttribute('x', String(nameX));
+          tx.setAttribute('y', String(Math.round(cy + m.colFontPx * 0.35)));
+          tx.setAttribute('class', 'er-col er-col-name' + (isPk ? ' pk' : '') + (isFk ? ' fk' : ''));
+          tx.textContent = erTruncateText(c.name, nameMaxW, m.colFontPx, {
+            bold: isPk, mono: true, fontFamily: colors.fontMono,
+          });
+          const colTip = document.createElementNS(NS, 'title');
+          colTip.textContent = [isPk ? 'PK' : '', isFk ? 'FK' : '', c.name, typeStr].filter(Boolean).join(' ');
+          colRow.append(colTip, tx);
+
+          if (typeStr && typeMaxW > 4) {
+            const tp = document.createElementNS(NS, 'text');
+            tp.setAttribute('x', String(rightX));
+            tp.setAttribute('y', String(Math.round(cy + m.typeFontPx * 0.35)));
+            tp.setAttribute('text-anchor', 'end');
+            tp.setAttribute('class', 'er-col-type');
+            tp.textContent = erTruncateText(typeStr, typeMaxW, m.typeFontPx, {
+              mono: true, fontFamily: colors.fontMono,
+            });
+            colRow.appendChild(tp);
+          }
+
+          clipped.appendChild(colRow);
         }
-        if (t.columns.length > ER.MAX_COLS) {
-          const more = document.createElementNS(NS, 'text');
-          more.setAttribute('x', 8); more.setAttribute('y', ER.H_TITLE + n * ER.H_COL + 14);
-          more.setAttribute('class', 'er-more');
-          more.textContent = '…还有 ' + (t.columns.length - ER.MAX_COLS) + ' 列';
-          g.appendChild(more);
+
+        if (erHasMoreRow(t, ER.MAX_COLS)) {
+          const moreY = m.hTitle + m.padY + visCols * m.hCol;
+          const moreBtn = document.createElementNS(NS, 'g');
+          moreBtn.setAttribute('class', 'er-more-btn');
+          moreBtn.dataset.erToggle = t.name;
+          moreBtn.setAttribute('role', 'button');
+          moreBtn.setAttribute('tabindex', '0');
+          moreBtn.setAttribute('aria-label', expanded ? '收起多余列' : '展开全部列');
+
+          const moreBg = document.createElementNS(NS, 'rect');
+          moreBg.setAttribute('class', 'er-more-bg');
+          moreBg.setAttribute('x', '0');
+          moreBg.setAttribute('y', String(moreY));
+          moreBg.setAttribute('width', String(w));
+          moreBg.setAttribute('height', String(m.hCol));
+          const moreTx = document.createElementNS(NS, 'text');
+          moreTx.setAttribute('x', String(m.padX));
+          moreTx.setAttribute('y', String(Math.round(moreY + m.hCol / 2 + m.moreFontPx * 0.35)));
+          moreTx.setAttribute('class', 'er-more');
+          moreTx.textContent = expanded ? '收起多余列' : '…还有 ' + (t.columns.length - ER.MAX_COLS) + ' 列';
+          moreBtn.append(moreBg, moreTx);
+          clipped.appendChild(moreBtn);
         }
-        root.appendChild(g);
-      }
+
+        const border = document.createElementNS(NS, 'rect');
+        border.setAttribute('class', 'er-node-border');
+        border.setAttribute('width', String(w));
+        border.setAttribute('height', String(h));
+        border.setAttribute('rx', '6');
+        border.setAttribute('ry', '6');
+        g.appendChild(border);
+
+        nodesLayer.appendChild(g);
+      });
+
+      applyHighlight();
     };
     draw();
 
     // ---------- 交互 ----------
-    const getSvg = () => canvas.querySelector('svg');
+    const getSvg = () => canvas.querySelector('svg.er-svg');
+    const getRoot = () => getSvg()?.querySelector('g.er-root');
+
+    const toggleExpand = (tableName) => {
+      if (!tableName) return;
+      if (ER.expanded.has(tableName)) ER.expanded.delete(tableName);
+      else ER.expanded.add(tableName);
+      hideTooltip();
+      draw();
+    };
 
     // 节点拖拽（mousedown 在 g.er-node 上）/ 画布平移（mousedown 在空白）
     canvas.onmousedown = (e) => {
       if (e.button !== 0) return;
+      if (e.target.closest && e.target.closest('.er-more-btn')) {
+        e.preventDefault();
+        return;
+      }
       const node = e.target.closest && e.target.closest('g.er-node');
       if (node) {
         const t = node.dataset.table;
+        hideTooltip();
         ER.dragging = { table: t, dx: e.clientX, dy: e.clientY, ox: ER.pos[t].x, oy: ER.pos[t].y };
       } else {
+        hideTooltip();
         ER.panning = { x: e.clientX, y: e.clientY, px: ER.pan.x, py: ER.pan.y };
       }
       e.preventDefault();
     };
+
+    canvas.onclick = (e) => {
+      const toggleEl = e.target.closest && e.target.closest('.er-more-btn');
+      if (!toggleEl) return;
+      e.stopPropagation();
+      toggleExpand(toggleEl.dataset.erToggle || toggleEl.closest('g.er-node')?.dataset.table);
+    };
+
+    canvas.onkeydown = (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const toggleEl = e.target.closest && e.target.closest('.er-more-btn');
+      if (!toggleEl) return;
+      e.preventDefault();
+      toggleExpand(toggleEl.dataset.erToggle || toggleEl.closest('g.er-node')?.dataset.table);
+    };
+
     if (erOnMove) window.removeEventListener('mousemove', erOnMove);
     if (erOnUp) window.removeEventListener('mouseup', erOnUp);
     erOnMove = (e) => {
@@ -2013,8 +2744,8 @@ window.DbPanel = (() => {
       } else if (ER.panning) {
         ER.pan.x = ER.panning.px + (e.clientX - ER.panning.x);
         ER.pan.y = ER.panning.py + (e.clientY - ER.panning.y);
-        const s = getSvg();
-        if (s) s.firstChild.setAttribute('transform', 'translate(' + ER.pan.x + ',' + ER.pan.y + ') scale(' + ER.scale + ')');
+        const r = getRoot();
+        if (r) r.setAttribute('transform', 'translate(' + ER.pan.x + ',' + ER.pan.y + ') scale(' + ER.scale + ')');
       }
     };
     erOnUp = () => {
@@ -2023,6 +2754,7 @@ window.DbPanel = (() => {
     };
     window.addEventListener('mousemove', erOnMove);
     window.addEventListener('mouseup', erOnUp);
+
     // 滚轮缩放（以鼠标为中心）
     canvas.onwheel = (e) => {
       e.preventDefault();
@@ -2033,35 +2765,86 @@ window.DbPanel = (() => {
       ER.pan.x = mx - (mx - ER.pan.x) * (ns / ER.scale);
       ER.pan.y = my - (my - ER.pan.y) * (ns / ER.scale);
       ER.scale = ns;
-      const s = getSvg();
-      if (s) s.firstChild.setAttribute('transform', 'translate(' + ER.pan.x + ',' + ER.pan.y + ') scale(' + ER.scale + ')');
+      const r = getRoot();
+      if (r) r.setAttribute('transform', 'translate(' + ER.pan.x + ',' + ER.pan.y + ') scale(' + ER.scale + ')');
+      if (ER.hoverEdge !== null && d.relations[ER.hoverEdge]) {
+        showTooltip(d.relations[ER.hoverEdge], e.clientX, e.clientY, ER.hoverEdge);
+      }
     };
-    // hover 高亮关联（节点整组 hover）
-    canvas.onmouseover = (e) => {
+
+    const handleHover = (e) => {
+      if (ER.dragging || ER.panning) return;
+      const edgeEl = e.target.closest && e.target.closest('[data-edge-idx]');
+      if (edgeEl) {
+        const idx = Number(edgeEl.dataset.edgeIdx);
+        const rel = d.relations[idx];
+        if (rel) {
+          if (ER.hoverEdge !== idx || ER.highlight !== null) {
+            ER.hoverEdge = idx;
+            ER.highlight = null;
+            applyHighlight();
+          }
+          showTooltip(rel, e.clientX, e.clientY, idx);
+          return;
+        }
+      }
       const node = e.target.closest && e.target.closest('g.er-node');
       const name = node ? node.dataset.table : null;
-      if (name !== ER.highlight) { ER.highlight = name; draw(); }
+      if (ER.hoverEdge !== null || name !== ER.highlight) {
+        ER.hoverEdge = null;
+        ER.highlight = name;
+        applyHighlight();
+      }
+      hideTooltip();
     };
-    // 双击表节点 → 跳到该表数据页
+    canvas.onmouseover = handleHover;
+    canvas.onmousemove = handleHover;
+    canvas.onmouseleave = () => {
+      if (ER.hoverEdge !== null || ER.highlight !== null) {
+        ER.hoverEdge = null;
+        ER.highlight = null;
+        applyHighlight();
+      }
+      hideTooltip();
+    };
+
+    // 双击表节点 → 跳到该表数据页（忽略展开/收起按钮）
     canvas.ondblclick = (e) => {
+      if (e.target.closest && e.target.closest('.er-more-btn')) return;
       const node = e.target.closest && e.target.closest('g.er-node');
       if (!node) return;
       openTable(node.dataset.table);
     };
+
+    // 监听 --ui-font-size 变化并实时重绘 ER 节点字体与行高
+    if (erFontObserver) { erFontObserver.disconnect(); erFontObserver = null; }
+    let lastFontPx = erReadUiFontPx(el);
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      erFontObserver = new MutationObserver(() => {
+        if (!el.isConnected || el.classList.contains('hidden')) return;
+        const curFontPx = erReadUiFontPx(el);
+        if (curFontPx !== lastFontPx) {
+          lastFontPx = curFontPx;
+          draw();
+        }
+      });
+      erFontObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+    }
 
     bar.querySelector('#er-toggle-internal')?.addEventListener('click', () => {
       ER.hideInternal = !ER.hideInternal;
       erDraw(el);
     });
     bar.querySelector('#er-export-svg')?.addEventListener('click', async () => {
-      const svg = getSvg();
-      if (!svg) return;
-      const clone = svg.cloneNode(true);
-      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-      const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
-      style.textContent = '.er-node rect{fill:#1e222a;stroke:#4b5563;stroke-width:1.2}.er-title{fill:#f3f4f6;font:bold 12px sans-serif}.er-col{fill:#cbd5e1;font:11px monospace}.er-col.pk{fill:#60a5fa;font-weight:bold}.er-more{fill:#94a3b8;font:10px sans-serif}.er-edge{fill:none;stroke:#64748b;stroke-width:1.5}';
-      clone.insertBefore(style, clone.firstChild);
-      const xml = '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(clone);
+      const svgEl = getSvg();
+      if (!svgEl) return;
+      const xml = erBuildExportSvg(svgEl, {
+        tables: d.tables,
+        relations: d.relations,
+        pos: ER.pos,
+        themeEl: el,
+        expanded: ER.expanded,
+      });
       const file = await window.myIDE?.fs?.pickSave?.('导出 ER 图 (SVG)', (connCfg?.name || 'schema') + '-er.svg',
         [{ name: 'SVG 矢量图', extensions: ['svg'] }]);
       if (!file) return;
@@ -2074,20 +2857,17 @@ window.DbPanel = (() => {
     bar.querySelector('#er-zoom-out').onclick = () => { ER.scale = Math.max(0.2, ER.scale / 1.2); draw(); };
     bar.querySelector('#er-zoom-reset').onclick = () => { ER.scale = 1; ER.pan = { x: ER.PAD, y: ER.PAD }; draw(); };
     bar.querySelector('#er-fit').onclick = () => {
-      // 计算内容包围盒，缩放平移到画布内
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const t of d.tables) {
-        const p = ER.pos[t.name];
-        if (!p) continue;
-        const { w, h } = erNodeSize(t);
-        minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
-        maxX = Math.max(maxX, p.x + w); maxY = Math.max(maxY, p.y + h);
-      }
-      if (minX === Infinity) return;
+      const vb = erExportBounds(d.tables, d.relations, ER.pos, { metrics: erMetrics(erReadUiFontPx(el)), expanded: ER.expanded });
+      if (!vb.width || !vb.height) return;
       const rect = canvas.getBoundingClientRect();
-      const s = Math.min(2, Math.max(0.2, Math.min((rect.width - 40) / (maxX - minX), (rect.height - 40) / (maxY - minY))));
+      const cw = rect.width || canvas.clientWidth || 800;
+      const ch = rect.height || canvas.clientHeight || 500;
+      const s = Math.min(2, Math.max(0.2, Math.min(cw / vb.width, ch / vb.height)));
       ER.scale = s;
-      ER.pan = { x: 20 - minX * s, y: 20 - minY * s };
+      ER.pan = {
+        x: (cw - vb.width * s) / 2 - vb.x * s,
+        y: (ch - vb.height * s) / 2 - vb.y * s,
+      };
       draw();
     };
     if (ER.panConnId !== connId) {
@@ -2233,6 +3013,13 @@ window.DbPanel = (() => {
     if(a.table){const r=await B().columns(connId,a.table);if(!r.ok)F('DATABASE_SCHEMA',r.error);return {columns:r.data};}
     const r=await B().tables(connId);if(!r.ok)F('DATABASE_SCHEMA',r.error);return {tables:r.data};
   }
-  return {init,toggle,syncVisible,isOpen:()=>visible,aiState,aiOperate};
+  return {
+    init, toggle, syncVisible, isOpen: () => visible, aiState, aiOperate,
+    _er: {
+      ER, erMetrics, erReadUiFontPx, erMeasureText, erTruncateText,
+      erNodeSize, erColY, erAutoLayout, erEdgeGeometry, erBuildEdgePairs,
+      erCollectThemeColors, erBuildExportCss, erExportBounds, erBuildExportSvg, erDraw,
+    },
+  };
 })();
 window.DbPanel = DbPanel;
