@@ -46,11 +46,15 @@ const AiPanel = (() => {
     document.addEventListener('pointerdown',readingOutside);
   }
 
-  // ---------- 顶栏历史会话下拉弹层（独立美化版：三段头部 / 智能全量兜底 / 分组置顶 / 归档分叉 / 批量管理） ----------
+  // ---------- 顶栏历史会话下拉弹层（极简搜索优先 / 无框范围切换 / 状态点右置 / 键盘导航 / 轻撤销） ----------
   let historyPop = null, historyOutside = null;
-  let historyPopScope = 'current', historyPopQuery = '', historyPopEditingId = '';
+  let historyPopScope = 'current', historyPopUserPickedScope = false;
+  let historyPopQuery = '', historyPopEditingId = '';
   let historyPopArchiveOnly = false, historyPopBatchMode = false, historyPopGrouped = true;
-  let historyPopAutoSwitched = false;
+  let historyPopKbdIndex = -1, historyPopVisibleRows = [];
+  let historyPopMenuAnchorRowKey = '', historyPopMenuTrigger = '', historyPopMenuAnchorEl = null, historyPopMenuRowEl = null;
+  let historyPopMenuAbort = null, historyPopMenuObs = null;
+  let historyPopUndoTimer = null, historyPopPendingUndo = null;
   const historyPopSelected = new Set(), historyPopCollapsedGroups = new Set();
 
   const HIST_POP_IC = {
@@ -64,22 +68,89 @@ const AiPanel = (() => {
     chev: '<path d="M4.6 6.4L8 9.8l3.4-3.4"/>',
     search: '<circle cx="7" cy="7" r="4.3"/><path d="M10.3 10.3l3.3 3.3"/>',
     clear: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+    check: '<path d="M3.2 8.2l3.1 3.1 6.5-6.5"/>',
     group: '<path d="M2.5 3.5h4.5l1.2 1.5h5.3v7.5h-11z"/>',
+    batch: '<rect x="2.6" y="3.2" width="4.2" height="4.2" rx="1"/><path d="M9 5.3h4.5M9 10.7h4.5"/><rect x="2.6" y="8.6" width="4.2" height="4.2" rx="1"/>',
   };
   const histPopSvg = (name) => `<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${HIST_POP_IC[name] || ''}</svg>`;
 
+  function resetHistoryPopMenuMarkers() {
+    historyPopMenuAbort?.abort();
+    historyPopMenuAbort = null;
+    historyPopMenuObs?.disconnect();
+    historyPopMenuObs = null;
+    historyPopMenuAnchorRowKey = '';
+    historyPopMenuTrigger = '';
+    const anchor = historyPopMenuAnchorEl;
+    historyPopMenuAnchorEl = null;
+    historyPopMenuRowEl?.classList?.remove('is-menu-open');
+    historyPopMenuRowEl = null;
+    if (historyPop?.isConnected) {
+      const topBtn = historyPop.querySelector('[data-history-menu]');
+      if (topBtn) {
+        topBtn.classList.remove('is-open');
+        topBtn.setAttribute('aria-expanded', 'false');
+      }
+      historyPop.querySelectorAll('.ai-history-pop-row.is-menu-open').forEach(el => el.classList.remove('is-menu-open'));
+    }
+    return anchor;
+  }
+
+  function closeHistoryPopCtxMenu({ focusFilter = false, focusAnchor = false } = {}) {
+    const anchor = resetHistoryPopMenuMarkers();
+    const menu = document.getElementById('ctx-menu');
+    if (menu && menu.classList.contains('ai-history-ctx-menu') && !menu.classList.contains('hidden')) {
+      menu.classList.add('hidden');
+      menu.replaceChildren();
+    }
+    if (focusAnchor && anchor?.isConnected && !anchor.closest('[hidden], .hidden')) {
+      anchor.focus({ preventScroll: true });
+    } else if (focusFilter && historyPop?.isConnected) {
+      historyPop.querySelector('.ai-history-pop-filter')?.focus({ preventScroll: true });
+    }
+  }
+
+  function clearHistoryPopUndo() {
+    clearTimeout(historyPopUndoTimer);
+    historyPopUndoTimer = null;
+    historyPopPendingUndo = null;
+    const undoEl = historyPop?.querySelector('.ai-history-pop-undo');
+    if (undoEl) undoEl.hidden = true;
+  }
+
+  function showHistoryPopUndo(message, undoFn) {
+    if (!historyPop?.isConnected || typeof undoFn !== 'function') return;
+    clearTimeout(historyPopUndoTimer);
+    historyPopPendingUndo = undoFn;
+    const undoEl = historyPop.querySelector('.ai-history-pop-undo');
+    const textEl = undoEl?.querySelector('.ai-history-pop-undo-text');
+    if (!undoEl || !textEl) return;
+    textEl.textContent = message;
+    undoEl.hidden = false;
+    historyPopUndoTimer = setTimeout(() => {
+      clearHistoryPopUndo();
+    }, 5500);
+  }
+
   function closeHistoryPop(focus = false) {
+    closeHistoryPopCtxMenu();
+    clearHistoryPopUndo();
     if (!historyPop && !historyOutside) return;
     historyPop?.remove();
     historyPop = null;
     historyPopEditingId = '';
     historyPopArchiveOnly = false;
     historyPopBatchMode = false;
-    historyPopAutoSwitched = false;
+    historyPopUserPickedScope = false;
+    historyPopKbdIndex = -1;
+    historyPopVisibleRows = [];
     historyPopSelected.clear();
     if (historyOutside) {
       document.removeEventListener('pointerdown', historyOutside);
       historyOutside = null;
+    }
+    if (isAgyDesktop() && agyDesktopCatalog.archivedMode === 'only') {
+      void refreshAntigravityDesktopCatalog({ background: true });
     }
     const trigger = document.getElementById('ai-history');
     trigger?.setAttribute('aria-expanded', 'false');
@@ -89,16 +160,51 @@ const AiPanel = (() => {
     if (focus) trigger?.focus();
   }
 
+  function isHistoryPopBlankDraft(item, running, engine = getConfig().engine) {
+    if (!item || !item.id) return true;
+    if (item.running === true || running?.has?.(item.id)) return false;
+    if (item.archived === true || isHistoryPopItemPinned(item)) return false;
+    const hasMsgs = Array.isArray(item.msgs) && item.msgs.length > 0;
+    const hasLiveMsgs = item.id === curSessionId && msgs.length > 0;
+    if (item.blank === true && !hasMsgs && !hasLiveMsgs) return true;
+    if (isStandardEngine(engine)) {
+      const itemRoot = normalizeConversationRoot(item.rootDir || item.cwd || '');
+      const rk = pathKey(itemRoot);
+      const inDisk = itemRoot && standardDiskSessionsCache.some(x => x?.id === item.id && pathKey(x?.projectRoot || x?.rootDir) === rk);
+      const inLocal = itemRoot
+        ? loadStandardLocalSessions(itemRoot).some(s => s.id === item.id)
+        : loadSessions(sessKey()).some(s => s.id === item.id);
+      if (!inDisk && !inLocal && !hasMsgs && !hasLiveMsgs) return true;
+      if (Number(item.messageCount) === 0 && !hasMsgs && !hasLiveMsgs && !item.renamed) return true;
+      return false;
+    }
+    if (codexProjectHistory()) {
+      return !item.codexThreadId && !hasMsgs && !hasLiveMsgs;
+    }
+    if (isDsh(engine)) {
+      return !item.hostId && !item.localOnly && !hasMsgs && !hasLiveMsgs;
+    }
+    if (engine === 'antigravity') {
+      return !item.nativeSessionId && !hasMsgs && !hasLiveMsgs;
+    }
+    if (isAgyDesktop(engine)) {
+      return !item.nativeSessionId;
+    }
+    return false;
+  }
+
   function historyPopItems({ archivedOnly = historyPopArchiveOnly } = {}) {
     const engine = getConfig().engine;
     const prevStdArch = standardArchiveOnly;
     const prevCodexArch = codexArchiveOnly;
     const prevAgyArch = antigravityArchiveOnly;
     const prevAgyDeskArch = agyDesktopArchiveOnly;
+    const prevDshArch = historyPrefs.archive;
     standardArchiveOnly = !!archivedOnly;
     codexArchiveOnly = !!archivedOnly;
     antigravityArchiveOnly = !!archivedOnly;
     agyDesktopArchiveOnly = !!archivedOnly;
+    historyPrefs.archive = archivedOnly ? 'archived' : 'active';
     let all = [], running = new Set();
     try {
       const res = sessionsForHist();
@@ -109,6 +215,7 @@ const AiPanel = (() => {
       codexArchiveOnly = prevCodexArch;
       antigravityArchiveOnly = prevAgyArch;
       agyDesktopArchiveOnly = prevAgyDeskArch;
+      historyPrefs.archive = prevDshArch;
     }
     const curRoot = normalizeConversationRoot(workspaceRoot());
     const curKey = pathKey(curRoot);
@@ -132,14 +239,16 @@ const AiPanel = (() => {
         });
       }
     }
+    // 过滤未发消息且未落盘的空白「新会话」占位项，确保不占列表行也不虚增计数
+    const cleanList = baseList.filter(item => !isHistoryPopBlankDraft(item, running, engine));
     const isCurrentScope = (item) => {
       if (!item || item.foreign || item.standardCrossProject) return false;
       const itemRoot = normalizeConversationRoot(item.rootDir || item.cwd || '');
       if (!curKey) return !itemRoot;
       return pathKey(itemRoot) === curKey;
     };
-    const currentItems = baseList.filter(isCurrentScope);
-    return { currentItems, allItems: baseList, running };
+    const currentItems = cleanList.filter(isCurrentScope);
+    return { currentItems, allItems: cleanList, running };
   }
 
   function isHistoryPopItemPinned(item) {
@@ -168,6 +277,110 @@ const AiPanel = (() => {
     const engine = getConfig().engine;
     if (isStandardEngine(engine) || item.codexThreadId || engine === 'antigravity') return true;
     return isDsh(engine) && !!item.hostId && !item.localOnly;
+  }
+
+  function deleteHistoryPopItemsWithUndo(items, message) {
+    const engine = getConfig().engine;
+    const std = isStandardEngine(engine);
+    const scope = sessKey();
+    const list = (items || []).filter(it => it && !it.unknownRoot && !it.foreign && (!it.virtual || std));
+    if (!list.length) return false;
+
+    const deletable = [];
+    const byRoot = new Map();
+    for (const it of list) {
+      const r = normalizeConversationRoot(it.rootDir || it.cwd) || normalizeConversationRoot(workspaceRoot());
+      const rk = pathKey(r);
+      const targetKey = std ? (r ? (LS_SESS + ':' + r) : scope) : scope;
+      const keys = std ? (r ? standardStorageKeysForRoot(r) : [scope]) : [targetKey];
+      const localCopies = [];
+      for (const k of keys) {
+        const arr = loadSessions(k);
+        const idx = arr.findIndex(x => x.id === it.id);
+        if (idx >= 0) localCopies.push({ key: k, item: JSON.parse(JSON.stringify(arr[idx])), index: idx });
+      }
+      const diskSummary = std
+        ? standardDiskSessionsCache.find(x => x?.id === it.id && pathKey(x?.projectRoot || x?.rootDir) === rk) || null
+        : null;
+      if (!localCopies.length && !diskSummary && isDsh(engine)) {
+        MI.toast('该会话只在 DSH 中，KiraKira 没有本地副本可删', 'err');
+        continue;
+      }
+      deletable.push({
+        id: it.id,
+        resolvedRoot: r,
+        rk,
+        targetKey,
+        localCopies,
+        diskSummary: diskSummary ? JSON.parse(JSON.stringify(diskSummary)) : null,
+        wasRunning: it.running === true || runningSessionIds().has(it.id),
+      });
+      if (!byRoot.has(r)) byRoot.set(r, new Set());
+      byRoot.get(r).add(it.id);
+    }
+    if (!deletable.length) return false;
+
+    const deletedIds = new Set(deletable.map(d => d.id));
+    const prevLastStd = loadLastStandardSession();
+    const prevLastAgy = loadLastAntigravitySession();
+    const curHit = deletable.find(d => d.id === curSessionId && (!std || pathKey(d.resolvedRoot) === pathKey(workspaceRoot())));
+    const prevCur = curHit && !curHit.wasRunning
+      ? {
+          id: curSessionId,
+          resolvedRoot: curHit.resolvedRoot,
+          targetKey: curHit.targetKey,
+          msgs: JSON.parse(JSON.stringify(msgs)),
+          usageSum: { ...usageSum },
+          lastUserAt,
+        }
+      : null;
+
+    const capturedDiskRecords = new Map();
+    for (const [r, ids] of byRoot.entries()) {
+      deleteHistoryRecords(ids, r, { capturedDiskRecords });
+    }
+    for (const it of list) {
+      historyPopSelected.delete(historyRowKey(it.id, it.rootDir || it.cwd || ''));
+    }
+
+    showHistoryPopUndo(message, async () => {
+      for (const d of deletable) {
+        deletedSessionIds.delete(d.id);
+        for (const copy of d.localCopies) {
+          const cur = loadSessions(copy.key);
+          if (!cur.some(x => x.id === d.id)) {
+            cur.splice(Math.min(copy.index, cur.length), 0, copy.item);
+            saveSessions(cur, copy.key);
+          }
+        }
+        if (std && d.diskSummary && !standardDiskSessionsCache.some(x => x?.id === d.id && pathKey(x?.projectRoot || x?.rootDir) === d.rk)) {
+          standardDiskSessionsCache = [d.diskSummary, ...standardDiskSessionsCache]
+            .sort((a, b) => toEpochMs(b?.ts || b?.updatedAt) - toEpochMs(a?.ts || a?.updatedAt));
+        }
+        const diskRec = capturedDiskRecords.get(d.rk + '::' + d.id) || d.localCopies[0]?.item;
+        if (std && d.resolvedRoot && diskRec && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
+          try { await window.myIDE.ai.standard.sessions.save(d.resolvedRoot, diskRec); } catch {}
+        }
+      }
+      if (prevLastStd && deletedIds.has(prevLastStd.id) && !loadLastStandardSession()) {
+        rememberLastStandardSession(prevLastStd);
+      }
+      if (prevLastAgy && deletedIds.has(prevLastAgy.id) && !loadLastAntigravitySession()) {
+        rememberLastAntigravitySession(prevLastAgy);
+      }
+      if (prevCur && curSessionId === null && !msgs.length && (!std || pathKey(prevCur.resolvedRoot) === pathKey(workspaceRoot()))) {
+        curSessionId = prevCur.id;
+        msgs = prevCur.msgs;
+        usageSum = Object.assign({ in: 0, out: 0, cacheHit: 0, cacheMiss: 0 }, prevCur.usageSum);
+        lastUserAt = prevCur.lastUserAt;
+        try { localStorage.setItem(prevCur.targetKey + ':active', prevCur.id); } catch {}
+        replayMsgs();
+        renderUsage();
+        renderCurrentSessionTitle();
+      }
+      refreshHistInPlace();
+    });
+    return true;
   }
 
   async function runHistoryPopAction(item, act, { skipRender = false } = {}) {
@@ -219,16 +432,208 @@ const AiPanel = (() => {
       return;
     }
     if (act === 'del') {
-      historyPopSelected.delete(historyRowKey(item.id, item.rootDir || item.cwd || ''));
-      await actOnHistorySession(item, 'del');
+      deleteHistoryPopItemsWithUndo([item], `已删除「${item.title || '会话'}」`);
       if (!skipRender && historyPop?.isConnected) renderHistoryPopList();
     }
   }
 
+  function openHistoryPopCtxMenu(entries, anchorOrEvent, { triggerType = 'row', rowKey = '', rowEl = null } = {}) {
+    closeHistoryPopCtxMenu();
+    const menu = window.App?.resetCtxMenu?.('ai-history-ctx-menu') || document.getElementById('ctx-menu');
+    if (!menu) return;
+    menu.className = 'ai-history-ctx-menu hidden';
+    menu.replaceChildren();
+    menu.setAttribute('role', 'menu');
+    menu.tabIndex = -1;
+
+    historyPopMenuTrigger = triggerType;
+    historyPopMenuAnchorRowKey = rowKey;
+    historyPopMenuAnchorEl = anchorOrEvent && typeof anchorOrEvent.focus === 'function' ? anchorOrEvent : null;
+    historyPopMenuRowEl = triggerType === 'row' ? rowEl : null;
+    if (triggerType === 'top' && historyPop?.isConnected) {
+      const topBtn = historyPop.querySelector('[data-history-menu]');
+      if (topBtn) {
+        topBtn.classList.add('is-open');
+        topBtn.setAttribute('aria-expanded', 'true');
+      }
+    } else if (triggerType === 'row' && rowEl) {
+      rowEl.classList.add('is-menu-open');
+    }
+
+    for (const it of entries) {
+      if (it.sep) {
+        const s = document.createElement('div');
+        s.className = 'ctx-sep';
+        s.setAttribute('role', 'separator');
+        menu.appendChild(s);
+        continue;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ctx-item with-icon' + (it.danger ? ' danger' : '');
+      btn.tabIndex = -1;
+      btn.disabled = it.disabled === true;
+      btn.setAttribute('role', it.checked !== undefined ? 'menuitemcheckbox' : 'menuitem');
+      if (it.checked !== undefined) btn.setAttribute('aria-checked', String(!!it.checked));
+      if (it.actKey) btn.dataset.ctxAct = it.actKey;
+      const icHtml = it.checked ? histPopSvg('check') : (it.icon ? histPopSvg(it.icon) : '');
+      btn.innerHTML =
+        `<span class="ctx-item-ic">${icHtml}</span>` +
+        `<span class="ctx-label"></span>` +
+        (it.right ? `<span class="ctx-item-right"></span>` : '');
+      btn.querySelector('.ctx-label').textContent = it.label;
+      if (it.right) btn.querySelector('.ctx-item-right').textContent = it.right;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (btn.disabled) return;
+        closeHistoryPopCtxMenu();
+        void it.act?.();
+      };
+      menu.appendChild(btn);
+    }
+
+    menu.classList.remove('hidden');
+    const vw = typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : 1200;
+    const vh = typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : 800;
+    const w = menu.offsetWidth || 168;
+    const h = menu.offsetHeight || 160;
+    let x = 20, y = 20;
+    if (anchorOrEvent && typeof anchorOrEvent.getBoundingClientRect === 'function') {
+      const r = anchorOrEvent.getBoundingClientRect();
+      x = r.right - w;
+      y = r.bottom + 4;
+    } else if (anchorOrEvent && typeof anchorOrEvent.clientX === 'number') {
+      x = Number(anchorOrEvent.clientX) || 20;
+      y = Number(anchorOrEvent.clientY) || 20;
+    }
+    menu.style.left = Math.max(8, Math.min(x, vw - w - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(y, vh - h - 8)) + 'px';
+
+    const ac = new AbortController();
+    historyPopMenuAbort = ac;
+    const { signal } = ac;
+    const enabledItems = () => [...menu.querySelectorAll('button.ctx-item:not(:disabled)')];
+
+    menu.addEventListener('keydown', (e) => {
+      const items = enabledItems();
+      if (!items.length) return;
+      const curIdx = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        items[(curIdx + 1) % items.length].focus({ preventScroll: true });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        items[curIdx <= 0 ? items.length - 1 : curIdx - 1].focus({ preventScroll: true });
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeHistoryPopCtxMenu({ focusAnchor: true });
+      }
+    }, { signal });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !menu.classList.contains('ai-history-ctx-menu') || menu.classList.contains('hidden')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const insideMenu = menu.contains(document.activeElement);
+      closeHistoryPopCtxMenu({ focusAnchor: insideMenu, focusFilter: !insideMenu });
+    }, { capture: true, signal });
+
+    document.addEventListener('pointerdown', (e) => {
+      if (menu.classList.contains('hidden')) return;
+      if (!menu.contains(e.target) && !e.target.closest('[data-history-menu]') && !e.target.closest('[data-pop-act="more"]')) {
+        closeHistoryPopCtxMenu();
+      }
+    }, { signal });
+
+    if (typeof MutationObserver === 'function') {
+      const obs = new MutationObserver(() => {
+        if (menu.classList.contains('hidden') || !menu.classList.contains('ai-history-ctx-menu')) {
+          resetHistoryPopMenuMarkers();
+        }
+      });
+      obs.observe(menu, { attributes: true, attributeFilter: ['class'] });
+      historyPopMenuObs = obs;
+    }
+  }
+
+  function openHistoryPopTopMenu(anchorEl) {
+    const ctxMenu = document.getElementById('ctx-menu');
+    if (historyPopMenuTrigger === 'top' && ctxMenu?.classList.contains('ai-history-ctx-menu') && !ctxMenu.classList.contains('hidden')) {
+      closeHistoryPopCtxMenu({ focusAnchor: true });
+      return;
+    }
+    const archCount = isAgyDesktop() && agyDesktopCatalog.archivedMode !== 'only' && typeof agyDesktopCatalog.archivedCount === 'number'
+      ? agyDesktopCatalog.archivedCount
+      : historyPopItems({ archivedOnly: true }).allItems.length;
+    const { currentItems, allItems } = historyPopItems();
+    const hasCross = allItems.length > currentItems.length;
+    const activeTab = historyPopScope === 'all' && hasCross ? 'all' : 'current';
+    const showGroupOption = activeTab === 'all' && hasCross;
+
+    const entries = [];
+    if (showGroupOption) {
+      entries.push({
+        actKey: 'group',
+        label: '按项目分组',
+        checked: historyPopGrouped,
+        act: () => {
+          historyPopGrouped = !historyPopGrouped;
+          historyPopKbdIndex = -1;
+          renderHistoryPopList();
+        },
+      });
+      entries.push({ sep: true });
+    }
+    entries.push({
+      actKey: 'archived',
+      icon: 'archive',
+      label: historyPopArchiveOnly ? '返回活跃会话' : '已归档会话',
+      right: !historyPopArchiveOnly && archCount > 0 ? String(archCount) : '',
+      act: () => {
+        historyPopArchiveOnly = !historyPopArchiveOnly;
+        historyPopSelected.clear();
+        historyPopUserPickedScope = false;
+        historyPopKbdIndex = -1;
+        const nextSnap = historyPopItems({ archivedOnly: historyPopArchiveOnly });
+        historyPopScope = (nextSnap.currentItems.length === 0 && nextSnap.allItems.length > 0) ? 'all' : 'current';
+        if (historyPopArchiveOnly && isAgyDesktop()) {
+          const prevAgyDeskArch = agyDesktopArchiveOnly;
+          agyDesktopArchiveOnly = true;
+          void refreshAntigravityDesktopCatalog?.().finally(() => {
+            agyDesktopArchiveOnly = prevAgyDeskArch;
+            renderHistoryPopList();
+          });
+        }
+        renderHistoryPopList();
+      },
+    });
+    entries.push({
+      actKey: 'batch',
+      icon: 'batch',
+      label: historyPopBatchMode ? '退出批量管理' : '批量管理',
+      act: () => {
+        historyPopBatchMode = !historyPopBatchMode;
+        if (!historyPopBatchMode) historyPopSelected.clear();
+        historyPopKbdIndex = -1;
+        renderHistoryPopList();
+      },
+    });
+    openHistoryPopCtxMenu(entries, anchorEl, { triggerType: 'top' });
+  }
+
   function showHistoryPopItemMenu(item, anchorOrEvent, rowEl = null) {
     if (!item || item.unknownRoot) return;
-    const menu = window.App?.resetCtxMenu?.('') || document.getElementById('ctx-menu');
-    if (!menu) return;
+    const selKey = historyRowKey(item.id, item.rootDir || item.cwd || '');
+    const ctxMenu = document.getElementById('ctx-menu');
+    if (anchorOrEvent && typeof anchorOrEvent.getBoundingClientRect === 'function'
+        && historyPopMenuTrigger === 'row' && historyPopMenuAnchorRowKey === selKey
+        && ctxMenu?.classList.contains('ai-history-ctx-menu') && !ctxMenu.classList.contains('hidden')) {
+      closeHistoryPopCtxMenu({ focusAnchor: true });
+      return;
+    }
     const isPinned = isHistoryPopItemPinned(item);
     const isArchived = !!item.archived || historyPopArchiveOnly;
     const canDelete = !item.foreign && (!item.virtual || isStandardEngine());
@@ -237,25 +642,28 @@ const AiPanel = (() => {
     const add = (entry) => { entries.push(entry); hasSection = true; };
     const sep = () => { if (hasSection) { entries.push({ sep: true }); hasSection = false; } };
 
-    add({ icon: 'open', label: '打开会话', act: () => runHistoryPopAction(item, 'open') });
+    add({ actKey: 'open', icon: 'open', label: '打开会话', act: () => runHistoryPopAction(item, 'open') });
     if (canPinHistoryPopItem(item)) {
-      add({ icon: 'pin', label: isPinned ? '取消置顶' : '置顶会话', act: () => runHistoryPopAction(item, 'pin') });
+      add({ actKey: 'pin', icon: 'pin', label: isPinned ? '取消置顶' : '置顶会话', act: () => runHistoryPopAction(item, 'pin') });
     }
     if (canForkHistoryPopItem(item)) {
-      add({ icon: 'fork', label: '分叉会话', act: () => runHistoryPopAction(item, 'fork') });
+      add({ actKey: 'fork', icon: 'fork', label: '分叉会话', act: () => runHistoryPopAction(item, 'fork') });
     }
     sep();
     add({
+      actKey: 'ren',
       icon: 'ren',
       label: '重命名',
       act: () => {
-        const targetRow = rowEl || [...(historyPop?.querySelectorAll('.ai-history-pop-row') || [])].find(r => r.dataset.sessionId === item.id);
+        const targetRow = (rowEl?.isConnected && rowEl)
+          || [...(historyPop?.querySelectorAll('.ai-history-pop-row') || [])].find(r => r.dataset.rowKey === selKey || r.dataset.sessionId === item.id);
         if (targetRow) startHistoryPopRename(targetRow, item);
         else void actOnHistorySession(item, 'ren');
       },
     });
     if (canArchiveHistoryPopItem(item)) {
       add({
+        actKey: 'archive',
         icon: 'archive',
         label: isArchived ? '取消归档' : '归档会话',
         disabled: item.running && !isArchived,
@@ -264,57 +672,23 @@ const AiPanel = (() => {
     }
     if (canDelete) {
       sep();
-      add({ icon: 'del', label: '删除本地记录', danger: true, act: () => runHistoryPopAction(item, 'del') });
+      add({ actKey: 'del', icon: 'del', label: '删除本地记录', danger: true, act: () => runHistoryPopAction(item, 'del') });
     }
     while (entries.length && entries[entries.length - 1].sep) entries.pop();
 
-    menu.innerHTML = '';
-    for (const it of entries) {
-      if (it.sep) {
-        const s = document.createElement('div');
-        s.className = 'ctx-sep';
-        menu.append(s);
-        continue;
-      }
-      const btn = document.createElement('div');
-      btn.className = 'ctx-item with-icon' + (it.danger ? ' danger' : '');
-      btn.setAttribute('role', 'menuitem');
-      if (it.disabled) {
-        btn.style.opacity = '.45';
-        btn.style.pointerEvents = 'none';
-      }
-      btn.innerHTML = `<span class="ctx-item-ic">${histPopSvg(it.icon)}</span><span class="ctx-label"></span>`;
-      btn.querySelector('.ctx-label').textContent = it.label;
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        menu.classList.add('hidden');
-        if (!it.disabled) void it.act?.();
-      };
-      menu.append(btn);
-    }
-    menu.classList.remove('hidden');
-    let x = Number(anchorOrEvent?.clientX) || 20;
-    let y = Number(anchorOrEvent?.clientY) || 20;
-    if (anchorOrEvent && typeof anchorOrEvent.getBoundingClientRect === 'function') {
-      const r = anchorOrEvent.getBoundingClientRect();
-      x = r.right - 8;
-      y = r.bottom + 4;
-    }
-    const w = menu.offsetWidth || 168;
-    const h = menu.offsetHeight || 160;
-    const vw = typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : 1200;
-    const vh = typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : 800;
-    menu.style.left = Math.max(8, Math.min(x, vw - w - 8)) + 'px';
-    menu.style.top = Math.max(8, Math.min(y, vh - h - 8)) + 'px';
+    openHistoryPopCtxMenu(entries, anchorOrEvent, { triggerType: 'row', rowKey: selKey, rowEl });
   }
 
   function startHistoryPopRename(row, item) {
     if (!row || !item || !historyPop?.isConnected) return;
-    historyPopEditingId = item.id;
+    historyPopEditingId = historyRowKey(item.id, item.rootDir || item.cwd || '');
+    row.classList.add('is-editing');
     const openBtn = row.querySelector('.ai-history-pop-open');
     const actsEl = row.querySelector('.ai-history-pop-acts');
+    const chkEl = row.querySelector('.ai-history-pop-chk');
     if (openBtn) openBtn.hidden = true;
     if (actsEl) actsEl.hidden = true;
+    if (chkEl) chkEl.hidden = true;
 
     const form = document.createElement('form');
     form.className = 'ai-history-pop-rename-form';
@@ -329,18 +703,23 @@ const AiPanel = (() => {
     row.appendChild(form);
 
     let finished = false;
-    const cleanup = (rerender = true) => {
+    const cleanup = (rerender = true, restoreFilterFocus = false) => {
       if (finished) return;
       finished = true;
       historyPopEditingId = '';
+      row.classList.remove('is-editing');
       form.remove();
       if (rerender && historyPop?.isConnected) renderHistoryPopList();
+      if (restoreFilterFocus && historyPop?.isConnected) {
+        historyPop.querySelector('.ai-history-pop-filter')?.focus({ preventScroll: true });
+      }
     };
     const commit = async () => {
       if (finished) return;
       const next = inp.value.trim().slice(0, 120);
       finished = true;
       historyPopEditingId = '';
+      row.classList.remove('is-editing');
       form.remove();
       if (next && next !== (item.title || '')) {
         try {
@@ -349,7 +728,10 @@ const AiPanel = (() => {
           MI.toast(error?.message || String(error), 'err');
         }
       }
-      if (historyPop?.isConnected) renderHistoryPopList();
+      if (historyPop?.isConnected) {
+        renderHistoryPopList();
+        historyPop.querySelector('.ai-history-pop-filter')?.focus({ preventScroll: true });
+      }
     };
 
     form.addEventListener('submit', e => {
@@ -361,7 +743,7 @@ const AiPanel = (() => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        cleanup(true);
+        cleanup(true, true);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
@@ -369,13 +751,36 @@ const AiPanel = (() => {
       }
     });
     inp.addEventListener('blur', () => {
-      cleanup(true);
+      cleanup(true, false);
     });
     inp.focus();
     inp.select();
   }
 
-  function buildHistoryPopRow(item, { curKey, activeTab, running, showWorkspaceTag = false }) {
+  function syncHistoryPopKbdFocus({ scroll = false } = {}) {
+    if (!historyPop?.isConnected) return;
+    if (historyPopKbdIndex >= historyPopVisibleRows.length) {
+      historyPopKbdIndex = historyPopVisibleRows.length - 1;
+    }
+    let activeId = '';
+    for (let i = 0; i < historyPopVisibleRows.length; i++) {
+      const el = historyPopVisibleRows[i]?.rowEl;
+      if (!el) continue;
+      const active = i === historyPopKbdIndex;
+      el.classList.toggle('is-kbd-focus', active);
+      if (active) activeId = el.id || '';
+    }
+    const filterInput = historyPop.querySelector('.ai-history-pop-filter');
+    if (filterInput) {
+      if (activeId) filterInput.setAttribute('aria-activedescendant', activeId);
+      else filterInput.removeAttribute('aria-activedescendant');
+    }
+    if (scroll && historyPopKbdIndex >= 0) {
+      historyPopVisibleRows[historyPopKbdIndex]?.rowEl?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }
+
+  function buildHistoryPopRow(item, { curKey, activeTab, running, groupedIndent = false, showWorkspaceTag = false, forceWorkspaceTag = false }) {
     const row = document.createElement('div');
     const itemRoot = item.rootDir || item.cwd || '';
     const itemRootKey = pathKey(itemRoot);
@@ -385,13 +790,21 @@ const AiPanel = (() => {
     const isRunning = item.running === true || running.has(item.id);
     const isUnread = !isRunning && historyReplyUnread(getConfig().engine, item);
     const isPinned = isHistoryPopItemPinned(item);
+    const kbdIdx = historyPopVisibleRows.length;
+    const isKbd = kbdIdx === historyPopKbdIndex;
+    const isMenuOpen = historyPopMenuTrigger === 'row' && historyPopMenuAnchorRowKey === selKey;
 
+    row.id = 'ai-history-pop-opt-' + kbdIdx;
     row.className = 'ai-history-pop-row'
+      + (groupedIndent ? ' is-grouped' : '')
       + (isSelected ? ' is-active' : '')
       + (isRunning ? ' is-running' : '')
       + (isUnread ? ' is-unread' : '')
       + (isPinned ? ' is-pinned' : '')
-      + (isChecked ? ' is-batch-selected' : '');
+      + (isChecked ? ' is-batch-selected' : '')
+      + (historyPopBatchMode ? ' is-batch-mode' : '')
+      + (isKbd ? ' is-kbd-focus' : '')
+      + (isMenuOpen ? ' is-menu-open' : '');
     row.dataset.sessionId = item.id;
     row.dataset.rowKey = selKey;
 
@@ -418,38 +831,46 @@ const AiPanel = (() => {
     openBtn.title = (item.title || '（未命名会话）') + (itemRoot ? ' · ' + itemRoot : '');
     if (item.unknownRoot) openBtn.disabled = true;
 
-    if (isRunning || isUnread) {
-      const dot = document.createElement('span');
-      dot.className = 'ai-history-pop-dot ' + (isRunning ? 'running' : 'unread');
-      dot.setAttribute('aria-hidden', 'true');
-      openBtn.appendChild(dot);
-    } else if (isPinned && !historyPopArchiveOnly) {
-      const pinBadge = document.createElement('span');
-      pinBadge.className = 'ai-history-pop-pin-ic';
-      pinBadge.title = '已置顶';
-      pinBadge.setAttribute('aria-hidden', 'true');
-      pinBadge.innerHTML = histPopSvg('pin');
-      openBtn.appendChild(pinBadge);
-    }
-
+    // 标题始终排在最左侧第一列，确保所有行左对齐成一条直线
     const titleSpan = document.createElement('span');
     titleSpan.className = 'ai-history-pop-title';
     titleSpan.textContent = item.title || '（未命名会话）';
     openBtn.appendChild(titleSpan);
 
-    if (showWorkspaceTag && activeTab === 'all' && itemRoot && itemRootKey !== curKey) {
+    if (activeTab === 'all' && itemRoot && ((forceWorkspaceTag) || (showWorkspaceTag && itemRootKey !== curKey))) {
       const scopeTag = document.createElement('span');
       scopeTag.className = 'ai-history-pop-ws';
       scopeTag.textContent = sessionRootLabel(itemRoot);
       openBtn.appendChild(scopeTag);
     }
 
+    // 状态 UI（蓝点 / 置顶图标）放在行右侧，紧邻时间戳左侧
     const tsText = shortRelTime(item.ts || item.updatedAt);
-    if (tsText) {
-      const tsSpan = document.createElement('span');
-      tsSpan.className = 'ai-history-pop-ts';
-      tsSpan.textContent = tsText;
-      openBtn.appendChild(tsSpan);
+    const hasStatus = isRunning || isUnread || (isPinned && !historyPopArchiveOnly);
+    if (hasStatus || tsText) {
+      const meta = document.createElement('span');
+      meta.className = 'ai-history-pop-meta';
+      if (isRunning || isUnread) {
+        const dot = document.createElement('span');
+        dot.className = 'ai-history-pop-dot ' + (isRunning ? 'running' : 'unread');
+        dot.title = isRunning ? '运行中' : '已完成 · 未查看';
+        dot.setAttribute('aria-hidden', 'true');
+        meta.appendChild(dot);
+      } else if (isPinned && !historyPopArchiveOnly) {
+        const pinBadge = document.createElement('span');
+        pinBadge.className = 'ai-history-pop-pin-ic';
+        pinBadge.title = '已置顶';
+        pinBadge.setAttribute('aria-hidden', 'true');
+        pinBadge.innerHTML = histPopSvg('pin');
+        meta.appendChild(pinBadge);
+      }
+      if (tsText) {
+        const tsSpan = document.createElement('span');
+        tsSpan.className = 'ai-history-pop-ts';
+        tsSpan.textContent = tsText;
+        meta.appendChild(tsSpan);
+      }
+      openBtn.appendChild(meta);
     }
 
     openBtn.onclick = async () => {
@@ -469,39 +890,11 @@ const AiPanel = (() => {
       const acts = document.createElement('div');
       acts.className = 'ai-history-pop-acts';
 
-      if (canPinHistoryPopItem(item)) {
-        const pinBtn = document.createElement('button');
-        pinBtn.type = 'button';
-        pinBtn.className = 'ai-history-pop-act' + (isPinned ? ' is-pinned' : '');
-        pinBtn.dataset.popAct = 'pin';
-        pinBtn.title = isPinned ? '取消置顶' : '置顶';
-        pinBtn.setAttribute('aria-label', isPinned ? '取消置顶' : '置顶');
-        pinBtn.innerHTML = histPopSvg('pin');
-        pinBtn.onclick = (e) => {
-          e.stopPropagation();
-          void runHistoryPopAction(item, 'pin');
-        };
-        acts.appendChild(pinBtn);
-      }
-
-      const renBtn = document.createElement('button');
-      renBtn.type = 'button';
-      renBtn.className = 'ai-history-pop-act';
-      renBtn.dataset.popAct = 'ren';
-      renBtn.title = '重命名';
-      renBtn.setAttribute('aria-label', '重命名会话');
-      renBtn.innerHTML = histPopSvg('ren');
-      renBtn.onclick = e => {
-        e.stopPropagation();
-        startHistoryPopRename(row, item);
-      };
-      acts.appendChild(renBtn);
-
       const moreBtn = document.createElement('button');
       moreBtn.type = 'button';
       moreBtn.className = 'ai-history-pop-act';
       moreBtn.dataset.popAct = 'more';
-      moreBtn.title = '更多操作（分叉 / 归档）';
+      moreBtn.title = '更多操作';
       moreBtn.setAttribute('aria-label', '更多会话操作');
       moreBtn.innerHTML = histPopSvg('more');
       moreBtn.onclick = e => {
@@ -509,22 +902,6 @@ const AiPanel = (() => {
         showHistoryPopItemMenu(item, e.currentTarget, row);
       };
       acts.appendChild(moreBtn);
-
-      const canDelete = !item.foreign && (!item.virtual || isStandardEngine());
-      if (canDelete) {
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'ai-history-pop-act is-danger';
-        delBtn.dataset.popAct = 'del';
-        delBtn.title = '删除本地记录';
-        delBtn.setAttribute('aria-label', '删除本地记录');
-        delBtn.innerHTML = histPopSvg('del');
-        delBtn.onclick = async e => {
-          e.stopPropagation();
-          await runHistoryPopAction(item, 'del');
-        };
-        acts.appendChild(delBtn);
-      }
       row.appendChild(acts);
     }
 
@@ -535,6 +912,8 @@ const AiPanel = (() => {
         showHistoryPopItemMenu(item, e, row);
       });
     }
+
+    historyPopVisibleRows.push({ item, selKey, rowEl: row });
     return row;
   }
 
@@ -543,35 +922,25 @@ const AiPanel = (() => {
     const { currentItems, allItems, running } = historyPopItems();
     const curRoot = normalizeConversationRoot(workspaceRoot());
     const curKey = pathKey(curRoot);
-    const hasCross = allItems.length > currentItems.length || (currentItems.length === 0 && allItems.length > 0);
-    if (historyPopScope === 'all' && !hasCross) historyPopScope = 'current';
-    const activeTab = historyPopScope === 'all' ? 'all' : 'current';
+    const hasCross = allItems.length > currentItems.length;
+    if (!hasCross) {
+      historyPopScope = 'current';
+    } else if (!historyPopUserPickedScope && currentItems.length === 0 && allItems.length > 0) {
+      historyPopScope = 'all';
+    }
+    const activeTab = historyPopScope === 'all' && hasCross ? 'all' : 'current';
 
-    const scopeLabel = curRoot
-      ? sessionRootLabel(curRoot)
-      : (currentSpaceMode() === 'bookshelf' ? '阅读空间' : '当前会话');
-    const headScopeEl = historyPop.querySelector('[data-history-scope-label]');
-    if (headScopeEl) {
-      headScopeEl.textContent = historyPopArchiveOnly ? `${scopeLabel} · 已归档` : scopeLabel;
-      headScopeEl.title = curRoot || scopeLabel;
-    }
-
-    const batchToggleBtn = historyPop.querySelector('[data-history-batch]');
-    if (batchToggleBtn) {
-      batchToggleBtn.classList.toggle('is-active', historyPopBatchMode);
-      batchToggleBtn.setAttribute('aria-pressed', String(historyPopBatchMode));
-      batchToggleBtn.textContent = historyPopBatchMode ? '退出批量' : '批量';
-    }
-    const archToggleBtn = historyPop.querySelector('[data-history-archived]');
-    if (archToggleBtn) {
-      archToggleBtn.classList.toggle('is-active', historyPopArchiveOnly);
-      archToggleBtn.setAttribute('aria-pressed', String(historyPopArchiveOnly));
-    }
     const clearFilterBtn = historyPop.querySelector('[data-history-filter-clear]');
     if (clearFilterBtn) clearFilterBtn.hidden = !historyPopQuery;
 
+    const menuBtn = historyPop.querySelector('[data-history-menu]');
+    if (menuBtn) {
+      menuBtn.classList.toggle('has-state', historyPopArchiveOnly || historyPopBatchMode || (activeTab === 'all' && !historyPopGrouped));
+    }
+
     const tabsEl = historyPop.querySelector('.ai-history-pop-tabs');
     const subbarEl = historyPop.querySelector('.ai-history-pop-subbar');
+    const pillsEl = historyPop.querySelector('[data-history-state-pills]');
     if (tabsEl) {
       tabsEl.hidden = !hasCross;
       const curBtn = tabsEl.querySelector('[data-history-scope="current"]');
@@ -587,13 +956,46 @@ const AiPanel = (() => {
         allBtn.setAttribute('aria-selected', String(activeTab === 'all'));
       }
     }
-    const groupBtn = historyPop.querySelector('[data-history-group-toggle]');
-    if (groupBtn) {
-      groupBtn.hidden = activeTab !== 'all';
-      groupBtn.classList.toggle('is-active', historyPopGrouped);
-      groupBtn.setAttribute('aria-pressed', String(historyPopGrouped));
+    if (pillsEl) {
+      pillsEl.replaceChildren();
+      if (historyPopArchiveOnly) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'ai-history-pop-state-pill';
+        pill.dataset.historyExitArchive = '1';
+        pill.title = '返回活跃会话';
+        pill.innerHTML = `<span>已归档</span>${histPopSvg('clear')}`;
+        pill.onclick = () => {
+          historyPopArchiveOnly = false;
+          historyPopSelected.clear();
+          historyPopUserPickedScope = false;
+          historyPopKbdIndex = -1;
+          const nextSnap = historyPopItems({ archivedOnly: false });
+          historyPopScope = (nextSnap.currentItems.length === 0 && nextSnap.allItems.length > 0) ? 'all' : 'current';
+          if (isAgyDesktop() && agyDesktopCatalog.archivedMode === 'only') {
+            void refreshAntigravityDesktopCatalog({ background: true });
+          }
+          renderHistoryPopList();
+        };
+        pillsEl.appendChild(pill);
+      }
+      if (historyPopBatchMode) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'ai-history-pop-state-pill';
+        pill.dataset.historyExitBatch = '1';
+        pill.title = '退出批量管理';
+        pill.innerHTML = '<span>批量中 · 完成</span>';
+        pill.onclick = () => {
+          historyPopBatchMode = false;
+          historyPopSelected.clear();
+          historyPopKbdIndex = -1;
+          renderHistoryPopList();
+        };
+        pillsEl.appendChild(pill);
+      }
     }
-    if (subbarEl) subbarEl.hidden = !hasCross;
+    if (subbarEl) subbarEl.hidden = !hasCross && !historyPopArchiveOnly && !historyPopBatchMode;
 
     const source = activeTab === 'all' ? allItems : currentItems;
     const q = historyPopQuery.trim().toLowerCase();
@@ -608,22 +1010,7 @@ const AiPanel = (() => {
     const listEl = historyPop.querySelector('.ai-history-pop-list');
     if (!listEl) return;
     listEl.replaceChildren();
-
-    const hasRealCurrent = currentItems.some(it =>
-      !(it.id === curSessionId && !msgs.length && !it.running && (!isStandardEngine() || !curRoot || !loadStandardLocalSessions(curRoot).some(s => s.id === it.id)))
-    );
-    if (!historyPopArchiveOnly && !q && !hasRealCurrent && (activeTab === 'all' || historyPopAutoSwitched) && allItems.length > currentItems.length) {
-      const quickNew = document.createElement('button');
-      quickNew.type = 'button';
-      quickNew.className = 'ai-history-pop-quick-new';
-      quickNew.dataset.historyQuickNew = '1';
-      quickNew.innerHTML = `<span class="ai-history-pop-quick-plus">+</span><span>在「${scopeLabel}」新建对话（当前目录 0 条，已自动展示全部）</span>`;
-      quickNew.onclick = () => {
-        closeHistoryPop();
-        startNewSession();
-      };
-      listEl.appendChild(quickNew);
-    }
+    historyPopVisibleRows = [];
 
     if (!filtered.length) {
       const empty = document.createElement('div');
@@ -636,6 +1023,8 @@ const AiPanel = (() => {
         empty.innerHTML = `<div>当前目录暂无历史会话</div><button type="button" class="ai-history-pop-empty-btn" data-history-switch-all>查看全部 ${allItems.length} 条会话</button>`;
         empty.querySelector('[data-history-switch-all]').onclick = () => {
           historyPopScope = 'all';
+          historyPopUserPickedScope = true;
+          historyPopKbdIndex = -1;
           renderHistoryPopList();
         };
       } else {
@@ -649,14 +1038,15 @@ const AiPanel = (() => {
       if (pinnedItems.length) {
         const pinLabel = document.createElement('div');
         pinLabel.className = 'ai-history-pop-section-label';
-        pinLabel.textContent = `置顶 (${pinnedItems.length})`;
+        pinLabel.textContent = '置顶';
         listEl.appendChild(pinLabel);
         for (const it of pinnedItems) {
-          listEl.appendChild(buildHistoryPopRow(it, { curKey, activeTab, running, showWorkspaceTag: true }));
+          listEl.appendChild(buildHistoryPopRow(it, { curKey, activeTab, running, groupedIndent: false, forceWorkspaceTag: true }));
         }
       }
 
       const groups = new Map();
+      const engine = getConfig().engine;
       for (const it of normalItems) {
         const r = it.rootDir || it.cwd || '';
         const rk = pathKey(r) || '__empty__';
@@ -667,12 +1057,16 @@ const AiPanel = (() => {
             label: r ? sessionRootLabel(r) : '未归属目录',
             items: [],
             hasLive: false,
+            hasRunning: false,
             latestTs: 0,
           });
         }
         const g = groups.get(rk);
         g.items.push(it);
-        if (it.running || running.has(it.id) || historyReplyUnread(getConfig().engine, it)) g.hasLive = true;
+        const itemRunning = it.running === true || running.has(it.id);
+        const itemUnread = !itemRunning && historyReplyUnread(engine, it);
+        if (itemRunning) g.hasRunning = true;
+        if (itemRunning || itemUnread) g.hasLive = true;
         g.latestTs = Math.max(g.latestTs, toEpochMs(it.ts || it.updatedAt));
       }
       const orderedGroups = [...groups.values()].sort((a, b) => {
@@ -689,29 +1083,38 @@ const AiPanel = (() => {
         hdr.className = 'ai-history-pop-group' + (collapsed ? ' is-collapsed' : '');
         hdr.dataset.popGroup = g.key;
         hdr.setAttribute('aria-expanded', String(!collapsed));
+        // 蓝点仅在分组折叠且组内含运行/未读会话时透出，展开时组头不亮蓝点
+        const dotHtml = collapsed && g.hasLive
+          ? `<span class="ai-history-pop-dot ${g.hasRunning ? 'running' : 'unread'}" aria-hidden="true"></span>`
+          : '';
         hdr.innerHTML =
           `<span class="ai-history-pop-group-chev">${histPopSvg('chev')}</span>` +
           `<span class="ai-history-pop-group-name"></span>` +
-          (g.hasLive ? '<span class="ai-history-pop-dot unread" aria-hidden="true"></span>' : '') +
+          dotHtml +
           `<span class="ai-history-pop-group-cnt">${g.items.length}</span>`;
         hdr.querySelector('.ai-history-pop-group-name').textContent = g.label;
         hdr.onclick = () => {
           if (historyPopCollapsedGroups.has(g.key)) historyPopCollapsedGroups.delete(g.key);
           else historyPopCollapsedGroups.add(g.key);
+          historyPopKbdIndex = -1;
           renderHistoryPopList();
         };
         listEl.appendChild(hdr);
         if (!collapsed) {
           for (const it of g.items) {
-            listEl.appendChild(buildHistoryPopRow(it, { curKey, activeTab, running, showWorkspaceTag: false }));
+            listEl.appendChild(buildHistoryPopRow(it, { curKey, activeTab, running, groupedIndent: true, showWorkspaceTag: false }));
           }
         }
       }
     } else {
-      for (const item of filtered) {
-        listEl.appendChild(buildHistoryPopRow(item, { curKey, activeTab, running, showWorkspaceTag: activeTab === 'all' }));
+      const pinnedItems = !historyPopArchiveOnly && !q ? filtered.filter(it => isHistoryPopItemPinned(it)) : [];
+      const normalItems = pinnedItems.length ? filtered.filter(it => !isHistoryPopItemPinned(it)) : filtered;
+      for (const item of [...pinnedItems, ...normalItems]) {
+        listEl.appendChild(buildHistoryPopRow(item, { curKey, activeTab, running, groupedIndent: false, showWorkspaceTag: activeTab === 'all' }));
       }
     }
+
+    syncHistoryPopKbdFocus({ scroll: false });
 
     const batchBar = historyPop.querySelector('.ai-history-pop-batch-bar');
     if (batchBar) {
@@ -740,16 +1143,9 @@ const AiPanel = (() => {
         };
         const delBtn = batchBar.querySelector('[data-batch-del]');
         delBtn.disabled = !selectedVisible.length;
-        delBtn.onclick = async () => {
-          const byRoot = new Map();
-          for (const it of selectedVisible) {
-            const canDel = !it.foreign && (!it.virtual || isStandardEngine());
-            if (!canDel) continue;
-            const r = normalizeConversationRoot(it.rootDir || it.cwd) || workspaceRoot();
-            if (!byRoot.has(r)) byRoot.set(r, new Set());
-            byRoot.get(r).add(it.id);
-          }
-          for (const [r, ids] of byRoot.entries()) deleteHistoryRecords(ids, r);
+        delBtn.onclick = () => {
+          if (!selectedVisible.length) return;
+          deleteHistoryPopItemsWithUndo(selectedVisible, `已删除 ${selectedVisible.length} 条会话`);
           historyPopSelected.clear();
           renderHistoryPopList();
         };
@@ -761,22 +1157,20 @@ const AiPanel = (() => {
     if (!panel) return;
     closeReadingSettings();
     closeEnginePop();
+    closeHistoryPopCtxMenu();
     historyPopQuery = '';
     historyPopEditingId = '';
     historyPopArchiveOnly = false;
     historyPopBatchMode = false;
+    historyPopUserPickedScope = false;
+    historyPopKbdIndex = -1;
+    historyPopVisibleRows = [];
     historyPopSelected.clear();
     const initialSnap = historyPopItems({ archivedOnly: false });
-    const initCurRoot = normalizeConversationRoot(workspaceRoot());
-    const initHasRealCurrent = initialSnap.currentItems.some(it =>
-      !(it.id === curSessionId && !msgs.length && !it.running && (!isStandardEngine() || !initCurRoot || !loadStandardLocalSessions(initCurRoot).some(s => s.id === it.id)))
-    );
-    if (!initHasRealCurrent && initialSnap.allItems.length > initialSnap.currentItems.length) {
+    if (initialSnap.currentItems.length === 0 && initialSnap.allItems.length > 0) {
       historyPopScope = 'all';
-      historyPopAutoSwitched = true;
     } else {
       historyPopScope = 'current';
-      historyPopAutoSwitched = false;
     }
 
     const box = document.createElement('div');
@@ -784,29 +1178,26 @@ const AiPanel = (() => {
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-label', '历史会话');
     box.innerHTML =
-      '<div class="ai-history-pop-head">' +
-        '<div class="ai-history-pop-brand"><strong>历史会话</strong><span class="ai-history-pop-scope" data-history-scope-label></span></div>' +
-        '<div class="ai-history-pop-tools">' +
-          '<button type="button" class="ai-history-pop-pill" data-history-batch title="多选批量管理会话" aria-pressed="false">批量</button>' +
-          '<button type="button" class="ai-history-pop-new" data-history-new title="开始新对话">+ 新建</button>' +
-        '</div>' +
-      '</div>' +
       '<div class="ai-history-pop-search-row">' +
         '<div class="ai-history-pop-search-wrap">' +
           `<span class="ai-history-pop-search-ic" aria-hidden="true">${histPopSvg('search')}</span>` +
           '<input type="search" class="ai-history-pop-filter" placeholder="搜索会话或项目…" aria-label="搜索历史会话">' +
           `<button type="button" class="ai-history-pop-clear" data-history-filter-clear title="清空搜索" aria-label="清空搜索" hidden>${histPopSvg('clear')}</button>` +
         '</div>' +
-        '<button type="button" class="ai-history-pop-pill" data-history-archived title="切换查看已归档会话" aria-pressed="false">已归档</button>' +
+        `<button type="button" class="ai-history-pop-menu-btn" data-history-menu title="视图与管理选项" aria-label="视图与管理选项" aria-haspopup="menu" aria-expanded="false">${histPopSvg('more')}</button>` +
       '</div>' +
       '<div class="ai-history-pop-subbar" hidden>' +
         '<div class="ai-history-pop-tabs" role="tablist" hidden>' +
-          '<button type="button" class="ai-history-pop-tab is-active" role="tab" data-history-scope="current" aria-selected="true">当前</button>' +
-          '<button type="button" class="ai-history-pop-tab" role="tab" data-history-scope="all" aria-selected="false">全部</button>' +
+          '<button type="button" class="ai-history-pop-tab is-active" role="tab" data-history-scope="current" aria-selected="true">当前 (0)</button>' +
+          '<button type="button" class="ai-history-pop-tab" role="tab" data-history-scope="all" aria-selected="false">全部 (0)</button>' +
         '</div>' +
-        `<button type="button" class="ai-history-pop-pill is-icon" data-history-group-toggle title="按项目分组展示" aria-pressed="true">${histPopSvg('group')}<span>分组</span></button>` +
+        '<div class="ai-history-pop-state-pills" data-history-state-pills></div>' +
       '</div>' +
       '<div class="ai-history-pop-list" role="listbox" aria-label="会话列表"></div>' +
+      '<div class="ai-history-pop-undo" role="status" aria-live="polite" hidden>' +
+        '<span class="ai-history-pop-undo-text"></span>' +
+        '<button type="button" class="ai-history-pop-undo-btn" data-history-undo>撤销</button>' +
+      '</div>' +
       '<div class="ai-history-pop-batch-bar" hidden>' +
         '<span class="ai-history-pop-batch-cnt" data-batch-count>已选 0 项</span>' +
         '<div class="ai-history-pop-batch-acts">' +
@@ -826,62 +1217,84 @@ const AiPanel = (() => {
     const filterInput = box.querySelector('.ai-history-pop-filter');
     filterInput?.addEventListener('input', () => {
       historyPopQuery = filterInput.value || '';
+      historyPopKbdIndex = -1;
       renderHistoryPopList();
     });
     box.querySelector('[data-history-filter-clear]')?.addEventListener('click', () => {
       if (filterInput) filterInput.value = '';
       historyPopQuery = '';
+      historyPopKbdIndex = -1;
       renderHistoryPopList();
       filterInput?.focus();
     });
-    box.querySelector('[data-history-batch]')?.addEventListener('click', () => {
-      historyPopBatchMode = !historyPopBatchMode;
-      if (!historyPopBatchMode) historyPopSelected.clear();
-      renderHistoryPopList();
+    box.querySelector('[data-history-menu]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openHistoryPopTopMenu(e.currentTarget);
     });
     box.querySelector('[data-batch-done]')?.addEventListener('click', () => {
       historyPopBatchMode = false;
       historyPopSelected.clear();
+      historyPopKbdIndex = -1;
       renderHistoryPopList();
     });
-    box.querySelector('[data-history-archived]')?.addEventListener('click', () => {
-      historyPopArchiveOnly = !historyPopArchiveOnly;
-      historyPopSelected.clear();
-      if (historyPopArchiveOnly && isAgyDesktop()) {
-        const prevAgyDeskArch = agyDesktopArchiveOnly;
-        agyDesktopArchiveOnly = true;
-        void refreshAntigravityDesktopCatalog?.().finally(() => {
-          agyDesktopArchiveOnly = prevAgyDeskArch;
-          renderHistoryPopList();
-        });
-      }
-      renderHistoryPopList();
-    });
-    box.querySelector('[data-history-group-toggle]')?.addEventListener('click', () => {
-      historyPopGrouped = !historyPopGrouped;
-      renderHistoryPopList();
+    box.querySelector('[data-history-undo]')?.addEventListener('click', () => {
+      const fn = historyPopPendingUndo;
+      clearHistoryPopUndo();
+      if (typeof fn === 'function') void fn();
     });
     box.querySelectorAll('[data-history-scope]').forEach(btn => {
       btn.onclick = () => {
-        historyPopAutoSwitched = false;
+        historyPopUserPickedScope = true;
         historyPopScope = btn.dataset.historyScope === 'all' ? 'all' : 'current';
+        historyPopKbdIndex = -1;
         renderHistoryPopList();
       };
     });
-    const newBtn = box.querySelector('[data-history-new]');
-    if (newBtn) {
-      newBtn.onclick = () => {
-        closeHistoryPop();
-        startNewSession();
-      };
-    }
 
     box.addEventListener('keydown', key => {
+      if (historyPopEditingId) return;
+      const ctxMenu = document.getElementById('ctx-menu');
+      const ctxOpen = !!(ctxMenu && ctxMenu.classList.contains('ai-history-ctx-menu') && !ctxMenu.classList.contains('hidden'));
       if (key.key === 'Escape') {
-        if (historyPopEditingId) return;
         key.preventDefault();
         key.stopPropagation();
+        if (ctxOpen) {
+          closeHistoryPopCtxMenu({ focusFilter: true });
+          return;
+        }
+        if (historyPopBatchMode) {
+          historyPopBatchMode = false;
+          historyPopSelected.clear();
+          historyPopKbdIndex = -1;
+          renderHistoryPopList();
+          filterInput?.focus({ preventScroll: true });
+          return;
+        }
         closeHistoryPop(true);
+        return;
+      }
+      if (ctxOpen || !historyPopVisibleRows.length) return;
+      if (key.key === 'ArrowDown') {
+        key.preventDefault();
+        historyPopKbdIndex = (historyPopKbdIndex + 1) % historyPopVisibleRows.length;
+        syncHistoryPopKbdFocus({ scroll: true });
+      } else if (key.key === 'ArrowUp') {
+        key.preventDefault();
+        historyPopKbdIndex = historyPopKbdIndex <= 0 ? historyPopVisibleRows.length - 1 : historyPopKbdIndex - 1;
+        syncHistoryPopKbdFocus({ scroll: true });
+      } else if (key.key === 'Enter' && historyPopKbdIndex >= 0) {
+        const ae = document.activeElement;
+        if (ae && ae !== filterInput && ae !== box && ae.tagName === 'BUTTON') return;
+        const entry = historyPopVisibleRows[historyPopKbdIndex];
+        if (!entry) return;
+        key.preventDefault();
+        if (historyPopBatchMode) {
+          if (historyPopSelected.has(entry.selKey)) historyPopSelected.delete(entry.selKey);
+          else historyPopSelected.add(entry.selKey);
+          renderHistoryPopList();
+        } else if (!entry.item.unknownRoot) {
+          void runHistoryPopAction(entry.item, 'open');
+        }
       }
     });
 
@@ -3650,7 +4063,7 @@ const AiPanel = (() => {
         : readOnly ? '当前会话只读' : '';
       info.title = noWorkspace && !antigravityCliStopped && !antigravitySignedOut
         ? (isReaderMode() ? 'Antigravity\n打开一本书籍或书库目录后自动连接' : 'Antigravity\n请先在左侧打开本地项目目录')
-        : ['Antigravity', state.error, state.permission?.label || '原生权限待确认', sandbox, antigravitySandboxReason(state), accessNote, dshSessionAccess?.error].filter(Boolean).join('\n');
+        : ['Antigravity', state.error, dshSessionAccess?.error, accessNote, state.permission?.label || '原生权限待确认', sandbox, antigravitySandboxReason(state)].filter(Boolean).join('\n');
     }
     syncConnectionStatusUI(antigravityCliStopped || antigravitySignedOut || noWorkspace ? 'idle' : dshOptionsState === 'loading' ? 'busy' : !state.ok ? 'err' : (readOnly || sandboxUnavailable) ? 'warn' : 'ok');
     syncPermBtn();
@@ -3807,7 +4220,22 @@ const AiPanel = (() => {
       const otherLocalCache = new Map();
       const localListFor = dir => {
         const k = pathKey(dir);
-        if (!otherLocalCache.has(k)) otherLocalCache.set(k, loadSessions(LS_SESS + ':' + dir + ':antigravity'));
+        if (!otherLocalCache.has(k)) {
+          let list = loadSessions(LS_SESS + ':' + dir + ':antigravity');
+          if (!list.length) {
+            const prefix = LS_SESS + ':', suffix = ':antigravity';
+            for (let i = 0; i < localStorage.length; i++) {
+              const storageKey = localStorage.key(i);
+              if (!storageKey || !storageKey.startsWith(prefix) || !storageKey.endsWith(suffix)) continue;
+              const extractedDir = storageKey.slice(prefix.length, -suffix.length);
+              if (extractedDir && pathKey(extractedDir) === k) {
+                const hit = loadSessions(storageKey);
+                if (hit.length) { list = hit; break; }
+              }
+            }
+          }
+          otherLocalCache.set(k, list);
+        }
         return otherLocalCache.get(k);
       };
       for (const item of antigravityCatalog.items) {
@@ -3818,8 +4246,10 @@ const AiPanel = (() => {
         const matched = (item.localId && (sameCur ? byId.get(item.localId) : peerList.find(entry => entry.id === item.localId)))
           || (item.localSessionId && peerList.find(entry => entry.id === item.localSessionId))
           || peerList.find(entry => entry.nativeSessionId === nativeSessionId);
-        const id = (sameCur && (item.localId || item.localSessionId)) || matched?.id || ('antigravity:' + nativeSessionId);
+        const id = item.localId || item.localSessionId || matched?.id || ('antigravity:' + nativeSessionId);
         const local = sameCur ? byId.get(id) : matched;
+        const aliasId = 'antigravity:' + nativeSessionId;
+        if (sameCur && id !== aliasId && aliasId !== curSessionId && !running.has(aliasId)) byId.delete(aliasId);
         byId.set(sameCur ? id : (pathKey(rootDir) + '::' + id), {
           ...item,
           ...local,
@@ -7780,6 +8210,9 @@ const AiPanel = (() => {
     if (parked) {
       withBackgroundView(parked, () => handleStandardEventCurrent(ev, run));
       renderBackgroundStatus();
+      if (ev.type === 'run_end' || ev.type === 'run_start' || ev.type === 'max_rounds_reached') {
+        refreshHistInPlace();
+      }
       return;
     }
     handleStandardEventCurrent(ev, run);
@@ -9001,7 +9434,7 @@ const AiPanel = (() => {
 
   function markViewedHistoryReply() {
     if (!curSessionId || !canSeeHistoryReply() || !historyCompletions.size) return;
-    const engine = getConfig().engine, root = sessionRoot();
+    const engine = getConfig().engine || 'standard', root = sessionRoot();
     const keys = [historyRunKey(engine, curSessionId, root)];
     if (isCodex(engine)) {
       const item = codexSelectedHistoryItem();
@@ -9028,10 +9461,11 @@ const AiPanel = (() => {
   }
 
   function historyReplyUnread(engine, session) {
+    const eng = engine || 'standard';
     const native = session.codexThreadId && historyCompletions.get(historyCodexKey(session.codexThreadId));
-    const agy = engine === 'antigravity' && session.nativeSessionId && historyCompletions.get(historyAgyKey(session.nativeSessionId));
-    const agyd = engine === 'antigravity-desktop' && session.nativeSessionId && historyCompletions.get(historyAgyDesktopKey(session.nativeSessionId));
-    return !!(native?.unread || agy?.unread || agyd?.unread || historyCompletions.get(historyRunKey(engine, session.id, session.rootDir))?.unread);
+    const agy = eng === 'antigravity' && session.nativeSessionId && historyCompletions.get(historyAgyKey(session.nativeSessionId));
+    const agyd = eng === 'antigravity-desktop' && session.nativeSessionId && historyCompletions.get(historyAgyDesktopKey(session.nativeSessionId));
+    return !!(native?.unread || agy?.unread || agyd?.unread || historyCompletions.get(historyRunKey(eng, session.id, session.rootDir))?.unread);
   }
 
   let histSidebar = null, histSidebarVisible = false;
@@ -9515,7 +9949,7 @@ const AiPanel = (() => {
       .then(res => {
         if (res?.ok && Array.isArray(res.sessions)) {
           standardDiskSessionsCache = res.sessions;
-          if (histSidebarVisible && isStandardEngine()) refreshHistInPlace();
+          if ((histSidebarVisible || historyPop?.isConnected) && isStandardEngine()) refreshHistInPlace();
         }
         return standardDiskSessionsCache;
       })
@@ -11106,11 +11540,12 @@ const AiPanel = (() => {
     return true;
   }
 
-  function deleteHistoryRecords(ids, targetRoot = workspaceRoot()) {
+  function deleteHistoryRecords(ids, targetRoot = workspaceRoot(), opts = {}) {
     const std = isStandardEngine();
     const resolvedRoot = normalizeConversationRoot(targetRoot) || normalizeConversationRoot(workspaceRoot());
     const rk = pathKey(resolvedRoot);
     const targetKey = std ? (resolvedRoot ? (LS_SESS + ':' + resolvedRoot) : sessKey()) : sessKey();
+    const capturedDiskRecords = opts?.capturedDiskRecords || null;
     for (const id of ids) {
       deletedSessionIds.add(id);
       standardTodos.delete((std ? targetKey : sessKey()) + '::' + id);
@@ -11127,7 +11562,20 @@ const AiPanel = (() => {
         }
       }
       if (resolvedRoot && typeof window.myIDE?.ai?.standard?.sessions?.delete === 'function') {
-        Promise.resolve(window.myIDE.ai.standard.sessions.delete(resolvedRoot, id)).catch(() => {});
+        if (capturedDiskRecords) {
+          const getFn = window.myIDE?.ai?.standard?.sessions?.get;
+          Promise.resolve(typeof getFn === 'function' ? getFn(resolvedRoot, id).catch(() => null) : null)
+            .then(got => {
+              if (got?.ok && got.session) capturedDiskRecords.set(rk + '::' + id, got.session);
+            })
+            .finally(() => {
+              if (deletedSessionIds.has(id)) {
+                Promise.resolve(window.myIDE.ai.standard.sessions.delete(resolvedRoot, id)).catch(() => {});
+              }
+            });
+        } else {
+          Promise.resolve(window.myIDE.ai.standard.sessions.delete(resolvedRoot, id)).catch(() => {});
+        }
       }
     }
     if (std) {
@@ -12393,7 +12841,7 @@ const AiPanel = (() => {
     loadedSessionKey=nextKey;
     if(!retained)clearSessionPermissions();
     refreshPermissions().catch(error=>MI.toast(error.message,'err'));
-    closeMention(); closeSlash(); closeSkill(); closePermPop(); aiContextMenu?.close();
+    closeMention(); closeSlash(); closeSkill(); closePermPop(); closeHistoryPop(); aiContextMenu?.close();
     msgs = [];
     curSessionId = null;
     dshSessionAccess = null;
@@ -14276,7 +14724,7 @@ const AiPanel = (() => {
     document.getElementById('ai-steer-submit')?.addEventListener('click',()=>submitRunningInput('steer'));
     renderImages();
     const newBtn = document.getElementById('ai-new');
-    if (newBtn) newBtn.onclick = () => startNewSession();
+    if (newBtn) newBtn.onclick = () => { closeHistoryPop(); startNewSession(); };
     const undoBtn = document.getElementById('ai-undo');
     if (undoBtn) undoBtn.onclick = undoCheckpoint;
     const permBtn = document.getElementById('ai-perm');

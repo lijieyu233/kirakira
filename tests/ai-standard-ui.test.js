@@ -2344,7 +2344,7 @@ async function test(name, fn) {
     }
   });
 
-  await test('19. 顶栏 #ai-history 下拉弹层支持在学习/全空间原地切换、搜索、新建、改名与删除历史会话', async () => {
+  await test('19. 顶栏 #ai-history 极简弹层：无标题栏/横幅、空白草稿过滤与静默切全部、⋯菜单、状态点右置、折叠蓝点透出与键盘导航', async () => {
     const f = createPanelFixture();
     const studyRoot = 'D:/study-hist-space';
     const otherDevRoot = 'D:/other-dev-project';
@@ -2359,17 +2359,6 @@ async function test(name, fn) {
       await f.w.AiPanel.setConfig({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
       const doc = f.w.document;
       const input = doc.getElementById('ai-input');
-
-      // 在其他工程预置 1 条跨工作区历史会话
-      f.w.localStorage.setItem('myide-ai-sessions:' + otherDevRoot, JSON.stringify([{
-        id: 's-other-1',
-        title: '其他项目旧讨论',
-        ts: Date.now() - 60000,
-        msgs: [
-          { role: 'user', content: '其他项目旧讨论', _text: '其他项目旧讨论' },
-          { role: 'assistant', content: '其他项目回答内容' },
-        ],
-      }]));
 
       // 在当前学习目录创建第 1 条会话
       input.value = '学习第一课笔记';
@@ -2393,7 +2382,9 @@ async function test(name, fn) {
       f.state.onEvent({ type: 'run_end', sessionId: s2, turnId: f.state.runs[1].turnId, status: 'done', text: '第二课回复正文' });
       await tick();
 
-      // 左侧 #panel-sessions 始终隐藏，直接点击右侧 AI 顶栏 #ai-history 打开弹层
+      // 再点顶部「+」留下一个未发消息、未落盘的空白草稿；此时无跨项目会话，应隐藏第 2 行与空白草稿
+      doc.getElementById('ai-new').click();
+      await tick();
       assert.equal(doc.getElementById('panel-sessions').classList.contains('hidden'), true);
       const histBtn = doc.getElementById('ai-history');
       assert(histBtn, 'AI 面板顶栏存在 #ai-history 按钮');
@@ -2403,114 +2394,249 @@ async function test(name, fn) {
       const pop = doc.querySelector('.ai-history-pop');
       assert(pop, '点击后弹出 .ai-history-pop');
       assert.equal(histBtn.getAttribute('aria-expanded'), 'true');
-      let rows = [...pop.querySelectorAll('.ai-history-pop-row')];
-      assert.equal(rows.length, 2, '默认仅列出当前学习目录的 2 条会话');
-      assert.equal(pop.querySelector('.ai-history-pop-row.is-active')?.dataset.sessionId, s2);
+      assert.equal(doc.activeElement, pop.querySelector('.ai-history-pop-filter'), '打开弹层自动聚焦搜索框');
+      assert.equal(pop.querySelector('.ai-history-pop-head'), null, '彻底移除独立标题栏');
+      assert.equal(pop.querySelector('[data-history-new]'), null, '彻底移除弹层内 + 新建按钮');
+      assert.equal(pop.querySelector('.ai-history-pop-quick-new'), null, '彻底移除虚线新建横幅');
+      assert.equal(pop.querySelector('.ai-history-pop-subbar').hidden, true, '无跨项目且未进归档/批量时隐藏第 2 行');
 
-      // 搜索过滤并点击第 1 条会话切换（同时自动关闭弹层，且停留在 study 空间）
-      const filterInput = pop.querySelector('.ai-history-pop-filter');
+      let rows = [...pop.querySelectorAll('.ai-history-pop-row')];
+      assert.equal(rows.length, 2, '空白「新会话」草稿被过滤，不占列表行');
+
+      // 注入 1 条跨工作区历史会话并重绘
+      f.w.localStorage.setItem('myide-ai-sessions:' + otherDevRoot, JSON.stringify([{
+        id: 's-other-1',
+        title: '其他项目旧讨论',
+        ts: Date.now() - 60000,
+        msgs: [
+          { role: 'user', content: '其他项目旧讨论', _text: '其他项目旧讨论' },
+          { role: 'assistant', content: '其他项目回答内容' },
+        ],
+      }]));
+      histBtn.click();
+      await tick();
+      histBtn.click();
+      await tick();
+
+      const popWithCross = doc.querySelector('.ai-history-pop');
+      assert.equal(popWithCross.querySelector('.ai-history-pop-subbar').hidden, false, '存在跨项目会话时显示第 2 行');
+      assert.equal(popWithCross.querySelector('[data-history-scope="current"]').textContent, '当前 (2)', '空白草稿不计入 当前 (N)');
+      assert.equal(popWithCross.querySelector('[data-history-scope="all"]').textContent, '全部 (3)');
+
+      // 搜索过滤并用键盘 ↑/↓/Enter 导航打开第 1 条会话（静默切换不弹成功 Toast）
+      const filterInput = popWithCross.querySelector('.ai-history-pop-filter');
       filterInput.value = '第一课';
       filterInput.dispatchEvent(new f.w.Event('input', { bubbles: true }));
-      rows = [...pop.querySelectorAll('.ai-history-pop-row')];
+      rows = [...popWithCross.querySelectorAll('.ai-history-pop-row')];
       assert.equal(rows.length, 1);
-      rows[0].querySelector('.ai-history-pop-open').click();
+
+      const toastBeforeSwitch = f.state.toasts.length;
+      popWithCross.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      assert(rows[0].classList.contains('is-kbd-focus'), 'ArrowDown 高亮选中行');
+      popWithCross.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       await until(() => f.w.AiPanel.aiState().current === s1);
-      assert.equal(doc.querySelector('.ai-history-pop'), null, '点击切换后自动关闭弹层');
+      assert.equal(doc.querySelector('.ai-history-pop'), null, 'Enter 打开高亮项并自动关闭弹层');
       assert(doc.getElementById('ai-msgs').textContent.includes('第一课回复正文'));
       assert.equal(spaceMode, 'study', '原地切换会话后仍留在学习空间');
+      assert.equal(f.state.toasts.length, toastBeforeSwitch, '常规切换会话静默不弹成功 Toast');
 
-      // 重新打开弹层：行内重命名 s2
+      // 在 s1 发起一轮后台运行，同时切到 s2，验证 running 状态点在右侧紧邻时间戳且标题左对齐
+      input.value = '后台运行任务';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 3);
+      const s1RunTurn = f.state.runs[2].turnId;
+      f.state.onEvent({ type: 'run_start', sessionId: s1, runId: 'r_h3', turnId: s1RunTurn });
+      await tick();
+
+      histBtn.click();
+      await tick();
+      const popRun = doc.querySelector('.ai-history-pop');
+      const rowS2Open = [...popRun.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
+      rowS2Open.querySelector('.ai-history-pop-open').click();
+      await until(() => f.w.AiPanel.aiState().current === s2);
+
+      // 打开弹层检验运行态蓝点位置与行菜单 ⋯ 单按钮
       histBtn.click();
       await tick();
       const pop2 = doc.querySelector('.ai-history-pop');
+      const rowS1 = [...pop2.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s1);
       const rowS2 = [...pop2.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
-      rowS2.querySelector('[data-pop-act="ren"]').click();
-      const renameInput = pop2.querySelector('.ai-history-pop-rename');
-      assert(renameInput, '展开行内重命名输入框');
+      assert.equal(rowS1.querySelectorAll('.ai-history-pop-act').length, 1, '行悬浮动作区只保留单一 ⋯ 按钮');
+      const s1OpenChildren = [...rowS1.querySelector('.ai-history-pop-open').children];
+      assert.equal(s1OpenChildren[0].classList.contains('ai-history-pop-title'), true, '标题位于行最左侧以保持笔直左对齐');
+      const s1Meta = rowS1.querySelector('.ai-history-pop-meta');
+      assert(s1Meta && s1OpenChildren.indexOf(s1Meta) > 0, '状态点与时间戳位于标题右侧');
+      const metaParts = [...s1Meta.children];
+      assert(metaParts[0].classList.contains('ai-history-pop-dot') && metaParts[0].classList.contains('running'), '运行蓝点紧邻时间戳左侧');
+      assert(metaParts[1].classList.contains('ai-history-pop-ts'), '时间戳位于最右侧');
+
+      // 后台完成 s1：应转为未读蓝点（unread）
+      f.state.onEvent({ type: 'text_delta', sessionId: s1, delta: '后台回答完成' });
+      f.state.onEvent({ type: 'run_end', sessionId: s1, turnId: s1RunTurn, status: 'done', text: '后台回答完成' });
+      await tick();
+      const rowS1Unread = [...pop2.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s1);
+      assert(rowS1Unread.querySelector('.ai-history-pop-meta .ai-history-pop-dot.unread'), '后台完成未查看时右侧显示未读蓝点');
+
+      // 测试 ↑/↓ 多行导航
+      pop2.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      pop2.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      assert.equal(pop2.querySelectorAll('.ai-history-pop-row.is-kbd-focus').length, 1);
+      const secondIdxRow = [...pop2.querySelectorAll('.ai-history-pop-row')][1];
+      assert(secondIdxRow.classList.contains('is-kbd-focus'), 'ArrowDown 移动到第 2 行');
+      pop2.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      assert([...pop2.querySelectorAll('.ai-history-pop-row')][0].classList.contains('is-kbd-focus'), 'ArrowUp 移回第 1 行');
+
+      // 通过行 ⋯ 菜单测试置顶、原地重命名（含 Esc 取消重命名）、删除与轻撤销
+      const rowS2Live = [...pop2.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
+      rowS2Live.querySelector('[data-pop-act="more"]').click();
+      await tick();
+      const ctxMenu = doc.getElementById('ctx-menu');
+      assert.equal(ctxMenu.classList.contains('hidden'), false, '点击行 ⋯ 打开完整上下文菜单');
+      assert(rowS2Live.classList.contains('is-menu-open'), '行菜单展开时标记 .is-menu-open');
+      const menuLabels = [...ctxMenu.querySelectorAll('.ctx-label')].map(el => el.textContent);
+      assert.deepEqual(menuLabels, ['打开会话', '置顶会话', '分叉会话', '重命名', '归档会话', '删除本地记录']);
+
+      // Esc 逐层关闭第 1 层：只关闭行子菜单，不关闭弹层
+      pop2.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      assert.equal(ctxMenu.classList.contains('hidden'), true, 'Esc 第 1 层仅关闭行子菜单');
+      assert(doc.querySelector('.ai-history-pop'), '关闭子菜单后弹层仍保持打开');
+      assert.equal(rowS2Live.classList.contains('is-menu-open'), false, '关闭菜单后移除 .is-menu-open');
+
+      // 再打开行 ⋯ 菜单点击置顶，验证置顶细图标也在右侧紧邻时间戳
+      rowS2Live.querySelector('[data-pop-act="more"]').click();
+      await tick();
+      ctxMenu.querySelector('[data-ctx-act="pin"]').click();
+      await tick();
+      const rowS2Pinned = [...pop2.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
+      assert(rowS2Pinned.classList.contains('is-pinned'), '置顶后标记 .is-pinned');
+      assert.equal(rowS2Pinned.querySelector('.ai-history-pop-open').firstElementChild.classList.contains('ai-history-pop-title'), true, '置顶会话标题仍保持第一列左对齐');
+      assert(rowS2Pinned.querySelector('.ai-history-pop-meta .ai-history-pop-pin-ic'), '置顶图标位于右侧 meta 区紧邻时间戳');
+
+      // 行菜单 -> 重命名：先 Esc 取消，再提交保存
+      rowS2Pinned.querySelector('[data-pop-act="more"]').click();
+      await tick();
+      ctxMenu.querySelector('[data-ctx-act="ren"]').click();
+      let renameInput = pop2.querySelector('.ai-history-pop-rename');
+      assert(renameInput, '点击重命名展开行内输入框');
+      renameInput.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await tick();
+      assert.equal(pop2.querySelector('.ai-history-pop-rename'), null, 'Esc 退出行内重命名且保持弹层打开');
+      assert(doc.querySelector('.ai-history-pop'), '退出行内重命名后弹层仍打开');
+
+      const rowS2ForRename = [...pop2.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
+      rowS2ForRename.querySelector('[data-pop-act="more"]').click();
+      await tick();
+      ctxMenu.querySelector('[data-ctx-act="ren"]').click();
+      renameInput = pop2.querySelector('.ai-history-pop-rename');
       renameInput.value = '第二课精讲-已改名';
-      renameInput.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      renameInput.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       await until(() => [...doc.querySelectorAll('.ai-history-pop-title')].some(el => el.textContent === '第二课精讲-已改名'));
 
-      // 行内删除已改名的 s2
-      const rowRenamed = [...doc.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
-      rowRenamed.querySelector('[data-pop-act="del"]').click();
+      // 行菜单 -> 删除本地记录 + 轻撤销还原
+      const rowRenamed = [...pop2.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s2);
+      rowRenamed.querySelector('[data-pop-act="more"]').click();
       await tick();
-      assert.equal(doc.querySelectorAll('.ai-history-pop-row').length, 1, '删除后当前目录仅剩 1 条会话');
-      const savedStudy = JSON.parse(f.w.localStorage.getItem('myide-ai-sessions:' + studyRoot) || '[]');
+      ctxMenu.querySelector('[data-ctx-act="del"]').click();
+      await tick();
+      assert.equal(pop2.querySelectorAll('.ai-history-pop-row').length, 1, '删除后当前目录仅剩 1 条会话');
+      let savedStudy = JSON.parse(f.w.localStorage.getItem('myide-ai-sessions:' + studyRoot) || '[]');
       assert.equal(savedStudy.some(x => x.id === s2), false);
+      const undoBar = pop2.querySelector('.ai-history-pop-undo');
+      assert.equal(undoBar.hidden, false, '删除后显示轻撤销条');
+      undoBar.querySelector('[data-history-undo]').click();
+      await tick();
+      assert.equal(undoBar.hidden, true, '点击撤销后收起撤销条');
+      assert.equal(pop2.querySelectorAll('.ai-history-pop-row').length, 2, '撤销后恢复已删除的会话');
+      savedStudy = JSON.parse(f.w.localStorage.getItem('myide-ai-sessions:' + studyRoot) || '[]');
+      assert.equal(savedStudy.some(x => x.id === s2), true);
 
-      // 切换到「全部」标签并点击跨工程会话 s-other-1
-      doc.querySelector('.ai-history-pop [data-history-scope="all"]').click();
+      // 切换到「全部」视图：验证分组展示、展开时不亮组头蓝点、折叠后组头透出蓝点、右上角 ⋯ 菜单切平铺/批量/归档
+      pop2.querySelector('[data-history-scope="all"]').click();
       await tick();
-      const rowOther = [...doc.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === 's-other-1');
-      assert(rowOther, '全部视图包含其他工作区会话');
-      rowOther.querySelector('.ai-history-pop-open').click();
-      await until(() => f.w.AiPanel.aiState().current === 's-other-1');
-      assert(doc.getElementById('ai-msgs').textContent.includes('其他项目回答内容'));
+      const studyGroupKey = studyRoot.toLowerCase();
+      let studyGroup = pop2.querySelector(`[data-pop-group="${studyGroupKey}"]`);
+      assert(studyGroup, '全部视图默认按项目分组展示');
+      assert.equal(studyGroup.querySelector('.ai-history-pop-dot'), null, '分组展开时组头不亮蓝点');
+      studyGroup.click();
+      await tick();
+      studyGroup = pop2.querySelector(`[data-pop-group="${studyGroupKey}"]`);
+      assert.equal(studyGroup.classList.contains('is-collapsed'), true, '支持点击项目分组折叠');
+      assert(studyGroup.querySelector('.ai-history-pop-dot'), '分组折叠且组内含未读/运行会话时，组头透出蓝点');
+      studyGroup.click();
+      await tick();
 
-      // 再次打开后点弹层「+ 新建」，开启新对话并关闭弹层；再开按 Escape 关闭
-      histBtn.click();
+      // 顶栏 ⋯ 菜单：切换按时间平铺 -> 再切回分组
+      pop2.querySelector('[data-history-menu]').click();
       await tick();
-      doc.querySelector('.ai-history-pop [data-history-new]').click();
+      assert(ctxMenu.querySelector('[data-ctx-act="group"]'), '全部视图 ⋯ 菜单含按项目分组开关');
+      ctxMenu.querySelector('[data-ctx-act="group"]').click();
       await tick();
-      assert.equal(doc.querySelector('.ai-history-pop'), null);
-      assert.notEqual(f.w.AiPanel.aiState().current, 's-other-1');
+      assert.equal(pop2.querySelectorAll('[data-pop-group]').length, 0, '取消分组后切为按时间平铺');
+      assert(pop2.querySelector('.ai-history-pop-ws'), '平铺态跨项目行显示工作区短标');
+      pop2.querySelector('[data-history-menu]').click();
+      await tick();
+      ctxMenu.querySelector('[data-ctx-act="group"]').click();
+      await tick();
+      assert(pop2.querySelectorAll('[data-pop-group]').length >= 1, '再次勾选恢复按项目分组');
 
-      histBtn.click();
+      // 顶栏 ⋯ 菜单：进入批量管理 -> Esc 退出批量 -> 再进批量归档当前目录会话 -> 切换已归档视图
+      pop2.querySelector('[data-history-scope="current"]').click();
       await tick();
-      doc.querySelector('.ai-history-pop').dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      assert.equal(doc.querySelector('.ai-history-pop'), null, 'Escape 关闭弹层');
+      pop2.querySelector('[data-history-menu]').click();
+      await tick();
+      ctxMenu.querySelector('[data-ctx-act="batch"]').click();
+      await tick();
+      assert.equal(pop2.querySelector('.ai-history-pop-batch-bar').hidden, false, '进入批量管理后展示底部批量操作栏');
+      assert(pop2.querySelector('[data-history-exit-batch]'), '第 2 行右侧出现批量中退出胶囊');
+
+      pop2.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      assert.equal(pop2.querySelector('.ai-history-pop-batch-bar').hidden, true, 'Esc 在批量模式下仅退出批量管理');
+      assert(doc.querySelector('.ai-history-pop'), '退出批量后弹层仍保持打开');
+
+      pop2.querySelector('[data-history-menu]').click();
+      await tick();
+      ctxMenu.querySelector('[data-ctx-act="batch"]').click();
+      await tick();
+      pop2.querySelector('[data-batch-all]').click();
+      await tick();
+      await pop2.querySelector('[data-batch-archive]').click();
+      await tick();
+      pop2.querySelector('[data-batch-done]').click();
+      await tick();
+
+      // ⋯ 菜单切入已归档会话视图（此时保留着 s-other-1 活跃会话），查看后再退出已归档
+      pop2.querySelector('[data-history-menu]').click();
+      await tick();
+      const archEntry = ctxMenu.querySelector('[data-ctx-act="archived"]');
+      assert(archEntry, '⋯ 菜单包含已归档入口');
+      archEntry.click();
+      await tick();
+      assert(pop2.querySelector('[data-history-exit-archive]'), '第 2 行右侧露出已归档退出胶囊');
+      assert(pop2.querySelectorAll('.ai-history-pop-row').length >= 1, '已归档视图展示刚才归档的会话');
+
+      // Esc 最终关闭弹层并恢复焦点到 #ai-history
+      pop2.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      assert.equal(doc.querySelector('.ai-history-pop'), null, '无子状态时 Esc 关闭弹层');
       assert.equal(histBtn.getAttribute('aria-expanded'), 'false');
 
-      // 升级能力验收：置顶、分组折叠、归档切换、空当前目录自动切全部 + 顶部新建入口、批量归档
-      f.w.App.root = studyRoot;
-      f.w.AiPanel.onEditorProjectChange({ followEditor: true });
-      await tick();
-      histBtn.click();
-      await tick();
-      const pop3 = doc.querySelector('.ai-history-pop');
-      const s1Row = [...pop3.querySelectorAll('.ai-history-pop-row')].find(el => el.dataset.sessionId === s1);
-      assert(s1Row, '切回学习目录可见 s1');
-      s1Row.querySelector('[data-pop-act="pin"]').click();
-      await tick();
-      assert(pop3.querySelector('.ai-history-pop-row.is-pinned'), '点击置顶后高亮显示置顶会话');
-
-      pop3.querySelector('[data-history-scope="all"]').click();
-      await tick();
-      const firstGroup = pop3.querySelector('[data-pop-group]');
-      assert(firstGroup, '全部视图默认按项目分组折叠展示');
-      firstGroup.click();
-      await tick();
-      assert.equal(pop3.querySelector('[data-pop-group]')?.classList.contains('is-collapsed'), true, '支持点击项目分组折叠/展开');
-      firstGroup.click();
-      await tick();
-
-      // 切回「当前」再进入批量模式：选中当前目录会话并归档（保留其他项目 s-other-1 用于后续空目录自动切全部验证）
-      pop3.querySelector('[data-history-scope="current"]').click();
-      await tick();
-      pop3.querySelector('[data-history-batch]').click();
-      await tick();
-      pop3.querySelector('[data-batch-all]').click();
-      await tick();
-      pop3.querySelector('[data-batch-archive]').click();
-      await tick();
-      pop3.querySelector('[data-batch-done]').click();
-      await tick();
-
-      pop3.querySelector('[data-history-archived]').click();
-      await tick();
-      assert(pop3.querySelectorAll('.ai-history-pop-row').length >= 1, '已归档视图展示刚才归档的会话');
-      histBtn.click();
-      await tick();
-
+      // 当前目录真实会话为 0 且存在跨项目会话时：静默切到全部（无横幅），手动点 当前 (0) 显示空态与查看全部按钮
       f.w.App.root = 'D:/empty-study-folder';
       f.w.AiPanel.onEditorProjectChange({ followEditor: true });
       await tick();
       histBtn.click();
       await tick();
       const popEmpty = doc.querySelector('.ai-history-pop');
-      assert(popEmpty.querySelector('[data-history-quick-new]'), '当前目录 0 条时自动切全部并在顶部提供新建快捷行');
-      assert(popEmpty.querySelector('[data-history-scope="all"]').classList.contains('is-active'));
+      assert.equal(popEmpty.querySelector('.ai-history-pop-quick-new'), null, '静默切到全部时不展示提示横幅');
+      assert(popEmpty.querySelector('[data-history-scope="all"]').classList.contains('is-active'), '当前目录 0 条时静默切到全部');
+      assert.equal(popEmpty.querySelector('[data-history-scope="current"]').textContent, '当前 (0)');
+
+      popEmpty.querySelector('[data-history-scope="current"]').click();
+      await tick();
+      const switchAllBtn = popEmpty.querySelector('[data-history-switch-all]');
+      assert(switchAllBtn, '手动点 当前 (0) 显示极简空态 + 查看全部轻按钮');
+      switchAllBtn.click();
+      await tick();
+      assert(popEmpty.querySelector('[data-history-scope="all"]').classList.contains('is-active'), '点击查看全部按钮切回全部');
     } finally {
       f.close();
     }

@@ -60,7 +60,7 @@ body.style-atom .tab.active {
 }
 
 /* 绝对扁平的序列铭牌与状态徽章（严禁电木厚底） */
-body.style-atom :is(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge, .ai-history-pop-scope) {
+body.style-atom :is(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge) {
   border-radius: 999px;
   border: 1.5px solid color-mix(in srgb, var(--border) 72%, transparent);
   box-shadow: none;
@@ -553,7 +553,7 @@ body.style-cyber .tab.active {
 }
 
 /* 绝对扁平的信号状态徽章（严禁切角实心或外发光投影） */
-body.style-cyber :is(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge, .ai-history-pop-scope) {
+body.style-cyber :is(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge) {
   border-radius: 2px;
   border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 52%, var(--border));
   box-shadow: none;
