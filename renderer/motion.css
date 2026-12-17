@@ -380,18 +380,18 @@ details.ai-tool-group[open] > .ai-tool-group-items {
   animation: mi-float-in var(--dur-fast) var(--ease-out);
 }
 
-:where(.ql-card .ql-open, .shelf-card, .remote-ov-card) {
+:where(.ql-card .ql-open, .shelf-card) {
   transition:
     transform var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out);
 }
 
-:where(.ql-card .ql-open, .shelf-card, .remote-ov-card):hover {
+:where(.ql-card .ql-open, .shelf-card):hover {
   transform: translateY(-2px);
 }
 
-:where(.ql-card .ql-open, .shelf-card, .remote-ov-card):active {
+:where(.ql-card .ql-open, .shelf-card):active {
   transform: translateY(0) scale(0.985);
 }
 

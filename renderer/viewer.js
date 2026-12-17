@@ -5,6 +5,17 @@ const Viewer = (() => {
   const mainTabActions = document.getElementById('tab-common-actions');
   const mainFileActions = document.getElementById('tab-actions');
   const isBookTab = (t) => !!t && (!!t.reader || !!t.readingPdf || !!t.readingDocx || !!t.lockedBook);
+  function parseRemoteUri(value) {
+    if (typeof value !== 'string' || !value.startsWith('remote://')) return null;
+    const rest = value.slice(9);
+    const slash = rest.indexOf('/');
+    if (slash <= 0) return null;
+    let sid = '';
+    try { sid = decodeURIComponent(rest.slice(0, slash)); } catch { return null; }
+    const remotePath = rest.slice(slash);
+    if (!remotePath.startsWith('/')) return null;
+    return { sid, remotePath };
+  }
   // 标签栏隐藏了原生滚动条（CSS），滚动交给滚轮：鼠标在标签上上下滚 = 左右滚。
   // IDE 惯例；一条灰滚动条比它下面的几个标签还抢眼（用户截图反馈）。
   if (tabScroll) {
@@ -660,14 +671,16 @@ const Viewer = (() => {
       }
       if(options.intent!=='browse')keepTab(target);
       if(options.focusRequest)navigationFocus.set(target.id,options.focusRequest);
+      if(Number.isInteger(options.line)&&options.line>0)target.restoreLine=options.line;
       if(replacePane && !replacePane.tabIds.includes(target.id)) replacePane.tabIds.push(target.id);
-      if(target!==currentTab())activate(tabs.indexOf(target),{history:false});else renderTabActions();
+      if(target!==currentTab())activate(tabs.indexOf(target),{history:false});else { renderTabActions(); if(target.restoreLine)restoreSessionPosition(target); }
       if(replaceDirTab && tabs.includes(replaceDirTab) && replaceDirTab !== target && (!paneLayout?.visible || paneFor(target) === replacePane)) commitClose([replaceDirTab]);
       // 已打开的标签也要同步树高亮（否则高亮不切换）
-      if (window.Tree&&options.reveal!==false) Tree.reveal(path);
+      if (window.Tree&&options.reveal!==false&&!parseRemoteUri(path)) Tree.reveal(path);
       return;
     }
     const tab = { id: ++nextTabId, editRevision: 0, savedRevision: 0, path, name, retention:'regular', dirty: false, content: null, mode: null, error: null, tooLarge: false, binary: false, encoding: 'utf8' };
+    if(Number.isInteger(options.line)&&options.line>0)tab.restoreLine=options.line;
     tab.reader=options.reader===true||(!options.readingPdf&&!options.readingDocx&&!!window.Reader?.archive(path));
     if(options.readingPdf)tab.readingPdf=true;
     if(options.readingDocx)tab.readingDocx=true;
@@ -690,9 +703,10 @@ const Viewer = (() => {
     activate(tabs.indexOf(tab),{history:false});
     if (replaceDirTab && tabs.includes(replaceDirTab)) commitClose([replaceDirTab]);
     // 树定位（打开文件后展开目录链并高亮）
-    if (window.Tree&&options.reveal!==false) Tree.reveal(path);
+    if (window.Tree&&options.reveal!==false&&!parseRemoteUri(path)) Tree.reveal(path);
     tab.loadPromise = MI.perf('viewer.openFile ' + name, () => loadTab(tab), 500);
     await tab.loadPromise;
+    if(tab.restoreLine && tab === currentTab()) await restoreSessionPosition(tab);
   }
 
   // 在中间主区以只读网格标签页打开文件夹（支持分屏、面包屑下钻、多标签共存与复用同步）
@@ -1447,8 +1461,21 @@ const Viewer = (() => {
 
   const markdownImageUploads = new WeakSet();
 
-  // 地址栏方案 1：项目内相对面包屑（项目内裁去工作区前缀，超深折叠中段；项目外保留末两级目录），同时保留每段完整目录路径供点击跳回网格视图。
+  // 地址栏方案 1：项目内相对面包屑；遇到 remote:// 时剥离协议前缀，只显示真实远程路径
   function buildFileBreadcrumb(fullPath, fallbackName) {
+    const remoteInfo = parseRemoteUri(fullPath);
+    if (remoteInfo) {
+      const parts = remoteInfo.remotePath.split('/').filter(Boolean);
+      const fileName = parts.pop() || fallbackName || remoteInfo.remotePath;
+      const built = [];
+      let acc = '';
+      for (const part of parts) {
+        acc += '/' + part;
+        built.push({ label: part, path: acc, isRemoteDir: true, remoteSid: remoteInfo.sid });
+      }
+      const dirSegs = built.length <= 3 ? built : [{ label: '…', path: '' }, ...built.slice(-2)];
+      return { dirSegs, fileName, remoteInfo };
+    }
     const raw = String(fullPath || '');
     const norm = window.DocumentPaths ? DocumentPaths.normalize(raw) : raw.replace(/\\/g, '/').replace(/\/+$/, '');
     const isPosixAbs = norm.startsWith('/');
@@ -1512,7 +1539,10 @@ const Viewer = (() => {
     filePath.className = 'file-actions-path';
     filePath.title = tab.path;
     filePath.setAttribute('aria-label', tab.path + '，点击目录打开网格视图，点击文件名复制完整路径');
-    const { dirSegs, fileName } = buildFileBreadcrumb(tab.path, tab.name);
+    const { dirSegs, fileName, remoteInfo } = buildFileBreadcrumb(tab.path, tab.name);
+    const displayFullPath = remoteInfo ? remoteInfo.remotePath : tab.path;
+    filePath.title = displayFullPath;
+    filePath.setAttribute('aria-label', displayFullPath + '，点击文件名复制完整路径');
     dirSegs.forEach((seg, idx) => {
       const s = document.createElement('span');
       const clickable = !!seg.path && seg.label !== '…';
@@ -1522,9 +1552,15 @@ const Viewer = (() => {
         s.dataset.dirPath = seg.path;
         s.setAttribute('role', 'button');
         s.tabIndex = 0;
-        s.title = seg.path + '（点击在网格视图打开，Ctrl+点击新标签打开）';
+        s.title = seg.isRemoteDir
+          ? (seg.path + '（点击在远程文件面板中打开此目录）')
+          : (seg.path + '（点击在网格视图打开，Ctrl+点击新标签打开）');
         const jumpDir = (ev) => {
           ev.stopPropagation();
+          if (seg.isRemoteDir) {
+            window.RemotePanel?.locateRemotePath?.(seg.remoteSid, seg.path);
+            return;
+          }
           void openDir(seg.path, {
             newTab: !!(ev.ctrlKey || ev.metaKey),
             reuseDirTab: !(ev.ctrlKey || ev.metaKey),
@@ -1548,7 +1584,7 @@ const Viewer = (() => {
     nameBtn.className = 'file-actions-name-wrap';
     nameBtn.setAttribute('role', 'button');
     nameBtn.tabIndex = 0;
-    nameBtn.title = tab.path + '（点击复制完整路径）';
+    nameBtn.title = displayFullPath + '（点击复制完整路径）';
     const name = document.createElement('span');
     name.className = 'file-actions-name';
     name.textContent = fileName;
@@ -1563,7 +1599,7 @@ const Viewer = (() => {
     const copyFullPath = async (e) => {
       e.stopPropagation();
       try {
-        await window.MI?.copyText?.(tab.path);
+        await window.MI?.copyText?.(displayFullPath);
       } catch {
         return;
       }
@@ -1591,6 +1627,23 @@ const Viewer = (() => {
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); void copyFullPath(ev); }
     };
     fileActions.prepend(filePath);
+    if (remoteInfo) {
+      const serverName = window.RemotePanel?.getSessionName?.(remoteInfo.sid) || 'SSH';
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'vt-btn remote-back-btn';
+      backBtn.dataset.editorShortcut = 'back-to-remote';
+      backBtn.title = '返回远程服务器（' + serverName + '）';
+      backBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3.5L6 8l4.5 4.5"/></svg>';
+      const srv = document.createElement('span');
+      srv.className = 'remote-back-srv';
+      srv.textContent = serverName;
+      const lbl = document.createElement('span');
+      lbl.textContent = '返回远程';
+      backBtn.append(srv, lbl);
+      backBtn.onclick = (e) => { e.stopPropagation(); window.App?.setTool?.('remote'); };
+      fileActions.prepend(backBtn);
+    }
     const acts = document.createElement('div');
     acts.className = 'ed-actions';
     if(tab.retention==='preview'){const keep=document.createElement('button');keep.className='tb-btn';keep.textContent='保留标签';keep.dataset.shortcutAction='keep-tab';keep.onclick=()=>Shortcuts.execute('keep-tab',Shortcuts.context(tab));tabActions.appendChild(keep);}
@@ -1722,16 +1775,19 @@ const Viewer = (() => {
       ex.innerHTML = ACT_IC.export + '导出 HTML';
       ex.title = '导出为单文件 HTML，保存在当前 md 所在目录（同名 .html）';
       ex.onclick = (e) => { e.stopPropagation(); if (window.MdExport) void MdExport.exportTab(tab, { nextToSource: true }); };
-      const upload = document.createElement('button');
-      upload.type = 'button';
-      upload.className = 'vt-btn';
-      upload.dataset.mdUploadImages = '';
-      const uploading = markdownImageUploads.has(tab);
-      upload.disabled = uploading || tab.content == null || !!tab.error;
-      upload.innerHTML = ACT_IC.upload + (uploading ? '上传中…' : '上传本地图片');
-      upload.title = '上传当前 Markdown 的本地图片到 COS，并替换成图片链接';
-      upload.onclick = () => { void uploadMarkdownImages(tab); };
-      acts.append(upload, ex);
+      if (!remoteInfo) {
+        const upload = document.createElement('button');
+        upload.type = 'button';
+        upload.className = 'vt-btn';
+        upload.dataset.mdUploadImages = '';
+        const uploading = markdownImageUploads.has(tab);
+        upload.disabled = uploading || tab.content == null || !!tab.error;
+        upload.innerHTML = ACT_IC.upload + (uploading ? '上传中…' : '上传本地图片');
+        upload.title = '上传当前 Markdown 的本地图片到 COS，并替换成图片链接';
+        upload.onclick = () => { void uploadMarkdownImages(tab); };
+        acts.append(upload);
+      }
+      acts.append(ex);
     } else if (isDrawio(tab.name) && ['drawio', 'edit'].includes(tab.mode)) {
       const source = tab.mode === 'drawio';
       const toggle = document.createElement('button');
@@ -1772,8 +1828,8 @@ const Viewer = (() => {
       acts.appendChild(btnBack);
     }
 
-    // HTML：浏览器空间打开 / 独立小窗预览 / 系统默认浏览器打开
-    if (/\.(html|htm)$/i.test(tab.name)) {
+    // HTML：本地文件支持内置浏览器/系统打开
+    if (/\.(html|htm)$/i.test(tab.name) && !remoteInfo) {
       const fileUrl = 'file:///' + tab.path.split('\\').join('/');
       const btnInner = document.createElement('button');
       btnInner.className = 'vt-btn';
@@ -1812,8 +1868,8 @@ const Viewer = (() => {
       acts.appendChild(btnBrowser);
     }
 
-    // Office（新旧格式）：系统默认程序打开（预览保真度有限时的兜底出口）
-    if (OFFICE_EXTS.has(ext) || OFFICE_OLD_EXTS.has(ext)) {
+    // Office（新旧格式）：系统默认程序打开（仅限本地文件）
+    if ((OFFICE_EXTS.has(ext) || OFFICE_OLD_EXTS.has(ext)) && !remoteInfo) {
       const btnOffice = document.createElement('button');
       btnOffice.className = 'vt-btn';
       btnOffice.innerHTML = ACT_IC.external + '系统打开';
@@ -1824,13 +1880,19 @@ const Viewer = (() => {
 
     if (acts.children.length) fileActions.appendChild(acts);
 
-    // 「定位」对任意文件类型都可用。
+    // 「定位」：本地打开资源管理器，远程跳回远程文件面板并选中对应文件。
     const loc = document.createElement('button');
     loc.className = 'tab-locate';
     loc.innerHTML = ACT_IC.locate;
-    loc.title = '在资源管理器中显示：' + tab.path;
-    loc.setAttribute('aria-label', '在资源管理器中显示当前文件');
-    loc.onclick = (e) => { e.stopPropagation(); window.myIDE.shell.showInFolder(tab.path); };
+    if (remoteInfo) {
+      loc.title = '在远程文件列表中定位：' + remoteInfo.remotePath;
+      loc.setAttribute('aria-label', '在远程文件列表中定位当前文件');
+      loc.onclick = (e) => { e.stopPropagation(); window.RemotePanel?.locateRemotePath?.(remoteInfo.sid, remoteInfo.remotePath); };
+    } else {
+      loc.title = '在资源管理器中显示：' + tab.path;
+      loc.setAttribute('aria-label', '在资源管理器中显示当前文件');
+      loc.onclick = (e) => { e.stopPropagation(); window.myIDE.shell.showInFolder(tab.path); };
+    }
     tabActions.appendChild(loc);
   }
 
@@ -2083,7 +2145,10 @@ const Viewer = (() => {
       // 中键关闭（浏览器/PyCharm 习惯；锁定书籍不可关闭）
       el.onauxclick = (e) => { if (e.button === 1 && !t.lockedBook) { e.preventDefault(); closePaneTab(owner,t); } };
       el.oncontextmenu = (e) => { e.preventDefault(); if(owner)focusPane(owner);ctxTabMenu(e.clientX, e.clientY, t); };
-      el.title = t.path;
+      const remoteMeta = parseRemoteUri(t.path);
+      el.title = remoteMeta
+        ? ('[' + (window.RemotePanel?.getSessionName?.(remoteMeta.sid) || 'SSH') + '] ' + remoteMeta.remotePath)
+        : t.path;
       if(owner){const following=owner.tabIds.slice(owner.tabIds.indexOf(t.id)+1).map(id=>owner.strip.querySelector('.tab[data-tab-id="'+id+'"]')).find(Boolean);owner.strip.insertBefore(el,following||null);}else tabScroll.appendChild(el);
     };
     if(paneLayout?.visible){for(const group of paneLayout.groups)for(const id of group.tabIds){const tab=tabs.find(t=>t.id===id);if(tab)renderTab(tab,tabs.indexOf(tab),group);}}else tabs.forEach((tab,i)=>renderTab(tab,i,null));

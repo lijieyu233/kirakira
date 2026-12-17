@@ -2439,7 +2439,7 @@ window.PdfReader = (() => {
 
         if (buffer) {
           docParams = { data: new Uint8Array(buffer), ...cMapOpts };
-        } else if (window.myIDE?.fs?.readRange && window.myIDE?.fs?.fileSize && pdfjsLib.PDFDataRangeTransport) {
+        } else if (!String(path || '').startsWith('remote://') && window.myIDE?.fs?.readRange && window.myIDE?.fs?.fileSize && pdfjsLib.PDFDataRangeTransport) {
           const stat = await window.myIDE.fs.fileSize(path);
           if (disposed) return;
           if (!stat?.ok) throw Error(stat?.error || '无法读取 PDF 文件信息');

@@ -36,12 +36,12 @@
 :is(#remote-main,#panel-remote,.remote-form) button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 #remote-main .remote-primary,.remote-form .m-ok { color:var(--on-accent); border-color:var(--accent); background:var(--accent); font-weight:500; }
 #remote-main .remote-primary:hover:not(:disabled),.remote-form .m-ok:hover:not(:disabled) { background:color-mix(in srgb,var(--accent) 88%,var(--text-bright)); border-color:color-mix(in srgb,var(--accent) 88%,var(--text-bright)); color:var(--on-accent); }
-.remote-toolbar { display:flex; align-items:center; justify-content:space-between; gap:1em; min-height:4em; padding:.5em 1.23em; flex-wrap:wrap; border-bottom:1px solid var(--border-pane,color-mix(in srgb,var(--border) 60%,transparent)); background:var(--bg-panel); }
-.remote-identity { display:flex; align-items:flex-start; gap:.65em; min-width:0; flex:1 1 13em; }.remote-identity>div { min-width:0; }
-.remote-identity-icon { display:grid; place-items:center; width:1.35em; height:1.5em; flex:0 0 auto; color:var(--text-dim); }
-.remote-title-line { display:flex; align-items:center; gap:.65em; min-width:0; }#remote-title { font-size:1em; line-height:1.35; color:var(--text-bright); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-#remote-endpoint { display:block; margin-top:.2em; color:var(--text-dim); font:.86em var(--font-mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.remote-toolbar-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5em; font-size:.92em; }#remote-connect { min-width:5.4em; }
+.remote-toolbar { display:flex; align-items:center; justify-content:space-between; gap:1em; min-height:3.35em; padding:.38em 1.15em; flex-wrap:wrap; border-bottom:1px solid var(--border-pane,color-mix(in srgb,var(--border) 60%,transparent)); background:var(--bg-panel); }
+.remote-identity { display:flex; align-items:center; gap:.6em; min-width:0; flex:1 1 13em; }.remote-identity>div { min-width:0; }
+.remote-identity-icon { display:grid; place-items:center; width:1.35em; height:1.35em; flex:0 0 auto; color:var(--text-dim); }
+.remote-title-line { display:flex; align-items:center; gap:.55em; min-width:0; }#remote-title { font-size:.98em; line-height:1.25; color:var(--text-bright); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#remote-endpoint { display:block; margin-top:.1em; color:var(--text-dim); font:.82em var(--font-mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.remote-toolbar-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.45em; font-size:.9em; }#remote-connect { min-width:5.2em; }
 #remote-main .remote-muted { color:var(--text-dim); border-color:transparent; background:transparent; }
 #remote-main #remote-disconnect { color:var(--text-dim); border-color:transparent; background:transparent; }
 #remote-main #remote-disconnect:hover:not(:disabled) { color:var(--red); background:color-mix(in srgb,var(--red) 12%,transparent); border-color:color-mix(in srgb,var(--red) 32%,transparent); }
@@ -55,8 +55,8 @@
 #remote-notice { display:block; flex:1; min-width:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; color:var(--text-dim); font-size:.85em; }
 #remote-notice:empty { display:none; }
 .remote-form-error { color:var(--del-text); overflow-wrap:anywhere; }
-.remote-workspace-bar { display:flex; align-items:center; justify-content:space-between; gap:1em; flex-wrap:wrap; min-height:2.95em; padding:0 1.23em; border-bottom:1px solid var(--border-pane,color-mix(in srgb,var(--border) 55%,transparent)); background:var(--bg-panel); }
-.remote-tabs { display:flex; align-self:stretch; gap:1.4em; }#remote-main .remote-tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:var(--text-dim); min-height:2.85em; padding:.35em .15em; font-size:1em; font-weight:500; }#remote-main .remote-tabs button.active { color:var(--text-bright); border-bottom-color:var(--accent); }
+.remote-workspace-bar { display:flex; align-items:center; justify-content:space-between; gap:1em; flex-wrap:wrap; min-height:2.7em; padding:0 1.15em; border-bottom:1px solid var(--border-pane,color-mix(in srgb,var(--border) 55%,transparent)); background:var(--bg-panel); }
+.remote-tabs { display:flex; align-self:stretch; gap:1.3em; }#remote-main .remote-tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:var(--text-dim); min-height:2.65em; padding:.28em .15em; font-size:.96em; font-weight:500; }#remote-main .remote-tabs button.active { color:var(--text-bright); border-bottom-color:var(--accent); }
 .remote-session-picker { display:flex; align-items:center; gap:.6em; min-width:0; margin-left:auto; color:var(--text-dim); font-size:.85em; }
 #remote-sessions {
   appearance:none; -webkit-appearance:none;
@@ -134,12 +134,12 @@
 .remote-terminal-footer { display:flex; align-items:center; justify-content:space-between; gap:1em; min-height:2.55em; flex-shrink:0; padding:.3em 8.3em .3em 1.45em; font-size:.85em; background:var(--bg-tabbar); color:var(--text-dim); border-top:1px solid var(--border-pane,color-mix(in srgb,var(--border) 45%,transparent)); }.remote-terminal-footer kbd { font:inherit; color:var(--text-dim); }
 #remote-terminal-area:has(#remote-terminal-empty:not([hidden])) .remote-terminal-footer { display:none; }
 .remote-empty { padding:1.8em 1em; color:var(--text-dim); line-height:1.7; text-align:center; font-size:.9em; }
-#remote-files { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:1em; padding:1em 1.2em; flex:1; min-height:0; overflow:auto; }
+#remote-files { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.85em; padding:.75em 1.1em; flex:1; min-height:0; overflow:auto; }
 .remote-file-pane { display:flex; flex-direction:column; min-width:0; min-height:15em; border:1px solid var(--border-pane,color-mix(in srgb,var(--text) 10%,transparent)); border-radius:var(--island-radius,10px); overflow:hidden; background:var(--bg); }
-.remote-file-heading { display:flex; align-items:center; gap:.7em; padding:.9em; background:var(--bg-tabbar); border-bottom:1px solid var(--border-pane,color-mix(in srgb,var(--text) 7%,transparent)); }.remote-file-heading strong { display:block; font-size:1em; font-weight:600; color:var(--text-bright); }.remote-file-heading small { display:block; margin-top:.3em; font-size:.78em; color:var(--text-dim); }
-.remote-pane-icon { width:2.6em; height:2.6em; }.remote-pane-icon svg.ic { width:1.3em; height:1.3em; }#remote-main .remote-transfer-action { color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,transparent); border-color:color-mix(in srgb,var(--accent) 24%,transparent); }
-.remote-path-bar { display:flex; align-items:center; gap:.35em; padding:.85em .75em .4em; }.remote-path-bar input { flex:1; width:0; min-width:3em!important; font-family:var(--font-mono)!important; font-size:.88em!important; }#remote-main .remote-path-bar button { font-size:.85em; padding:.45em .55em; }
-.remote-file-tools { display:flex; align-items:center; gap:.25em; padding:.2em .75em .65em; flex-wrap:wrap; }#remote-main .remote-file-tools button { border-color:transparent; background:transparent; color:var(--text-dim); font-size:.85em; padding:.3em .6em; }#remote-main .remote-file-tools button:hover:not(:disabled) { color:var(--text); background:var(--bg-hover); }
+.remote-file-heading { display:flex; align-items:center; gap:.55em; padding:.48em .75em; background:var(--bg-tabbar); border-bottom:1px solid var(--border-pane,color-mix(in srgb,var(--text) 7%,transparent)); }.remote-file-heading>div { display:flex; align-items:baseline; gap:.5em; min-width:0; flex-wrap:wrap; }.remote-file-heading strong { font-size:.96em; font-weight:600; color:var(--text-bright); }.remote-file-heading small { font-size:.78em; color:var(--text-dim); }
+.remote-pane-icon { width:2.05em; height:2.05em; }.remote-pane-icon svg.ic { width:1.15em; height:1.15em; }#remote-main .remote-transfer-action { color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,transparent); border-color:color-mix(in srgb,var(--accent) 24%,transparent); min-height:1.95em; padding:.22em .68em; font-size:.86em; }
+.remote-path-bar { display:flex; align-items:center; gap:.35em; padding:.5em .7em .28em; }.remote-path-bar input { flex:1; width:0; min-width:3em!important; font-family:var(--font-mono)!important; font-size:.86em!important; padding:.3em .55em!important; }#remote-main .remote-path-bar button { font-size:.84em; min-height:2em; padding:.26em .55em; }
+.remote-file-tools { display:flex; align-items:center; gap:.2em; padding:.12em .7em .42em; flex-wrap:wrap; }#remote-main .remote-file-tools button { border-color:transparent; background:transparent; color:var(--text-dim); font-size:.84em; min-height:1.85em; padding:.2em .52em; }#remote-main .remote-file-tools button:hover:not(:disabled) { color:var(--text); background:var(--bg-hover); }
 .remote-file-columns { display:flex; justify-content:space-between; gap:1em; padding:.65em 1em .65em 2.9em; font-size:.78em; color:var(--text-dim); border-block:1px solid var(--border-pane,color-mix(in srgb,var(--text) 6%,transparent)); background:color-mix(in srgb,var(--text) 2%,transparent); }
 /* 文件列表的右键菜单。复用全局 .ctx-item / .ctx-sep 的观感，但容器单独定位 ——
    它挂在 body 上（列表有 overflow:auto，放在列表里会被裁掉）。 */
@@ -159,13 +159,13 @@
 .remote-file-menu .ctx-item:disabled { opacity: .45; cursor: default; }
 .remote-file-menu .ctx-item.danger:hover:not(:disabled) { background: var(--red); }
 .remote-file-menu .ctx-sep { height: 1px; margin: 4px 2px; background: var(--border-pane); }
-.remote-file-list { flex:1; min-height:5em; overflow:auto; padding:.4em; }.remote-file { display:flex; align-items:center; gap:.6em; min-height:2.6em; padding:.6em; border:0; border-radius:var(--ui-radius,6px); background:none; color:var(--text); font:inherit; width:100%; box-sizing:border-box; text-align:left; cursor:pointer; }.remote-file:hover { background:var(--bg-hover); }.remote-file.selected { background:color-mix(in srgb,var(--accent) 12%,transparent); color:var(--text-bright); }.remote-file:focus-visible { outline:1px solid var(--accent); outline-offset:-1px; }
-.remote-file>.remote-file-icon { display:flex; color:var(--text-dim); }.remote-file.selected>.remote-file-icon { color:var(--accent); }.remote-file-name { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.92em; }.remote-file small { flex:0 0 auto; color:var(--text-dim); font-size:.78em; font-variant-numeric:tabular-nums; }
+.remote-file-list { flex:1; min-height:5em; overflow:auto; scrollbar-gutter:stable; padding:.35rem .5rem; }.remote-file { display:flex; align-items:center; gap:.55rem; min-height:2.45em; padding:0 .6rem; border:0; border-radius:var(--ui-radius,6px); background:none; color:var(--text); font:inherit; width:100%; box-sizing:border-box; text-align:left; cursor:pointer; }.remote-file:hover { background:var(--bg-hover); }.remote-file.selected { background:color-mix(in srgb,var(--accent) 12%,transparent); color:var(--text-bright); }.remote-file:focus-visible { outline:1px solid var(--accent); outline-offset:-1px; }
+.remote-file>.remote-file-icon { display:flex; flex:0 0 1.12em; align-items:center; justify-content:center; color:var(--text-dim); }.remote-file.selected>.remote-file-icon { color:var(--accent); }.remote-file-name { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.92em; }.remote-file .remote-file-size { color:var(--text-dim); font-size:.78em; font-variant-numeric:tabular-nums; }
 /* 行内「算大小」：常显但弱化（默认 .45，不抢「大小」列的注意力），悬停/选中/聚焦提亮。
    不做成「纯 hover 才出现」—— 用户第一眼得看见「这一行可以单独算」，
    藏起来等于没有（2026-10-29 用户明确要「单独计算按钮」）。
    触屏没有 hover，:focus-within 保证键盘/触屏也能拿到。 */
-.remote-file-calc { flex:0 0 auto; padding:.15em .5em; border:1px solid var(--border-pane,color-mix(in srgb,var(--text) 12%,transparent)); border-radius:var(--ui-radius,6px); background:transparent; color:var(--text-dim); font:inherit; font-size:.75em; line-height:1.5; cursor:pointer; opacity:.45; transition:opacity .12s, color .12s, border-color .12s; }
+.remote-file-calc { flex:0 0 auto; padding:.1em .45em; border:1px solid var(--border-pane,color-mix(in srgb,var(--text) 12%,transparent)); border-radius:var(--ui-radius,6px); background:transparent; color:var(--text-dim); font:inherit; font-size:.74em; line-height:1.45; cursor:pointer; opacity:.5; transition:opacity .12s, color .12s, border-color .12s; }
 .remote-file:hover .remote-file-calc, .remote-file.selected .remote-file-calc, .remote-file:focus-within .remote-file-calc, .remote-file-calc:focus-visible { opacity:1; }
 .remote-file-calc:hover:not(:disabled) { color:var(--text-bright); border-color:color-mix(in srgb,var(--accent) 60%,transparent); background:color-mix(in srgb,var(--accent) 12%,transparent); }
 /* 计算中：必须常显，否则按钮隐着就看不到「计算中…」这个唯一进度提示。
@@ -202,9 +202,11 @@
    布局：两列网格。左边「资源监控」跨两行占大头（三条大进度条 + 网速 + 运行时长），
    右边一列堆叠其余卡片。之前是 auto-fit 等宽网格，八张卡一样大、换行参差，
    最该被看见的 CPU/内存和「主目录占用」占同样面积，视线没有落点。 */
-#remote-overview { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: .9em 1em 1.2em; }
-/* 单列布局（2026-10-28）：右侧列已并入运维台分类，不再需要两栏 */
-.remote-ov-grid.single { grid-template-columns: minmax(0, 1fr); }
+#remote-overview { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: .75em 1em .9em; }
+/* 单列布局：监控紧凑排在上方，服务器对象运维表占满全部剩余视口高度与全宽 */
+.remote-ov-grid.single { display: flex; flex-direction: column; align-items: stretch; flex: 1; min-height: 100%; gap: .7em; }
+.remote-ov-grid.single > .remote-ov-card:last-child { flex: 1 1 auto; min-height: 18em; display: flex; flex-direction: column; }
+.remote-ov-grid.single > .remote-ov-card:last-child > .remote-ops { flex: 1; min-height: 0; }
 .remote-ov-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr);
@@ -240,13 +242,13 @@
 .remote-ov-card {
   border: 1px solid var(--border-pane, var(--ui-line, var(--border))); border-radius: var(--island-radius, 10px);
   background: color-mix(in srgb, var(--text) 3.5%, transparent);
-  padding: .9em 1em; min-width: 0;
+  padding: .7em .9em; min-width: 0;
 }
 /* 「资源监控」独占左列前两行 */
 .remote-ov-card.span-2 { grid-row: span 2; }
 .remote-ov-card > header {
-  display: flex; align-items: baseline; gap: .5em; margin-bottom: .8em;
-  font-size: .92em; color: var(--text-bright); font-weight: 600; letter-spacing: .01em;
+  display: flex; align-items: baseline; gap: .5em; margin-bottom: .5em;
+  font-size: .9em; color: var(--text-bright); font-weight: 600; letter-spacing: .01em;
 }
 .remote-ov-card > header small { color: var(--text-dim); font-weight: 400; font-size: .86em; }
 
@@ -262,32 +264,32 @@
 
 /* 网速 / 运行时长的横排小指标 */
 .remote-ov-net {
-  display: flex; flex-wrap: wrap; gap: .5em 1.4em;
-  margin-top: 1em; padding-top: .8em;
+  display: flex; flex-wrap: wrap; gap: .35em 1.25em;
+  margin-top: .5em; padding-top: .45em;
   border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
-  font-size: .8em; color: var(--text-dim);
+  font-size: .78em; color: var(--text-dim);
 }
 .remote-ov-net strong { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 
 /* 趋势折线图与 GPU 卡片（2026-12） */
 .remote-ov-trends {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8em;
-  margin-top: .85em; padding-top: .75em;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65em;
+  margin-top: .52em; padding-top: .48em;
   border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
 }
 @container (max-width: 46em) { .remote-ov-trends { grid-template-columns: 1fr; } }
 .remote-ov-trend {
-  min-width: 0; padding: .48em .65em; border-radius: var(--ui-radius, 6px);
+  min-width: 0; padding: .35em .55em; border-radius: var(--ui-radius, 6px);
   border: 1px solid color-mix(in srgb, var(--border-pane, var(--border)) 70%, transparent);
   background: color-mix(in srgb, var(--text) 2.5%, transparent);
 }
 .remote-ov-trend-head {
   display: flex; align-items: baseline; justify-content: space-between; gap: .5em;
-  font-size: .78em; margin-bottom: .35em;
+  font-size: .76em; margin-bottom: .2em;
 }
 .remote-ov-trend-head span { color: var(--text-dim); }
 .remote-ov-trend-head strong { color: var(--text-bright); font-weight: 600; font-variant-numeric: tabular-nums; }
-.remote-ov-spark { display: block; width: 100%; height: 24px; overflow: visible; }
+.remote-ov-spark { display: block; width: 100%; height: 18px; overflow: visible; }
 .remote-ov-spark polyline {
   fill: none; stroke: var(--accent); stroke-width: 1.6;
   stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke;
@@ -552,13 +554,14 @@
 .remote-drawer-line[data-level=trace] .remote-drawer-txt { color: var(--text-dim); }
 
 /* ---------- 表格化列表（2026-10-28）---------- */
-.remote-ops-thead { display: flex; align-items: center; gap: .6em; padding: .42em .9em .42em .9em;
+.remote-ops-thead { display: flex; align-items: center; gap: .85em; padding: .42em .9em;
   /* 与行同宽：靠 min-width: max-content 按列宽撑开，宽屏铺满 100%，窄屏横向滚动 */
   min-width: max-content; width: 100%;
   font-size: .78rem; line-height: 1.4; color: var(--text-dim); border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
   position: sticky; top: 0; z-index: 2; }
 .remote-ops-th { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+.remote-ops-th.is-num { padding-right: .65rem; }
 .remote-ops-th.is-sortable { cursor: pointer; }
 .remote-ops-th.is-sortable:hover { color: var(--text-bright); }
 .remote-ops-th.is-active { color: var(--accent); font-weight: 600; }
@@ -566,13 +569,13 @@
 .remote-ops-th-acts { flex: 0 0 12.5rem; text-align: right; }
 .remote-ops-arrow { font-style: normal; opacity: .7; }
 
-.remote-ops-row { display: flex; align-items: center; gap: .6em; padding: .42em .9em;
+.remote-ops-row { display: flex; align-items: center; gap: .85em; padding: .42em .9em;
   min-width: max-content; width: 100%;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent); }
 .remote-ops-td { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; flex-shrink: 0; font-size: .86rem; color: var(--text); }
 .remote-ops-td-name { display: flex; align-items: center; gap: .4em; min-width: 0; overflow: hidden; }
-.remote-ops-td.is-num { font-variant-numeric: tabular-nums; color: var(--text-dim); }
+.remote-ops-td.is-num { font-variant-numeric: tabular-nums; color: var(--text-dim); padding-right: .65rem; }
 .remote-ops-td.is-mono { font-family: var(--font-mono); font-size: .78em; color: var(--text-dim); }
 .remote-ops-td-acts { flex: 0 0 12.5rem; box-sizing: border-box; display: flex; align-items: center; justify-content: flex-end; overflow: visible; }
 .remote-ops-td[data-level=ok] { color: var(--green); }
@@ -627,7 +630,7 @@
    flex 只能把列叠在一起。
    现在：thead 与 tbody 放进同一个横向滚动容器，各自 min-width: max-content
    按列宽撑开，超出部分滚动查看。列宽因此是稳定的，数值列仍能纵向对齐比较。 */
-.remote-ops-scroll { overflow: auto; max-height: 60vh; min-width: 0; scrollbar-gutter: stable; }
+.remote-ops-scroll { flex: 1; overflow: auto; max-height: none; min-height: 0; min-width: 0; scrollbar-gutter: stable; }
 .remote-ops-scroll::-webkit-scrollbar { height: 8px; width: 8px; }
 .remote-ops-scroll::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--text) 22%, transparent); border-radius: 4px;
@@ -645,18 +648,18 @@
 .remote-tab-dirty-dot { width:6px; height:6px; border-radius:50%; background:var(--yellow); flex:0 0 auto; }
 .remote-tab-dirty-dot[hidden] { display:none; }
 
-.remote-file-columns { display:flex; align-items:center; gap:.6em; padding:.45em .9em .45em 2.5em; font-size:.78em; color:var(--text-dim); border-block:1px solid var(--border-pane,color-mix(in srgb,var(--text) 6%,transparent)); background:color-mix(in srgb,var(--text) 2%,transparent); }
+.remote-file-columns { display:flex; align-items:center; gap:.55rem; padding:.38rem calc(.5rem + .6rem) .38rem calc(.5rem + .6rem + 1.12em + .55rem); overflow:hidden; scrollbar-gutter:stable; font-size:.78em; color:var(--text-dim); border-block:1px solid var(--border-pane,color-mix(in srgb,var(--text) 6%,transparent)); background:color-mix(in srgb,var(--text) 2%,transparent); }
 #remote-main .remote-col-btn { display:inline-flex; align-items:center; gap:.2em; border:0; border-radius:4px; background:transparent; color:inherit; font:inherit; padding:.18em .3em; min-height:0; cursor:pointer; white-space:nowrap; }
 #remote-main .remote-col-btn:hover:not(:disabled) { color:var(--text-bright); background:var(--bg-hover); border-color:transparent; }
 #remote-main .remote-col-btn.is-active { color:var(--accent); font-weight:600; }
 .remote-col-name { flex:1 1 auto; min-width:0; justify-content:flex-start; }
 .remote-col-label.remote-file-mode { text-align:left; }
-.remote-file-mode { flex:0 0 5.3em; font-family:var(--font-mono); font-size:.78em; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.remote-file-mtime,.remote-col-mtime { flex:0 0 8.6em; font-variant-numeric:tabular-nums; font-size:.78em; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; justify-content:flex-end; }
-.remote-file-size,.remote-col-size { flex:0 0 4.8em; text-align:right; justify-content:flex-end; }
+#remote-main .remote-file-mode { flex:0 0 4.6rem; width:4.6rem; box-sizing:border-box; font-family:var(--font-mono); font-size:.78em; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#remote-main .remote-file-mtime, #remote-main .remote-col-mtime { flex:0 0 7.4rem; width:7.4rem; box-sizing:border-box; font-variant-numeric:tabular-nums; font-size:.78em; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:right; justify-content:flex-end; }
+#remote-main .remote-file-size, #remote-main .remote-col-size { flex:0 0 4.6rem; width:4.6rem; box-sizing:border-box; text-align:right; justify-content:flex-end; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .remote-file .remote-file-mode,.remote-file .remote-file-mtime { flex-shrink:0; }
 @container (max-width:64em) {
-  .remote-file-mode,.remote-file-mtime,.remote-col-mtime { display:none; }
+  #remote-main .remote-file-mode, #remote-main .remote-file-mtime, #remote-main .remote-col-mtime { display:none; }
 }
 
 .remote-search-bar { display:flex; align-items:center; gap:.4em; padding:.45em .75em; border-top:1px solid color-mix(in srgb,var(--border) 45%,transparent); background:var(--bg-panel); }
@@ -835,7 +838,7 @@
 .remote-snip-mode.is-auto { color:var(--yellow); background:color-mix(in srgb,var(--yellow) 16%,transparent); }
 .remote-snip-mode svg.ic { width:.95em; height:.95em; }
 .remote-snip-cmd {
-  display:block; font-family:var(--font-mono); font-size:.79em; color:var(--text);
+  display:block; max-width:100%; font-family:var(--font-mono); font-size:.79em; color:var(--text);
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   padding:.18em .4em; border-radius:4px; background:color-mix(in srgb,var(--bg) 70%,transparent);
 }

@@ -384,7 +384,6 @@ window.RemotePanel = (() => {
     clearRemoteSearch();
     renderPane('remote'); if (connected()) await browse('remote', panes.remote.path);
     const existing = [...terminals.values()].find(t => t.sid === sid && !t.closed); activeTerm = existing?.id || null; renderTerminals(); if (existing) selectTerminal(existing.id);
-    window.RemoteEditorTabs?.syncSession?.({ sid, sessions });
     plus?.onProfileChanged();
   }
   function visibleTerminalIds() {
@@ -578,10 +577,8 @@ window.RemotePanel = (() => {
   function renderMode() {
     q('remote-files').classList.toggle('hidden', mode !== 'files');
     q('remote-terminal-area').classList.toggle('hidden', mode !== 'terminal');
-    q('remote-editor-area')?.classList.toggle('hidden', mode !== 'editor');
     q('remote-overview')?.classList.toggle('hidden', mode !== 'overview');
-    for (const tab of ['terminal', 'files', 'editor', 'overview']) q('remote-tab-' + tab)?.classList.toggle('active', mode === tab);
-    if (mode === 'editor') window.RemoteEditorTabs?.focusActive?.();
+    for (const tab of ['terminal', 'files', 'overview']) q('remote-tab-' + tab)?.classList.toggle('active', mode === tab);
     // 概览的定时刷新只在概览页可见时跑：切走就停，避免白占 SSH 通道。
     if (mode === 'overview' && visible && connected()) { void loadOverview(); startOverviewTimer(); }
     else stopOverviewTimer();
@@ -920,12 +917,8 @@ window.RemotePanel = (() => {
     box.__cleanup = () => { host.innerHTML = ''; };
   }
 
-  // 编辑：把远程文件编码成 remote:// 虚拟路径直接交给编辑器打开。
-  //
-  // 之前是「下载到 userData 临时目录再当本地文件打开」，从用户视角完全说不通：
-  // 标签页显示的是一串哈希名和 %APPDATA% 路径，根本看不出自己在编辑哪台服务器上的
-  // 哪个文件，而且还得关心里存不存在。现在标签就是 /app/frp/frps.toml，
-  // 读写由 fs:* 的 remote:// 路由直连 SFTP，磁盘上什么都不留。
+  // 编辑 / 预览：把远程文件编码成 remote:// 虚拟路径直接交给成熟的主编辑区 Viewer 打开。
+  // 读写与二进制/图片/PDF/Markdown 预览全部走 fs:* 的 remote:// 路由直连 SFTP，中间不落本地盘。
   async function editEntry(side, entry, line) {
     if (!entry || entry.directory) return;
     if (side === 'local') {
@@ -933,12 +926,11 @@ window.RemotePanel = (() => {
       if (r?.ok === false) MI.toast('打开失败：' + (r.error || '未知原因'), 'err');
       return;
     }
-    if (window.RemoteEditorTabs?.openFile) {
-      await window.RemoteEditorTabs.openFile({ sid, session: current(), entry, line });
-      return;
-    }
-    // 远程文件弹出独立的编辑框（兼容旧契约及无多标签组件场景）。
-    await openRemoteEditor(entry);
+    if (!connected()) { MI.toast('请先连接服务器再打开远程文件', 'err'); return; }
+    const virtual = window.myIDE.remote.virtualPath(sid, entry.path);
+    const r = await Viewer.openFile(virtual, Number.isInteger(line) && line > 0 ? { line } : {})
+      .catch(error => ({ ok: false, error: error.message }));
+    if (r?.ok === false) MI.toast('打开失败：' + (r.error || '未知原因'), 'err');
   }
 
   // ── 概览页（服务器仪表盘）─────────────────────────────────────────────
@@ -1214,11 +1206,13 @@ window.RemotePanel = (() => {
     }
     patchMonitor(host, meters, netInfo);
 
-    // 计数也要更新（筛出 N / 共 M 可能变）
+    // 计数也要更新（排除维护/快捷辅助行，保证与胶囊计数一致）
     const count = host.querySelector('.remote-ops-count');
     if (count) {
-      const total = (overviewLast && opsRows(overviewLast).length) || rows.length;
-      count.textContent = rows.length === total ? '共 ' + total : '筛出 ' + rows.length + ' / 共 ' + total;
+      const realRaw = overviewLast ? opsRows(overviewLast).filter(x => !x.isMaint && !x.isQuick).length : null;
+      const realShown = rows.filter(x => !x.isMaint && !x.isQuick).length;
+      const total = realRaw ?? realShown;
+      count.textContent = realShown === total ? '共 ' + total : '筛出 ' + realShown + ' / 共 ' + total;
     }
 
     // 分组头计数也要更新（2026-10-29）：折叠的组里数据变化时行不重建，
@@ -1510,14 +1504,14 @@ window.RemotePanel = (() => {
    */
   const tableColumns = cat => ({
     docker: [
-      { id: 'name', label: '名称', width: '10.5rem', grow: true, sortable: true },
-      { id: 'status', label: '状态', width: '4.8rem', align: 'left' },
-      { id: 'cpu', label: 'CPU', width: '4.2rem', align: 'right', sortable: true },
-      { id: 'mem', label: '内存', width: '5.2rem', align: 'right', sortable: true },
-      { id: 'ports', label: '端口', width: '6.2rem' },
+      { id: 'name', label: '名称', width: '11rem', grow: true, sortable: true },
+      { id: 'status', label: '状态', width: '4.6rem', align: 'left' },
+      { id: 'cpu', label: 'CPU', width: '4.6rem', align: 'right', sortable: true },
+      { id: 'mem', label: '内存', width: '5.8rem', align: 'right', sortable: true },
+      { id: 'ports', label: '端口', width: '7.4rem' },
       { id: 'uptime', label: '运行时长', width: '5.2rem', align: 'right' },
-      { id: 'restarts', label: '重启', width: '2.8rem', align: 'right' },
-      { id: 'image', label: '镜像', width: '10.5rem', grow: true, fade: true },
+      { id: 'restarts', label: '重启', width: '3.6rem', align: 'right' },
+      { id: 'image', label: '镜像', width: '11rem', grow: true, fade: true },
     ],
     svc: [
       { id: 'name', label: '服务', width: '13rem', grow: true, sortable: true },
@@ -2189,7 +2183,7 @@ window.RemotePanel = (() => {
         + cols.map(c => {
           const sortable = c.sortable;
           const active = sortKey === (c.id === 'name' ? 'name' : c.id);
-          return '<span class="remote-ops-th' + (c.sortable ? ' is-sortable' : '')
+          return '<span class="remote-ops-th' + (c.align === 'right' ? ' is-num' : '') + (c.sortable ? ' is-sortable' : '')
             + (active ? ' is-active' : '') + '"'
             + ' style="' + (c.align ? 'text-align:' + c.align + ';' : '')
             + 'flex:' + colFlex(c) + '"'
@@ -3803,7 +3797,6 @@ window.RemotePanel = (() => {
       sessions.set(event.session.id, event.session);
       if (event.session.state === 'disconnected') tunnelsBySession.delete(event.session.id);
       renderSessions();
-      window.RemoteEditorTabs?.syncSession?.({ sid, sessions });
       if (event.session.id === sid && event.session.state === 'disconnected') {
         panes.remote.serial++;
         notify('连接已断开' + (event.session.error ? '：' + event.session.error : ''), !!event.session.error);
@@ -3825,17 +3818,6 @@ window.RemotePanel = (() => {
   }
   function init() {
     if (initialized || !q('remote-main') || !window.myIDE?.remote) return; initialized = true; installFiles(); api().onEvent(onEvent);
-    window.RemoteEditorTabs?.init?.({
-      onActivateEditor: () => { mode = 'editor'; renderMode(); },
-      onOpenFiles: () => { mode = 'files'; renderMode(); if (!panes.local.path) void browse('local', '').catch(error => notify(error.message, true)); },
-      onNotify: notify,
-      onSaved: tab => {
-        if (connected() && panes.remote.path && tab?.path && parent('remote', tab.path) === panes.remote.path) {
-          scheduleBrowseRefresh('remote');
-        }
-      },
-      getSessionContext: () => ({ sid, sessions }),
-    });
     if (window.RemoteTerminalPlus) {
       plus = window.RemoteTerminalPlus.mount({
         call,
@@ -3874,7 +3856,6 @@ window.RemotePanel = (() => {
       plus?.reconnect.clearForProfile(current()?.profileId);
       await call('disconnect', sid);
       notify('已断开SSH连接。'); controls();
-      window.RemoteEditorTabs?.syncSession?.({ sid, sessions });
       // 断开后必须停掉概览轮询并清空：否则定时器还在拿旧 sid 调用，每隔 5 秒
       // 报一次「连接已断开」，而且页面还留着上一次的数字（看着像服务器还活着）。
       stopOverviewTimer(); renderOverview(null);
@@ -3906,7 +3887,7 @@ window.RemotePanel = (() => {
     });
     q('remote-sessions').onchange = attempt(event => activateSession(event.target.value));
     q('remote-terminal-tabs').onclick = attempt(async event => { const close = event.target.closest('[data-close-term]')?.dataset.closeTerm; if (close) { const t = terminals.get(close); if (!t) return; if (!t.closed && !await Modal.confirm('关闭终端', '关闭会结束这个SSH终端；终端前台任务可能随之结束。')) return; await call('closeTerminal', t.sid, t.id); t.__disposeLinks?.(); t.term.dispose(); t.container.remove(); terminals.delete(close); if (activeTerm === close) { activeTerm = [...terminals.keys()].at(-1) || null; if (activeTerm) selectTerminal(activeTerm); } plus?.workspace.onTerminalClosed(close, terminals, activeTerm); renderTerminals(); requestFit(); } else { const id = event.target.closest('[data-term]')?.dataset.term; if (id) selectTerminal(id); } });
-    for (const tab of ['terminal', 'files', 'editor', 'overview']) {
+    for (const tab of ['terminal', 'files', 'overview']) {
       const btn = q('remote-tab-' + tab);
       if (!btn) continue;
       btn.onclick = () => {
@@ -3933,7 +3914,37 @@ window.RemotePanel = (() => {
     appearance.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
     if (window.ResizeObserver) new ResizeObserver(requestFit).observe(q('remote-terminal-panes'));
     void refresh().catch(error => notify(error.message, true));
-    void call('snapshot').then(value => { value.sessions.forEach(s => sessions.set(s.id, s)); value.jobs.forEach(j => jobs.set(j.id, j)); if (value.tunnels) for (const [k, v] of Object.entries(value.tunnels)) tunnelsBySession.set(k, v); renderSessions(); renderJobs(); renderTunnelBadge(); window.RemoteEditorTabs?.syncSession?.({ sid, sessions }); }).catch(error => notify(error.message, true));
+    void call('snapshot').then(value => { value.sessions.forEach(s => sessions.set(s.id, s)); value.jobs.forEach(j => jobs.set(j.id, j)); if (value.tunnels) for (const [k, v] of Object.entries(value.tunnels)) tunnelsBySession.set(k, v); renderSessions(); renderJobs(); renderTunnelBadge(); }).catch(error => notify(error.message, true));
+  }
+  function getSessionName(sessionId) {
+    const s = sessions.get(sessionId);
+    if (!s) return '';
+    const prof = profiles.find(p => p.id === s.profileId);
+    return prof?.name || s.name || s.host || '';
+  }
+  async function locateRemotePath(sessionId, targetPath) {
+    if (window.App?.getTool?.() !== 'remote') window.App?.setTool?.('remote');
+    if (sessionId && sessions.has(sessionId) && sid !== sessionId) {
+      await activateSession(sessionId);
+    }
+    mode = 'files'; renderMode(); requestFit();
+    if (!panes.local.path) void browse('local', '').catch(() => {});
+    if (!targetPath || !connected()) return;
+    const clean = String(targetPath).replace(/\/+$/, '') || '/';
+    const existing = panes.remote.byPath?.get(clean);
+    const targetDir = existing?.directory ? clean : parent('remote', clean);
+    if (panes.remote.path !== targetDir) {
+      await browse('remote', targetDir).catch(error => notify(error.message, true));
+    }
+    if (panes.remote.byPath?.has(clean)) {
+      panes.remote.selected.clear();
+      panes.remote.selected.add(clean);
+      panes.remote.anchor = clean;
+      paintSelection('remote');
+      const root = q('remote-remote-pane');
+      const row = [...(root?.querySelectorAll('[data-path]') || [])].find(r => r.dataset.path === clean);
+      row?.scrollIntoView?.({ block: 'nearest' });
+    }
   }
   function syncVisible(value) {
     visible = value;
@@ -3991,7 +4002,7 @@ window.RemotePanel = (() => {
     }
   }
 
-  return { init, syncVisible, refresh, showTerminal, getPageContext, renderOverview, loadOverview, openRemoteEditor, closeRemoteEditor,
+  return { init, syncVisible, refresh, showTerminal, getPageContext, getSessionName, locateRemotePath, renderOverview, loadOverview, openRemoteEditor, closeRemoteEditor,
     __renderOverviewHtml,
     // 仅自检用：单独打开日志抽屉，验证着色/筛选/行号，不依赖真实连接
     __testOutput: (action, name, data, reqArgs) => showOpsOutput(action, name, data, reqArgs),

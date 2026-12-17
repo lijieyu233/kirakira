@@ -64,6 +64,36 @@ function installRemoteFs(service) {
         return { error: String(error.message || error), errorCode: error.code || 'READ_FAILED' };
       }
     },
+    /** 读二进制（图片/PDF/音视频/Office 预览，上限 50MB）。与 fs:readBuffer 同构。 */
+    async readBuffer(target) {
+      const parsed = await fatalPath(target);
+      if (!parsed) return null;
+      try {
+        const file = await service.readTextFile(parsed.sessionId, parsed.remotePath, 50 * 1024 * 1024);
+        if (file.absent) return { error: '文件不存在', errorCode: 'ENOENT' };
+        if (file.tooLarge) return { tooLarge: true, size: file.size, version: versionOf(file) };
+        const buf = file.buffer;
+        return {
+          buffer: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+          size: file.size,
+          version: versionOf(file),
+        };
+      } catch (error) {
+        return { error: String(error.message || error), errorCode: error.code || 'READ_FAILED' };
+      }
+    },
+    /** 仅查询文件大小与修改时间（供状态栏与 PDF 预览使用）。与 fs:fileSize 同构。 */
+    async fileSize(target) {
+      const parsed = await fatalPath(target);
+      if (!parsed) return null;
+      try {
+        const stat = await service.statTextFile(parsed.sessionId, parsed.remotePath);
+        if (!stat) return { ok: false, error: '文件不存在', errorCode: 'ENOENT' };
+        return { ok: true, size: stat.size, mtimeMs: stat.mtime };
+      } catch (error) {
+        return { ok: false, error: String(error.message || error), errorCode: error.code || 'STAT_FAILED' };
+      }
+    },
     /** 版本查询，与 fs:fileVersion 一致。 */
     async fileVersion(target) {
       const parsed = await fatalPath(target);

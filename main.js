@@ -4453,6 +4453,8 @@ ipcMain.handle('fs:readFile', async (_e, p, encoding) => {
 });
 // 文件大小（状态栏显示用）。只读 stat，不读内容 —— 大文件也不会有开销。
 ipcMain.handle('fs:fileSize', async (_e, p) => {
+  const remote = await remoteFs.fileSize?.(p);
+  if (remote) return remote;
   try {
     const st = await fs.promises.stat(p);
     return { ok: true, size: st.size, mtimeMs: st.mtimeMs };
@@ -4523,6 +4525,8 @@ ipcMain.handle('fs:writeBinary', (_e, p, base64) => {
 // 上限 50MB：docx/xlsx/pptx 常内嵌高清图片，8MB 文本上限不适用；
 // 超过 50MB 的多为内嵌视频的极端 pptx，前端解析无意义
 ipcMain.handle('fs:readBuffer', async (_e, p) => {
+  const remote = await remoteFs.readBuffer?.(p);
+  if (remote) return remote;
   try {
     const st = await fs.promises.stat(p);
     if (!st.isFile()) return { error: '不是文件' };

@@ -1571,30 +1571,127 @@ MI.registerRenderer(['json'], ({ content }) => {
   try { return JSON.stringify(JSON.parse(content), null, 2); } catch { return content; }
 });
 
-// 图片（解码交给 Chromium，零依赖；工具条缩放/适应/全屏见 MI.buildImageViewer）
-MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], ({ path }) => {
-  return MI.buildImageViewer('file:///' + String(path).split('\\').join('/'), '图片预览');
+const REMOTE_MIME_MAP = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon',
+  mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', m4v: 'video/mp4', mkv: 'video/x-matroska', mov: 'video/quicktime',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac',
+};
+function loadRemoteBlobUrl(path, buffer) {
+  const ext = String(path || '').split('.').pop().toLowerCase();
+  const mime = REMOTE_MIME_MAP[ext] || 'application/octet-stream';
+  if (buffer) {
+    return Promise.resolve(URL.createObjectURL(new Blob([buffer], { type: mime })));
+  }
+  return window.myIDE.fs.readBuffer(path).then(r => {
+    if (r?.error) throw Error(r.error);
+    if (r?.tooLarge) throw Error('文件过大（' + Math.round((r.size || 0) / 1048576) + ' MB），超出 50MB 预览上限');
+    if (!r?.buffer) throw Error('无法读取远程媒体文件');
+    return URL.createObjectURL(new Blob([r.buffer], { type: mime }));
+  });
+}
+
+// 图片（解码交给 Chromium，零依赖；支持本地 file:// 与远程 remote:// Blob URL；工具条缩放/适应/全屏见 MI.buildImageViewer）
+MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], ({ path, buffer }) => {
+  if (!String(path || '').startsWith('remote://')) {
+    return MI.buildImageViewer('file:///' + String(path).split('\\').join('/'), '图片预览');
+  }
+  const host = document.createElement('div');
+  host.className = 'img-view';
+  const msg = document.createElement('div');
+  msg.className = 'office-status';
+  msg.textContent = '正在加载远程图片…';
+  host.appendChild(msg);
+  let disposed = false;
+  let blobUrl = null;
+  let innerViewer = null;
+  host.previewDispose = () => {
+    disposed = true;
+    try { innerViewer?.__zoomer?.destroy?.(); } catch {}
+    if (blobUrl) { try { URL.revokeObjectURL(blobUrl); } catch {} blobUrl = null; }
+  };
+  host.previewReady = loadRemoteBlobUrl(path, buffer).then(url => {
+    if (disposed) { try { URL.revokeObjectURL(url); } catch {} return { ok: false, error: '已取消' }; }
+    blobUrl = url;
+    innerViewer = MI.buildImageViewer(url, '图片预览');
+    host.replaceChildren(...innerViewer.childNodes);
+    host.__zoomer = innerViewer.__zoomer;
+    requestAnimationFrame(() => { try { innerViewer.__zoomer?.refresh?.(true); } catch {} });
+    const img = host.querySelector('img');
+    return new Promise(resolve => {
+      if (!img) return resolve({ ok: true });
+      if (img.complete && img.naturalWidth > 0) return resolve({ ok: true });
+      img.addEventListener('load', () => resolve({ ok: true }), { once: true });
+      img.addEventListener('error', () => resolve({ ok: false, error: '图片解码失败' }), { once: true });
+    });
+  }).catch(err => {
+    if (disposed) return { ok: false, error: err?.message || '已取消' };
+    msg.className = 'office-status office-err';
+    msg.textContent = '图片加载失败：' + (err?.message || err);
+    return { ok: false, error: err?.message || String(err) };
+  });
+  return host;
 });
 
-// 视频（Chromium 解码，零依赖）
-MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path }) => {
+// 视频（Chromium 解码，零依赖；支持本地与远程 remote://）
+MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer }) => {
   const wrap = document.createElement('div');
   wrap.className = 'media-view';
   const v = document.createElement('video');
   v.controls = true;
-  v.src = 'file:///' + String(path).split('\\').join('/');
-  wrap.appendChild(v);
+  if (!String(path || '').startsWith('remote://')) {
+    v.src = 'file:///' + String(path).split('\\').join('/');
+    wrap.appendChild(v);
+    return wrap;
+  }
+  let disposed = false;
+  let blobUrl = null;
+  wrap.previewDispose = () => {
+    disposed = true;
+    try { v.pause(); v.removeAttribute('src'); v.load(); } catch {}
+    if (blobUrl) { try { URL.revokeObjectURL(blobUrl); } catch {} blobUrl = null; }
+  };
+  wrap.previewReady = loadRemoteBlobUrl(path, buffer).then(url => {
+    if (disposed) { try { URL.revokeObjectURL(url); } catch {} return { ok: false, error: '已取消' }; }
+    blobUrl = url;
+    v.src = url;
+    wrap.appendChild(v);
+    return { ok: true };
+  }).catch(err => {
+    if (!disposed) { const d = document.createElement('div'); d.className = 'viewer-msg'; d.textContent = '视频加载失败：' + (err?.message || err); wrap.appendChild(d); }
+    return { ok: false, error: err?.message || String(err) };
+  });
   return wrap;
 });
 
-// 音频（Chromium 解码，零依赖）
-MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path }) => {
+// 音频（Chromium 解码，零依赖；支持本地与远程 remote://）
+MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path, buffer }) => {
   const wrap = document.createElement('div');
   wrap.className = 'media-view audio';
   const a = document.createElement('audio');
   a.controls = true;
-  a.src = 'file:///' + String(path).split('\\').join('/');
-  wrap.appendChild(a);
+  if (!String(path || '').startsWith('remote://')) {
+    a.src = 'file:///' + String(path).split('\\').join('/');
+    wrap.appendChild(a);
+    return wrap;
+  }
+  let disposed = false;
+  let blobUrl = null;
+  wrap.previewDispose = () => {
+    disposed = true;
+    try { a.pause(); a.removeAttribute('src'); a.load(); } catch {}
+    if (blobUrl) { try { URL.revokeObjectURL(blobUrl); } catch {} blobUrl = null; }
+  };
+  wrap.previewReady = loadRemoteBlobUrl(path, buffer).then(url => {
+    if (disposed) { try { URL.revokeObjectURL(url); } catch {} return { ok: false, error: '已取消' }; }
+    blobUrl = url;
+    a.src = url;
+    wrap.appendChild(a);
+    return { ok: true };
+  }).catch(err => {
+    if (!disposed) { const d = document.createElement('div'); d.className = 'viewer-msg'; d.textContent = '音频加载失败：' + (err?.message || err); wrap.appendChild(d); }
+    return { ok: false, error: err?.message || String(err) };
+  });
   return wrap;
 });
 

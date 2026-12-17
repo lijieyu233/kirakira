@@ -296,12 +296,16 @@ const storage = {
     const w = dom.window;
 
     const viewerOpens = [];
-    let backToEditorCalls = 0;
+    let activeTool = 'remote';
 
     w.MI = { toast() {}, log() {}, perf: (_n, f) => f() };
     w.esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    w.Viewer = { openFile: async p => { viewerOpens.push(p); return { ok: true }; } };
-    w.App = { backToEditor: () => { backToEditorCalls++; } };
+    w.Viewer = { openFile: async (p, opts) => { viewerOpens.push({ path: p, opts }); return { ok: true }; } };
+    w.App = {
+      backToEditor: () => { activeTool = 'project'; },
+      getTool: () => activeTool,
+      setTool: t => { activeTool = t; },
+    };
 
     // Modal 轻量真实实现（支持 show / hide / confirm / prompt，含 #cf-yes / #pf-input / #pf-yes）
     let confirmDecision = true;
@@ -381,7 +385,6 @@ const storage = {
       clip: { copy: async () => {}, readText: async () => '' },
     };
 
-    w.eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'remote-editor-tabs.js'), 'utf8'));
     w.eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'remote-panel.js'), 'utf8'));
     w.RemotePanel.init();
     await sleep(60);
@@ -513,7 +516,7 @@ const storage = {
     await until(() => w.document.querySelector('#remote-remote-pane [data-path="/workspace/zeta.txt"].selected'));
     check('搜索结果点击「定位」选中目标文件', true);
 
-    // 切换为内容搜索并点击打开进入「编辑」工作区
+    // 切换为内容搜索并点击打开 → 直接走 Viewer.openFile(remote://) 且带行号
     const modeSel = searchBar.querySelector('[data-search-mode]');
     modeSel.value = 'content';
     modeSel.dispatchEvent(new w.Event('change', { bubbles: true }));
@@ -521,90 +524,37 @@ const storage = {
     searchBar.querySelector('[data-search-run]').click();
     await until(() => w.document.querySelector('#remote-remote-pane [data-search-open="/workspace/beta.js"]'));
     w.document.querySelector('#remote-remote-pane [data-search-open="/workspace/beta.js"]').click();
-    await until(() => w.RemoteEditorTabs.getState().tabs.length === 1 && !w.RemoteEditorTabs.getState().tabs[0].loading);
-    check('搜索结果点击文件切入多标签「编辑」工作区',
-      w.document.getElementById('remote-tab-editor').classList.contains('active')
-      && !w.document.getElementById('remote-editor-area').classList.contains('hidden')
-      && w.document.getElementById('remote-editor-tab-badge').textContent === '1');
+    await until(() => viewerOpens.length === 1);
+    check('搜索结果点击文件调用 Viewer.openFile(remote://) 并传入命中行号',
+      viewerOpens[0].path === remoteBridge.virtualPath(sid, '/workspace/beta.js')
+      && viewerOpens[0].opts?.line === 1
+      && !w.document.getElementById('remote-tab-editor')
+      && !w.document.getElementById('remote-editor-area'));
 
-    // 再从文件列表双击第二个文件，实现多标签同时编辑
-    w.document.getElementById('remote-tab-files').click();
+    // 双击远程文件同样直接走 Viewer.openFile(remote://)
     const zetaRow = w.document.querySelector('#remote-remote-pane [data-path="/workspace/zeta.txt"]');
     zetaRow.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
-    await until(() => w.RemoteEditorTabs.getState().tabs.length === 2 && !w.RemoteEditorTabs.getState().tabs[1].loading);
-    check('双击第二个远程文件在同一「编辑」工作区新增标签并更新计数',
-      w.document.getElementById('remote-editor-tab-badge').textContent === '2'
-      && w.document.querySelectorAll('.remote-ed-tab').length === 2);
+    await until(() => viewerOpens.length === 2);
+    check('双击远程文件调用 Viewer.openFile(remote://)',
+      viewerOpens[1].path === remoteBridge.virtualPath(sid, '/workspace/zeta.txt'));
 
-    // 在第 2 个标签中修改内容 -> 脏状态 * -> Ctrl+S 直写 SFTP
-    const activeTa = w.document.querySelector('.remote-ed-pane:not(.hidden) .remote-ed-textarea');
-    activeTa.value = 'updated via multi-tab editor\n';
-    activeTa.dispatchEvent(new w.Event('input', { bubbles: true }));
-    check('修改后标签显示脏状态 * 与未保存红点',
-      w.RemoteEditorTabs.getState().tabs[1].dirty === true
-      && w.document.querySelector('.remote-ed-tab.active .remote-ed-dirty')?.textContent === '*'
-      && w.document.getElementById('remote-editor-dirty-dot').hidden === false);
+    // 验证 remote-fs.readBuffer 读取二进制图片，以及 getSessionName / locateRemotePath 反向联动
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    fs.writeFileSync(path.join(remoteRoot, 'workspace', 'pic.png'), pngBytes);
+    const bufRes = await remoteFs.readBuffer(remoteBridge.virtualPath(sid, '/workspace/pic.png'));
+    check('remote-fs.readBuffer 正确直读远程二进制内容（供 Viewer 图片/PDF/Office 预览）',
+      bufRes && bufRes.buffer instanceof ArrayBuffer
+      && Buffer.from(bufRes.buffer).equals(pngBytes));
 
-    w.document.getElementById('remote-editor-area').dispatchEvent(new w.KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
-    await until(() => w.RemoteEditorTabs.getState().tabs[1].dirty === false && !w.RemoteEditorTabs.getState().tabs[1].saving);
-    check('Ctrl+S 直写 SFTP 并清除脏标记',
-      fs.readFileSync(path.join(remoteRoot, 'workspace', 'zeta.txt'), 'utf8') === 'updated via multi-tab editor\n'
-      && w.document.getElementById('remote-editor-dirty-dot').hidden === true);
+    check('RemotePanel.getSessionName 返回当前连接服务器名称',
+      w.RemotePanel.getSessionName(sid) === profile.name);
 
-    // 切回第 1 个标签并点击「在主编辑器打开」
-    const firstTabBtn = w.document.querySelectorAll('.remote-ed-tab-btn')[0];
-    firstTabBtn.click();
-    w.document.querySelector('[data-ed-act="open-main"]').click();
-    await sleep(20);
-    check('点击「在主编辑器打开」调用 Viewer.openFile(virtualPath) 并切出主编辑区',
-      viewerOpens.length === 1
-      && viewerOpens[0] === remoteBridge.virtualPath(sid, '/workspace/beta.js')
-      && backToEditorCalls >= 1);
-
-    // 制造未保存修改，切换会话 -> 给出清晰只读提示且不丢失未保存缓冲区；切回原会话恢复可写
-    const betaTa = w.document.querySelector('.remote-ed-pane:not(.hidden) .remote-ed-textarea');
-    betaTa.value = 'unsaved-buffer-must-survive';
-    betaTa.dispatchEvent(new w.Event('input', { bubbles: true }));
-
-    const sess2 = await service.connect(profile.id);
-    await until(() => [...sel.options].some(o => o.value === sess2.id));
-    sel.value = sess2.id;
-    sel.dispatchEvent(new w.Event('change', { bubbles: true }));
-    await until(() => w.RemoteEditorTabs.getState().tabs[0].readOnly === true);
-    const roBannerSwitch = w.document.querySelector('[data-ed-readonly]');
-    check('切换会话后显示只读保护提示且保留未保存缓冲区',
-      !roBannerSwitch.classList.contains('hidden')
-      && /切换会话/.test(roBannerSwitch.textContent)
-      && betaTa.readOnly === true
-      && w.RemoteEditorTabs.getState().tabs[0].content === 'unsaved-buffer-must-survive');
-
-    sel.value = sid;
-    sel.dispatchEvent(new w.Event('change', { bubbles: true }));
-    await until(() => w.RemoteEditorTabs.getState().tabs[0].readOnly === false);
-    check('切回原会话后恢复可编辑并保留原未保存内容',
-      betaTa.readOnly === false && w.RemoteEditorTabs.getState().tabs[0].content === 'unsaved-buffer-must-survive');
-    service.disconnect(sess2.id);
-
-    // 断开连接 -> 给出清晰只读提示且不丢失缓冲区
-    service.disconnect(sid);
-    await until(() => w.RemoteEditorTabs.getState().tabs[0].readOnly === true);
-    const roBanner = w.document.querySelector('[data-ed-readonly]');
-    check('断线后显示清晰只读提示且不丢失未保存缓冲区',
-      !roBanner.classList.contains('hidden')
-      && /只读/.test(roBanner.textContent)
-      && betaTa.readOnly === true
-      && w.RemoteEditorTabs.getState().tabs[0].content === 'unsaved-buffer-must-survive');
-
-    // 关闭未保存标签触发二次确认；取消保留，确认关闭
-    confirmDecision = false;
-    w.document.querySelector('.remote-ed-tab.active .remote-ed-tab-close').click();
-    await sleep(40);
-    check('关闭未保存标签取消时保留标签页与缓冲区', w.RemoteEditorTabs.getState().tabs.length === 2);
-
-    confirmDecision = true;
-    w.document.querySelector('.remote-ed-tab.active .remote-ed-tab-close').click();
-    await until(() => w.RemoteEditorTabs.getState().tabs.length === 1);
-    check('关闭未保存标签确认后关闭标签页', w.RemoteEditorTabs.getState().tabs.length === 1);
+    activeTool = 'project';
+    await w.RemotePanel.locateRemotePath(sid, '/workspace/zeta.txt');
+    check('locateRemotePath 从主编辑区切回远程文件页并高亮选中目标文件',
+      activeTool === 'remote'
+      && !w.document.getElementById('remote-files').classList.contains('hidden')
+      && !!w.document.querySelector('#remote-remote-pane [data-path="/workspace/zeta.txt"].selected'));
 
     // 兼容性保留检查：RemotePanel.openRemoteEditor 依然存在
     check('保留 openRemoteEditor 兼容导出', typeof w.RemotePanel.openRemoteEditor === 'function');

@@ -30,9 +30,11 @@ check('非字符串返回 null', parseRemotePath(null) === null && parseRemotePa
 
 // 未连接会话时读写都要给出明确错误码，不能静默成功
 const { createService } = require('../src/main/remote/remote-service');
+const { installRemoteFs } = require('../src/main/remote/remote-fs');
 const fs = require('fs'), path = require('path'), os = require('os');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'myide-rfs-test-'));
 const service = createService({ file: path.join(root, 'c.json'), crypto: { isEncryptionAvailable: () => false }, verifyHost: () => true, emit: () => {} });
+const rfs = installRemoteFs(service);
 (async () => {
   for (const [label, fn] of [
     ['readTextFile', () => service.readTextFile('nope', '/a.txt')],
@@ -42,6 +44,12 @@ const service = createService({ file: path.join(root, 'c.json'), crypto: { isEnc
     await assert.rejects(fn, error => error.code === 'DISCONNECTED', label + ' 应报 DISCONNECTED');
     check('未连接会话时 ' + label + ' 明确拒绝（DISCONNECTED）', true);
   }
+  const rb = await rfs.readBuffer('remote://nope/pic.png');
+  check('未连接会话时 readBuffer 经路由返回 DISCONNECTED 错误', rb && rb.errorCode === 'DISCONNECTED');
+  const fsRes = await rfs.fileSize('remote://nope/doc.pdf');
+  check('未连接会话时 fileSize 经路由返回失败', fsRes && fsRes.ok === false && /断开/.test(fsRes.error || ''));
+  check('本地路径 readBuffer / fileSize 返回 null（放行本地处理）',
+    (await rfs.readBuffer('C:\\a.png')) === null && (await rfs.fileSize('/tmp/a.pdf')) === null);
   service.dispose();
   fs.rmSync(root, { recursive: true, force: true });
   console.log('远程虚拟路径：' + passed + ' 通过 / 0 失败');
