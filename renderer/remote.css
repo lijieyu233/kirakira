@@ -1,7 +1,7 @@
 /* 工具窗口按现有主题和侧栏字号缩放，顶部统一 38px B1 单行头部。 */
 #panel-remote { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--bg-panel); }
 #panel-remote>.panel-title { display:flex; align-items:center; flex:0 0 auto; height:var(--head-h); min-height:var(--head-h); padding:0 8px 0 10px; gap:6px; border-bottom:1px solid var(--border-pane); flex-wrap:nowrap; }
-#panel-remote #remote-profile-count { display:inline-flex; align-items:center; justify-content:center; height:20px; padding:0 7px; border-radius:99px; font-size:11px; font-weight:500; font-variant-numeric:tabular-nums; color:var(--text-dim); background:color-mix(in srgb,var(--text) 7%,transparent); }
+#panel-remote #remote-profile-count { display:inline-flex; align-items:center; justify-content:center; height:20px; padding:0 7px; border-radius:99px; font-size:.85em; font-weight:500; font-variant-numeric:tabular-nums; color:var(--text-dim); background:color-mix(in srgb,var(--text) 7%,transparent); }
 #panel-remote .panel-title-actions { margin-left:auto; display:inline-flex; align-items:center; gap:2px; flex-shrink:0; }
 #remote-profiles { flex:1; min-height:0; overflow:auto; padding:6px 8px; }
 #remote-profiles:has(> .remote-side-empty) { display:flex; flex-direction:column; }
@@ -17,7 +17,7 @@
 .remote-profile.selected { background: color-mix(in srgb, var(--accent) 11%, transparent); box-shadow: inset 2.5px 0 0 var(--accent); }
 .remote-profile.selected:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .remote-profile:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-.remote-profile-row1 { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 20px; }
+.remote-profile-row1 { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 1.54em; }
 .remote-profile-row2 { display: flex; align-items: center; min-width: 0; padding-left: 12px; }
 .remote-profile-dot {
   width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%;
@@ -27,12 +27,12 @@
 .remote-profile-dot[data-state="connecting"] { background: var(--yellow); animation: remote-connecting 1.3s ease-in-out infinite; }
 .remote-profile-name {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 12.5px; line-height: 18px; font-weight: 600; color: var(--text-bright);
+  font-size: .96em; line-height: 1.4; font-weight: 600; color: var(--text-bright);
 }
 .remote-profile-sess {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   min-width: 16px; height: 16px; padding: 0 5px; border-radius: 99px;
-  font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  font-size: .8em; font-weight: 600; font-variant-numeric: tabular-nums;
   color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent);
 }
 .remote-profile-acts { display: none; align-items: center; gap: 1px; flex: 0 0 auto; margin-left: auto; }
@@ -49,7 +49,7 @@
 #panel-remote .remote-profile-act svg.ic { width: 12px; height: 12px; }
 .remote-profile-endpoint {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font: 11px/15px var(--font-mono); color: var(--text-dim);
+  font: .85em/1.35 var(--font-mono); color: var(--text-dim);
 }
 .remote-side-more-menu { min-width: 168px; }
 .remote-state-dot {
@@ -61,7 +61,7 @@
 .remote-state-dot[data-state="connecting"] { background: var(--yellow); animation: remote-connecting 1.3s ease-in-out infinite; }
 @keyframes remote-connecting { 50% { opacity: .3; } }
 @media (prefers-reduced-motion:reduce) { :is(.remote-state-dot,.remote-profile-dot)[data-state="connecting"] { animation: none; } }
-.remote-side-empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; padding:32px 18px; text-align:center; color:var(--text-dim); }.remote-side-empty svg.ic { width:26px; height:26px; margin-bottom:2px; opacity:.34; stroke-width:1.25; }.remote-side-empty strong { font-size:12.5px; font-weight:500; color:var(--text); opacity:.9; }.remote-side-empty span { font-size:11.5px; color:var(--text-dim); opacity:.76; }
+.remote-side-empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; padding:32px 18px; text-align:center; color:var(--text-dim); }.remote-side-empty svg.ic { width:26px; height:26px; margin-bottom:2px; opacity:.34; stroke-width:1.25; }.remote-side-empty strong { font-size:.96em; font-weight:500; color:var(--text); opacity:.9; }.remote-side-empty span { font-size:.88em; color:var(--text-dim); opacity:.76; }
 #remote-main { position:absolute; inset:0; z-index:40; display:flex; flex-direction:column; min-width:0; background:var(--bg); font-size:var(--tool-font,13px); container-type:inline-size; }
 #remote-main .tb-btn,#remote-main .vt-btn { display:inline-flex; align-items:center; justify-content:center; gap:.4em; min-height:2em; padding:.24em .65em; font:inherit; border:1px solid transparent; border-radius:var(--ui-radius,6px); color:var(--text-dim); background:transparent; white-space:nowrap; transition:background-color 120ms,border-color 120ms,color 120ms; }
 .remote-form .tb-btn { display:inline-flex; align-items:center; justify-content:center; gap:.48em; min-height:2.2em; padding:.32em .78em; font:inherit; border:1px solid color-mix(in srgb,var(--btn-border) 75%,transparent); border-radius:var(--ui-radius,6px); color:var(--text); background:transparent; white-space:nowrap; transition:background-color 140ms,border-color 140ms,color 140ms; }
@@ -78,7 +78,7 @@
 /* 单行极简顶栏（~40px） */
 .remote-topbar {
   display: flex; align-items: center; gap: 10px;
-  height: 40px; min-height: 40px; padding: 0 10px 0 12px;
+  height: clamp(40px, calc(var(--tool-font, 13px) + 27px), 46px); min-height: 40px; padding: 0 10px 0 12px;
   flex: 0 0 auto; flex-wrap: nowrap; min-width: 0;
   border-bottom: 1px solid var(--border-pane, color-mix(in srgb, var(--border) 60%, transparent));
   background: var(--bg-panel);
@@ -130,7 +130,7 @@
 .remote-session-item-main small { font-family: var(--font-mono); font-size: .76em; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-session-check { flex: 0 0 auto; font-size: .86em; color: var(--accent); width: 14px; text-align: center; }
 .remote-topbar-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
-#remote-main .remote-topbar-actions .tb-btn { min-height: 26px; height: 26px; padding: 0 9px; font-size: .88em; }
+#remote-main .remote-topbar-actions .tb-btn { min-height: 26px; height: clamp(26px, 2em, 32px); padding: 0 9px; font-size: .88em; }
 #remote-main .remote-topbar-actions .remote-transfers-btn { position: relative; width: 28px; min-width: 28px; padding: 0; }
 .remote-transfer-badge {
   position: absolute; top: -3px; right: -3px;
@@ -208,14 +208,14 @@
 .remote-empty-cta:disabled { opacity:.55; cursor:default; }
 .remote-terminal { position:absolute; inset:1em 1.23em; }.remote-terminal .xterm { height:100%; }.remote-terminal .xterm-screen { min-width:0; }.remote-terminal .xterm-viewport { background:transparent!important; }
 /* 桌面玩宠是全局浮层，底部工具窗口在右侧留出点击空间，不改全局浮层位置。 */
-.remote-terminal-footer { display:flex; align-items:center; justify-content:space-between; gap:1em; height:24px; min-height:24px; box-sizing:border-box; flex-shrink:0; padding:0 8.3em 0 1.2em; font-size:11.5px; background:var(--bg-tabbar); color:var(--text-dim); border-top:1px solid var(--border-pane,color-mix(in srgb,var(--border) 45%,transparent)); }.remote-terminal-footer kbd { font:inherit; color:var(--text-dim); }
+.remote-terminal-footer { display:flex; align-items:center; justify-content:space-between; gap:1em; height:clamp(24px, calc(var(--tool-font, 13px) + 11px), 29px); min-height:24px; box-sizing:border-box; flex-shrink:0; padding:0 8.3em 0 1.2em; font-size:.88em; background:var(--bg-tabbar); color:var(--text-dim); border-top:1px solid var(--border-pane,color-mix(in srgb,var(--border) 45%,transparent)); }.remote-terminal-footer kbd { font:inherit; color:var(--text-dim); }
 #remote-terminal-area:has(#remote-terminal-empty:not([hidden])) .remote-terminal-footer { display:none; }
 .remote-empty { padding:1.8em 1em; color:var(--text-dim); line-height:1.7; text-align:center; font-size:.9em; }
 #remote-files { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0; padding:0; flex:1; min-height:0; overflow:hidden; background:var(--bg); }
 .remote-file-pane { display:flex; flex-direction:column; min-width:0; min-height:0; border:0; border-radius:0; overflow:hidden; background:var(--bg); }
 #remote-local-pane { border-right:1px solid var(--border-pane,color-mix(in srgb,var(--text) 10%,transparent)); }
-.remote-pane-bar { display:flex; align-items:center; gap:5px; height:36px; min-height:36px; padding:0 8px; flex:0 0 auto; background:var(--bg-panel); border-bottom:1px solid var(--border-pane,color-mix(in srgb,var(--text) 8%,transparent)); }
-.remote-pane-tag { font-size:11.5px; font-weight:600; color:var(--text-dim); flex:0 0 auto; padding:0 2px; white-space:nowrap; }
+.remote-pane-bar { display:flex; align-items:center; gap:5px; height:clamp(36px, calc(var(--tool-font, 13px) + 23px), 42px); min-height:36px; padding:0 8px; flex:0 0 auto; background:var(--bg-panel); border-bottom:1px solid var(--border-pane,color-mix(in srgb,var(--text) 8%,transparent)); }
+.remote-pane-tag { font-size:.88em; font-weight:600; color:var(--text-dim); flex:0 0 auto; padding:0 2px; white-space:nowrap; }
 .remote-path-bar { display:flex; align-items:center; gap:2px; flex:1 1 0; min-width:72px; height:26px; padding:0 2px; border:1px solid var(--border-pane,color-mix(in srgb,var(--btn-border) 75%,transparent)); border-radius:var(--ui-radius,6px); background:var(--bg-input); transition:border-color 140ms,box-shadow 140ms; }
 .remote-path-bar:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px var(--ui-focus,color-mix(in srgb,var(--accent) 18%,transparent)); }
 #remote-main .remote-path-bar input { flex:1 1 0; width:0; min-width:24px!important; height:100%; border:0!important; background:transparent!important; box-shadow:none!important; padding:0 4px!important; font-family:var(--font-mono)!important; font-size:.84em!important; color:var(--text); }
@@ -266,10 +266,10 @@
 .remote-file-calc[aria-busy="true"] { cursor:progress; color:var(--text-dim); pointer-events:none; }
 .remote-file-empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; padding:24px 16px; text-align:center; color:var(--text-dim); }
 .remote-file-empty svg.ic { width:24px; height:24px; opacity:.4; margin-bottom:2px; }
-.remote-file-empty strong { font-size:13px; font-weight:600; color:var(--text-bright); }
-.remote-file-empty span { font-size:11.5px; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; }
-#remote-main .remote-file-empty [data-file-connect] { min-height:28px; padding:0 14px; font-size:12.5px; }
-.remote-file-status { height:24px; min-height:24px; box-sizing:border-box; display:flex; align-items:center; padding:0 10px; font-size:11.5px; color:var(--text-dim); background:var(--bg-tabbar); border-top:1px solid var(--border-pane,color-mix(in srgb,var(--text) 6%,transparent)); font-variant-numeric:tabular-nums; flex:0 0 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.remote-file-empty strong { font-size:1em; font-weight:600; color:var(--text-bright); }
+.remote-file-empty span { font-size:.88em; font-family:var(--font-mono); color:var(--text-dim); margin-bottom:6px; }
+#remote-main .remote-file-empty [data-file-connect] { min-height:2.15em; padding:0 14px; font-size:.96em; }
+.remote-file-status { height:clamp(24px, calc(var(--tool-font, 13px) + 11px), 29px); min-height:24px; box-sizing:border-box; display:flex; align-items:center; padding:0 10px; font-size:.88em; color:var(--text-dim); background:var(--bg-tabbar); border-top:1px solid var(--border-pane,color-mix(in srgb,var(--text) 6%,transparent)); font-variant-numeric:tabular-nums; flex:0 0 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .remote-transfers-popover {
   position: absolute; z-index: 80; width: min(32em, 92vw); max-height: min(26em, 62vh);
   display: flex; flex-direction: column; overflow: hidden;
@@ -938,9 +938,9 @@
 .remote-side-filter-box { position: relative; display: flex; align-items: center; }
 .remote-side-filter-box > svg.ic { position: absolute; left: 8px; width: 12px; height: 12px; color: var(--text-dim); pointer-events: none; }
 #remote-profile-search {
-  width: 100%; height: 24px; padding: 0 24px 0 25px; border-radius: calc(var(--ui-radius, 6px) - 1px);
+  width: 100%; height: 2em; padding: 0 24px 0 25px; border-radius: calc(var(--ui-radius, 6px) - 1px);
   border: 1px solid transparent; background: color-mix(in srgb, var(--text) 5%, transparent);
-  color: var(--text-bright); font: inherit; font-size: 12px; outline: none;
+  color: var(--text-bright); font: inherit; font-size: .92em; outline: none;
 }
 #remote-profile-search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 #remote-profile-search:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
@@ -953,7 +953,7 @@
 .remote-group-head {
   display: flex; align-items: center; gap: 5px; width: 100%; padding: 4px 6px; margin-bottom: 2px;
   border: 0; border-radius: calc(var(--ui-radius, 6px) - 1px); background: transparent;
-  color: var(--text-dim); font: inherit; font-size: 11.5px; font-weight: 600; text-align: left; cursor: pointer;
+  color: var(--text-dim); font: inherit; font-size: .88em; font-weight: 600; text-align: left; cursor: pointer;
 }
 .remote-group-head:hover { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
 .remote-group-caret { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; flex: 0 0 auto; }
@@ -962,11 +962,11 @@
 .remote-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-group-live {
   display: inline-flex; align-items: center; gap: 3px; padding: 0 5px; border-radius: 99px;
-  font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums;
+  font-size: .8em; font-weight: 500; font-variant-numeric: tabular-nums;
   color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent);
 }
 .remote-group-live::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.remote-group-count { font-style: normal; font-size: 11px; font-weight: 500; opacity: .7; font-variant-numeric: tabular-nums; }
+.remote-group-count { font-style: normal; font-size: .85em; font-weight: 500; opacity: .7; font-variant-numeric: tabular-nums; }
 .remote-group-items[hidden] { display: none; }
 
 /* ---------- 四期：配置弹窗扩展（分组 / Agent / 跳板机 / 预设隧道） ---------- */

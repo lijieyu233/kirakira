@@ -532,6 +532,13 @@ const Settings = (() => {
   function renderAppearanceOptions(list) {
     let size = 13;
     try { size = parseInt(localStorage.getItem('myide-editor-font') || '13', 10) || 13; } catch {}
+    let uiSize = window.App?.getUiFont?.() || 13;
+    try {
+      if (!window.App?.getUiFont) {
+        uiSize = parseInt(localStorage.getItem('myide-ui-font') || localStorage.getItem('myide-tool-font') || '13', 10) || 13;
+      }
+    } catch {}
+    uiSize = Math.max(11, Math.min(18, uiSize));
     const bg = window.Bg ? Bg.get() : { path: '', opacity: 0.15 };
     const bgOp = Math.round(bg.opacity * 100);
     const GRAD_NAMES = { dusk: '暮色', ocean: '深海', forest: '墨绿', ember: '暖霞', galaxy: '星空', blossom: '粉黛' };
@@ -544,11 +551,24 @@ const Settings = (() => {
         <div class="set-card">
           <div class="set-item">
             <div class="set-item-copy">
-              <div class="set-toggle-title" id="set-appearance-font" tabindex="-1">编辑区字号</div>
+              <div class="set-toggle-title" id="set-appearance-ui-font" tabindex="-1">界面字号</div>
+            </div>
+            <div class="set-item-ctrl">
+              <input id="ui-font-size-range" class="sr-only" type="range" min="11" max="18" step="1" value="${uiSize}" tabindex="-1" aria-hidden="true">
+              <div class="set-stepper" role="group" aria-label="界面字号">
+                <button type="button" class="st-step" id="ui-font-dec" ${uiSize <= 11 ? 'disabled' : ''} aria-label="减小界面字号">${icon('M3.5 8h9')}</button>
+                <button type="button" class="st-val" id="ui-font-reset" title="点击恢复默认 13px"><span id="ui-font-size-val">${uiSize}</span>px</button>
+                <button type="button" class="st-step" id="ui-font-inc" ${uiSize >= 18 ? 'disabled' : ''} aria-label="增大界面字号">${icon('M8 3.5v9M3.5 8h9')}</button>
+              </div>
+            </div>
+          </div>
+          <div class="set-item">
+            <div class="set-item-copy">
+              <div class="set-toggle-title" id="set-appearance-font" tabindex="-1">编辑与终端字号</div>
             </div>
             <div class="set-item-ctrl">
               <input id="font-size-range" class="sr-only" type="range" min="10" max="20" step="1" value="${size}" tabindex="-1" aria-hidden="true">
-              <div class="set-stepper" role="group" aria-label="编辑区字号">
+              <div class="set-stepper" role="group" aria-label="编辑与终端字号">
                 <button type="button" class="st-step" id="font-dec" ${size <= 10 ? 'disabled' : ''} aria-label="减小字号">${icon('M3.5 8h9')}</button>
                 <button type="button" class="st-val" id="font-reset" title="点击恢复默认 13px"><span id="font-size-val">${size}</span>px</button>
                 <button type="button" class="st-step" id="font-inc" ${size >= 20 ? 'disabled' : ''} aria-label="增大字号">${icon('M8 3.5v9M3.5 8h9')}</button>
@@ -714,6 +734,24 @@ const Settings = (() => {
           </details>
         </div>
       </div>`;
+
+    const uiRange = document.getElementById('ui-font-size-range');
+    const uiDecBtn = document.getElementById('ui-font-dec');
+    const uiIncBtn = document.getElementById('ui-font-inc');
+    const uiValSpan = document.getElementById('ui-font-size-val');
+    const applyUiFontSetting = (v) => {
+      const clamped = Math.max(11, Math.min(18, parseInt(v, 10) || 13));
+      uiSize = clamped;
+      uiRange.value = clamped;
+      uiValSpan.textContent = clamped;
+      uiDecBtn.disabled = clamped <= 11;
+      uiIncBtn.disabled = clamped >= 18;
+      if (window.App?.setUiFont) window.App.setUiFont(clamped);
+    };
+    uiRange.addEventListener('input', () => applyUiFontSetting(uiRange.value));
+    uiDecBtn.onclick = () => applyUiFontSetting(uiSize - 1);
+    uiIncBtn.onclick = () => applyUiFontSetting(uiSize + 1);
+    document.getElementById('ui-font-reset').onclick = () => applyUiFontSetting(13);
 
     const range = document.getElementById('font-size-range');
     const decBtn = document.getElementById('font-dec');

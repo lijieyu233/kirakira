@@ -733,29 +733,38 @@ const App = (() => {
     if (activeTool !== 'quick-launch') window.QuickLaunch?.hide?.();
   }
 
-  // ---------- 工具窗口字号（侧栏面板 / 提交对话框 / Git 日志共用 --tool-font）----------
-  // 调节控件统一收在状态栏最左侧（#sb-tool-font）；此前每个面板标题栏各挂一对 A−/A+，
-  // 既占地方又让人以为各面板字号是独立的 —— 实际一直是同一个变量。
-  // 迁移：老版本目录树另有 myide-tree-font 键，未设过统一值时沿用树的值。
+  // ---------- 界面字号（全应用壳层 / 侧栏 / 工具面板 / 书架统一数据源：--ui-font-size 与 --tool-font 同步）----------
+  // 调节入口位于状态栏右侧「界面 −/+」（#sb-tool-font）与「设置 → 外观 → 界面字号」；
+  // 迁移：依次兼容旧键 myide-tool-font 与 myide-tree-font，未设过新键时自动沿用。
+  const clampUiFont = (v) => Math.min(18, Math.max(11, parseInt(v, 10) || 13));
   let toolFont = (() => {
-    const clamp = (v) => Math.min(18, Math.max(11, v || 13));
     try {
-      const cur = parseInt(localStorage.getItem('myide-tool-font') || '', 10);
-      if (cur) return clamp(cur);
-      return clamp(parseInt(localStorage.getItem('myide-tree-font') || '', 10));
+      for (const key of ['myide-ui-font', 'myide-tool-font', 'myide-tree-font']) {
+        const cur = parseInt(localStorage.getItem(key) || '', 10);
+        if (cur) return clampUiFont(cur);
+      }
+      return 13;
     } catch { return 13; }
   })();
   function applyToolFont() {
+    document.documentElement.style.setProperty('--ui-font-size', toolFont + 'px');
     document.documentElement.style.setProperty('--tool-font', toolFont + 'px');
     const tfVal = document.getElementById('sb-tf-val');
     if (tfVal) tfVal.textContent = String(toolFont);
     // 目录树行高按字号折算，且行内写了 fontSize，CSS 变量管不到 → 显式下发
     if (window.Tree && Tree.setFontPx) Tree.setFontPx(toolFont);
   }
-  function stepToolFont(d) {
-    toolFont = Math.min(18, Math.max(11, toolFont + d));
-    try { localStorage.setItem('myide-tool-font', String(toolFont)); } catch {}
+  function setUiFont(size) {
+    toolFont = clampUiFont(size);
+    try {
+      localStorage.setItem('myide-ui-font', String(toolFont));
+      localStorage.setItem('myide-tool-font', String(toolFont));
+    } catch {}
     applyToolFont();
+    return toolFont;
+  }
+  function stepToolFont(d) {
+    return setUiFont(toolFont + d);
   }
   document.addEventListener('click', (e) => {
     const t = e.target.closest('#sb-tf-dec, #sb-tf-inc');
@@ -3360,7 +3369,7 @@ const App = (() => {
     openBookshelfFolder, openBookshelfLibrary, removeBookshelfLibrary, enterBookshelfSpace, leaveBookshelfSpace, getBookshelfLibraries, getBookshelfRoot,
     enterBrowserSpace, leaveBrowserSpace, returnFromBrowserSpace, switchSpace, syncFramelessChrome,
     getSpaceMode: () => spaceMode, getStudyRoot: () => studyRoot, getStudyProjects, getLastDevRoot: () => lastDevSnapshot.root,
-    switchTool, showTool, hideSideTool, closeBrowser, getTool, isSidePanelVisible, getPageContext, setTool, backToEditor, setEditorCollapsed, setEditorFullscreen, toggleEditorFullscreen, isEditorFullscreen, syncEditorFullscreenButtons, updateStatusbar, getProjects, knownProjects, toggleSidebar, toggleRightSidebar, showAi, toggleAi, setAiOpen, isAiVisible, getReaderAiOpen: () => readerAiOpen, renderToolStrip, showProjMenu, resetCtxMenu, openProject, LAYOUT, WORKBENCH_LAYOUTS, getWorkbenchLayout, setWorkbenchLayout, resizeColumn, saveColumnWidths,
+    switchTool, showTool, hideSideTool, closeBrowser, getTool, isSidePanelVisible, getPageContext, setTool, backToEditor, setEditorCollapsed, setEditorFullscreen, toggleEditorFullscreen, isEditorFullscreen, syncEditorFullscreenButtons, updateStatusbar, getProjects, knownProjects, toggleSidebar, toggleRightSidebar, showAi, toggleAi, setAiOpen, isAiVisible, getReaderAiOpen: () => readerAiOpen, renderToolStrip, showProjMenu, resetCtxMenu, openProject, LAYOUT, WORKBENCH_LAYOUTS, getWorkbenchLayout, setWorkbenchLayout, resizeColumn, saveColumnWidths, getUiFont: () => toolFont, setUiFont,
     get root() { return root; },
     fitName, ftIcon, dirIcon,
     get gitRefreshDelay() { return gitRefreshDelay; },

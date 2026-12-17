@@ -34,8 +34,9 @@
   --add-text: #b7e1b7;
   --del-text: #f2b8b8;
   --font-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
-  --ui-font-size: 13px;      /* 界面字号（Ctrl+= / Ctrl+- 或设置页调整） */
-  --editor-font-size: 13px;  /* 编辑器字号 */
+  --ui-font-size: 13px;      /* 界面字号（状态栏 界面 −/+ 或设置页调整，统领壳层/侧栏/工具区/书架） */
+  --tool-font: var(--ui-font-size, 13px); /* 兼容别名，与 --ui-font-size 同源 */
+  --editor-font-size: 13px;  /* 编辑与终端字号 */
 
   --btn-bg: #232323;
   --btn-border: #333333;
@@ -144,9 +145,10 @@ body.theme-light-family {
 /* ---------- 工具栏（自绘标题栏：可拖拽窗口） ---------- */
 #toolbar {
   display: flex; align-items: center; gap: 4px;
-  height: 36px; padding: 0 0 0 8px;
+  height: clamp(36px, calc(var(--ui-font-size, 13px) + 23px), 42px); padding: 0 0 0 8px;
   background: var(--bg-title);
   flex-shrink: 0;
+  font-size: clamp(11px, calc(var(--ui-font-size, 13px) * 0.94), 15px);
   -webkit-app-region: drag;
   user-select: none;
 }
@@ -255,7 +257,8 @@ body:not([data-app-space="study"]) .space-ai-toggle-btn {
 /* 顶栏动作按钮：全面无框 ghost，hover/展开才浮柔底 */
 #toolbar > .tb-btn {
   background: transparent; border-color: transparent; color: var(--text-dim);
-  height: 26px; padding: 0 7px; border-radius: 6px;
+  height: clamp(26px, 2em, 32px); padding: 0 7px; border-radius: 6px;
+  font-size: .98em;
 }
 #toolbar > .tb-btn:hover,
 #toolbar > .tb-btn[aria-expanded="true"]:not(#btn-editor-collapse) {
@@ -333,15 +336,15 @@ svg.ic .fill { fill: currentColor; stroke: none; }
 }
 .proj-all:hover { color: var(--text-bright); background: var(--bg-hover); border-color: transparent; }
 .proj-all .ic { width: 13px; height: 13px; opacity: .85; flex-shrink: 0; }
-.proj-all .proj-all-n { font-size: 11px; font-weight: 600; line-height: 1; color: var(--text-dim); }
+.proj-all .proj-all-n { font-size: .9em; font-weight: 600; line-height: 1; color: var(--text-dim); }
 .proj-all:hover .proj-all-n { color: var(--accent); }
 /* 项目按钮：去常态描边，仅当前项保留极柔和胶囊底 */
 .proj-btn {
   display: inline-flex; align-items: center;
-  height: 24px; padding: 0 9px;
+  height: clamp(24px, 1.85em, 30px); padding: 0 9px;
   background: transparent; color: var(--text-dim);
   border: 1px solid transparent; border-radius: 6px;
-  font-size: 12px; line-height: 1; cursor: pointer;
+  font-size: .98em; line-height: 1; cursor: pointer;
   white-space: nowrap; flex-shrink: 0;
 }
 .proj-btn:hover { color: var(--text-bright); background: var(--bg-hover); }
@@ -371,14 +374,14 @@ svg.ic .fill { fill: currentColor; stroke: none; }
 .space-leave-btn[hidden] { display: none; }
 .space-badge {
   display: inline-flex; align-items: center; flex-shrink: 0;
-  height: 22px; padding: 0 8px; border-radius: 999px;
-  font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap;
+  height: clamp(22px, 1.7em, 28px); padding: 0 8px; border-radius: 999px;
+  font-size: .9em; font-weight: 600; line-height: 1; white-space: nowrap;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
 }
 #toolbar > .tb-btn.space-leave-btn {
-  height: 24px; padding: 0 9px; border-radius: 6px;
-  font-size: 12px; color: var(--text-dim); flex-shrink: 0;
+  height: clamp(24px, 1.85em, 30px); padding: 0 9px; border-radius: 6px;
+  font-size: .98em; color: var(--text-dim); flex-shrink: 0;
   border: 1px solid var(--border-pane); background: transparent;
 }
 #toolbar > .tb-btn.space-leave-btn:hover {
@@ -1040,7 +1043,7 @@ body.rsb-collapsed #ai-panel { display: none !important; }
   display: flex; align-items: center; gap: 5px;
   height: calc(var(--head-h) - 4px);
   margin: 2px 2px 2px 0; padding: 0 5px 0 9px;
-  font-size: 12px; color: var(--text-dim); cursor: default;
+  font-size: clamp(11px, calc(var(--ui-font-size, 13px) - 1px), 15px); color: var(--text-dim); cursor: default;
   border: 0; border-radius: 6px; box-sizing: border-box;
   flex: 0 0 auto; min-width: 0; max-width: 248px; white-space: nowrap;
   transition: background .12s ease, color .12s ease;
@@ -1048,7 +1051,7 @@ body.rsb-collapsed #ai-panel { display: none !important; }
 .tab-select { appearance: none; background: transparent; color: inherit; border: none; padding: 0; display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; height: 100%; font: inherit; text-align: left; }
 .tab-label { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: baseline; gap: 5px; line-height: 1.25; }
 .tab .tpath {
-  font-size: 10.5px; color: var(--text-dim); opacity: .72;
+  font-size: .875em; color: var(--text-dim); opacity: .72;
   line-height: 1.2; white-space: nowrap;
   flex: 0 1 auto; min-width: 0; max-width: 92px;
   overflow: hidden; text-overflow: ellipsis;
@@ -4673,9 +4676,9 @@ body.theme-light-family .cm-md-mermaid-card {
 /* ---------- 状态栏 ---------- */
 #statusbar {
   position: relative;
-  height: 23px; flex-shrink: 0;
+  height: clamp(23px, calc(var(--ui-font-size, 13px) + 10px), 28px); flex-shrink: 0;
   display: flex; align-items: center;
-  padding: 0 10px; font-size: 11px; color: var(--text-dim);
+  padding: 0 10px; font-size: clamp(10.5px, calc(var(--ui-font-size, 13px) - 2px), 13.5px); color: var(--text-dim);
   background: var(--bg-title);
   font-variant-numeric: tabular-nums;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -4697,7 +4700,7 @@ body.has-bg #statusbar:not(.sb-fonts-open) > #sb-font-toggle { margin-left: 8px;
 .sb-font-toggle {
   flex-shrink: 0; height: 18px; padding: 0 6px; margin-left: 8px;
   border: 0; border-radius: 4px; background: transparent;
-  color: var(--text-dim); font: inherit; font-size: 11px; cursor: pointer;
+  color: var(--text-dim); font: inherit; font-size: 1em; cursor: pointer;
 }
 .sb-font-toggle:hover,
 .sb-font-toggle[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-bright); }
@@ -8233,8 +8236,8 @@ table.db-grid td.db-cb, table.db-grid th.db-cb { width: 30px; text-align: center
   margin-left: var(--seam);
   border-radius: var(--island-radius);
   box-shadow: inset 0 0 0 1px var(--island-ring);
-  /* 工具区保持稳定；对话阅读使用独立 --ai-font-size，不再被左侧工具字号牵动。 */
-  font-size: 13px;
+  /* 工具壳层跟随统一界面字号；对话阅读与输入继续使用独立 --ai-font-size。 */
+  font-size: var(--ui-font-size, 13px);
 }
 #ai-panel.hidden { display: none; }
 body.col-resizing { cursor: col-resize; user-select: none; }

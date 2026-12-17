@@ -73,14 +73,16 @@ app.whenReady().then(async () => {
     check('已连接态隐藏连接按钮且新终端主按钮明确区分', await probe('document.getElementById("remote-connect").classList.contains("hidden")&&document.getElementById("remote-new-terminal").classList.contains("remote-primary")&&!document.getElementById("remote-tunnels-btn").classList.contains("hidden")&&!document.getElementById("remote-disconnect").classList.contains("hidden")'));
     check('终端底栏压薄至约24px', await probe('document.querySelector(".remote-terminal-footer").getBoundingClientRect().height<=26'));
     check('终端普通文字使用独立浅色且行高舒适', await probe('(()=>{const e=document.querySelector(".remote-terminal:not(.hidden) .xterm-rows"),s=getComputedStyle(e),ui=getComputedStyle(document.getElementById("remote-main"));return parseFloat(s.fontSize)===13&&s.fontFamily.includes("Cascadia Mono")&&s.color!==ui.color})()'));
-    await probe('document.getElementById("sb-tf-inc").click()'); await sleep(200);
-    check('终端字号跟随用户调节', await probe('parseFloat(getComputedStyle(document.querySelector(".remote-terminal:not(.hidden) .xterm-rows")).fontSize)===14'));
-    await probe('document.getElementById("sb-tf-dec").click()'); await sleep(150);
-    await probe('document.getElementById("tool-launch").click();Theme.set("light");document.getElementById("sb-tf-inc").click()'); await sleep(80);
+    await probe('document.getElementById("sb-font-inc").click()'); await sleep(200);
+    check('终端字号跟随编辑字号调节', await probe('parseFloat(getComputedStyle(document.querySelector(".remote-terminal:not(.hidden) .xterm-rows")).fontSize)===14'));
+    await probe('document.getElementById("sb-tf-inc").click()'); await sleep(150);
+    check('界面字号缩放不改终端字号且带动界面', await probe('parseFloat(getComputedStyle(document.getElementById("remote-main")).fontSize)===14&&parseFloat(getComputedStyle(document.querySelector(".remote-terminal:not(.hidden) .xterm-rows")).fontSize)===14'));
+    await probe('document.getElementById("sb-tf-dec").click();document.getElementById("sb-font-dec").click()'); await sleep(150);
+    await probe('document.getElementById("tool-launch").click();Theme.set("light");document.getElementById("sb-font-inc").click()'); await sleep(80);
     await probe('document.getElementById("tool-remote").click()');
     await wait('remoteTestTerms.every(t=>t.options.fontSize===14&&t.options.theme.background===getComputedStyle(document.getElementById("remote-main")).backgroundColor)');
     check('离开远程页后改变主题字号再返回同步全部终端', true);
-    await probe('document.getElementById("sb-tf-dec").click();Theme.set("crimson")'); await sleep(150);
+    await probe('document.getElementById("sb-font-dec").click();Theme.set("crimson")'); await sleep(150);
     await probe('document.getElementById("remote-transfers-btn").click()'); await sleep(120);
     check('顶栏传输浮层展开且避开全局玩偶', await probe(`(()=>{
       if (document.querySelector('details#remote-transfers')) return false;

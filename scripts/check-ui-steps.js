@@ -61,8 +61,8 @@ module.exports = {
     add('工具栏有分组分隔线', qa('#toolbar .tb-sep').length >= 3, qa('#toolbar .tb-sep').length + ' 条');
     const sizes = new Set(qa('#tool-strip .tool-btn svg').map((s) => Math.round(s.getBoundingClientRect().width)));
     add('工具条图标尺寸一致（16px）', sizes.size === 1 && sizes.has(16), [...sizes].join('/'));
-    add('状态栏字号控件带「侧栏 / 编辑」标签',
-      (q('#sb-tool-font .sb-font-tag') || {}).textContent === '侧栏' && (q('#sb-font .sb-font-tag') || {}).textContent === '编辑',
+    add('状态栏字号控件带「界面 / 编辑」标签',
+      (q('#sb-tool-font .sb-font-tag') || {}).textContent === '界面' && (q('#sb-font .sb-font-tag') || {}).textContent === '编辑',
       '标签已加');
     // 分隔线是 JS 按「信息有几项」插的：只有一项时不需要分隔线，所以两种都算通过
     add('状态栏组间有分隔线', (q('#sb-info') && q('#sb-info').childNodes.length) <= 1 || !!q('#statusbar .sb-d') || !!q('#statusbar .sb-sep'));

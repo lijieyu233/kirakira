@@ -686,11 +686,14 @@ window.RemotePanel = (() => {
       brightBlack: light ? '#737984' : '#aa96a2', brightRed: light ? '#c23443' : '#ffa2ac', brightGreen: light ? '#287f39' : '#b5e2a3', brightYellow: light ? '#957013' : '#f5db9d',
       brightBlue: light ? '#326fd0' : '#b1c9f4', brightMagenta: light ? '#ab428f' : '#e5b8de', brightCyan: light ? '#137986' : '#b2e1e5', brightWhite: light ? '#30343b' : '#fff4f8' };
   }
-  function terminalFontSize() { return parseFloat(getComputedStyle(q('remote-main')).fontSize) || 13; }
+  // SSH 终端文字跟随编辑区字号（--editor-font-size），与界面壳层字号解耦。
+  function terminalFontSize() {
+    return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--editor-font-size')) || 13;
+  }
   function syncTerminalAppearance() {
     if (!visible) return;
     appearanceDirty = false;
-    const css = getComputedStyle(q('remote-main')), theme = terminalTheme(css), fontSize = parseFloat(css.fontSize) || 13;
+    const css = getComputedStyle(q('remote-main')), theme = terminalTheme(css), fontSize = terminalFontSize();
     for (const t of terminals.values()) {
       // xterm 用对象引用判断 theme 变化；无关 body/root 样式变化不能反复触发整屏重绘。
       if (Object.keys(theme).some(key => t.term.options.theme[key] !== theme[key])) t.term.options.theme = theme;
