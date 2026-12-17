@@ -320,6 +320,8 @@
 .ql-dialog h2 { font-size: 1.15em; margin: 0; color: var(--text-bright, var(--text)); }
 .ql-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .ql-dialog label { display: flex; flex-direction: column; gap: .38em; margin-bottom: .85em; font-size: .95em; }
+.ql-dialog .ql-check { display: flex; flex-direction: row; align-items: center; gap: .5em; cursor: pointer; }
+.ql-dialog .ql-check input { flex: none; width: 1.05em; height: 1.05em; margin: 0; padding: 0; }
 .ql-dialog input, .ql-dialog select {
   box-sizing: border-box; width: 100%; padding: .52em .65em;
   color: var(--text); background: var(--bg-input, var(--bg));

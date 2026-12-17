@@ -124,9 +124,14 @@ const QuickLaunch = (() => {
       sep.className = 'ctx-sep';
       menu.appendChild(sep);
     };
-    addItem(e.type === 'web' ? '🌐 在系统浏览器中打开' : '▶ 打开 / 启动', () => open(e.id));
-    if (e.type === 'web' && window.BrowserPanel?.newTab) {
+    if (e.type === 'web' && e.openInInternalBrowser === true && window.BrowserPanel?.newTab) {
       addItem('🧭 在内置浏览器中打开', () => openInInternalBrowser(e));
+      addItem('🌐 在系统浏览器中打开', () => open(e.id, null, { external: true }));
+    } else {
+      addItem(e.type === 'web' ? '🌐 在系统浏览器中打开' : '▶ 打开 / 启动', () => open(e.id, null, { external: true }));
+      if (e.type === 'web' && window.BrowserPanel?.newTab) {
+        addItem('🧭 在内置浏览器中打开', () => openInInternalBrowser(e));
+      }
     }
     if (e.type !== 'web' && api()?.reveal) {
       addItem('📂 打开所在文件夹', async () => {
@@ -299,10 +304,16 @@ const QuickLaunch = (() => {
     } finally { saving = false; render(); if (focusKey) focus(focusKey); }
   }
   const save = (next, focusKey = '') => commit(() => api().save(next, version), focusKey);
-  async function open(id, ctx) {
+  async function open(id, ctx, opts = {}) {
     if (opening.has(id)) return { ok: false, cancelled: true };
     const allowed = canLaunch(id, ctx);
     if (allowed !== true) return { ok: false, disabled: true, error: allowed };
+    const entry = config?.entries.find(e => e.id === id);
+    if (!opts.external && entry?.type === 'web' && entry.openInInternalBrowser === true && window.BrowserPanel?.newTab) {
+      openInInternalBrowser(entry);
+      message('已在内置浏览器中打开：' + entry.name);
+      return { ok: true };
+    }
     // 原生disabled会把异步打开中的焦点退到body；保留可读卡片，用aria-disabled及同一打开闸防重复激活。
     opening.add(id); render();
     try {
@@ -424,15 +435,20 @@ const QuickLaunch = (() => {
       + '<label>类型<select name="type">' + Object.entries(typeNames).map(([type, name]) => '<option value="' + type + '"' + (type === seed.type ? ' selected' : '') + '>' + name + '</option>').join('') + '</select></label>'
       + '<label>目标<div class="ql-input-row"><input name="target" required value="' + esc(seed.target || '') + '" placeholder="绝对路径或完整 HTTP(S) 地址"><button type="button" data-pick>选择目标</button></div></label>'
       + '<div data-app-options hidden><p>应用参数</p><div data-args></div><button type="button" data-arg-add>添加参数</button><p class="ql-dialog-hint">每行是一个参数；空格和引号原样传入，留空表示空参数。最多256项、合计8192字符。</p><label>工作目录（可选）<div class="ql-input-row"><input name="cwd" value="' + esc(seed.cwd || '') + '" placeholder="带参数时默认应用所在文件夹"><button type="button" data-cwd-pick>选择工作目录</button></div></label></div>'
-      + '<p class="ql-dialog-hint">参数与工作目录支持 exe/com。快捷方式请在自身属性中设置；网页在系统默认浏览器打开（中键可在内置浏览器打开）。</p><p class="ql-dialog-hint" data-summary></p>'
+      + '<div data-web-options hidden><label class="ql-check"><input type="checkbox" name="openInInternalBrowser"' + (seed.openInInternalBrowser === true ? ' checked' : '') + '><span>默认在内置浏览器中打开</span></label></div>'
+      + '<p class="ql-dialog-hint">参数与工作目录支持 exe/com。快捷方式请在自身属性中设置；网页默认走系统浏览器（可勾选内置浏览器，或中键/右键切换）。</p><p class="ql-dialog-hint" data-summary></p>'
       + '<label>分组<select name="groupId">' + config.groups.map(g => '<option value="' + esc(g.id) + '"' + (g.id === (e?.groupId || groupId || activeGroup) ? ' selected' : '') + '>' + esc(g.name) + '</option>').join('') + '</select></label>',
       async data => {
         const next = copy(config), item = { id: e?.id || uid(), ...data, name: data.name.trim() };
         delete item.cwd;
+        delete item.openInInternalBrowser;
         if (supportsOptions(data.type, data.target)) {
           const args = [...dialog.querySelectorAll('[data-app-arg]')].map(input => input.value);
           if (args.length) item.args = args;
           if (data.cwd) item.cwd = data.cwd;
+        }
+        if (data.type === 'web' && dialog.querySelector('[name="openInInternalBrowser"]')?.checked) {
+          item.openInInternalBrowser = true;
         }
         if (e) next.entries[next.entries.findIndex(x => x.id === id)] = item; else next.entries.push(item);
         return save(next, 'open:' + item.id);
@@ -455,6 +471,8 @@ const QuickLaunch = (() => {
       pick.hidden = form.elements.type.value === 'web';
       const enabled = supportsOptions(form.elements.type.value, form.elements.target.value);
       current.querySelector('[data-app-options]').hidden = !enabled;
+      const webOpts = current.querySelector('[data-web-options]');
+      if (webOpts) webOpts.hidden = form.elements.type.value !== 'web';
       form.elements.cwd.disabled = !enabled;
       current.querySelector('[data-summary]').textContent = '将打开：' + typeNames[form.elements.type.value] + ' · ' + describe({ target: form.elements.target.value || '尚未选择目标', args: enabled ? [...argsRoot.querySelectorAll('input')].map(input => input.value) : [], cwd: enabled ? form.elements.cwd.value : '' });
     };
@@ -555,7 +573,7 @@ const QuickLaunch = (() => {
   function inferDropPrefill(file) {
     const target = window.myIDE?.fs?.pathOfDroppedFile?.(file) || file?.path || '';
     if (!target) return null;
-    const isApp = /\.(exe|com|lnk|bat|cmd)$/i.test(target);
+    const isApp = /\.(exe|com|lnk|bat|cmd|vbs)$/i.test(target);
     const hasExt = /\.[a-z0-9]{1,8}$/i.test(target);
     const type = isApp ? 'app' : (hasExt ? 'file' : 'folder');
     const clean = target.replace(/[\\/]+$/, '');

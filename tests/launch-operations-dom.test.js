@@ -191,6 +191,21 @@ const test = async (name, run) => { await run(); passed++; console.log('  ok ' +
       f.api.stop = async () => ({ ok: true, kind: 'usb-tunnel' }); f.q('lm-stop').click(); await tick(); assert.match(f.q('lm-operation-text').textContent, /脚本已成功返回.*daemon状态未验证/);
       f.q('lm-del').click(); await tick(); assert.equal(f.config().entries.length, 2); assert(!f.calls.some(call => call[0] === 'save')); assert.match(f.q('lm-operation-text').textContent, /不证明daemon已停止/);
     });
+    await test('配置 openInInternalBrowser 的服务点击打开页面直入内置浏览器，编辑保存保留该标记', async () => {
+      const f = await fixture();
+      const shownTools = [], tabs = [];
+      f.w.App = { showTool: tool => shownTools.push(tool) };
+      f.w.BrowserPanel = { newTab: (url, title) => tabs.push([url, title]) };
+      f.config().entries[0].openUrl = 'http://127.0.0.1:18765';
+      f.config().entries[0].openInInternalBrowser = true;
+      await f.refresh(); await f.select('a');
+      f.q('lm-open').click();
+      f.q('launch-body').querySelector('[data-id=a] [data-act=open]').click();
+      await tick();
+      assert.deepEqual(shownTools, ['browser', 'browser']);
+      assert.deepEqual(tabs, [['http://127.0.0.1:18765', '终端A'], ['http://127.0.0.1:18765', '终端A']]);
+      assert.equal(f.calls.filter(c => c[0] === 'open').length, 0);
+    });
     console.log('启动操作DOM：' + passed + ' 通过 / 0 失败');
   } finally { fixtures.forEach(dom => dom.window.close()); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

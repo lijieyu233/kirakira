@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const presets = require('../src/main/launch/launch-presets');
+const launchReadiness = require('../src/main/launch/launch-readiness');
 const launchService = require('../src/main/launch/launch-service');
 const quickLaunchService = require('../src/main/launch/quick-launch-service');
 
@@ -271,6 +272,122 @@ function touch(filePath) {
         agyRunnerRepoDirs: [agyRoot],
       });
       assert.equal(qlAgain.entries.length, 1);
+    });
+
+    await test('osu!Manager 预设发现：venv-backend 优先/uv 回退、expectJsonOk 探活、内置浏览器与独立窗卡片（幂等且通过校验）', () => {
+      const box = path.join(root, 'osu-manager-preset');
+      const osuRoot = path.join(box, 'osu-manager');
+      const emptyLocal = path.join(box, 'empty-local');
+      fs.mkdirSync(emptyLocal, { recursive: true });
+
+      // 缺少 backend/server.py 时不注入
+      assert.equal(presets.detectOsuManager({
+        platform: 'win32',
+        env: {},
+        localAppData: emptyLocal,
+        homedir: box,
+        osuManagerRepoDirs: [osuRoot],
+      }), null);
+
+      touch(path.join(osuRoot, 'backend', 'server.py'));
+
+      // 无 venv-backend 时回退 uv 命令，无 vbs 时不生成独立窗卡片
+      const uvHit = presets.detectOsuManager({
+        platform: 'win32',
+        env: { KIRAKIRA_OSU_MANAGER_DIR: osuRoot, KIRAKIRA_OSU_MANAGER_PORT: '19876' },
+        localAppData: emptyLocal,
+        homedir: box,
+        osuManagerRepoDirs: [],
+      });
+      assert.ok(uvHit);
+      assert.equal(uvHit.root, path.normalize(osuRoot));
+      assert.equal(uvHit.port, 19876);
+      assert.equal(uvHit.pythonPath, '');
+      assert.equal(
+        uvHit.command,
+        'uv run --no-project --python 3.12 --with fastapi --with uvicorn --with pythonnet --with pillow python -m backend.server --host 127.0.0.1 --port 19876'
+      );
+      assert.equal(uvHit.openUrl, 'http://127.0.0.1:19876');
+      assert.equal(uvHit.openInInternalBrowser, true);
+      assert.equal(uvHit.desktopTarget, '');
+      assert.deepEqual(uvHit.readiness, {
+        mode: 'http',
+        url: 'http://127.0.0.1:19876/api/health',
+        expectJsonOk: true,
+        timeoutSeconds: 20,
+      });
+      // 核验探活规则与 osu!Manager /api/health 返回格式 {"ok": true} 精准匹配
+      const normalizedRule = launchReadiness.normalizeRule({ readiness: uvHit.readiness });
+      assert.equal(launchReadiness.evaluateHttpResponse(normalizedRule, { ok: true, status: 200, body: '{"ok": true}' }), true);
+      assert.equal(launchReadiness.evaluateHttpResponse(normalizedRule, { ok: true, status: 200, body: '{"ok": false}' }), false);
+
+      const qlNoVbs = presets.buildQuickLaunchConfig(quickLaunchService.defaults(), {
+        platform: 'win32',
+        env: {},
+        localAppData: emptyLocal,
+        homedir: box,
+        repoDirs: [],
+        osuManagerRepoDirs: [osuRoot],
+      });
+      assert.deepEqual(
+        qlNoVbs.entries.map((e) => [e.id, e.name, e.type, e.target, e.openInInternalBrowser, e.groupId]),
+        [['qdev_osu_manager', 'osu!Manager', 'web', 'http://127.0.0.1:18765', true, 'group-dev-tools']]
+      );
+
+      // 存在 venv-backend 与 启动 osu-manager.vbs 时优先 venv python 并生成两张卡片
+      const localAppData = path.join(box, 'Local');
+      const venvPy = touch(path.join(localAppData, 'osu-manager', 'venv-backend', 'Scripts', 'python.exe'));
+      const vbsPath = touch(path.join(osuRoot, '启动 osu-manager.vbs'));
+      const entries = presets.buildLaunchPresets({
+        platform: 'win32',
+        env: { KIRAKIRA_OSU_MANAGER_DIR: osuRoot },
+        localAppData,
+        homedir: box,
+        repoDirs: [],
+      });
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].id, presets.OSU_MANAGER_LAUNCH_ID);
+      assert.equal(entries[0].name, 'osu!Manager');
+      assert.equal(entries[0].category, '自研工具');
+      assert.equal(entries[0].cwd, path.normalize(osuRoot));
+      assert.equal(entries[0].command, `"${venvPy}" -m backend.server --host 127.0.0.1 --port 18765`);
+      assert.equal(entries[0].port, 18765);
+      assert.equal(entries[0].openUrl, 'http://127.0.0.1:18765');
+      assert.equal(entries[0].openInInternalBrowser, true);
+      assert.deepEqual(entries[0].readiness, {
+        mode: 'http',
+        url: 'http://127.0.0.1:18765/api/health',
+        expectJsonOk: true,
+        timeoutSeconds: 20,
+      });
+
+      const ql = presets.buildQuickLaunchConfig(quickLaunchService.defaults(), {
+        platform: 'win32',
+        env: {},
+        localAppData,
+        homedir: box,
+        repoDirs: [],
+        osuManagerRepoDirs: [osuRoot],
+      });
+      const validated = quickLaunchService.validate(ql);
+      assert.deepEqual(
+        validated.entries.map((e) => [e.id, e.name, e.type, e.target, e.openInInternalBrowser || false, e.groupId]),
+        [
+          ['qdev_osu_manager', 'osu!Manager', 'web', 'http://127.0.0.1:18765/', true, 'group-dev-tools'],
+          ['qdev_osu_manager_desktop', 'osu!Manager (独立窗)', 'app', vbsPath, false, 'group-dev-tools'],
+        ]
+      );
+
+      // 幂等：再次合入不重复添加
+      const qlAgain = presets.buildQuickLaunchConfig(validated, {
+        platform: 'win32',
+        env: {},
+        localAppData,
+        homedir: box,
+        repoDirs: [],
+        osuManagerRepoDirs: [osuRoot],
+      });
+      assert.equal(qlAgain.entries.length, 2);
     });
 
     console.log(`启动预设：${passed} 通过 / 0 失败`);

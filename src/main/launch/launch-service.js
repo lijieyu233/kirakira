@@ -320,6 +320,8 @@ function normalizeEntryConfig(entry) {
     if (urls) next.extraUrls = urls;
     else delete next.extraUrls;
   }
+  if (next.openInInternalBrowser === true) next.openInInternalBrowser = true;
+  else if (next.openInInternalBrowser !== undefined) delete next.openInInternalBrowser;
   return next;
 }
 function saveConfig(cfg, expected) {
