@@ -3506,7 +3506,7 @@ const AiPanel = (() => {
     else if (short === 'spawn_subagent') { kind='subagents';label='子代理调研';detail=pick('role','description','task','prompt'); }
     else if (short === 'activate_toolkit') { kind='tools';label='激活工具包';detail=pick('domain'); }
     else if (['todo_write','create_goal','update_goal','get_goal'].includes(short)) { kind='plan';label='计划与待办';detail=pick('goal'); }
-    else if (short === 'ask_user') { kind='plan';label='向用户提问';detail=pick('question'); }
+    else if (['ask_user', 'ask_question'].includes(short)) { kind='plan';label='向用户提问';detail=pick('question'); }
     if (kind === 'tools') detail = [name,detail].filter(Boolean).join(' · ');
     return {kind,label,detail};
   }
@@ -4308,6 +4308,14 @@ const AiPanel = (() => {
       dshConfigOptions = antigravityOptions(result.configOptions);
       dshOptionsState = 'ready';
       refreshModelSel();
+    }
+    if (Array.isArray(result.availableCommands)) {
+      const agyKey = antigravityStateKey();
+      const prevState = antigravityStates.get(agyKey) || {};
+      antigravityStates.set(agyKey, {
+        ...prevState,
+        availableCommands: result.availableCommands,
+      });
     }
     if (result.backgroundRunning === true) {
       agyDetachedRun = { nativeSessionId: resolvedNativeId, sessionId: id, rootDir: sessionRoot(), stopping: false, label: 'Antigravity 后台运行中…', live: null, queuedUpdates: [] };
@@ -5387,14 +5395,20 @@ const AiPanel = (() => {
         ? (window.StudyPanel?.getActiveRoot?.() || window.StudyPanel?.getStudyRoot?.() || '')
         : '';
       const codex = currentCodexCatalog();
+      const openedRoots = originSpace === 'dev'
+        ? [...new Set([App.root, ...(window.App?.getProjects?.() || []).map(p => p?.path)].filter(Boolean))]
+        : (studyActiveRoot ? [studyActiveRoot] : []);
       const roots = [...new Set([
         ...(studyActiveRoot ? [studyActiveRoot] : []),
-        App.root, sessionRoot(), ...App.knownProjects(),
+        App.root, sessionRoot(), ...openedRoots, ...App.knownProjects(),
         ...(codex?.projects || []).flatMap(project => project.roots),
         ...(agyDesktopCatalog?.projects || []).flatMap(project => project.roots || []),
         ...(catalogUsable() ? [...dshCatalog.workspaces.values()].map(workspace => workspace.rootDir) : []),
       ].filter(Boolean))].slice(0, 256);
-      const file = await window.myIDE.fs.locateFileProject(target.path, roots);
+      const file = await window.myIDE.fs.locateFileProject(target.path, roots, {
+        activeRoot: studyActiveRoot || App.root || '',
+        openedRoots,
+      });
       if (intent !== replyLinkIntent || (window.App?.getSpaceMode?.() || 'dev') !== originSpace || DocumentPaths.key(App.root) !== origin) return;
       if (!file?.ok) throw Error(file?.error || '无法定位链接目标');
       // 非开发空间（学习/阅读/浏览器空间）禁止通过 App.openProject / showTool('project') 把用户踢回开发空间
@@ -6768,6 +6782,43 @@ const AiPanel = (() => {
     { cmd: '/压缩上下文', alias: 'compact', tip: '智能压缩对话历史，释放上下文窗口', action: 'compact' },
     { cmd: '/yolo', tip: '本次对话内改文件 / 跑命令都不再询问', action: 'yolo' },
   ];
+  const AGY_BUILTIN_CMD_TIPS = {
+    goal: '持续执行直到目标彻底完成',
+    compact: '立即压缩对话历史，释放上下文窗口',
+    schedule: '创建定时或周期性自动执行任务',
+    browser: '调用内置浏览器代理执行网页任务',
+    plan: '执行前先制定分步规划与计划',
+    'grill-me': '通过交互式追问对齐方案与设计决策',
+    teamwork: '调度多代理团队协作攻克大型任务',
+    learn: '复盘本次经验并沉淀为可复用规则/技能',
+    boost: '启用多代理深度思考与严格验证编排',
+    swarm: '并行启动多代理蜂群协同（较耗配额）',
+  };
+  function antigravitySlashCommands() {
+    const state = antigravityState();
+    if (busy || state.executionAllowed === false || state.readOnly === true) return [];
+    let raw = Array.isArray(state.availableCommands) ? state.availableCommands : [];
+    if (!raw.length && antigravityCap('goal')) raw = [{ name: 'goal', description: '' }];
+    const items = [];
+    const seen = new Set();
+    for (const command of raw) {
+      const name = typeof command?.name === 'string' ? command.name.trim().replace(/^\/+/, '') : '';
+      if (!name || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      const desc = typeof command.description === 'string' ? command.description.trim() : '';
+      const hint = typeof command.inputHint === 'string' ? command.inputHint.trim() : '';
+      const builtinTip = AGY_BUILTIN_CMD_TIPS[name];
+      const tip = builtinTip || desc || hint || 'Antigravity 原生命令';
+      items.push({
+        cmd: '/' + name,
+        nativePrompt: '/' + name + ' ',
+        tip,
+        alias: [name, desc, hint].filter(Boolean).join(' '),
+        title: desc && builtinTip ? `${builtinTip} — ${desc}` : (desc || tip),
+      });
+    }
+    return items;
+  }
   let slashState = null;
   function activeSlashToken() {
     if (!inputEl) return null;
@@ -6793,6 +6844,7 @@ const AiPanel = (() => {
     slashState.items.forEach((c, i) => {
       const row = document.createElement('div');
       row.className = 'ai-at-item' + (i === slashState.sel ? ' sel' : '');
+      row.title = c.title || c.tip || c.cmd;
       row.innerHTML = '<span class="ai-at-name">' + esc(c.cmd) + '</span>' +
         '<span class="ai-at-rel">' + esc(c.tip) + '</span>';
       row.onclick = () => pickSlash(i);
@@ -6805,7 +6857,7 @@ const AiPanel = (() => {
     closeMention();
     closeSlash();
     const popup = document.createElement('div');
-    popup.className = 'ai-at-pop';
+    popup.className = 'ai-at-pop ai-at-pop--slash';
     popup.innerHTML = '<div class="ai-at-list"></div>';
     const bar = inputEl.closest('.ai-input-bar');
     (bar || panel).appendChild(popup);
@@ -7199,7 +7251,7 @@ const AiPanel = (() => {
     if (!tok) { closeSlash(); return false; }
     const q = tok.query.toLowerCase();
     const candidates = getConfig().engine === 'antigravity'
-      ? antigravityCap('goal') && !busy ? [{ cmd: '/goal', nativePrompt: '/goal ', tip: '填写 Antigravity 原生目标' }] : []
+      ? antigravitySlashCommands()
       : SLASH_CMDS.filter(command => (!command.codex || codexProjectHistory() || (command.action === 'goal' && isStandardEngine() && standardTodos.has(inputScopeKey())))
         && (!command.standardOnly || isStandardEngine()));
     const items = candidates.filter(c => (c.cmd + ' ' + (c.alias || '') + ' ' + c.tip).toLowerCase().includes(q));
@@ -13867,31 +13919,100 @@ const AiPanel = (() => {
   function makeAntigravityQuestionCard(request,run) {
     const box=document.createElement('form');box.className='ai-codex-question ai-antigravity-question';box.setAttribute('aria-label','Antigravity 提问');
     if(request.message){const message=document.createElement('p');message.textContent=request.message;box.append(message);}
-    const schema=request.schema,required=new Set(schema.required || []),fields=[];
-    for(const [id,field]of Object.entries(schema.properties || {})){
+    const schema=request.schema,props=schema.properties || {},required=new Set(schema.required || []),fields=[];
+    const isPlainString=f=>f&&f.type==='string'&&!Array.isArray(f.enum)&&!Array.isArray(f.oneOf)&&!Array.isArray(f.anyOf);
+    const isChoiceField=f=>f&&((f.type==='string'&&(Array.isArray(f.oneOf)||Array.isArray(f.anyOf)))||f.type==='array');
+    const pairedOtherIds=new Map();
+    for(const [id,field]of Object.entries(props)){
+      const otherId=id+'_other';
+      if(isChoiceField(field)&&isPlainString(props[otherId]))pairedOtherIds.set(otherId,id);
+    }
+    const buildOtherInput=(otherId,otherField)=>{
+      const otherInput=document.createElement('input');
+      otherInput.type='text';
+      otherInput.dataset.otherFor=otherId;
+      otherInput.placeholder=otherField.description || '其他（可选，填写自定义回答）';
+      otherInput.maxLength=Math.min(otherField.maxLength ?? 16384,16384);
+      if(otherField.minLength!=null)otherInput.minLength=otherField.minLength;
+      if(Object.hasOwn(otherField,'default'))otherInput.value=String(otherField.default);
+      otherInput.setAttribute('aria-label',otherField.title || '其他');
+      const otherVal=()=>{const v=otherInput.value.trim();return v?v:undefined;};
+      return {
+        input:otherInput,
+        entry:{id:otherId,field:otherField,value:otherVal,isValid:()=>otherInput.checkValidity()&&(!required.has(otherId)||otherVal()!==undefined)},
+      };
+    };
+    for(const [id,field]of Object.entries(props)){
+      if(pairedOtherIds.has(id))continue;
       const group=document.createElement('fieldset'),title=document.createElement('legend');title.textContent=field.title || field.description || id;group.append(title);
-      let control;
-      if(field.type==='boolean'||Array.isArray(field.enum)){
-        control=document.createElement('select');control.append(new Option('请选择',''));
+      if(field.type==='boolean'||(field.type==='string'&&Array.isArray(field.enum))){
+        const control=document.createElement('select');control.append(new Option('请选择',''));
         const values=field.type==='boolean'?[true,false]:field.enum;
-        values.forEach((value,index)=>control.append(new Option(field.type==='boolean'?value?'是':'否':value,String(index))));
+        values.forEach((value,index)=>{
+          const text=field.type==='boolean'?(value?'是':'否'):(Array.isArray(field.enumNames)&&typeof field.enumNames[index]==='string'?field.enumNames[index]:value);
+          control.append(new Option(text,String(index)));
+        });
         if(Object.hasOwn(field,'default')){const index=values.indexOf(field.default);if(index>=0)control.value=String(index);}
-        fields.push({id,field,control,value:()=>control.value===''?undefined:values[Number(control.value)]});
+        control.required=required.has(id);control.setAttribute('aria-label',title.textContent);group.append(control);
+        const valFn=()=>control.value===''?undefined:values[Number(control.value)];
+        fields.push({id,field,value:valFn,isValid:()=>control.checkValidity()&&(!required.has(id)||valFn()!==undefined)});
+      }else if(field.type==='string'&&(Array.isArray(field.oneOf)||Array.isArray(field.anyOf))){
+        const radios=[],radioName='agy-q-'+(request.id||'req')+':'+id;
+        for(const opt of (field.oneOf||field.anyOf)){
+          const row=document.createElement('label'),radio=document.createElement('input');
+          radio.type='radio';radio.name=radioName;radio.value=opt.const;
+          if(field.default===opt.const)radio.checked=true;
+          const caption=document.createElement('span');caption.textContent=opt.title || opt.const;
+          if(opt.description){const detail=document.createElement('small');detail.textContent=opt.description;caption.append(detail);}
+          row.append(radio,caption);group.append(row);radios.push(radio);
+        }
+        const radioVal=()=>radios.find(r=>r.checked)?.value;
+        fields.push({id,field,value:radioVal,isValid:()=>!required.has(id)||radioVal()!==undefined});
+        const otherId=id+'_other';
+        if(pairedOtherIds.get(otherId)===id){
+          const built=buildOtherInput(otherId,props[otherId]);
+          group.append(built.input);
+          fields.push(built.entry);
+          for(const radio of radios)radio.addEventListener('change',()=>{if(radio.checked)built.input.value='';});
+          built.input.addEventListener('input',()=>{if(built.input.value.trim())for(const radio of radios)radio.checked=false;});
+        }
+      }else if(field.type==='array'){
+        const rawOpts=Array.isArray(field.items?.anyOf)?field.items.anyOf:Array.isArray(field.items?.oneOf)?field.items.oneOf:(field.items?.enum||[]).map(v=>({const:v,title:v}));
+        const defaults=new Set(Array.isArray(field.default)?field.default:[]),boxes=[];
+        for(const opt of rawOpts){
+          const row=document.createElement('label'),cb=document.createElement('input');
+          cb.type='checkbox';cb.value=opt.const;
+          if(defaults.has(opt.const))cb.checked=true;
+          const caption=document.createElement('span');caption.textContent=opt.title || opt.const;
+          if(opt.description){const detail=document.createElement('small');detail.textContent=opt.description;caption.append(detail);}
+          row.append(cb,caption);group.append(row);boxes.push(cb);
+        }
+        const arrVal=()=>{const checked=boxes.filter(b=>b.checked).map(b=>b.value);return checked.length?checked:undefined;};
+        const arrValid=()=>{const n=boxes.filter(b=>b.checked).length;return (!required.has(id)||n>0)&&(field.minItems==null||n>=field.minItems)&&(field.maxItems==null||n<=field.maxItems);};
+        fields.push({id,field,value:arrVal,isValid:arrValid});
+        const otherId=id+'_other';
+        if(pairedOtherIds.get(otherId)===id){
+          const built=buildOtherInput(otherId,props[otherId]);
+          group.append(built.input);
+          fields.push(built.entry);
+        }
       }else{
-        control=document.createElement('input');control.type=['number','integer'].includes(field.type)?'number':'text';
+        const control=document.createElement('input');control.type=['number','integer'].includes(field.type)?'number':'text';
         if(control.type==='number'){control.step=field.type==='integer'?'1':'any';if(Number.isFinite(field.minimum))control.min=String(field.minimum);if(Number.isFinite(field.maximum))control.max=String(field.maximum);}
         else{control.maxLength=Math.min(field.maxLength ?? 16384,16384);if(field.minLength!=null)control.minLength=field.minLength;}
         if(Object.hasOwn(field,'default'))control.value=String(field.default);
-        fields.push({id,field,control,value:()=>control.value===''?(required.has(id)&&field.type==='string'?'':undefined):control.type==='number'?control.valueAsNumber:control.value});
+        control.required=required.has(id)&&(field.type!=='string'||field.minLength>0);control.setAttribute('aria-label',title.textContent);group.append(control);
+        const valFn=()=>control.value===''?(required.has(id)&&field.type==='string'?'':undefined):control.type==='number'?control.valueAsNumber:control.value;
+        fields.push({id,field,value:valFn,isValid:()=>control.checkValidity()&&(!required.has(id)||valFn()!==undefined)&&(field.type!=='integer'||valFn()===undefined||Number.isSafeInteger(valFn()))});
       }
-      control.required=required.has(id)&&(control.tagName==='SELECT'||field.type!=='string'||field.minLength>0);control.setAttribute('aria-label',title.textContent);group.append(control);box.append(group);
+      box.append(group);
     }
     const actions=document.createElement('div');actions.className='ai-codex-question-actions';const skip=document.createElement('button'),send=document.createElement('button');skip.type='button';skip.className='tb-btn';skip.textContent='跳过';send.type='submit';send.className='tb-btn m-ok';send.textContent='回答';actions.append(skip,send);box.append(actions);
     const content=()=>Object.fromEntries(fields.map(field=>[field.id,field.value()]).filter(([,value])=>value!==undefined));
     let sending=false,closed=false;
-    const valid=()=>fields.every(({control,value,field})=>control.checkValidity()&&(!control.required||value()!==undefined)&&(field.type!=='integer'||value()===undefined||Number.isSafeInteger(value())));
+    const valid=()=>fields.every(field=>field.isValid())&&(!fields.length||required.size>0||fields.some(field=>{const v=field.value();return Array.isArray(v)?v.length>0:v!==undefined&&v!=='';}));
     const update=()=>{send.disabled=sending||!valid();skip.disabled=sending;};
-    const close=()=>{if(closed)return;closed=true;box.remove();run.questionCards?.delete(request.id);run.controller.signal.removeEventListener('abort',close);};
+    const close=()=>{if(closed)return;closed=true;box.remove();run.questionCards?.delete(request.id);run.controller.signal.removeEventListener('abort',close);if(!run.questionCards?.size&&runIsLive(run))setRunState(run,'正在继续');};
     const respond=async action=>{if(closed||sending)return;if(!runIsLive(run)||run.antigravityStopping)return close();if(action==='accept'&&!valid())return;sending=true;update();try{const result=await window.myIDE.ai.antigravityQuestionResult(request.context,request.id,{action,...(action==='accept'?{content:content()}:{})});if(result?.ok)close();else MI.toast(result?.error || '回答尚未被接收','err');}catch(error){MI.toast(error.message,'err');}finally{sending=false;update();}};
     box.onsubmit=event=>{event.preventDefault();void respond('accept');};skip.onclick=()=>respond('decline');box.addEventListener('input',update);box.addEventListener('change',update);run.controller.signal.addEventListener('abort',close,{once:true});update();return {box,close};
   }
@@ -14146,6 +14267,25 @@ const AiPanel = (() => {
     }
   }
   async function handleAntigravityEvent(event) {
+    if (event.type === 'availableCommands') {
+      if (Array.isArray(event.availableCommands) && !backgroundView && getConfig().engine === 'antigravity') {
+        const matchesCurrent = !event.nativeSessionId
+          || event.nativeSessionId === dshSessionAccess?.hostId
+          || (currentRun?.engine === 'antigravity' && currentRun.nativeSessionId === event.nativeSessionId);
+        if (matchesCurrent) {
+          const agyKey = antigravityStateKey();
+          const prevState = antigravityStates.get(agyKey) || {};
+          const hasGoal = event.availableCommands.some(command => command?.name === 'goal');
+          antigravityStates.set(agyKey, {
+            ...prevState,
+            availableCommands: event.availableCommands,
+            ...(prevState.capabilities ? { capabilities: { ...prevState.capabilities, goal: prevState.executionAllowed === true && hasGoal } } : {}),
+          });
+          if (slashState) onInputSlash();
+        }
+      }
+      return;
+    }
     if (event.type === 'backgroundUpdate') {
       if (!backgroundView && !busy && getConfig().engine === 'antigravity' && event.nativeSessionId &&
           event.nativeSessionId === dshSessionAccess?.hostId) {
@@ -14267,7 +14407,7 @@ const AiPanel = (() => {
       const apply=()=>{if(backgroundView)return;dshConfigOptions=antigravityOptions(event.configOptions);dshOptionsState='ready';refreshModelSel();setBusyUI(busy);};if(parked)withBackgroundView(parked,apply);else apply();return;
     }
     if(event.type==='question'&&event.schema){
-      const show=()=>{const cards=run.questionCards ||= new Map();if(cards.has(event.id))return;const card=makeAntigravityQuestionCard(event,run);cards.set(event.id,card);msgsEl.append(card.box);setRunState(run,'等待回答');};if(parked)withBackgroundView(parked,show);else show();renderBackgroundStatus();return;
+      const show=()=>{sealDshSegment(run);sealActivityGroup();const cards=run.questionCards ||= new Map();if(cards.has(event.id))return;const card=makeAntigravityQuestionCard(event,run);cards.set(event.id,card);msgsEl.append(card.box);setRunState(run,'等待回答');scrollBottom();};if(parked)withBackgroundView(parked,show);else show();renderBackgroundStatus();return;
     }
     if(event.type==='permission'){
       const show=()=>{

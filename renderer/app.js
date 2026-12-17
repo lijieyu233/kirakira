@@ -1357,10 +1357,28 @@ const App = (() => {
   function pushRecent(p) {
     if (!p) return;
     try {
-      let r = recentProjects().filter(x => x !== p);
+      const key = projectPathKey(p);
+      let r = recentProjects().filter(x => projectPathKey(x) !== key);
       r.unshift(p);
       localStorage.setItem(RECENT_PROJ_KEY, JSON.stringify(r.slice(0, 8)));
     } catch {}
+  }
+  function removeRecentProject(prPath, mode = spaceMode) {
+    const key = projectPathKey(prPath);
+    if (!key) return false;
+    const isStudyMode = mode === 'study';
+    const isBookshelfMode = mode === 'bookshelf';
+    const storageKey = isStudyMode ? STUDY_RECENT_KEY : isBookshelfMode ? BOOKSHELF_RECENT_KEY : RECENT_PROJ_KEY;
+    const readList = isStudyMode ? recentStudyProjects : isBookshelfMode ? recentBookshelfLibraries : recentProjects;
+    try {
+      const before = readList();
+      const next = before.filter((x) => projectPathKey(x) !== key);
+      if (next.length === before.length) return false;
+      localStorage.setItem(storageKey, JSON.stringify(next));
+      renderEmptyRecent();
+      window.AiPanel?.onProjectsChange?.();
+      return true;
+    } catch { return false; }
   }
 
   // 空状态：最近打开的项目（纵向列表：名字亮 + 父路径暗，最多 6 条，其余走「还有 N 个」下拉）
@@ -1616,6 +1634,15 @@ const App = (() => {
               if (isStudy) removeStudyProject(p);
               else if (isBookshelf) removeBookshelfLibrary(p);
               else removeProject(p);
+            }, 'proj-item-x'));
+          } else {
+            rowActions.append(makeRowAction(ACTION_ICONS.close, '从最近移除', '从最近移除：' + label, () => {
+              const removed = removeRecentProject(p, spaceMode);
+              if (projectMenuCurrent(state)) {
+                render();
+                if (removed) setStatus('已从最近移除：' + label, { visible: true });
+                if (!menu.contains(document.activeElement)) input.focus({ preventScroll: true });
+              }
             }, 'proj-item-x'));
           }
           row.append(button, rowActions);
@@ -3364,7 +3391,7 @@ const App = (() => {
   }
 
   return {
-    init, openFolder, createProject, setRoot, openProject, removeProject, refreshAll, refreshGit, refreshOutline,
+    init, openFolder, createProject, setRoot, openProject, removeProject, removeRecentProject, refreshAll, refreshGit, refreshOutline,
     openStudyFolder, createStudyProject, openStudyProject, removeStudyProject, clearStudyProject, enterStudySpace, leaveStudySpace,
     openBookshelfFolder, openBookshelfLibrary, removeBookshelfLibrary, enterBookshelfSpace, leaveBookshelfSpace, getBookshelfLibraries, getBookshelfRoot,
     enterBrowserSpace, leaveBrowserSpace, returnFromBrowserSpace, switchSpace, syncFramelessChrome,

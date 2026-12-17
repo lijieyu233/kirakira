@@ -73,8 +73,15 @@ console.log(a);
 ## 流程图
 
 \`\`\`mermaid
-flowchart TD
-  A[开始] --> B[完成]
+flowchart LR
+  subgraph S1["上游输入组"]
+    A["解码帧"] -->|原始帧| B["特征提取"]
+  end
+  subgraph S2["聚合输出组"]
+    B -->|特征向量| C["汇总融合"]
+    C -->|最终结果| D["导出报告"]
+  end
+  E["旁路参考"]
 \`\`\`
 
 ==高亮== 与 ~~删除线~~
@@ -148,8 +155,14 @@ const wait = async (s, ms = 10000) => { const end = Date.now() + ms; while (Date
     // ①b 切到反重力主题再导出，确认配色实时跟随当前主题且无 var(-- 泄漏
     const agBuilt = await probe(`(async () => {
       Theme.set('antigravity');
+      for (let i = 0; i < 100 && !document.body.classList.contains('theme-antigravity'); i++) {
+        await new Promise(r => setTimeout(r, 20));
+      }
       const r = await window.MdExport.build(window.Viewer.activeTab);
       Theme.set('codex');
+      for (let i = 0; i < 100 && !document.body.classList.contains('theme-codex'); i++) {
+        await new Promise(r => setTimeout(r, 20));
+      }
       return { head: r.html.split('<body')[0] };
     })()`);
     check('切到反重力主题后导出配色同步（#17171a / #79adff）',
@@ -170,8 +183,9 @@ const wait = async (s, ms = 10000) => { const end = Date.now() + ms; while (Date
     check('磁盘文件是完整 HTML', disk.trimEnd().endsWith('</html>'), disk.slice(-30));
 
     // ②b 真实加载导出的 HTML 并点击 Mermaid 放大，确认 SVG 非 0 尺寸且缩放正常
-    const previewWin = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { contextIsolation: true, nodeIntegration: false } });
+    const previewWin = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     try {
+      previewWin.webContents.setBackgroundThrottling(false);
       await previewWin.loadFile(outPath);
       await sleep(300);
       const zoomCheck = await previewWin.webContents.executeJavaScript(`(() => {
@@ -179,22 +193,109 @@ const wait = async (s, ms = 10000) => { const end = Date.now() + ms; while (Date
         if (!mmd) return { ok: false, reason: 'no mermaid-box' };
         mmd.click();
         const lb = document.querySelector('.lightbox.open');
+        const content = lb && lb.querySelector('.lb-content');
         const svg = lb && lb.querySelector('.lb-svg-card svg');
         const rect = svg ? svg.getBoundingClientRect() : null;
+        const styleWBefore = svg ? parseFloat(svg.style.width) || 0 : 0;
         const pctBefore = lb?.querySelector('.lb-pct')?.textContent || '';
         lb?.querySelector('[data-act="in"]')?.click();
         const pctAfter = lb?.querySelector('.lb-pct')?.textContent || '';
         const rectAfter = svg ? svg.getBoundingClientRect() : null;
+        const styleWAfter = svg ? parseFloat(svg.style.width) || 0 : 0;
+        const noTransformScale = content ? getComputedStyle(content).transform === 'none' : false;
         return {
-          ok: !!(lb && svg && rect && rect.width > 40 && rect.height > 40 && rectAfter && rectAfter.width > rect.width),
+          ok: !!(lb && svg && rect && rect.width > 40 && rect.height > 40 && rectAfter && rectAfter.width > rect.width && noTransformScale && styleWAfter > styleWBefore),
           w: rect ? Math.round(rect.width) : 0,
           h: rect ? Math.round(rect.height) : 0,
           w2: rectAfter ? Math.round(rectAfter.width) : 0,
+          styleWBefore,
+          styleWAfter,
+          noTransformScale,
           pctBefore,
           pctAfter,
         };
       })()`, true);
       check('导出 HTML 点击 Mermaid 放大后 SVG 正常渲染且可继续缩放', zoomCheck.ok, JSON.stringify(zoomCheck));
+
+      // ②c 验证导出 HTML 中 Mermaid 全屏动态交互：高亮上下游、边标签、全链路、极净隐藏、小地图、小卡跳转、分级 Esc
+      const ixCheck = await previewWin.webContents.executeJavaScript(`(() => {
+        const lb = document.querySelector('.lightbox.open');
+        const svg = lb && lb.querySelector('.lb-svg-card svg');
+        if (!svg || !svg.classList.contains('mmd-ix-ready')) return { ok: false, reason: 'not ready' };
+        const nodeB = svg.querySelector('[data-mmd-ix-id="B"]');
+        if (!nodeB) return { ok: false, reason: 'no B' };
+        nodeB.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        const insp = lb.querySelector('.mmd-inspector');
+        const pop = insp && insp.querySelector('.mmd-ix-pop');
+        const directOk = nodeB.classList.contains('mmd-ix-selected')
+          && svg.querySelector('[data-mmd-ix-id="A"]').classList.contains('mmd-ix-up')
+          && svg.querySelector('[data-mmd-ix-id="C"]').classList.contains('mmd-ix-down')
+          && svg.querySelector('[data-mmd-ix-id="D"]').classList.contains('mmd-ix-dim')
+          && svg.querySelector('[data-mmd-ix-id="E"]').classList.contains('mmd-ix-dim')
+          && insp && !insp.hidden && !insp.querySelector('.mmd-ix-fulltext') && pop && pop.hidden;
+        // 切全链路，2跳 D 应变成下游高亮，旁路 E 仍压暗
+        insp.querySelector('[data-ix-mode="chain"]').click();
+        const chainOk = svg.querySelector('[data-mmd-ix-id="D"]').classList.contains('mmd-ix-down')
+          && svg.querySelector('[data-mmd-ix-id="E"]').classList.contains('mmd-ix-dim');
+        // 开启隐藏无关
+        insp.querySelector('[data-ix-isolate]').click();
+        // 放大确保触发溢屏小地图
+        lb.querySelector('[data-act="in"]').click();
+        lb.querySelector('[data-act="in"]').click();
+        lb.querySelector('[data-act="in"]').click();
+        const mmWrap = lb.querySelector('.mmd-minimap-wrap');
+        const mmOk = !!(mmWrap && !mmWrap.hidden && mmWrap.querySelectorAll('.mmd-mm-node').length >= 5);
+        return { ok: !!(directOk && chainOk && mmOk), directOk, chainOk, mmOk };
+      })()`, true);
+      check('导出 HTML Mermaid 支持点击高亮/全链路/关系小卡/小地图', ixCheck.ok, JSON.stringify(ixCheck));
+
+      await sleep(280);
+      const exportIsoShotPath = path.join(os.tmpdir(), 'kirakira-mmd-export-iso.png');
+      const isoOpacity = await previewWin.webContents.executeJavaScript(`(() => {
+        const svg = document.querySelector('.lightbox.open .lb-svg-card svg');
+        const nodeE = svg && svg.querySelector('[data-mmd-ix-id="E"]');
+        // show:false 窗口不推进 CSS transition 时钟，临时关掉 transition 校验最终计算值
+        const noTr = document.createElement('style');
+        noTr.textContent = '.lightbox *{transition:none!important}';
+        document.head.appendChild(noTr);
+        const op = nodeE ? getComputedStyle(nodeE).opacity : '';
+        const pe = nodeE ? getComputedStyle(nodeE).pointerEvents : '';
+        noTr.remove();
+        return {
+          hasIso: !!(svg && svg.classList.contains('mmd-ix-isolate')),
+          op,
+          pe,
+          eCls: nodeE ? nodeE.getAttribute('class') : '',
+        };
+      })()`, true);
+      fs.writeFileSync(exportIsoShotPath, (await previewWin.capturePage()).toPNG());
+      check('导出 HTML 开启「隐藏无关」后无关节点彻底隐去 (opacity=0)', isoOpacity.hasIso && isoOpacity.op === '0' && isoOpacity.pe === 'none', JSON.stringify(isoOpacity));
+
+      // 关闭极净隐藏以便截图查看完整高亮 + 关系小卡 + 小地图效果
+      await previewWin.webContents.executeJavaScript(`document.querySelector('.lightbox.open .mmd-inspector [data-ix-isolate]')?.click()`, true);
+      await sleep(220);
+      const exportShotPath = path.join(os.tmpdir(), 'kirakira-mmd-export-ix.png');
+      fs.writeFileSync(exportShotPath, (await previewWin.capturePage()).toPNG());
+      console.log('SHOT_EXPORT=' + exportShotPath);
+
+      const jumpAndEsc = await previewWin.webContents.executeJavaScript(`(() => {
+        const lb = document.querySelector('.lightbox.open');
+        const insp = lb.querySelector('.mmd-inspector');
+        insp.querySelector('[data-ix-rel-toggle]').click();
+        const pop = insp.querySelector('.mmd-ix-pop');
+        const popOk = pop && !pop.hidden && pop.textContent.includes('原始帧') && pop.textContent.includes('特征向量');
+        insp.querySelector('[data-ix-jump-id="A"]').click();
+        const popClosed = insp.querySelector('.mmd-ix-pop')?.hidden === true;
+        const svg = lb.querySelector('.lb-svg-card svg');
+        const jumpOk = svg.querySelector('[data-mmd-ix-id="A"]').classList.contains('mmd-ix-selected');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const after1Open = lb.classList.contains('open');
+        const after1Sel = svg.classList.contains('mmd-ix-has-sel');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const after2Open = lb.classList.contains('open');
+        return { ok: !!(popOk && popClosed && jumpOk && after1Open && !after1Sel && !after2Open), popOk, popClosed, jumpOk, after1Open, after1Sel, after2Open };
+      })()`, true);
+      check('导出 HTML 支持小卡跳转与分级 Esc 退出', jumpAndEsc.ok, JSON.stringify(jumpAndEsc));
 
       const outlineCheck = await previewWin.webContents.executeJavaScript(`(() => {
         const aside = document.getElementById('md-outline');

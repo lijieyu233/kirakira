@@ -844,5 +844,165 @@ async function test(name,fn){const f=fixture();fixtures.push(f);await fn(f);pass
   f.finish(1,{text:'B 第二条回复'});
   await until(()=>f.w.AiPanel.aiState().tasks.every(t=>t.status!=='active'));
  });
+ await test('跨工程自有会话保留 localSessionId 不退化为只读，且真实只读会话悬浮卡不被沙箱提示截断',async f=>{
+  f.items=[
+   {sessionId:'native-a',nativeSessionId:'native-a',localSessionId:'s-owned-a',cwd:'C:/fixture/A',rootDir:'C:/fixture/A',title:'当前工程自有会话',updatedAt:1796285000000,readOnly:false},
+   {sessionId:'native-b',nativeSessionId:'native-b',localSessionId:'s-owned-b',cwd:'C:/fixture/B',rootDir:'C:/fixture/B',title:'跨工程自有会话',updatedAt:1796284000000,readOnly:false},
+   {sessionId:'native-ext',nativeSessionId:'native-ext',cwd:'C:/fixture/A',rootDir:'C:/fixture/A',title:'外部只读会话',updatedAt:1796283000000,readOnly:true,external:true},
+  ];
+  f.onHistory=(_cfg,target)=>{
+   if(target.nativeSessionId==='native-b')return {ok:true,rootDir:'C:/fixture/B',nativeSessionId:'native-b',readOnly:false,messages:[{role:'user',content:'B 问题'},{role:'assistant',content:'B 回复'}]};
+   if(target.nativeSessionId==='native-ext')return {ok:true,rootDir:'C:/fixture/A',nativeSessionId:'native-ext',readOnly:true,messages:[{role:'user',content:'外部问题'},{role:'assistant',content:'外部回复'}]};
+   return {ok:true,rootDir:'C:/fixture/A',nativeSessionId:'native-a',readOnly:false,messages:[{role:'user',content:'A 问题'},{role:'assistant',content:'A 回复'}]};
+  };
+  await f.enable();
+  f.w.AiPanel.syncSessionSidebar(true);
+  await until(()=>f.w.document.querySelector('[data-id="s-owned-b"]'));
+  assert.equal(f.w.document.querySelector('[data-id="antigravity:native-b"]'),null,'跨工程自有会话应保留 localSessionId');
+
+  const before=f.history.length;
+  f.w.document.querySelector('[data-id="s-owned-b"] .ai-hist-open').click();
+  await until(()=>f.history.length>before&&f.w.document.getElementById('ai-msgs').textContent.includes('B 回复'));
+  assert.equal(f.history.at(-1).target.sessionId,'s-owned-b','打开跨工程会话应携带原 localSessionId');
+  assert.equal(f.history.at(-1).target.nativeSessionId,'native-b');
+  assert.notEqual(f.w.document.getElementById('ai-dsh-pop-title').textContent,'已连接 · 只读');
+
+  const beforeExt=f.history.length;
+  f.optionGate=(_cfg,id)=>id==='antigravity:native-ext'
+   ? {ok:true,executionAllowed:false,readOnly:true,capabilities:{...f.capabilities,send:false,config:false,queue:false},permission:{mode:'ask',label:'逐次确认'},sandbox:{state:'unavailable',label:'沙箱不可用',reason:'windows_build_unsupported'},configOptions:[]}
+   : null;
+  f.w.document.querySelector('[data-id="antigravity:native-ext"] .ai-hist-open').click();
+  await until(()=>f.history.length>beforeExt&&f.w.document.getElementById('ai-dsh-pop-title').textContent==='已连接 · 只读');
+  assert.match(f.w.document.getElementById('ai-dsh-pop-detail').textContent,/只读/,'只读原因不得被 3 行沙箱详情截断');
+ });
+ await test('AGY CLI 斜杠菜单展示全部原生命令与中文说明，支持中英文过滤、实时刷新且在只读/运行中隐藏',async f=>{
+  f.optionGate=()=>({
+   ok:true,executionAllowed:f.executionAllowed,capabilities:{...f.capabilities,goal:true},
+   permission:{mode:'ask',label:'逐次确认'},
+   sandbox:{state:'unavailable',label:'沙箱不可用',reason:'windows_build_unsupported'},
+   configOptions:f.configOptions,
+   availableCommands:[
+    {name:'goal',description:'Run until finished'},
+    {name:'compact',description:'Compact conversation history'},
+    {name:'plan',description:'Plan carefully before executing'},
+    {name:'grill-me',description:'Interview me to align on a plan'},
+    {name:'mh-fast-ops',description:'心理健康研发手册'},
+   ],
+  });
+  await f.enable();
+  const doc=f.w.document, input=doc.getElementById('ai-input');
+  f.type('/');
+  await until(()=>doc.querySelector('.ai-at-pop--slash'));
+  const rows=[...doc.querySelectorAll('.ai-at-pop--slash .ai-at-item')];
+  assert.deepEqual(rows.map(r=>r.querySelector('.ai-at-name').textContent),['/goal','/compact','/plan','/grill-me','/mh-fast-ops']);
+  assert.match(rows[1].querySelector('.ai-at-rel').textContent,/压缩对话历史/);
+  assert.equal(rows[4].querySelector('.ai-at-rel').textContent,'心理健康研发手册');
+  assert.match(rows[1].title,/Compact conversation history/);
+
+  f.type('/comp');
+  assert.deepEqual([...doc.querySelectorAll('.ai-at-pop--slash .ai-at-name')].map(n=>n.textContent),['/compact']);
+  f.enter();
+  assert.equal(input.value,'/compact ');
+  assert.equal(doc.querySelector('.ai-at-pop--slash'),null);
+
+  f.type('/规划');
+  assert.deepEqual([...doc.querySelectorAll('.ai-at-pop--slash .ai-at-name')].map(n=>n.textContent),['/plan']);
+  f.enter();
+  assert.equal(input.value,'/plan ');
+
+  f.type('/');
+  await until(()=>doc.querySelector('.ai-at-pop--slash'));
+  await f.event({type:'availableCommands',availableCommands:[{name:'swarm',description:'Run a swarm'}]});
+  assert.deepEqual([...doc.querySelectorAll('.ai-at-pop--slash .ai-at-name')].map(n=>n.textContent),['/swarm']);
+
+  // 运行中不弹出原生斜杠命令
+  f.type('正在执行');
+  f.enter();
+  await until(()=>f.calls.length===1);
+  f.type('/');
+  assert.equal(doc.querySelector('.ai-at-pop--slash'),null,'运行中不弹出原生斜杠菜单');
+  f.finish(0);
+  await until(()=>!f.w.AiPanel.aiState().busy);
+
+  // 只读状态下不弹出原生斜杠命令
+  f.executionAllowed=false;
+  doc.getElementById('ai-dsh-reconnect').click();
+  await until(()=>doc.getElementById('ai-dsh-pop-title').textContent==='已连接 · 只读');
+  f.type('/');
+  assert.equal(doc.querySelector('.ai-at-pop--slash'),null,'只读会话不弹出原生斜杠菜单');
+ });
+ await test('Antigravity ask_question 表单支持 oneOf 单选、array/anyOf 多选与内联 _other 输入',async f=>{
+  await f.enable();
+  f.type('/grill-me');f.enter();
+  await until(()=>f.calls.length===1);
+  const context=f.calls[0].context, doc=f.w.document;
+  await f.event({
+   type:'question',
+   id:'q-grill',
+   context,
+   message:'The agent has 2 questions.',
+   schema:{
+    type:'object',
+    properties:{
+     q1:{type:'string',title:'Q1: 定位选择',oneOf:[{const:'1',title:'选项一'},{const:'2',title:'选项二'}]},
+     q1_other:{type:'string',title:'Other',description:'自定义Q1'},
+     q2:{type:'array',title:'Q2: 模块多选',items:{anyOf:[{const:'1',title:'X'},{const:'2',title:'Y'},{const:'3',title:'Z'}]}},
+     q2_other:{type:'string',title:'Other',description:'自定义Q2'},
+    },
+   },
+  });
+  const box=doc.querySelector('.ai-antigravity-question');
+  assert(box,'应渲染提问卡片');
+  const fieldsets=[...box.querySelectorAll('fieldset')];
+  assert.equal(fieldsets.length,2,'_other 字段应内联到对应 fieldset 而非单独拆块');
+  const radios=[...fieldsets[0].querySelectorAll('input[type="radio"]')];
+  const q1Other=fieldsets[0].querySelector('input[data-other-for="q1_other"]');
+  const checks=[...fieldsets[1].querySelectorAll('input[type="checkbox"]')];
+  const q2Other=fieldsets[1].querySelector('input[data-other-for="q2_other"]');
+  assert.equal(radios.length,2);assert(q1Other);assert.equal(checks.length,3);assert(q2Other);
+  const submitBtn=box.querySelector('button[type="submit"]');
+  assert.equal(submitBtn.disabled,true,'未作答前禁用回答按钮');
+
+  // 输入 q1_other 会自动取消 q1 单选；重新选 radio 会清空 q1_other
+  radios[1].checked=true;radios[1].dispatchEvent(new f.w.Event('change',{bubbles:true}));
+  q1Other.value='自定义方案';q1Other.dispatchEvent(new f.w.Event('input',{bubbles:true}));
+  assert.equal(radios[1].checked,false);
+  radios[0].checked=true;radios[0].dispatchEvent(new f.w.Event('change',{bubbles:true}));
+  assert.equal(q1Other.value,'');
+
+  checks[0].checked=true;checks[2].checked=true;
+  checks[0].dispatchEvent(new f.w.Event('change',{bubbles:true}));
+  q2Other.value='补充说明';q2Other.dispatchEvent(new f.w.Event('input',{bubbles:true}));
+  assert.equal(submitBtn.disabled,false);
+  box.dispatchEvent(new f.w.Event('submit',{cancelable:true}));
+  await until(()=>f.answers.length===1);
+  assert.equal(f.answers[0].answers.action,'accept');
+  assert.deepEqual(JSON.parse(JSON.stringify(f.answers[0].answers.content)),{q1:'1',q2:['1','3'],q2_other:'补充说明'});
+
+  // 第二次仅填 q1_other 提交
+  await f.event({
+   type:'question',
+   id:'q-grill-2',
+   context,
+   schema:{
+    type:'object',
+    properties:{
+     q1:{type:'string',title:'Q1',oneOf:[{const:'1',title:'A'},{const:'2',title:'B'}]},
+     q1_other:{type:'string',title:'Other'},
+    },
+   },
+  });
+  const box2=doc.querySelector('.ai-antigravity-question');
+  const r2=box2.querySelector('input[type="radio"]');
+  const o2=box2.querySelector('input[data-other-for="q1_other"]');
+  r2.checked=true;r2.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+  o2.value='只填自定义';o2.dispatchEvent(new f.w.Event('input',{bubbles:true}));
+  assert.equal(r2.checked,false);
+  box2.dispatchEvent(new f.w.Event('submit',{cancelable:true}));
+  await until(()=>f.answers.length===2);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.answers[1].answers.content)),{q1_other:'只填自定义'});
+  f.finish(0);
+  await until(()=>!f.w.AiPanel.aiState().busy);
+ });
  console.log('Antigravity renderer: '+passed+' passed');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fixtures.forEach(f=>f.close()));

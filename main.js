@@ -809,6 +809,7 @@ for(const op of ['open','page','resource','close'])ipcMain.handle('reader:'+op,a
  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 const G = require('./src/main/git/git-service');
+const { locateFileProject } = require('./src/main/files/locate-file-project');
 const DB = require('./src/main/db/db-service');
 const AI = require('./src/main/ai/ai-service');
 const dshHomeDir=()=>UI_CHECK?path.join(app.getPath('userData'),'harness-home'):(process.env.DSH_HOME||path.join(os.homedir(),'.dsh'));
@@ -4342,37 +4343,11 @@ async function inspectProjectDirectory(p) {
   catch (error) { return { ok: false, errorCode: error.code, error: error.code === 'ENOENT' ? '项目位置不存在或已离线' : error.code === 'ENOTDIR' ? '项目位置不是目录' : ['EACCES','EPERM'].includes(error.code) ? '没有权限读取项目目录' : '无法读取项目目录：' + error.message }; }
 }
 ipcMain.handle('fs:inspectDirectory', (_e, p) => inspectProjectDirectory(p));
-ipcMain.handle('fs:locateFileProject', async (event, file, roots) => {
+ipcMain.handle('fs:locateFileProject', async (event, file, roots, options) => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
     return { ok: false, error: '无效的文件来源' };
   }
-  const absolute = value => typeof value === 'string' && value.length <= 4096 && path.isAbsolute(value);
-  if (!absolute(file) || !Array.isArray(roots) || roots.length > 256) return { ok: false, error: '文件路径无效' };
-  const containsTarget = (root, target) => {
-    const relative = path.relative(root, target);
-    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-  };
-  try {
-    const realFile = await fs.promises.realpath(file);
-    const stat = await fs.promises.stat(realFile);
-    const directory = stat.isDirectory();
-    if (!directory && !stat.isFile()) return { ok: false, error: '链接目标不是文件或目录' };
-    const known = await Promise.all([...new Set(roots.filter(absolute))].map(async root =>
-      ({ root, real: await fs.promises.realpath(root).catch(() => null) })));
-    const matches = known.filter(project => project.real && containsTarget(project.real, realFile));
-    const active = directory && matches.find(project => project.root === roots[0]);
-    if (!active && (!directory || !matches.length)) {
-      const repo = await G.findRoot(directory ? realFile : path.dirname(realFile)).catch(() => null);
-      if (repo) matches.push({ root: repo, real: repo });
-    }
-    matches.sort((a, b) => b.real.length - a.real.length);
-    const project = active || matches[0];
-    return { ok: true, directory, root: project?.root || (directory ? realFile : path.dirname(realFile)), path: project
-      ? path.join(project.root, path.relative(project.real, realFile)) : realFile };
-  } catch (error) {
-    const missing = error.code === 'ENOENT' || error.code === 'ENOTDIR';
-    return { ok: false, error: missing ? '链接目标不存在' : '无法打开链接目标：' + error.message };
-  }
+  return locateFileProject(file, roots, options, { findGitRoot: G.findRoot });
 });
 ipcMain.handle('fs:setRecent', async (_e, p) => {
   if (p !== null) { const result = await inspectProjectDirectory(p); if (!result.ok) return result; }

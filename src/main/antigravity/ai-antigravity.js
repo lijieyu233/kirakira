@@ -87,6 +87,24 @@ async function readArchivedAnnotationIds(dirs) {
   return archived;
 }
 const opaqueId = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0');
+function normalizeAvailableCommands(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const commands = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rawName = typeof item.name === 'string' ? item.name.trim().replace(/^\/+/, '') : '';
+    if (!/^[^\s\x00-\x1f\x7f/]{1,64}$/.test(rawName)) continue;
+    const dedupeKey = rawName.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const description = typeof item.description === 'string' ? item.description.trim().slice(0, 300) : '';
+    const inputHint = typeof item.input?.hint === 'string' ? item.input.hint.trim().slice(0, 120) : '';
+    commands.push({ name: rawName, description, ...(inputHint ? { inputHint } : {}) });
+    if (commands.length >= 64) break;
+  }
+  return commands;
+}
 const parseTimeMs = value => {
   if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? (value > 1e12 ? value : Math.round(value * 1000)) : 0;
   if (typeof value === 'string' && value.trim()) {
@@ -129,26 +147,78 @@ function promptContent(messages, page = {}) {
   if (Buffer.byteLength(JSON.stringify(blocks)) > 4 * 1024 * 1024) throw error('Antigravity 输入过大', 'AGY_INPUT');
   return blocks;
 }
+function isTitledOptionList(list, secret) {
+  if (!Array.isArray(list) || !list.length || list.length > 100) return false;
+  const allowedKeys = new Set(['const', 'title', 'description']);
+  return list.every(item => item && typeof item === 'object' && !Array.isArray(item)
+    && Object.keys(item).every(k => allowedKeys.has(k))
+    && typeof item.const === 'string' && item.const.length <= 1024
+    && (item.title == null || (typeof item.title === 'string' && !secret.test(item.title)))
+    && (item.description == null || (typeof item.description === 'string' && !secret.test(item.description))));
+}
+function allowedChoiceValues(field) {
+  if (!field || typeof field !== 'object') return null;
+  if (field.type === 'string') {
+    if (Array.isArray(field.enum)) return field.enum;
+    if (Array.isArray(field.oneOf)) return field.oneOf.map(o => o.const);
+    if (Array.isArray(field.anyOf)) return field.anyOf.map(o => o.const);
+    return null;
+  }
+  if (field.type === 'array' && field.items && typeof field.items === 'object') {
+    if (Array.isArray(field.items.enum)) return field.items.enum;
+    if (Array.isArray(field.items.anyOf)) return field.items.anyOf.map(o => o.const);
+    if (Array.isArray(field.items.oneOf)) return field.items.oneOf.map(o => o.const);
+  }
+  return null;
+}
 function formSchema(value, message) {
   const secret = /(?:password|passphrase|(?:api|private)[ _-]?key|(?:access|refresh)[ _-]?token|recovery[ _-]?code|密码|口令|密钥|验证码|访问令牌)/i;
   if (secret.test(String(message || ''))) return false;
   if (!value || value.type !== 'object' || !value.properties || Array.isArray(value.properties) || Object.keys(value.properties).length > 32) return false;
   if (value.required != null && !Array.isArray(value.required) || (value.required || []).some(key => !Object.hasOwn(value.properties, key))) return false;
-  const supported = new Set(['type', 'title', 'description', 'default', 'enum', 'enumNames', 'minimum', 'maximum', 'minLength', 'maxLength']);
-  return Object.entries(value.properties).every(([key, field]) => key.length <= 128 && field && ['string', 'boolean', 'integer', 'number'].includes(field.type) &&
-    !/^(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|secret|recovery[_-]?code)$/i.test(key) &&
-    !secret.test(String(field.title || '')) && !secret.test(String(field.description || '')) &&
-    Object.keys(field).every(property => supported.has(property)) &&
-    (!field.enum || Array.isArray(field.enum) && field.enum.length <= 100 && field.enum.every(item => typeof item === 'string')));
+  const supported = new Set(['type', 'title', 'description', 'default', 'enum', 'enumNames', 'oneOf', 'anyOf', 'items', 'minItems', 'maxItems', 'uniqueItems', 'minimum', 'maximum', 'minLength', 'maxLength', 'format']);
+  const itemKeys = new Set(['type', 'enum', 'enumNames', 'anyOf', 'oneOf']);
+  return Object.entries(value.properties).every(([key, field]) => {
+    if (key.length > 128 || !field || !['string', 'boolean', 'integer', 'number', 'array'].includes(field.type)) return false;
+    if (/^(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|secret|recovery[_-]?code)$/i.test(key)) return false;
+    if (secret.test(String(field.title || '')) || secret.test(String(field.description || ''))) return false;
+    if (!Object.keys(field).every(property => supported.has(property))) return false;
+    if (field.enum && (!Array.isArray(field.enum) || field.enum.length > 100 || !field.enum.every(item => typeof item === 'string'))) return false;
+    if (field.oneOf || field.anyOf) {
+      if (field.type !== 'string') return false;
+      if (field.oneOf && !isTitledOptionList(field.oneOf, secret)) return false;
+      if (field.anyOf && !isTitledOptionList(field.anyOf, secret)) return false;
+    }
+    if (field.type === 'array') {
+      if (!field.items || typeof field.items !== 'object' || Array.isArray(field.items)) return false;
+      if (!Object.keys(field.items).every(k => itemKeys.has(k))) return false;
+      const hasEnum = Array.isArray(field.items.enum) && field.items.enum.length <= 100 && field.items.enum.every(item => typeof item === 'string') && (field.items.type == null || field.items.type === 'string');
+      const hasTitled = isTitledOptionList(field.items.anyOf || field.items.oneOf, secret);
+      if (!hasEnum && !hasTitled) return false;
+      if (field.minItems != null && (!Number.isInteger(field.minItems) || field.minItems < 0)) return false;
+      if (field.maxItems != null && (!Number.isInteger(field.maxItems) || field.maxItems < 0)) return false;
+    }
+    return true;
+  });
 }
 function validateAnswers(schema, answers) {
   if (!answers || typeof answers !== 'object' || Array.isArray(answers) || Buffer.byteLength(JSON.stringify(answers)) > 65536) return false;
   if ((schema.required || []).some(key => !Object.hasOwn(answers, key))) return false;
   return Object.entries(answers).every(([key, value]) => {
     const field = schema.properties[key]; if (!field) return false;
+    if (field.type === 'array') {
+      if (!Array.isArray(value) || value.length > 100) return false;
+      if (field.minItems != null && value.length < field.minItems) return false;
+      if (field.maxItems != null && value.length > field.maxItems) return false;
+      const allowed = allowedChoiceValues(field);
+      return Boolean(allowed && value.every(item => typeof item === 'string' && allowed.includes(item)));
+    }
     if (field.type === 'integer' ? !Number.isSafeInteger(value) : typeof value !== (field.type === 'number' ? 'number' : field.type)) return false;
     if (typeof value === 'number' && (!Number.isFinite(value) || field.minimum != null && value < field.minimum || field.maximum != null && value > field.maximum)) return false;
-    if (typeof value === 'string' && (value.length > 16384 || field.minLength != null && value.length < field.minLength || field.maxLength != null && value.length > field.maxLength || field.enum && !field.enum.includes(value))) return false;
+    if (typeof value === 'string') {
+      const allowed = allowedChoiceValues(field);
+      if (value.length > 16384 || field.minLength != null && value.length < field.minLength || field.maxLength != null && value.length > field.maxLength || allowed && !allowed.includes(value)) return false;
+    }
     return true;
   });
 }
@@ -376,20 +446,52 @@ function createService(options = {}) {
     const root = norm(cwd), key = JSON.stringify(['antigravity', projectId, root, context.sessionId]);
     return { projectId, cwd, root, key, sessionId: context.sessionId, workspaceChat };
   }
+  function findOwnedStoreEntry(sessions, root, projectId, nativeId) {
+    if (!opaqueId(nativeId)) return null;
+    return Object.entries(sessions || {}).find(([, rec]) =>
+      rec && rec.external !== true && rec.id === nativeId && typeof rec.cwd === 'string' && norm(rec.cwd) === root
+      && (!projectId || sameProjectId(rec.projectId, projectId))
+    ) || null;
+  }
+  function findStaleExternalAliasKeys(sessions, info, nativeId, canonicalKey) {
+    const aliasId = typeof info.sessionId === 'string' && info.sessionId.startsWith('antigravity:') ? info.sessionId : '';
+    const nativeAliasId = opaqueId(nativeId) ? 'antigravity:' + nativeId : '';
+    if (!aliasId && !nativeAliasId) return [];
+    const stale = [];
+    for (const [candidate, rec] of Object.entries(sessions || {})) {
+      if (candidate === canonicalKey || !rec || rec.external !== true || rec.id !== nativeId) continue;
+      if (!sameProjectId(rec.projectId, info.projectId)) continue;
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed[0] === 'antigravity' && parsed[2] === info.root
+            && (parsed[3] === nativeAliasId || (aliasId && parsed[3] === aliasId))) {
+          stale.push(candidate);
+        }
+      } catch {}
+    }
+    return stale;
+  }
   function resolveStoreKey(info) {
     const sessions = store.snapshot().sessions || {};
-    if (Object.hasOwn(sessions, info.key)) return info.key;
-    if (process.platform === 'win32') {
+    let directKey = Object.hasOwn(sessions, info.key) ? info.key : null;
+    if (!directKey && process.platform === 'win32') {
       for (const [candidate, rec] of Object.entries(sessions)) {
         try {
           const parsed = JSON.parse(candidate);
           if (parsed[0] === 'antigravity' && parsed[2] === info.root && parsed[3] === info.sessionId && sameProjectId(rec?.projectId, info.projectId)) {
-            return candidate;
+            directKey = candidate;
+            break;
           }
         } catch {}
       }
     }
-    return info.key;
+    if (directKey && sessions[directKey]?.external !== true) return directKey;
+    if (typeof info.sessionId === 'string' && info.sessionId.startsWith('antigravity:')) {
+      const aliasNativeId = info.sessionId.slice('antigravity:'.length);
+      const owned = findOwnedStoreEntry(sessions, info.root, info.projectId, aliasNativeId);
+      if (owned) return owned[0];
+    }
+    return directKey || info.key;
   }
   function cachedConfigOptions(root, storeKey) {
     const sessions = Object.values(store.snapshot().sessions || {});
@@ -519,10 +621,20 @@ function createService(options = {}) {
     const id = event.params?.sessionId, update = event.params?.update;
     if (!opaqueId(id) || !update || typeof update.sessionUpdate !== 'string') return;
     if (update.sessionUpdate === 'available_commands_update' && Array.isArray(update.availableCommands)) {
-      if (update.availableCommands.some(command => command?.name === 'goal')) {
-        if (conn.goalCommands.size >= 128) conn.goalCommands.delete(conn.goalCommands.values().next().value);
-        conn.goalCommands.add(id);
-      } else conn.goalCommands.delete(id);
+      const commands = normalizeAvailableCommands(update.availableCommands);
+      if (!conn.sessionCommands) conn.sessionCommands = new Map();
+      if (!conn.sessionCommands.has(id) && conn.sessionCommands.size >= 128) {
+        conn.sessionCommands.delete(conn.sessionCommands.keys().next().value);
+      }
+      conn.sessionCommands.set(id, commands);
+      if (commands.length) conn.lastKnownCommands = clone(commands);
+      emitBackgroundEvent({
+        type: 'availableCommands',
+        cwd: conn.cwd,
+        root: conn.root,
+        nativeSessionId: id,
+        availableCommands: clone(commands),
+      });
     }
     const key = nativeKey(conn, id), loading = replay.get(key);
     if (loading) {
@@ -670,8 +782,15 @@ function createService(options = {}) {
         emit(run, { type: 'permission', id, toolCall: { toolCallId: toolCall.toolCallId, title: projectTree ? '读取当前项目树' : toolCall.title }, options: safeChoices, reviewRequired: true });
       });
     }
-    if (params?.mode !== 'form' || !formSchema(params.requestedSchema, params.message)) throw error('Unsupported elicitation form', -32602);
-    const schema = clone(params.requestedSchema), questions = Object.entries(schema.properties).map(([key, field]) => ({ id: key, question: field.title || field.description || key, options: field.enum?.map(value => ({ label: value, value })), ...field }));
+    if ((params?.mode != null && params.mode !== 'form') || !formSchema(params?.requestedSchema, params?.message)) throw error('Unsupported elicitation form', -32602);
+    const extractOptions = field => {
+      if (Array.isArray(field.enum)) return field.enum.map((value, i) => ({ label: Array.isArray(field.enumNames) && typeof field.enumNames[i] === 'string' ? field.enumNames[i] : value, value }));
+      const titled = field.oneOf || field.anyOf || field.items?.anyOf || field.items?.oneOf;
+      if (Array.isArray(titled)) return titled.map(o => ({ label: o.title || o.const, value: o.const, ...(o.description ? { description: o.description } : {}) }));
+      if (Array.isArray(field.items?.enum)) return field.items.enum.map(value => ({ label: value, value }));
+      return undefined;
+    };
+    const schema = clone(params.requestedSchema), questions = Object.entries(schema.properties).map(([key, field]) => ({ id: key, question: field.title || field.description || key, options: extractOptions(field), ...field }));
     phase(run, 'question', 'Antigravity 正在等待回答');
     return new Promise(resolve => {
       run.pending.set(id, { kind: 'question', schema, resolve });
@@ -715,7 +834,7 @@ function createService(options = {}) {
     }
     const pending = (async () => {
       await store.load();
-      const conn = { root: info.root, cwd: info.cwd, generation: ++generation, executablePath, skipPermissions, proxyUrl, authentication: 'unconfirmed', goalCommands: new Set() };
+      const conn = { root: info.root, cwd: info.cwd, generation: ++generation, executablePath, skipPermissions, proxyUrl, authentication: 'unconfirmed', sessionCommands: new Map(), lastKnownCommands: [] };
       if (options.connectFactory) Object.assign(conn, await options.connectFactory({ cfg, cwd: info.cwd, generation: conn.generation, permissionMode: mode, skipPermissions, onRequest: request => incoming(conn, request) }));
       else if (getSharedHost()) {
         const runtime = options.runtime || require('./agy-runtime');
@@ -787,9 +906,30 @@ function createService(options = {}) {
   function featureFlags(info, conn, readOnly = false, overrideActive = false) {
     const executionAllowed = info.workspaceChat && !readOnly;
     const storeKey = resolveStoreKey(info);
-    const record = store.snapshot().sessions[storeKey];
-    const pending = overrideActive || (!overrideActive && record?.unknown) || record?.configUnknown || blocked.has(storeKey) || !!store.snapshot().creations?.[storeKey];
-    return { executionAllowed, capabilities: { ...clone(conn.capabilities), send: executionAllowed && !pending, config: executionAllowed && !pending, queue: executionAllowed, steering: false, goal: executionAllowed && !!record?.id && conn.goalCommands.has(record.id), image: imageSupported(conn) }, readOnly };
+    const snapshot = store.snapshot();
+    const record = snapshot.sessions[storeKey];
+    const pending = overrideActive || (!overrideActive && record?.unknown) || record?.configUnknown || blocked.has(storeKey) || !!snapshot.creations?.[storeKey];
+    const availableCommands = executionAllowed
+      ? (record?.id
+        ? clone(conn.sessionCommands?.get(record.id) || [])
+        : clone(conn.lastKnownCommands?.length
+          ? conn.lastKnownCommands
+          : (Array.isArray(snapshot.availableCommands) ? snapshot.availableCommands : [])))
+      : [];
+    return {
+      executionAllowed,
+      capabilities: {
+        ...clone(conn.capabilities),
+        send: executionAllowed && !pending,
+        config: executionAllowed && !pending,
+        queue: executionAllowed,
+        steering: false,
+        goal: executionAllowed && !!record?.id && availableCommands.some(command => command.name === 'goal'),
+        image: imageSupported(conn),
+      },
+      availableCommands,
+      readOnly,
+    };
   }
   async function connect(cfg, context, { start = false } = {}) {
     const info = await identity(context, { connectionOnly: true }), conn = await connectInfo(cfg, info, { start });
@@ -913,8 +1053,18 @@ function createService(options = {}) {
       let cwd; try { cwd = await canonical(reportedWorkspacePath(row.cwd)); } catch { continue; }
       const normCwd = norm(cwd);
       if (!allWorkspaces && normCwd !== info.root) continue;
-      const entry = storeEntries.find(([, record]) => record.id === row.sessionId && norm(record.cwd) === normCwd && sameProjectId(record.projectId, info.projectId))
-        || (allWorkspaces ? storeEntries.find(([, record]) => record.id === row.sessionId && norm(record.cwd) === normCwd) : null);
+      const matchEntry = checkProjectId => {
+        let fallback = null;
+        for (const candidate of storeEntries) {
+          const record = candidate[1];
+          if (record.id !== row.sessionId || norm(record.cwd) !== normCwd) continue;
+          if (checkProjectId && !sameProjectId(record.projectId, info.projectId)) continue;
+          if (record.external !== true) return candidate;
+          if (!fallback) fallback = candidate;
+        }
+        return fallback;
+      };
+      const entry = matchEntry(true) || (allWorkspaces ? matchEntry(false) : null);
       const own = entry?.[1], localSessionId = own?.localSessionId || (entry ? JSON.parse(entry[0])[3] : undefined);
       if (cliConvMap) {
         // agy acp 仅能恢复 antigravity-cli/conversations/<id>.db 中存在的会话；桌面端仅摘要会 -32002 失败
@@ -1040,7 +1190,10 @@ function createService(options = {}) {
       if (response?.sessionId && response.sessionId !== record.id || response?.cwd && norm(await canonical(reportedWorkspacePath(response.cwd))) !== info.root) throw error('Antigravity 恢复了另一条会话', 'AGY_IDENTITY');
       const next = { ...record, configOptions: clone(response?.configOptions || record.configOptions || []), ...(Array.isArray(response?.configOptions) ? { configUnknown: false } : {}), ...(canResume ? {} : { history: updates, lastHistoryLoadedAt: Date.now() }), lastLoadedAt: Date.now() };
       if (!canResume) { next.historyCacheFull = false; next.outputTruncated = false; delete next.latestTurn; }
-      await store.transaction(data => { data.sessions[storeKey] = next; });
+      await store.transaction(data => {
+        data.sessions[storeKey] = next;
+        if (conn.lastKnownCommands?.length) data.availableCommands = clone(conn.lastKnownCommands);
+      });
       attached.set(key, conn.generation); return next;
     } finally { replay.delete(key); }
   }
@@ -1172,7 +1325,8 @@ function createService(options = {}) {
   }
   async function openHistory(cfg, context) {
     const info = await identity(context); await store.load();
-    return serial(info.key, async () => {
+    const lockKey = resolveStoreKey(info);
+    return serial(lockKey, async () => {
       const conn = await connectInfo(cfg, info); let record = recordOf(info);
       const requested = context.nativeSessionId || context.expectedNativeId || context.expectedHostId;
       if (!record) {
@@ -1183,6 +1337,14 @@ function createService(options = {}) {
       record = await reconcileCompletedTurn(conn, info, record);
       const active = activeTurnFor(conn, record.id);
       const storeKey = resolveStoreKey(info);
+      if (record.external !== true) {
+        const staleKeys = findStaleExternalAliasKeys(store.snapshot().sessions, info, record.id, storeKey);
+        if (staleKeys.length) {
+          await store.transaction(data => {
+            for (const staleKey of staleKeys) delete data.sessions[staleKey];
+          }).catch(() => {});
+        }
+      }
       if (active) {
         void cliWatcher?.watch(record.id, { root: info.root, cwd: info.cwd, detachedActive: true });
         const baseMessages = await hydrateHistoryImagesFromTranscript(record.id, historyMessages(record.history));
@@ -1213,6 +1375,7 @@ function createService(options = {}) {
           ok: true,
           sessionId: record.id,
           nativeSessionId: record.id,
+          localSessionId: record.localSessionId,
           history: clone(record.history || []),
           messages: mergedMessages,
           configOptions: clone(record.configOptions?.length ? record.configOptions : cachedConfigOptions(info.root, storeKey)),
@@ -1220,6 +1383,7 @@ function createService(options = {}) {
           unknown: false,
           backgroundRunning: true,
           backgroundUpdates: clone(active.updates || []),
+          availableCommands: record.external === true ? [] : clone(conn.sessionCommands?.get(record.id) || []),
         };
       }
       const old = record.history || [];
@@ -1228,7 +1392,7 @@ function createService(options = {}) {
         const configOptions = clone(next.configOptions?.length ? next.configOptions : cachedConfigOptions(info.root, storeKey));
         void cliWatcher?.watch(next.id, { root: info.root, cwd: info.cwd });
         const messages = await hydrateHistoryImagesFromTranscript(next.id, historyMessages(next.history));
-        return { ok: true, sessionId: next.id, nativeSessionId: next.id, history: clone(next.history || []), messages, configOptions, readOnly: next.external === true, unknown: next.unknown === true, backgroundRunning: false };
+        return { ok: true, sessionId: next.id, nativeSessionId: next.id, localSessionId: next.localSessionId, history: clone(next.history || []), messages, configOptions, readOnly: next.external === true, unknown: next.unknown === true, backgroundRunning: false, availableCommands: next.external === true ? [] : clone(conn.sessionCommands?.get(next.id) || []) };
       }
       catch (cause) {
         const messages = await hydrateHistoryImagesFromTranscript(record.id, historyMessages(old));
@@ -1264,9 +1428,9 @@ function createService(options = {}) {
   }
   async function setConfig(cfg, context, choice) {
     const info = await identity(context); await store.load();
-    return serial(info.key, async () => {
+    const storeKey = resolveStoreKey(info);
+    return serial(storeKey, async () => {
       const conn = await connectInfo(cfg, info); let record = recordOf(info);
-      const storeKey = resolveStoreKey(info);
       if (!record) {
         const fallback = cachedConfigOptions(info.root, storeKey);
         if (!fallback.length) assertRecord(record, info, context);
@@ -1306,8 +1470,8 @@ function createService(options = {}) {
   }
   async function attach(cfg, context, info, run) {
     await store.load();
-    return serial(info.key, async () => {
-      const storeKey = resolveStoreKey(info);
+    const storeKey = resolveStoreKey(info);
+    return serial(storeKey, async () => {
       if (blocked.has(storeKey)) throw error('Antigravity 原会话绑定保存失败，等待恢复账本', 'AGY_STORE_WRITE');
       const conn = await connectInfo(cfg, info); let record = recordOf(info);
       if (!record && store.snapshot().creations?.[storeKey]) throw error('Antigravity 上次会话创建状态待核对，不能新建替代会话', 'AGY_CREATION_UNKNOWN');
@@ -1390,6 +1554,7 @@ function createService(options = {}) {
         else { own.historyCacheFull = true; own.latestTurn = latestTurn; }
         own.outputTruncated = run.outputTruncated;
         own.lastStopReason = reason; if (run.configOptions) own.configOptions = run.configOptions;
+        if (conn.lastKnownCommands?.length) data.availableCommands = clone(conn.lastKnownCommands);
         const queue = data.outbox[storeKey]; if (queue && status !== 'completed') queue.paused = true;
       });
       if (run.conn?.daemonActiveTurns) run.conn.daemonActiveTurns.delete(record.id);

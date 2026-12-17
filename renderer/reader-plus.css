@@ -3125,6 +3125,7 @@ body[data-app-space="bookshelf"] .reader-footer{
   font-weight: 600;
 }
 .reader-mermaid-box{
+  position: relative;
   margin: 1.1em 0 1.25em;
   padding: 14px 16px;
   border-radius: 10px;
@@ -3134,9 +3135,22 @@ body[data-app-space="bookshelf"] .reader-footer{
   justify-content: center;
   overflow-x: auto;
 }
+.reader-mermaid-box.has-fs-btn{
+  cursor: zoom-in;
+}
+.reader-mermaid-box:hover .mmd-fs-btn,
+.reader-mermaid-box:hover .mmd-seg{
+  opacity: 1;
+}
+.reader-mermaid-box:hover .mmd-zoom-hint{
+  opacity: .88;
+}
 .reader-mermaid-box svg{
   max-width: 100%;
   height: auto;
+}
+.reader-mermaid-box.mmd-layout-lr > svg{
+  max-width: none;
 }
 .reader-mermaid-loading{
   font-size: .8em;

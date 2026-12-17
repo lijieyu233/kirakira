@@ -253,6 +253,7 @@ MI.createZoomer = function (opts) {
     el.style.maxWidth = 'none';
     el.style.maxHeight = 'none';
     pct.textContent = Math.round(scale * 100) + '%';
+    try { opts.onViewChange?.(); } catch {}
   }
 
   // ev 给定时以光标为锚点：缩放前后光标下的那一点保持不动
@@ -268,6 +269,7 @@ MI.createZoomer = function (opts) {
       stage.scrollLeft += (after.left + rx * after.width) - ev.clientX;
       stage.scrollTop += (after.top + ry * after.height) - ev.clientY;
     }
+    try { opts.onViewChange?.(); } catch {}
     return scale;
   }
   function zoomBy(k, ev) { return setScale(scale * k, ev); }
@@ -279,7 +281,58 @@ MI.createZoomer = function (opts) {
     apply();
     return scale;
   }
-  function resized() { if (mode === 'fit') { scale = fitScale(); apply(); } }
+  function resized() {
+    if (mode === 'fit') { scale = fitScale(); apply(); }
+    else { try { opts.onViewChange?.(); } catch {} }
+  }
+
+  function centerOnRatio(rx, ry) {
+    if (!el.getBoundingClientRect || !stage.getBoundingClientRect) return;
+    const er = el.getBoundingClientRect();
+    const sr = stage.getBoundingClientRect();
+    if (!er.width || !er.height) return;
+    const cx = (er.left - sr.left) + stage.scrollLeft + rx * er.width;
+    const cy = (er.top - sr.top) + stage.scrollTop + ry * er.height;
+    stage.scrollLeft = Math.max(0, cx - stage.clientWidth / 2);
+    stage.scrollTop = Math.max(0, cy - stage.clientHeight / 2);
+    try { opts.onViewChange?.(); } catch {}
+  }
+
+  function focusClientRect(rect, focusOpts = {}) {
+    if (!rect || !el.getBoundingClientRect || !stage.getBoundingClientRect) return;
+    const before = el.getBoundingClientRect();
+    if (!before.width || !before.height) return;
+    const pad = Number.isFinite(focusOpts.pad) ? focusOpts.pad : 68;
+    const rightInset = Number.isFinite(focusOpts.rightInset) ? focusOpts.rightInset : 0;
+    const maxS = Number.isFinite(focusOpts.maxScale) ? focusOpts.maxScale : 1.75;
+    const minS = Number.isFinite(focusOpts.minScale) ? focusOpts.minScale : MIN;
+    const rx = ((rect.left + rect.right) / 2 - before.left) / before.width;
+    const ry = ((rect.top + rect.bottom) / 2 - before.top) / before.height;
+    const availW = Math.max(120, stage.clientWidth - rightInset - pad * 2);
+    const availH = Math.max(120, stage.clientHeight - pad * 2);
+    let targetScale = scale;
+    if (!(focusOpts.preserveZoomIfFits && rect.width <= availW && rect.height <= availH)) {
+      const ratio = Math.min(availW / Math.max(1, rect.width), availH / Math.max(1, rect.height));
+      targetScale = Math.min(maxS, Math.max(minS, scale * ratio));
+    }
+    if (Math.abs(targetScale - scale) > 0.01) {
+      setScale(targetScale);
+    }
+    const after = el.getBoundingClientRect();
+    const sr = stage.getBoundingClientRect();
+    const cx = (after.left - sr.left) + stage.scrollLeft + rx * after.width;
+    const cy = (after.top - sr.top) + stage.scrollTop + ry * after.height;
+    const nextLeft = Math.max(0, cx - (stage.clientWidth - rightInset) / 2);
+    const nextTop = Math.max(0, cy - stage.clientHeight / 2);
+    if (typeof stage.scrollTo === 'function' && !focusOpts.instant) {
+      try { stage.scrollTo({ left: nextLeft, top: nextTop, behavior: 'smooth' }); }
+      catch { stage.scrollLeft = nextLeft; stage.scrollTop = nextTop; }
+    } else {
+      stage.scrollLeft = nextLeft;
+      stage.scrollTop = nextTop;
+    }
+    try { opts.onViewChange?.(); } catch {}
+  }
 
   // ---------- 控制条：－ 100% ＋ | 适应 1:1 | 附加按钮 ----------
   if (bar) {
@@ -326,27 +379,47 @@ MI.createZoomer = function (opts) {
 
   // ---------- 拖拽平移（左键：内容溢出才接管；中键：画布习惯，随时可拖） ----------
   let drag = null;
+  let lastDragEndedAt = 0;
   const canPan = () => stage.scrollWidth > stage.clientWidth + 1 || stage.scrollHeight > stage.clientHeight + 1;
   const onDown = (e) => {
     const mid = e.button === 1;
     if (e.button !== 0 && !mid) return;
     if (!mid && !canPan()) return;
-    drag = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop };
-    stage.classList.add('panning');
+    drag = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop, moved: false };
+    if (mid) stage.classList.add('panning');
     e.preventDefault(); // 阻止图片被当作拖拽源、阻止选中、阻止中键自动滚动
   };
   const onMove = (e) => {
     if (!drag) return;
-    stage.scrollLeft = drag.sl - (e.clientX - drag.x);
-    stage.scrollTop = drag.st - (e.clientY - drag.y);
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) > 5) {
+      drag.moved = true;
+      stage.classList.add('panning');
+    }
+    if (drag.moved) {
+      stage.scrollLeft = drag.sl - dx;
+      stage.scrollTop = drag.st - dy;
+    }
   };
-  const onUp = () => { if (drag) { drag = null; stage.classList.remove('panning'); } };
+  const onUp = () => {
+    if (drag) {
+      if (drag.moved) lastDragEndedAt = Date.now();
+      drag = null;
+      stage.classList.remove('panning');
+    }
+  };
+  const onStageScroll = () => { try { opts.onViewChange?.(); } catch {} };
   stage.addEventListener('mousedown', onDown);
+  stage.addEventListener('scroll', onStageScroll, { passive: true });
   window.addEventListener('mousemove', onMove);
   window.addEventListener('mouseup', onUp);
 
   // ---------- 双击切换「适应 ↔ 100%」 ----------
-  const onDblClick = () => { if (mode === 'fit') reset(); else fit(); };
+  const onDblClick = (e) => {
+    if (typeof opts.shouldDblClick === 'function' && !opts.shouldDblClick(e)) return;
+    if (mode === 'fit') reset(); else fit();
+  };
   if (opts.dblclick) el.addEventListener('dblclick', onDblClick);
 
   // ---------- 窗口尺寸变化：仅 fit 态自动重算 ----------
@@ -380,6 +453,7 @@ MI.createZoomer = function (opts) {
   function destroy() {
     stage.removeEventListener('wheel', onWheel);
     stage.removeEventListener('mousedown', onDown);
+    stage.removeEventListener('scroll', onStageScroll);
     window.removeEventListener('mousemove', onMove);
     window.removeEventListener('mouseup', onUp);
     if (opts.dblclick) el.removeEventListener('dblclick', onDblClick);
@@ -391,7 +465,12 @@ MI.createZoomer = function (opts) {
   if (mode === 'fit') scale = fitScale();
   apply();
 
-  return { get scale() { return scale; }, setScale, zoomBy, fit, reset, refresh, setElement, apply, destroy };
+  return {
+    get scale() { return scale; },
+    setScale, zoomBy, fit, reset, refresh, setElement, apply, destroy,
+    centerOnRatio, focusClientRect,
+    wasDragged: () => (Date.now() - lastDragEndedAt) < 220,
+  };
 };
 
 // ---------- 图片查看器（标签页内嵌）：缩放工具条 + 滚轮缩放 + 拖拽平移 ----------
@@ -682,18 +761,32 @@ MI.showSvgFullscreen = function (svgEl, opts) {
   box.appendChild(stage);
   box.appendChild(bar);
   document.body.appendChild(box);
+  let ix = null;
   function close() {
+    ix?.destroy?.();
     box.remove();
     window.removeEventListener('keydown', onKey);
     z.destroy();
   }
-  function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); close(); } }
+  function onKey(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (ix && ix.hasSelection && ix.hasSelection()) {
+        ix.clearSelection();
+        return;
+      }
+      close();
+    }
+  }
   const z = MI.createZoomer({
     stage, el: svg, bar, initial: 'fit', keys: true, dblclick: true, maxFitScale: 1.5, padX: 60, padY: 52,
+    onViewChange: () => ix?.onViewChange?.(),
+    shouldDblClick: (e) => !(ix && ix.isInteractiveHit && ix.isInteractiveHit(e)),
     extra: [['关闭', '关闭（Esc）', () => close(), '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" style="width:12px;height:12px;vertical-align:-2px"><path d="M4 4l8 8M12 4l-8 8"/></svg>关闭']],
   });
-  // 若该图支持排列切换，在「关闭」之前插入分段切换组（实时重排 + 自动 fit）
   const code = opts && opts.code;
+  ix = MI.MermaidInteractive?.attach?.({ box, stage, card, bar, zoomer: z, svg, code }) || null;
+  // 若该图支持排列切换，在「关闭」之前插入分段切换组（实时重排 + 自动 fit）
   const modes = code && MI.MermaidLayout ? MI.MermaidLayout.modesFor(code) : [];
   if (modes.length) {
     let curMode = (opts && opts.mode) || MI.MermaidLayout.getMode(code);
@@ -739,6 +832,7 @@ MI.showSvgFullscreen = function (svgEl, opts) {
           card.appendChild(nextSvg);
           svg = nextSvg;
           z.setElement(nextSvg, true);
+          ix?.setSvg?.(nextSvg, code);
           if (opts && typeof opts.onModeChange === 'function') opts.onModeChange(curMode, nextHtml);
         } catch {}
       });
@@ -757,7 +851,14 @@ MI.showSvgFullscreen = function (svgEl, opts) {
       bar.appendChild(seg);
     }
   }
-  stage.addEventListener('click', (e) => { if (e.target === stage) close(); });
+  stage.addEventListener('click', (e) => {
+    if (z.wasDragged && z.wasDragged()) return;
+    if (ix && ix.hasSelection && ix.hasSelection()) {
+      if (e.target === stage || e.target === card) ix.clearSelection();
+      return;
+    }
+    if (e.target === stage) close();
+  });
   window.addEventListener('keydown', onKey);
   return z;
 };

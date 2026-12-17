@@ -1,0 +1,251 @@
+// tests/mermaid-interactive.test.js —— Mermaid 全屏动态交互模块单元测试与 jsdom 集成测试
+// 运行：node tests/mermaid-interactive.test.js
+const { JSDOM } = require('jsdom');
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert/strict');
+
+const ROOT = path.join(__dirname, '..');
+let passed = 0;
+let failed = 0;
+
+function ok(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log('  ok', name);
+  } catch (e) {
+    failed++;
+    console.log('  FAIL', name, '->', e && e.stack ? e.stack : e);
+  }
+}
+
+function createDomEnv() {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://localhost/',
+    runScripts: 'dangerously',
+  });
+  const w = dom.window;
+  w.ResizeObserver = class { observe() {} disconnect() {} };
+  w.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+  w.eval(fs.readFileSync(path.join(ROOT, 'renderer', 'plugin-loader.js'), 'utf8'));
+  w.eval(fs.readFileSync(path.join(ROOT, 'renderer', 'mermaid-interactive.js'), 'utf8'));
+  return dom;
+}
+
+const dom = createDomEnv();
+const Ix = dom.window.MI.MermaidInteractive;
+const MI = dom.window.MI;
+
+console.log('[mermaid-interactive.test.js]');
+
+ok('detectDiagramKind 准确识别 flowchart / state / class / er / sequence / other', () => {
+  assert.equal(Ix.detectDiagramKind('flowchart LR\n  A --> B'), 'flowchart');
+  assert.equal(Ix.detectDiagramKind('---\ntitle: demo\n---\n%%{init:{}}%%\ngraph TD\n  A-->B'), 'flowchart');
+  assert.equal(Ix.detectDiagramKind('stateDiagram-v2\n  Idle --> Active'), 'state');
+  assert.equal(Ix.detectDiagramKind('classDiagram\n  Animal <|-- Duck'), 'class');
+  assert.equal(Ix.detectDiagramKind('erDiagram\n  USER ||--o{ ORDER : places'), 'er');
+  assert.equal(Ix.detectDiagramKind('sequenceDiagram\n  Alice->>Bob: Hi'), 'sequence');
+  assert.equal(Ix.detectDiagramKind('pie title 分布\n  "A": 50'), 'other');
+});
+
+ok('parseSubgraphMembership 支持嵌套子图、中文引号、带连接线声明', () => {
+  const code = `
+flowchart LR
+  subgraph stage1["① 直接数据层"]
+    face_landmark[FaceLandmark] --> head_pose["3D 头姿"]
+    micro_expr["微表情"]
+  end
+  subgraph stage2["② 融合输出"]
+    subgraph inner_box [内部子框]
+      psych_signals["心理信号"]
+    end
+    final_res[视觉分析结果]
+  end
+  head_pose -->|姿态| psych_signals
+  `;
+  const res = Ix.parseSubgraphMembership(code);
+  assert.equal(res.clusterLabels.get('stage1'), '① 直接数据层');
+  assert.equal(res.clusterLabels.get('inner_box'), '内部子框');
+  assert.equal(res.clusterParents.get('inner_box'), 'stage2');
+  assert.ok(res.clusterToNodes.get('stage1').has('face_landmark'));
+  assert.ok(res.clusterToNodes.get('stage1').has('head_pose'));
+  assert.ok(res.clusterToNodes.get('stage1').has('micro_expr'));
+  assert.ok(res.clusterToNodes.get('inner_box').has('psych_signals'));
+  assert.ok(res.clusterToNodes.get('stage2').has('psych_signals'));
+  assert.deepEqual([...res.nodeToClusters.get('psych_signals')], ['inner_box', 'stage2']);
+});
+
+ok('resolveEdgeEndpointsFromId 正确拆分含下划线/连字符的节点 ID 及 LS/LE class', () => {
+  const known = new Set(['face_landmark', 'psych_signals', 'node-a', 'node_b_1']);
+  assert.deepEqual(
+    { ...Ix.resolveEdgeEndpointsFromId('L_face_landmark_psych_signals_0', known) },
+    { from: 'face_landmark', to: 'psych_signals' }
+  );
+  assert.deepEqual(
+    { ...Ix.resolveEdgeEndpointsFromId('L-node-a-node_b_1-3', known) },
+    { from: 'node-a', to: 'node_b_1' }
+  );
+  assert.deepEqual(
+    { ...Ix.resolveEdgeEndpointsFromId('edge_unknown', known, ['flowchart-link', 'LS-face_landmark', 'LE-node_b_1']) },
+    { from: 'face_landmark', to: 'node_b_1' }
+  );
+});
+
+ok('computeHighlightGraph 准确计算 direct / chain / upstream / downstream 与环路 both', () => {
+  const nodes = new Map([
+    ['A', { id: 'A', label: '输入A', clusters: ['g1'] }],
+    ['B', { id: 'B', label: '处理B', clusters: ['g1'] }],
+    ['C', { id: 'C', label: '汇总C', clusters: ['g2'] }],
+    ['D', { id: 'D', label: '输出D', clusters: ['g2'] }],
+    ['X', { id: 'X', label: '无关X', clusters: [] }],
+  ]);
+  const clusters = new Map([
+    ['g1', { id: 'g1', label: '前端组', nodeIds: new Set(['A', 'B']) }],
+    ['g2', { id: 'g2', label: '后端组', nodeIds: new Set(['C', 'D']) }],
+  ]);
+  const edges = [
+    { id: 'e1', from: 'A', to: 'B', label: 'e1特征' },
+    { id: 'e2', from: 'B', to: 'C', label: 'e2信号' },
+    { id: 'e3', from: 'C', to: 'D', label: 'e3结果' },
+    { id: 'e4', from: 'D', to: 'B', label: 'e4反馈' }, // 形成 B->C->D->B 环路
+  ];
+  const adjOut = new Map([['A', [edges[0]]], ['B', [edges[1]]], ['C', [edges[2]]], ['D', [edges[3]]], ['X', []]]);
+  const adjIn = new Map([['A', []], ['B', [edges[0], edges[3]]], ['C', [edges[1]]], ['D', [edges[2]]], ['X', []]]);
+  const graph = { nodes, clusters, edges, adjOut, adjIn };
+
+  // 1) 直连模式选中 C：上游 B，下游 D
+  const d = Ix.computeHighlightGraph(graph, { kind: 'node', id: 'C' }, 'direct');
+  assert.ok(d.selectedNodes.has('C'));
+  assert.ok(d.upstreamNodes.has('B') && !d.upstreamNodes.has('A'));
+  assert.ok(d.downstreamNodes.has('D'));
+  assert.equal(d.activeEdges.get('e2'), 'up');
+  assert.equal(d.activeEdges.get('e3'), 'down');
+  assert.equal(d.activeEdges.has('e1'), false);
+
+  // 2) 全链路模式选中 C：A 为纯上游，B 和 D 既在环路上下游又在下游 -> both
+  const ch = Ix.computeHighlightGraph(graph, { kind: 'node', id: 'C' }, 'chain');
+  assert.ok(ch.upstreamNodes.has('A'));
+  assert.ok(ch.bothNodes.has('B'));
+  assert.ok(ch.bothNodes.has('D'));
+  assert.equal(ch.activeEdges.get('e1'), 'up');
+  assert.equal(ch.activeEdges.get('e2'), 'both');
+  assert.equal(ch.activeEdges.get('e3'), 'both');
+  assert.equal(ch.activeEdges.get('e4'), 'both');
+
+  // 3) 仅上游选中 C：A、B、D（D 经 e4 反馈给 B）
+  const upOnly = Ix.computeHighlightGraph(graph, { kind: 'node', id: 'C' }, 'upstream');
+  assert.ok(upOnly.upstreamNodes.has('A'));
+  assert.ok(upOnly.upstreamNodes.has('B'));
+  assert.equal(upOnly.downstreamNodes.size, 0);
+
+  // 4) 仅下游选中 C：D、B（无 A）
+  const downOnly = Ix.computeHighlightGraph(graph, { kind: 'node', id: 'C' }, 'downstream');
+  assert.ok(downOnly.downstreamNodes.has('D'));
+  assert.ok(downOnly.downstreamNodes.has('B'));
+  assert.ok(!downOnly.upstreamNodes.has('A') && !downOnly.downstreamNodes.has('A'));
+
+  // 5) 选中分组 g1：组内 A、B 为 selected，e1 为 sel，e2 为 down，e4 为 up
+  const clRes = Ix.computeHighlightGraph(graph, { kind: 'cluster', id: 'g1' }, 'direct');
+  assert.ok(clRes.selectedNodes.has('A') && clRes.selectedNodes.has('B'));
+  assert.equal(clRes.activeEdges.get('e1'), 'sel');
+  assert.equal(clRes.activeEdges.get('e2'), 'down');
+  assert.equal(clRes.activeEdges.get('e4'), 'up');
+});
+
+ok('jsdom 全屏交互挂载：点击节点高亮、极净隐藏、关系小卡跳转、分级 Esc 退出与布局切换保留选中', () => {
+  const doc = dom.window.document;
+  doc.body.innerHTML = '';
+  const code = `flowchart LR
+  subgraph g1["输入层"]
+    A["解码帧"]
+  end
+  subgraph g2["聚合层"]
+    B["特征提取"]
+    C["最终结果"]
+  end
+  A -->|原始帧| B
+  B -->|特征向量| C
+  D["独立旁路"]`;
+
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 600 300');
+  svg.innerHTML = `
+    <defs><marker id="mk-end"><path d="M0 0 L10 5 L0 10 z"/></marker></defs>
+    <g class="clusters">
+      <g class="cluster" id="g1"><rect x="10" y="10" width="160" height="120"/><g class="cluster-label"><text>输入层</text></g></g>
+      <g class="cluster" id="g2"><rect x="200" y="10" width="320" height="120"/><g class="cluster-label"><text>聚合层</text></g></g>
+    </g>
+    <g class="edgePaths">
+      <path id="L_A_B_0" class="flowchart-link" d="M 140 70 L 220 70" marker-end="url(#mk-end)"/>
+      <path id="L_B_C_0" class="flowchart-link" d="M 330 70 L 410 70" marker-end="url(#mk-end)"/>
+    </g>
+    <g class="edgeLabels">
+      <g class="edgeLabel"><g class="label" data-id="L_A_B_0"><text>原始帧</text></g></g>
+      <g class="edgeLabel"><g class="label" data-id="L_B_C_0"><text>特征向量</text></g></g>
+    </g>
+    <g class="nodes">
+      <g class="node" id="flowchart-A-0" data-id="A" transform="translate(80,70)"><rect x="-40" y="-20" width="80" height="40"/><text>解码帧</text></g>
+      <g class="node" id="flowchart-B-1" data-id="B" transform="translate(270,70)"><rect x="-40" y="-20" width="80" height="40"/><text>特征提取</text></g>
+      <g class="node" id="flowchart-C-2" data-id="C" transform="translate(460,70)"><rect x="-40" y="-20" width="80" height="40"/><text>最终结果</text></g>
+      <g class="node" id="flowchart-D-3" data-id="D" transform="translate(100,220)"><rect x="-40" y="-20" width="80" height="40"/><text>独立旁路</text></g>
+    </g>
+  `;
+
+  MI.showSvgFullscreen(svg, { code });
+  const fsBox = doc.querySelector('.svg-fullscreen');
+  assert.ok(fsBox, '全屏容器已挂载');
+  const fsSvg = fsBox.querySelector('.svg-fs-card svg');
+  assert.ok(fsSvg.classList.contains('mmd-ix-ready'), '交互类已启用');
+
+  // 点击节点 B
+  const nodeB = fsSvg.querySelector('[data-mmd-ix-id="B"]');
+  nodeB.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+  assert.ok(nodeB.classList.contains('mmd-ix-selected'), 'B 被选中');
+  assert.ok(fsSvg.querySelector('[data-mmd-ix-id="A"]').classList.contains('mmd-ix-up'), 'A 高亮为上游');
+  assert.ok(fsSvg.querySelector('[data-mmd-ix-id="C"]').classList.contains('mmd-ix-down'), 'C 高亮为下游');
+  assert.ok(fsSvg.querySelector('[data-mmd-ix-id="D"]').classList.contains('mmd-ix-dim'), '无关节点 D 被压暗');
+  assert.ok(fsSvg.querySelector('path[data-mmd-ix-id="L_A_B_0"]').classList.contains('mmd-ix-up'), '入边高亮为上游');
+  assert.ok(fsSvg.querySelector('path[data-mmd-ix-id="L_B_C_0"]').classList.contains('mmd-ix-down'), '出边高亮为下游');
+
+  const inspector = fsBox.querySelector('.mmd-inspector');
+  assert.equal(inspector.hidden, false, '顶部单行浮条出现');
+  assert.equal(inspector.querySelector('.mmd-ix-fulltext'), null, '已移除冗余完整文案框');
+  assert.equal(inspector.querySelector('.mmd-ix-pop').hidden, true, '上下游下拉默认收起');
+
+  // 点击展开上下游下拉并检查边标签
+  inspector.querySelector('[data-ix-rel-toggle]').click();
+  const pop = inspector.querySelector('.mmd-ix-pop');
+  assert.equal(pop.hidden, false, '点击后展开上下游跳转下拉');
+  assert.ok(pop.textContent.includes('原始帧'), '下拉显示上游边标签');
+  assert.ok(pop.textContent.includes('特征向量'), '下拉显示下游边标签');
+
+  // 切换极净隐藏无关项
+  inspector.querySelector('[data-ix-isolate]').click();
+  assert.ok(fsSvg.classList.contains('mmd-ix-isolate'), '极净隐藏态已开启');
+
+  // 点击下拉中的上游节点 A 进行跳转选中，并自动收起下拉
+  inspector.querySelector('[data-ix-jump-id="A"]').click();
+  assert.ok(fsSvg.querySelector('[data-mmd-ix-id="A"]').classList.contains('mmd-ix-selected'), '点击下拉跳转到 A');
+  assert.equal(inspector.querySelector('.mmd-ix-pop').hidden, true, '跳转后下拉自动收起');
+  assert.ok(fsSvg.querySelector('[data-mmd-ix-id="B"]').classList.contains('mmd-ix-down'), 'B 变为 A 的下游');
+  assert.ok(fsSvg.querySelector('[data-mmd-ix-id="C"]').classList.contains('mmd-ix-dim'), '直连模式下 2 跳 C 被压暗');
+
+  // 切到全链路（快捷键 2）
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: '2', bubbles: true }));
+  assert.ok(fsSvg.querySelector('[data-mmd-ix-id="C"]').classList.contains('mmd-ix-down'), '全链路下 2 跳 C 恢复下游高亮');
+
+  // 第 1 次 Esc：清除选中但不关闭全屏
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.ok(doc.querySelector('.svg-fullscreen'), '第 1 次 Esc 保留全屏');
+  assert.equal(inspector.hidden, true, '第 1 次 Esc 隐藏关系小卡');
+  assert.ok(!fsSvg.classList.contains('mmd-ix-has-sel'), '选中高亮已清空');
+
+  // 第 2 次 Esc：关闭全屏
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(doc.querySelector('.svg-fullscreen'), null, '第 2 次 Esc 关闭全屏');
+});
+
+console.log(`结果：${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

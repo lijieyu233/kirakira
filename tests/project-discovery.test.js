@@ -119,5 +119,22 @@ async function test(name, fn, recent) { const f = await fixture(recent); try { a
     assert.equal(footerBtns.length, 2);
     assert(footerBtns.every(b => b.classList.contains('project-picker-action') && !b.classList.contains('ctx-item')));
   }, ['d:\\资料\\alpha', 'D:/资料/alpha/']);
+  await test('最近分组提供从最近移除按钮，点击保留菜单并同步清理历史与启动页', async f => {
+    const input = f.open();
+    const recentRows = [...f.menu().querySelectorAll('.project-picker-row.recent')];
+    assert.equal(recentRows.length, 1);
+    const rowBtns = recentRows[0].querySelectorAll('.project-picker-icon-btn');
+    assert.equal(rowBtns.length, 3);
+    const removeBtn = recentRows[0].querySelector('.project-picker-icon-btn.proj-item-x');
+    assert(removeBtn && removeBtn.title.includes('从最近移除'));
+    removeBtn.click(); await tick();
+    assert(!f.menu().classList.contains('hidden'));
+    assert.equal(f.menu().querySelectorAll('.project-picker-row.recent').length, 0);
+    assert(f.menu().querySelector('[role=status]').textContent.includes('已从最近移除'));
+    assert.equal(JSON.parse(f.w.localStorage.getItem('myide-recent-projects')).some(p => /历史[\\/]recent/i.test(p)), false);
+    const emptyTitles = [...f.w.document.querySelectorAll('#empty-recent button[title]')].map(b => b.title);
+    assert.equal(emptyTitles.some(p => /历史[\\/]recent/i.test(p)), false);
+    assert.equal(input.value, '');
+  }, ['d:\\历史\\recent', 'D:/历史/recent/', ...projects]);
   console.log('项目发现 ' + passed + ' 通过 / 0 失败');
 })().catch(error => { console.error(error); process.exitCode = 1; });

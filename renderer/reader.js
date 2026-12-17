@@ -1257,12 +1257,27 @@ window.Reader=(()=>{
     if(t==='paper'||t==='sepia'||t==='green'||t==='eink')return false;
     return !(window.Theme?.isLight?.()||document.body?.classList?.contains('theme-light-family'));
   }
-  async function renderReaderMermaidBox(box,code,tab,view){
+  async function renderReaderMermaidBox(box,code,tab,view,targetMode){
     if(!box?.isConnected||view?.disposed)return;
+    const mountSvg=(modeId,svgHtml)=>{
+      box.classList.remove('is-loading','is-error');
+      box.innerHTML=svgHtml;
+      const svgNode=[...box.children].find(n=>n.tagName&&n.tagName.toLowerCase()==='svg')||box.querySelector('svg');
+      if(svgNode&&window.MI?.attachMermaidFullscreen){
+        window.MI.attachMermaidFullscreen(box,svgNode,{
+          code,
+          mode:modeId,
+          onRenderMode:nextMode=>void renderReaderMermaidBox(box,code,tab,view,nextMode),
+          onApplySvg:(nextMode,nextSvgHtml)=>mountSvg(nextMode,nextSvgHtml),
+        });
+      }
+    };
     try{
       let svg='';
+      let modeId='auto';
       if(window.MI?.MermaidLayout?.render){
-        svg=await window.MI.MermaidLayout.render(code);
+        modeId=targetMode?window.MI.MermaidLayout.setMode(code,targetMode):window.MI.MermaidLayout.getMode(code);
+        svg=await window.MI.MermaidLayout.render(code,modeId);
       }else if(window.mermaid||window.VendorLoader){
         const mmd=window.mermaid||await window.VendorLoader.load('mermaid');
         const dark=isReaderThemeDark(tab);
@@ -1272,13 +1287,13 @@ window.Reader=(()=>{
       }
       if(!box.isConnected||view?.disposed)return;
       if(svg){
-        box.classList.remove('is-loading','is-error');
-        box.innerHTML=svg;
+        mountSvg(modeId,svg);
       }else{
         throw Error('Mermaid 未就绪');
       }
-    }catch{
+    }catch(e){
       if(!box.isConnected)return;
+      if(targetMode){window.MI?.toast?.('切换排列失败: '+String((e&&e.message)||e),'err');return;}
       box.classList.remove('is-loading');
       box.classList.add('is-error');
       const pre=document.createElement('pre');

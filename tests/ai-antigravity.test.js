@@ -1015,6 +1015,169 @@ async function test(name, fn) { await fn(); passed++; console.log('PASS ' + name
         await fs.rm(cliDataDir, { recursive: true, force: true });
       }
     });
+    await test('owned session accessed via antigravity: alias stays writable, cleans stale external duplicate, and keeps pure external read-only', async () => {
+      const storePath = path.join(temp, 'alias-heal.json');
+      const f = fixture({ options: { storePath } });
+      let nativeId;
+      try {
+        const sent = await f.send(f.context({ sessionId: 's-owned' }));
+        assert.equal(sent.ok, true);
+        nativeId = sent.nativeSessionId;
+      } finally { await f.service.dispose(); }
+
+      const raw = JSON.parse(await fs.readFile(storePath, 'utf8'));
+      const ownedKey = Object.keys(raw.sessions)[0];
+      const normRoot = JSON.parse(ownedKey)[2];
+      const dupKey = JSON.stringify(['antigravity', 'project-a', normRoot, 'antigravity:' + nativeId]);
+      raw.sessions[dupKey] = {
+        id: nativeId,
+        localSessionId: 'antigravity:' + nativeId,
+        cwd: temp,
+        projectId: 'project-a',
+        external: true,
+        clean: false,
+        history: [],
+        configOptions: [],
+      };
+      await fs.writeFile(storePath, JSON.stringify(raw));
+
+      const g = fixture({
+        options: { storePath },
+        foreign: [
+          { sessionId: nativeId, cwd: temp },
+          { sessionId: 'external-only', cwd: temp },
+        ],
+      });
+      try {
+        const catalog = await g.service.listHistory({}, g.context());
+        const ownedRow = catalog.sessions.find(row => row.nativeSessionId === nativeId);
+        const externalRow = catalog.sessions.find(row => row.nativeSessionId === 'external-only');
+        assert.equal(ownedRow.readOnly, false);
+        assert.equal(ownedRow.localSessionId, 's-owned');
+        assert.equal(externalRow.readOnly, true);
+
+        const inspected = await g.service.inspect({}, g.context({ sessionId: 'antigravity:' + nativeId }));
+        assert.equal(inspected.readOnly, false);
+        assert.equal(inspected.executionAllowed, true);
+        assert.equal(inspected.capabilities.send, true);
+
+        const opened = await g.service.openHistory({}, g.context({ sessionId: 'antigravity:' + nativeId, nativeSessionId: nativeId }));
+        assert.equal(opened.ok, true);
+        assert.equal(opened.readOnly, false);
+        assert.equal(opened.localSessionId, 's-owned');
+
+        const afterOpen = JSON.parse(await fs.readFile(storePath, 'utf8'));
+        assert.equal(Object.hasOwn(afterOpen.sessions, dupKey), false);
+        assert.equal(Object.hasOwn(afterOpen.sessions, ownedKey), true);
+
+        const cfgRes = await g.service.setConfig({}, g.context({ sessionId: 'antigravity:' + nativeId }), { configId: 'model', value: 'model-b' });
+        assert.equal(cfgRes.ok, true);
+        const sentAgain = await g.send(g.context({ sessionId: 'antigravity:' + nativeId }));
+        assert.equal(sentAgain.ok, true);
+
+        const extOpened = await g.service.openHistory({}, g.context({ nativeSessionId: 'external-only' }));
+        assert.equal(extOpened.ok, true);
+        assert.equal(extOpened.readOnly, true);
+        assert.equal((await g.send(g.context({ nativeSessionId: 'external-only' }))).errorCode, 'AGY_READ_ONLY');
+        await assert.rejects(g.service.setConfig({}, g.context({ nativeSessionId: 'external-only' }), { configId: 'model', value: 'model-b' }), cause => cause.code === 'AGY_READ_ONLY');
+      } finally { await g.service.dispose(); }
+    });
+    await test('all normalized ACP availableCommands are forwarded per session, cached for drafts, and emitted as events', async () => {
+      const storePath = path.join(temp, 'commands-cache.json');
+      const bgEvents = [];
+      const f = fixture({ options: { storePath, onBackgroundEvent: ev => bgEvents.push(ev) } });
+      try {
+        const c1 = f.context({ sessionId: 's-cmd-1' });
+        const c2 = f.context({ sessionId: 's-cmd-2' });
+        const sent1 = await f.send(c1);
+        await f.send(c2);
+        const rpc = f.connections[0];
+        rpc.update(sent1.nativeSessionId, {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [
+            { name: '/goal', description: 'Run until finished', input: { hint: 'goal text' } },
+            { name: 'compact', description: 'Compact history' },
+            { name: 'PLAN', description: 'Plan carefully' },
+            { name: 'plan', description: 'Duplicate plan' },
+            { name: 'mh-fast-ops', description: '心理健康研发手册' },
+            { name: 'bad name', description: 'invalid space' },
+            { name: '', description: 'empty' },
+          ],
+        });
+        const ev = bgEvents.find(e => e.type === 'availableCommands' && e.nativeSessionId === sent1.nativeSessionId);
+        assert(ev);
+        assert.deepEqual(ev.availableCommands.map(c => c.name), ['goal', 'compact', 'PLAN', 'mh-fast-ops']);
+
+        const ins1 = await f.service.inspect({}, c1);
+        assert.equal(ins1.capabilities.goal, true);
+        assert.deepEqual(ins1.availableCommands.map(c => c.name), ['goal', 'compact', 'PLAN', 'mh-fast-ops']);
+        assert.equal(ins1.availableCommands[0].inputHint, 'goal text');
+
+        const ins2 = await f.service.inspect({}, c2);
+        assert.equal(ins2.capabilities.goal, false);
+        assert.deepEqual(ins2.availableCommands, []);
+
+        const hist1 = await f.service.openHistory({}, c1);
+        assert.equal(hist1.ok, true);
+        assert.deepEqual(hist1.availableCommands.map(c => c.name), ['goal', 'compact', 'PLAN', 'mh-fast-ops']);
+
+        const insDraft = await f.service.inspect({}, f.context({ sessionId: 's-cmd-draft' }));
+        assert.equal(insDraft.capabilities.goal, false);
+        assert.deepEqual(insDraft.availableCommands.map(c => c.name), ['goal', 'compact', 'PLAN', 'mh-fast-ops']);
+      } finally { await f.service.dispose(); }
+
+      const g = fixture({ options: { storePath } });
+      try {
+        const coldDraft = await g.service.inspect({}, g.context({ sessionId: 's-cmd-cold-draft' }));
+        assert.equal(coldDraft.capabilities.goal, false);
+        assert.deepEqual(coldDraft.availableCommands.map(c => c.name), ['goal', 'compact', 'PLAN', 'mh-fast-ops']);
+      } finally { await g.service.dispose(); }
+    });
+    await test('elicitation supports agy oneOf single-select, array/anyOf multi-select, and _other text while blocking secrets', async () => {
+      let outcome;
+      const f = fixture({
+        onPrompt: async (rpc, params) => {
+          await assert.rejects(
+            rpc.incoming('elicitation/create', {
+              sessionId: params.sessionId,
+              mode: 'form',
+              message: 'Select',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  q_bad: { type: 'string', title: 'Choice', oneOf: [{ const: '1', title: 'Enter password' }] },
+                },
+              },
+            }),
+            cause => cause.code === -32602
+          );
+          outcome = await rpc.incoming('elicitation/create', {
+            sessionId: params.sessionId,
+            mode: 'form',
+            message: 'The agent has 2 questions.',
+            requestedSchema: {
+              type: 'object',
+              properties: {
+                q1: { type: 'string', title: 'Q1: Choose one option', oneOf: [{ const: '1', title: 'A' }, { const: '2', title: 'B' }] },
+                q1_other: { type: 'string', title: 'Other', description: 'Optional free-form answer' },
+                q2: { type: 'array', title: 'Q2: Choose one or more options', items: { anyOf: [{ const: '1', title: 'X' }, { const: '2', title: 'Y' }, { const: '3', title: 'Z' }] } },
+                q2_other: { type: 'string', title: 'Other', description: 'Optional free-form answer' },
+              },
+            },
+          });
+        },
+      });
+      const c = f.context(), events = [], promise = f.send(c, events);
+      await until(() => events.some(e => e.type === 'question'));
+      try {
+        const id = events.find(e => e.type === 'question').id;
+        assert.equal(f.service.questionResult(c, id, { q1: '99' }).ok, false);
+        assert.equal(f.service.questionResult(c, id, { q2: ['99'] }).ok, false);
+        assert.equal(f.service.questionResult(c, id, { q1: '1', q2: ['1', '3'], q2_other: '补充' }).ok, true);
+        assert((await promise).complete);
+        assert.deepEqual(outcome, { action: 'accept', content: { q1: '1', q2: ['1', '3'], q2_other: '补充' } });
+      } finally { await f.service.dispose(); }
+    });
     console.log(`Antigravity session service: ${passed} passed`);
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 })().catch(cause => { console.error(cause); process.exitCode = 1; });

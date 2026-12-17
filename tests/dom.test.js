@@ -618,6 +618,7 @@ async function loadApp(dom) {
   w.eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'vendor', 'marked.min.js'), 'utf8'));
   w.eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'vendor', 'highlight.min.js'), 'utf8'));
   evalFile('plugin-loader.js');
+  evalFile('mermaid-interactive.js');
   evalFile('preview-location.js');
   evalFile('pet.js');
   evalFile('path-progress.js');
