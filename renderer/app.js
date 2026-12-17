@@ -729,6 +729,8 @@ const App = (() => {
     window.AiPanel?.onPageChange?.();
     window.Viewer?.refreshSelectionStatus?.();
     if (activeTool !== 'browser' && window.BrowserPanel?.visible) window.BrowserPanel.hide();
+    if (activeTool !== 'log' && window.GitLog?.isOpen?.()) window.GitLog.hide();
+    if (activeTool !== 'quick-launch') window.QuickLaunch?.hide?.();
   }
 
   // ---------- 工具窗口字号（侧栏面板 / 提交对话框 / Git 日志共用 --tool-font）----------
@@ -2411,6 +2413,8 @@ const App = (() => {
     try { if (window.StudyPanel?.getState?.().centerStageMode) void window.StudyPanel.setCenterStageMode(false); } catch {}
     try { window.StudyPanel?.syncVisible?.(false, { force: true }); } catch {}
     if (window.BrowserPanel?.visible) BrowserPanel.hide();
+    if (window.GitLog?.isOpen?.()) GitLog.hide();
+    window.QuickLaunch?.hide?.();
     window.BrowserPanel?.setTabScope?.('dev');
     // 保存进入阅读空间前开发/学习空间的 AI 栏宽度，避免被阅读空间拖拽覆盖
     const aiEl = document.getElementById('ai-panel');
@@ -2483,6 +2487,8 @@ const App = (() => {
     }
     try { if (window.StudyPanel?.getState?.().centerStageMode) void window.StudyPanel.setCenterStageMode(false); } catch {}
     try { window.StudyPanel?.syncVisible?.(false, { force: true }); } catch {}
+    if (window.GitLog?.isOpen?.()) GitLog.hide();
+    window.QuickLaunch?.hide?.();
     browserSpaceSnap = { prevSpace: prev, activeTool, sideTool, sideCollapsed };
     browserReturnSpace = fromSpace !== undefined ? fromSpace : null;
     spaceMode = 'browser';
@@ -2597,6 +2603,7 @@ const App = (() => {
       activeTool = restoreStudy ? bookshelfReturnSnap.activeTool : (ALL_TOOLS.includes(bookshelfReturnSnap.activeTool) && bookshelfReturnSnap.activeTool !== 'study' && bookshelfReturnSnap.activeTool !== 'bookshelf' ? bookshelfReturnSnap.activeTool : (bookshelfReturnSnap.activeTool === null ? null : 'project'));
       sideTool = restoreStudy ? bookshelfReturnSnap.sideTool : (SIDE_TOOLS.includes(bookshelfReturnSnap.sideTool) && bookshelfReturnSnap.sideTool !== 'study' && bookshelfReturnSnap.sideTool !== 'bookshelf' ? bookshelfReturnSnap.sideTool : 'project');
       sideCollapsed = bookshelfReturnSnap.sideCollapsed;
+      applyToolChange(null, activeTool, true);
     }
     syncSpaceChrome();
     renderProjectBar();

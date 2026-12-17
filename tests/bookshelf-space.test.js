@@ -44,7 +44,7 @@ function createBookshelfSpaceFixture() {
   w.Outline = { refresh() {} };
   w.MdEditor = { invalidateWikiIndex() {} };
   w.LaunchPanel = { init() {}, refresh() {} };
-  w.QuickLaunch = { init() {}, show() {}, hide() {} };
+  w.QuickLaunch = { visible: false, init() {}, show() { this.visible = true; }, hide() { this.visible = false; } };
   w.DbPanel = { init() {}, syncVisible() {} };
   w.RemotePanel = { init() {}, syncVisible() {} };
   w.ClipboardPanel = { syncVisible() {} };
@@ -476,6 +476,43 @@ test('书架左侧导航、空侧栏根治、拖拽书单、目录树、系列�
     w.Bookshelf.hide();
     assert.equal(Boolean(d.getElementById('viewer').inert), false, '重复 show 后 hide 不得把 #viewer 锁死在 inert=true');
     assert.equal(Boolean(d.getElementById('tabbar').inert), false, '重复 show 后 hide 不得把 #tabbar 锁死在 inert=true');
+  } finally {
+    close();
+  }
+});
+
+test('从开着 Git 日志 / 快速启动的开发空间切入阅读或浏览器空间时自动隐藏浮层，返回开发空间时恢复', async () => {
+  const { w, d, close } = createBookshelfSpaceFixture();
+  try {
+    await w.App.init();
+    await w.App.openFolder('D:/dev-proj', { force: true });
+
+    // 1) 开发空间打开 Git 日志 -> 切入阅读空间必须自动隐藏，不得盖住书架
+    w.App.switchTool('log');
+    assert.equal(w.GitLog.isOpen(), true, '开发空间打开 Git 日志');
+    d.getElementById('tool-bookshelf').click();
+    await tick(30);
+    assert.equal(w.App.getSpaceMode(), 'bookshelf');
+    assert.equal(w.GitLog.isOpen(), false, '切入阅读空间后 Git 日志浮层必须自动收起');
+
+    // 2) 从阅读空间返回开发空间，恢复先前打开的 Git 日志
+    await w.App.leaveBookshelfSpace({ forceDev: true });
+    assert.equal(w.App.getSpaceMode(), 'dev');
+    assert.equal(w.GitLog.isOpen(), true, '返回开发空间后恢复之前打开的 Git 日志');
+
+    // 3) 开发空间打开 Git 日志 -> 切入浏览器空间也必须自动隐藏
+    await w.App.enterBrowserSpace({ fromSpace: 'dev' });
+    assert.equal(w.App.getSpaceMode(), 'browser');
+    assert.equal(w.GitLog.isOpen(), false, '切入浏览器空间后 Git 日志浮层必须自动收起');
+    await w.App.leaveBrowserSpace();
+    assert.equal(w.App.getSpaceMode(), 'dev');
+
+    // 4) 开发空间打开快速启动 -> 切入阅读空间必须自动隐藏
+    w.App.switchTool('quick-launch');
+    assert.equal(w.QuickLaunch.visible, true, '开发空间打开快速启动');
+    d.getElementById('tool-bookshelf').click();
+    await tick(30);
+    assert.equal(w.QuickLaunch.visible, false, '切入阅读空间后快速启动浮层必须自动收起');
   } finally {
     close();
   }
