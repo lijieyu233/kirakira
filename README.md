@@ -12,7 +12,7 @@
   </p>
 </div>
 
-[下载与启动](docs/getting-started.md) · [典型工作流](docs/workflows.md) · [完整能力](docs/features.md) · [AI 使用指南](docs/ai-guide.md) · [文档导航](docs/README.md) · [在线文档站](https://lijieyu233.github.io/kirakira/)
+[下载与启动](docs/下载与首次使用.md) · [典型工作流](docs/典型工作流.md) · [完整能力](docs/完整能力与边界.md) · [AI 使用指南](docs/AI使用指南.md) · [文档导航](docs/文档导航.md) · [在线文档站](https://lijieyu233.github.io/kirakira/)
 
 ## 为什么做 KiraKira
 
@@ -63,7 +63,7 @@
 | Antigravity（CLI） | 本机 Antigravity CLI 双向会话 | 接入项目树与学习工作台本地回环 MCP，支持后台续跑 |
 | Antigravity（桌面端） | 本地桌面端实时跟看 | 实时读取桌面端对话流、产物文档与操作事件 |
 
-- AI 面板支持 `@` 引用文件、选区、标签页、Git 变更与剪贴板历史，支持 Mermaid/ELK 图表自动渲染与通用四档工具权限控制。详阅 [AI 使用指南](docs/ai-guide.md) 与 [AI 工具接口](docs/ai-api.md)。
+- AI 面板支持 `@` 引用文件、选区、标签页、Git 变更与剪贴板历史，支持 Mermaid/ELK 图表自动渲染与通用四档工具权限控制。详阅 [AI 使用指南](docs/AI使用指南.md) 与 [AI 工具接口](docs/AI工具接口.md)。
 
 ### 2. 文档、图表与内置浏览器
 
@@ -77,7 +77,7 @@
 - **SSH/SFTP 与数据库**：内置 SSH 终端与 SFTP 文件浏览/传输；数据库面板支持 **MySQL、PostgreSQL 与 SQLite** 连接、表结构浏览、SQL 查询与异步导出。
 - **启动面板、快捷入口与 Windows 工具**：服务进程启动面板（批量启停、端口与就绪检查、后台保留、日志高亮）；独立快速启动面板（应用/目录/网页分组）；全局文字/图片剪贴板历史；**Windows 天锐绿盾透明加密原地解密**与**文件占用检测/资源管理器窗口句柄解锁**；渲染器插件支持热重载。
 
-[典型工作流](docs/workflows.md) · [完整能力与边界](docs/features.md)
+[典型工作流](docs/典型工作流.md) · [完整能力与边界](docs/完整能力与边界.md)
 
 ---
 
@@ -98,7 +98,7 @@ npm ci
 npm start
 ~~~
 
-也可直接双击根目录的 [`MyIDE.bat`](MyIDE.bat)（会在缺少 Electron 时使用国内镜像自动安装依赖，并清除 `ELECTRON_RUN_AS_NODE` 后启动）。详细指引与本机目录说明见 [下载与首次使用](docs/getting-started.md)。
+也可直接双击根目录的 [`MyIDE.bat`](MyIDE.bat)（会在缺少 Electron 时使用国内镜像自动安装依赖，并清除 `ELECTRON_RUN_AS_NODE` 后启动）。详细指引与本机目录说明见 [下载与首次使用](docs/下载与首次使用.md)。
 
 ## 📌 当前定位与边界
 
@@ -108,6 +108,6 @@ KiraKira 基于 **Electron 33**、JavaScript 与 **CodeMirror 6** 构建，持�
 
 ## 🤝 参与与延伸资料
 
-[文档导航](docs/README.md) · [开发与测试](docs/development.md) · [架构与扩展](docs/architecture.md) · [插件指南](plugins/README.md) · [在线文档站](https://lijieyu233.github.io/kirakira/) · [问题反馈](https://github.com/lijieyu233/kirakira/issues)
+[文档导航](docs/文档导航.md) · [开发与测试](docs/开发与发布.md) · [架构与扩展](docs/架构与扩展.md) · [插件指南](plugins/README.md) · [在线文档站](https://lijieyu233.github.io/kirakira/) · [问题反馈](https://github.com/lijieyu233/kirakira/issues)
 
 项目代码采用 [MIT License](LICENSE) 开源。第三方依赖及随包资源遵循各自许可证。

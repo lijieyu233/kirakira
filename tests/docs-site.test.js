@@ -20,7 +20,7 @@ for (const source of sourceFiles) {
   }
 }
 pass('用户文档、许可与发布入口的本地链接均存在（'+sourceLinks+'）');
-assert.equal(linkFor('docs/features.md','ai-guide.md#setup'),'ai-guide.html#setup');
+assert.equal(linkFor('docs/完整能力与边界.md','AI使用指南.md#setup'),'ai-guide.html#setup');
 assert.equal(linkFor('README.md','docs/开发文档-171-AI操作接口模块清单.md'),'https://github.com/lijieyu233/kirakira/blob/dev/docs/'+encodeURIComponent('开发文档-171-AI操作接口模块清单.md'));
 assert.equal(linkFor('README.md','https://example.org/file.md'),'https://example.org/file.md');
 pass('站内相对链接、中文源码链接与外部地址区分正确');
@@ -72,7 +72,7 @@ assert(!fs.existsSync(path.join(result.out,'AGENTS.html')));
 assert.throws(()=>build(root),/输出目录/);
 pass('sitemap覆盖公开页，历史资料不复制，错误输出目录拒绝');
 const tools = require('../renderer/ai-workbench-tools');
-const api = fs.readFileSync(path.join(root,'docs/ai-api.md'),'utf8');
+const api = fs.readFileSync(path.join(root,'docs/AI工具接口.md'),'utf8');
 for(const block of api.matchAll(/~~~json\s*([\s\S]*?)~~~/g)){
   const call=JSON.parse(block[1]);tools.validateCall(call);
 }

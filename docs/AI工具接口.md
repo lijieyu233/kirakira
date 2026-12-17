@@ -154,4 +154,4 @@ KiraKira 通过两套机制向内置 AI 助手开放工作台能力：
 - 秘密字段（API Key、COS `secretId`/`secretKey`、SSH 密码/私钥、数据库密码）只写不回明文。
 - AI 不能通过 `ui_dialog_action` 批准自身权限弹窗，也不能复用跨项目或过期 `snapshot`。
 
-[AI 使用指南](ai-guide.md) · [架构与扩展](architecture.md) · [文档导航](README.md)
+[AI 使用指南](AI使用指南.md) · [架构与扩展](架构与扩展.md) · [文档导航](文档导航.md)

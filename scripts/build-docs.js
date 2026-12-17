@@ -7,14 +7,14 @@ const base = 'https://lijieyu233.github.io/kirakira/';
 const repo = 'https://github.com/lijieyu233/kirakira';
 const pages = [
   ['README.md', 'index.html', '✨ KiraKira — 二次元友好 × AI 驱动的本地全能工作台', 'KiraKira（闪闪发光的工作台）是面向 Windows 的二次元友好 AI 本地全能工作台：开发 / 学习 / 书架三大独立工作空间、6 种 AI 执行模式、桌面宠物陪伴、22 套主题、Edge 纵向浏览器、Markdown/Draw.io、Git、SSH/SFTP 与数据库。', 'zh-CN'],
-  ['docs/README.md', 'docs.html', 'KiraKira 用户文档', '按工作流和模块查阅 KiraKira 用户指南、AI 配置与开发资料。'],
-  ['docs/getting-started.md', 'getting-started.html', '下载与开始使用 KiraKira', 'Windows 便携版、源码运行、三大工作空间、首次使用与常见问题。'],
-  ['docs/workflows.md', 'workflows.html', 'KiraKira 典型工作流', '资料写作、代码与 Git、远程运维、视频学习工作台与书架阅读的完整流程。'],
-  ['docs/features.md', 'features.html', 'KiraKira 功能与边界', '三大工作空间、6 种 AI 模式、Antigravity 回环 MCP、浏览器、阅读器、Git、SSH/SFTP 与数据库的实际范围。'],
-  ['docs/ai-guide.md', 'ai-guide.html', 'KiraKira AI 使用指南', '6 种 AI 执行模式对比、权限分级、上下文引用、学习工作台联动与 Antigravity 本地 MCP 边界。'],
-  ['docs/ai-api.md', 'ai-api.html', 'KiraKira AI 工具接口', '应用内工作台工具分类、Antigravity 本地回环 MCP、统一设置键与状态快照接口边界。'],
-  ['docs/architecture.md', 'architecture.html', 'KiraKira 架构与扩展', 'Electron 主进程 15 个模块目录、渲染层三大空间状态机、多窗口视图模型与插件热重载。'],
-  ['docs/development.md', 'development.html', 'KiraKira 开发与发布', '分支职责、全套检查与测试脚本、Windows 便携包构建与文档站维护。'],
+  ['docs/文档导航.md', 'docs.html', 'KiraKira 用户文档', '按工作流和模块查阅 KiraKira 用户指南、AI 配置与开发资料。'],
+  ['docs/下载与首次使用.md', 'getting-started.html', '下载与开始使用 KiraKira', 'Windows 便携版、源码运行、三大工作空间、首次使用与常见问题。'],
+  ['docs/典型工作流.md', 'workflows.html', 'KiraKira 典型工作流', '资料写作、代码与 Git、远程运维、视频学习工作台与书架阅读的完整流程。'],
+  ['docs/完整能力与边界.md', 'features.html', 'KiraKira 功能与边界', '三大工作空间、6 种 AI 模式、Antigravity 回环 MCP、浏览器、阅读器、Git、SSH/SFTP 与数据库的实际范围。'],
+  ['docs/AI使用指南.md', 'ai-guide.html', 'KiraKira AI 使用指南', '6 种 AI 执行模式对比、权限分级、上下文引用、学习工作台联动与 Antigravity 本地 MCP 边界。'],
+  ['docs/AI工具接口.md', 'ai-api.html', 'KiraKira AI 工具接口', '应用内工作台工具分类、Antigravity 本地回环 MCP、统一设置键与状态快照接口边界。'],
+  ['docs/架构与扩展.md', 'architecture.html', 'KiraKira 架构与扩展', 'Electron 主进程 15 个模块目录、渲染层三大空间状态机、多窗口视图模型与插件热重载。'],
+  ['docs/开发与发布.md', 'development.html', 'KiraKira 开发与发布', '分支职责、全套检查与测试脚本、Windows 便携包构建与文档站维护。'],
 ];
 const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const mapped = new Map(pages.map(p => [p[0], p[1]]));
@@ -42,7 +42,7 @@ function build(out = path.join(root, 'build/docs-site')) {
     const canonical = base + file;
     const schema = {'@context':'https://schema.org','@type':'SoftwareApplication',name:'KiraKira',alternateName:'MyIDE',applicationCategory:'DeveloperApplication',operatingSystem:'Windows',url:base,license:repo+'/blob/dev/LICENSE',description:pages[0][3]};
     const json = file === 'index.html' ? '<script type="application/ld+json">'+JSON.stringify(schema).replace(/</g,'\\u003c')+'</script>' : '';
-    fs.writeFileSync(path.join(out, file), '<!doctype html>\n<html lang="'+language+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escape(title)+'</title><meta name="description" content="'+escape(description)+'"><link rel="canonical" href="'+canonical+'"><meta property="og:type" content="website"><meta property="og:title" content="'+escape(title)+'"><meta property="og:description" content="'+escape(description)+'"><meta property="og:url" content="'+canonical+'"><meta property="og:image" content="'+base+'images/icon.png"><link rel="stylesheet" href="style.css">'+json+'</head><body><a class="skip" href="#content">跳到正文 / Skip to content</a><header><a class="brand" href="index.html">KiraKira<span>文档与开发 · AI 工作台</span></a><nav aria-label="快捷入口"><a href="getting-started.html">开始使用</a><a href="'+repo+'">GitHub ↗</a></nav></header><div class="layout"><aside><nav aria-label="文档导航">'+nav.map(([url,label])=>'<a href="'+url+'"'+(url===file?' aria-current="page"':'')+'>'+label+'</a>').join('')+'<a href="'+repo+'/releases">下载版本 ↗</a></nav></aside><main id="content"><article>'+content+'</article><footer><a href="'+repo+'/blob/dev/'+source+'">编辑本页</a> · <a href="'+repo+'/issues">反馈问题</a> · <a href="'+repo+'/blob/dev/LICENSE">MIT License</a></footer></main></div></body></html>\n');
+    fs.writeFileSync(path.join(out, file), '<!doctype html>\n<html lang="'+language+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escape(title)+'</title><meta name="description" content="'+escape(description)+'"><link rel="canonical" href="'+canonical+'"><meta property="og:type" content="website"><meta property="og:title" content="'+escape(title)+'"><meta property="og:description" content="'+escape(description)+'"><meta property="og:url" content="'+canonical+'"><meta property="og:image" content="'+base+'images/icon.png"><link rel="stylesheet" href="style.css">'+json+'</head><body><a class="skip" href="#content">跳到正文 / Skip to content</a><header><a class="brand" href="index.html">KiraKira<span>文档与开发 · AI 工作台</span></a><nav aria-label="快捷入口"><a href="getting-started.html">开始使用</a><a href="'+repo+'">GitHub ↗</a></nav></header><div class="layout"><aside><nav aria-label="文档导航">'+nav.map(([url,label])=>'<a href="'+url+'"'+(url===file?' aria-current="page"':'')+'>'+label+'</a>').join('')+'<a href="'+repo+'/releases">下载版本 ↗</a></nav></aside><main id="content"><article>'+content+'</article><footer><a href="'+repo+'/blob/dev/'+source.split('/').map(encodeURIComponent).join('/')+'">编辑本页</a> · <a href="'+repo+'/issues">反馈问题</a> · <a href="'+repo+'/blob/dev/LICENSE">MIT License</a></footer></main></div></body></html>\n');
   }
   fs.mkdirSync(path.join(out, 'images'), {recursive: true});
   const docsImagesDir = path.join(root, 'docs/images');
