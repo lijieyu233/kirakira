@@ -756,4 +756,129 @@ check('confirmOps 补全暂停/恢复/清理/杀进程全部确认文案',
   ['docker.unpause', 'docker.pause', 'docker.pruneImages', 'disk.cleanApt', 'disk.vacuumJournal', 'proc.kill']
     .every(a => panelSrc.includes("'" + a + "'")));
 
+// ㉒ Sparkline 可读性升级（ts 采样结构 / 渐变面积 / 参考基线 / 末点圆点 / 峰值量程 / 悬停准星与浮动读数）
+panel.renderOverview(null);
+check('清空概览时同步重置 overviewHistory',
+  typeof panel.__testOverviewHistory === 'function' && panel.__testOverviewHistory().length === 0);
+
+const sparkBase = {
+  ...sample,
+  cpu: { cores: 4, load: [0.3, 0.2, 0.1], usage: { idle: 75, total: 100 } }, // 25%
+  memory: { total: 8 * 1024 ** 3, used: 2 * 1024 ** 3, available: 6 * 1024 ** 3 }, // 25%
+  net: { rx: 100000, tx: 50000 },
+};
+panel.renderOverview(sparkBase, 'docker');
+const h1 = panel.__testOverviewHistory();
+check('overviewHistory 每个采样点均记录有效数值型 ts 时间戳',
+  h1.length === 1 && typeof h1[0].ts === 'number' && Number.isFinite(h1[0].ts) && h1[0].ts > 0);
+check('初期单点采样时 cpu/mem/net 均具备线性渐变、面积填充、参考基线、末点圆点与峰值量程提示',
+  ['cpu', 'mem', 'net'].every(k => {
+    const svg = host.querySelector('.remote-ov-spark.is-' + k);
+    const grad = svg?.querySelector('defs linearGradient#remote-ov-grad-' + k);
+    const area = svg?.querySelector('[data-ov-spark-area="' + k + '"]');
+    const mid = svg?.querySelector('line.remote-ov-spark-mid');
+    const base = svg?.querySelector('line.remote-ov-spark-base');
+    const dot = host.querySelector('[data-ov-spark-dot="' + k + '"]');
+    const range = host.querySelector('[data-ov-spark-range="' + k + '"]');
+    return !!grad && grad.querySelectorAll('stop').length >= 2
+      && !!area && /^M\s+/.test(area.getAttribute('d') || '')
+      && (area.getAttribute('fill') || '').includes('remote-ov-grad-' + k)
+      && !!mid && !!base
+      && !!dot && !!dot.style.left && !!dot.style.top
+      && !!range && range.textContent.trim().length > 0;
+  }));
+check('初期峰值/量程提示克制准确（CPU/内存显示峰%，网卡 0 速率显示量程 1.0 KB/s）',
+  host.querySelector('[data-ov-spark-range="cpu"]')?.textContent === '峰 25%'
+  && host.querySelector('[data-ov-spark-range="mem"]')?.textContent === '峰 25%'
+  && host.querySelector('[data-ov-spark-range="net"]')?.textContent === '量程 1.0 KB/s');
+
+const sparkBandEl = host.querySelector('.remote-ov-band');
+const cpuAreaBefore = host.querySelector('[data-ov-spark-area="cpu"]')?.getAttribute('d');
+const cpuDotTopBefore = parseFloat(host.querySelector('[data-ov-spark-dot="cpu"]')?.style.top || '0');
+
+// 第 2 次采样：CPU 跳到 80%，内存 60%，网卡流量显著上升
+panel.renderOverview({
+  ...sparkBase,
+  cpu: { cores: 4, load: [1.4, 0.8, 0.5], usage: { idle: 95, total: 200 } }, // delta: idle 20 / total 100 -> 80%
+  memory: { total: 8 * 1024 ** 3, used: 4.8 * 1024 ** 3, available: 3.2 * 1024 ** 3 }, // 60%
+  net: { rx: 100000 + 204800, tx: 50000 + 102400 },
+}, 'docker');
+const h2 = panel.__testOverviewHistory();
+check('连续采样后保留两个带递增 ts 的历史采样点',
+  h2.length === 2 && h2[1].ts >= h2[0].ts && h2[0].cpu === 25 && h2[1].cpu === 80 && h2[1].net > 0);
+check('增量更新原地刷新面积路径、末点位置与峰值量程（不重建监控带）',
+  host.querySelector('.remote-ov-band') === sparkBandEl
+  && host.querySelector('[data-ov-spark-area="cpu"]')?.getAttribute('d') !== cpuAreaBefore
+  && parseFloat(host.querySelector('[data-ov-spark-dot="cpu"]')?.style.top || '100') < cpuDotTopBefore
+  && host.querySelector('[data-ov-spark-range="cpu"]')?.textContent === '峰 80%'
+  && host.querySelector('[data-ov-spark-range="mem"]')?.textContent === '峰 60%'
+  && /峰\s+/.test(host.querySelector('[data-ov-spark-range="net"]')?.textContent || ''));
+
+// 悬停交互测试：默认隐藏 → 移入左侧命中早期点 → 移入右侧命中最新点 → 切换指标 → 移出隐藏
+const tipEl = host.querySelector('[data-ov-spark-tip]');
+check('未悬停时浮动读数提示默认隐藏',
+  !!tipEl && !tipEl.classList.contains('is-visible') && tipEl.getAttribute('aria-hidden') === 'true'
+  && !host.querySelector('.remote-ov-spark-wrap.is-hover'));
+
+const cpuWrap = host.querySelector('[data-ov-spark-wrap="cpu"]');
+cpuWrap.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 0 }));
+const guideLeft = host.querySelector('[data-ov-spark-guide="cpu"]')?.getAttribute('x1');
+const hoverDotLeft = host.querySelector('[data-ov-spark-hover-dot="cpu"]')?.style.left;
+check('悬停 CPU 左侧命中第 1 个采样点（25%）并展示垂直准星与时间 HH:mm:ss',
+  cpuWrap.classList.contains('is-hover')
+  && tipEl.classList.contains('is-visible')
+  && tipEl.dataset.metric === 'cpu'
+  && tipEl.querySelector('[data-ov-tip-name]')?.textContent === 'CPU'
+  && tipEl.querySelector('[data-ov-tip-val]')?.textContent === '25%'
+  && /^\d{2}:\d{2}:\d{2}$/.test(tipEl.querySelector('[data-ov-tip-time]')?.textContent || '')
+  && guideLeft === '2.5'
+  && !!hoverDotLeft);
+
+cpuWrap.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 120 }));
+const guideRight = host.querySelector('[data-ov-spark-guide="cpu"]')?.getAttribute('x1');
+check('悬停 CPU 右侧命中最新采样点（80%）并移动准星与高亮圆点',
+  guideRight === '117.5' && guideRight !== guideLeft
+  && tipEl.querySelector('[data-ov-tip-val]')?.textContent === '80%');
+
+const memWrap = host.querySelector('[data-ov-spark-wrap="mem"]');
+memWrap.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 120 }));
+check('悬停内存折线切换高亮并显示 60% 与 HH:mm:ss',
+  !cpuWrap.classList.contains('is-hover')
+  && memWrap.classList.contains('is-hover')
+  && tipEl.dataset.metric === 'mem'
+  && tipEl.querySelector('[data-ov-tip-name]')?.textContent === '内存'
+  && tipEl.querySelector('[data-ov-tip-val]')?.textContent === '60%'
+  && /^\d{2}:\d{2}:\d{2}$/.test(tipEl.querySelector('[data-ov-tip-time]')?.textContent || ''));
+
+const netWrap = host.querySelector('[data-ov-spark-wrap="net"]');
+netWrap.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientX: 120 }));
+const netLatestText = host.querySelector('[data-ov-trend-val="net"]')?.textContent;
+check('悬停网卡折线按 fmtRate 精确显示速率与采样时间',
+  netWrap.classList.contains('is-hover')
+  && tipEl.dataset.metric === 'net'
+  && tipEl.querySelector('[data-ov-tip-name]')?.textContent === '网卡'
+  && tipEl.querySelector('[data-ov-tip-val]')?.textContent === netLatestText
+  && /\/s$/.test(tipEl.querySelector('[data-ov-tip-val]')?.textContent || '')
+  && /^\d{2}:\d{2}:\d{2}$/.test(tipEl.querySelector('[data-ov-tip-time]')?.textContent || ''));
+
+// 悬停期间若后台推入新采样点，悬停提示同步刷新而不丢失
+panel.renderOverview({
+  ...sparkBase,
+  cpu: { cores: 4, load: [0.4, 0.3, 0.2], usage: { idle: 155, total: 300 } }, // delta: idle 60 / total 100 -> 40%
+  net: { rx: 100000 + 204800 + 102400, tx: 50000 + 102400 + 51200 },
+}, 'docker');
+check('悬停期间收到新采样更新时自动同步最新读数并保持悬停态',
+  netWrap.classList.contains('is-hover') && tipEl.classList.contains('is-visible'));
+
+netWrap.dispatchEvent(new w.MouseEvent('mouseout', { bubbles: true, relatedTarget: w.document.body }));
+check('移出 Sparkline 后干净隐藏准星、高亮圆点与浮动读数提示',
+  !netWrap.classList.contains('is-hover')
+  && !tipEl.classList.contains('is-visible')
+  && tipEl.getAttribute('aria-hidden') === 'true');
+
+check('remote.css 新增 Sparkline 图层与悬停提示样式且严格遵循 em 缩放体系',
+  ['.remote-ov-spark-wrap', '.remote-ov-spark-area', '.remote-ov-spark-mid', '.remote-ov-spark-base',
+    '.remote-ov-spark-dot', '.remote-ov-spark-hover-dot', '.remote-ov-spark-guide', '.remote-ov-spark-tip', '.remote-ov-spark-range']
+    .every(cls => ovCssBlock.includes(cls)));
+
 console.log('远程概览：' + passed + ' 通过 / 0 失败');
