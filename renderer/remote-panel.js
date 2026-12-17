@@ -1262,25 +1262,206 @@ window.RemotePanel = (() => {
   let overviewHistory = []; // 近 5 分钟内存级采样点（最多 60 个）
   let overviewHistorySid = null;
 
+  const SPARK_W = 120, SPARK_H = 24;
+  const SPARK_X_MIN = 2.5, SPARK_X_MAX = 117.5;
+  const SPARK_Y_TOP = 3.5, SPARK_Y_BOT = 20.5;
+  const SPARK_LABELS = { cpu: 'CPU', mem: '内存', net: '网卡' };
+
   function pushOverviewSample(sample) {
     if (sid !== overviewHistorySid) {
       overviewHistory = [];
       overviewHistorySid = sid;
     }
-    overviewHistory.push(sample);
+    const ts = Number.isFinite(sample?.ts) ? sample.ts
+      : (Number.isFinite(sample?.t) ? sample.t : Date.now());
+    overviewHistory.push({
+      ts,
+      cpu: Number.isFinite(sample?.cpu) ? sample.cpu : 0,
+      mem: Number.isFinite(sample?.mem) ? sample.mem : 0,
+      net: Number.isFinite(sample?.net) ? sample.net : 0,
+    });
     if (overviewHistory.length > 60) overviewHistory.shift();
   }
 
-  function sparkPoints(values, minCeil = 100) {
-    if (!values || !values.length) return '';
-    const arr = values.length === 1 ? [values[0], values[0]] : values;
-    const ceil = Math.max(minCeil, ...arr, 1);
-    return arr.map((v, i) => {
-      const x = (i / Math.max(1, arr.length - 1)) * 120;
-      const clamped = Math.max(0, Number.isFinite(v) ? v : 0);
-      const y = 22 - (clamped / ceil) * 18;
-      return x.toFixed(1) + ',' + y.toFixed(1);
-    }).join(' ');
+  /** 将采样历史转为折线坐标、渐变面积路径与最近采样点，兼顾 1-2 点初期可读性。 */
+  function buildSparkData(values, timestamps, minCeil = 100) {
+    if (!values || !values.length) {
+      return { pointsAttr: '', areaPath: '', points: [], last: null, ceil: minCeil, peak: 0 };
+    }
+    const clean = values.map(v => (Number.isFinite(v) && v >= 0 ? v : 0));
+    const peak = Math.max(0, ...clean);
+    const ceil = Math.max(minCeil, peak, 1);
+    const yFor = v => SPARK_Y_BOT - (v / ceil) * (SPARK_Y_BOT - SPARK_Y_TOP);
+    const samplePts = clean.map((v, i) => {
+      const x = clean.length === 1
+        ? SPARK_X_MAX
+        : SPARK_X_MIN + (i / (clean.length - 1)) * (SPARK_X_MAX - SPARK_X_MIN);
+      return {
+        x,
+        y: yFor(v),
+        value: v,
+        ts: Array.isArray(timestamps) && Number.isFinite(timestamps[i]) ? timestamps[i] : 0,
+      };
+    });
+    const drawPts = samplePts.length === 1
+      ? [{ x: SPARK_X_MIN, y: samplePts[0].y }, { x: SPARK_X_MAX, y: samplePts[0].y }]
+      : samplePts;
+    const pointsAttr = drawPts.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+    const areaPath = 'M ' + drawPts.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' L ')
+      + ' L ' + drawPts.at(-1).x.toFixed(1) + ',' + SPARK_Y_BOT.toFixed(1)
+      + ' L ' + drawPts[0].x.toFixed(1) + ',' + SPARK_Y_BOT.toFixed(1) + ' Z';
+    return { pointsAttr, areaPath, points: samplePts, last: samplePts.at(-1), ceil, peak };
+  }
+
+  function collectSparkSeries() {
+    const tsList = overviewHistory.map(p => p.ts);
+    return {
+      cpu: buildSparkData(overviewHistory.map(p => p.cpu), tsList, 100),
+      mem: buildSparkData(overviewHistory.map(p => p.mem), tsList, 100),
+      net: buildSparkData(overviewHistory.map(p => p.net), tsList, 1024),
+    };
+  }
+
+  function formatSparkRange(key, data) {
+    if (!data || !data.points.length) return { text: '—', title: '' };
+    const count = data.points.length;
+    if (key === 'net') {
+      const peakTxt = fmtRate(data.peak);
+      const ceilTxt = fmtRate(data.ceil);
+      const text = data.peak <= 0
+        ? '量程 ' + ceilTxt
+        : (data.peak < data.ceil ? '峰 ' + peakTxt + ' / ' + ceilTxt : '峰 ' + peakTxt);
+      return { text, title: '近 ' + count + ' 次采样峰值 ' + peakTxt + ' · 量程 0–' + ceilTxt };
+    }
+    const peakVal = Math.round(data.peak);
+    return {
+      text: '峰 ' + peakVal + '%',
+      title: '近 ' + count + ' 次采样峰值 ' + peakVal + '% · 量程 0–100%',
+    };
+  }
+
+  function fmtSparkValue(key, value) {
+    if (key === 'net') return fmtRate(value);
+    return Math.round(Number.isFinite(value) ? value : 0) + '%';
+  }
+
+  const fmtClock = ts => {
+    if (!Number.isFinite(ts) || ts <= 0) return '—';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '—';
+    const pad2 = n => String(n).padStart(2, '0');
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  };
+
+  function clearSparkHover(host) {
+    if (!host) return;
+    host.__sparkHover = null;
+    host.querySelectorAll('.remote-ov-spark-wrap.is-hover').forEach(el => el.classList.remove('is-hover'));
+    const tip = host.querySelector('[data-ov-spark-tip]');
+    if (tip) {
+      tip.classList.remove('is-visible');
+      tip.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  function updateSparkHover(host, wrap, clientX) {
+    if (!host || !wrap) return;
+    const key = wrap.dataset.ovSparkWrap;
+    const meta = host.__sparkMeta?.[key];
+    if (!meta || !meta.points || !meta.points.length) {
+      clearSparkHover(host);
+      return;
+    }
+    const rect = wrap.getBoundingClientRect();
+    const width = rect.width > 0 ? rect.width : (wrap.clientWidth || SPARK_W);
+    const leftEdge = rect.width > 0 ? rect.left : 0;
+    const xInput = Number.isFinite(clientX) ? clientX : (leftEdge + width);
+    const relX = Math.max(0, Math.min(1, (xInput - leftEdge) / Math.max(1, width)));
+    const svgX = relX * SPARK_W;
+
+    let hit = meta.points[0];
+    let bestDist = Math.abs(hit.x - svgX);
+    for (let i = 1; i < meta.points.length; i++) {
+      const d = Math.abs(meta.points[i].x - svgX);
+      if (d < bestDist) {
+        bestDist = d;
+        hit = meta.points[i];
+      }
+    }
+
+    host.__sparkHover = { key, clientX: xInput };
+    host.querySelectorAll('.remote-ov-spark-wrap.is-hover').forEach(el => {
+      if (el !== wrap) el.classList.remove('is-hover');
+    });
+    wrap.classList.add('is-hover');
+
+    const guide = wrap.querySelector('[data-ov-spark-guide]');
+    if (guide) {
+      const gx = hit.x.toFixed(1);
+      guide.setAttribute('x1', gx);
+      guide.setAttribute('x2', gx);
+    }
+    const hoverDot = wrap.querySelector('[data-ov-spark-hover-dot]');
+    if (hoverDot) {
+      hoverDot.style.left = ((hit.x / SPARK_W) * 100).toFixed(2) + '%';
+      hoverDot.style.top = ((hit.y / SPARK_H) * 100).toFixed(2) + '%';
+    }
+
+    const tip = host.querySelector('[data-ov-spark-tip]');
+    if (tip) {
+      tip.dataset.metric = key;
+      const nameEl = tip.querySelector('[data-ov-tip-name]');
+      const valEl = tip.querySelector('[data-ov-tip-val]');
+      const timeEl = tip.querySelector('[data-ov-tip-time]');
+      if (nameEl) nameEl.textContent = SPARK_LABELS[key] || key;
+      if (valEl) valEl.textContent = fmtSparkValue(key, hit.value);
+      if (timeEl) timeEl.textContent = fmtClock(hit.ts);
+      tip.classList.add('is-visible');
+      tip.setAttribute('aria-hidden', 'false');
+
+      const band = host.querySelector('.remote-ov-band');
+      const bandRect = band?.getBoundingClientRect();
+      if (bandRect && bandRect.width > 0 && rect.width > 0) {
+        const anchorX = (rect.left - bandRect.left) + (hit.x / SPARK_W) * rect.width;
+        const tipW = tip.offsetWidth || 136;
+        const clampedLeft = Math.max(6, Math.min(anchorX - tipW / 2, bandRect.width - tipW - 6));
+        const topPx = (rect.bottom - bandRect.top) + 5;
+        tip.style.left = Math.round(clampedLeft) + 'px';
+        tip.style.top = Math.round(topPx) + 'px';
+      } else {
+        tip.style.left = ((hit.x / SPARK_W) * 100).toFixed(1) + '%';
+        tip.style.top = '100%';
+      }
+    }
+  }
+
+  function syncSparkDom(host, key, data, valText) {
+    if (!host.__sparkMeta) host.__sparkMeta = {};
+    host.__sparkMeta[key] = data;
+    const poly = host.querySelector('[data-ov-spark="' + key + '"]');
+    if (poly && poly.getAttribute('points') !== data.pointsAttr) poly.setAttribute('points', data.pointsAttr);
+    const area = host.querySelector('[data-ov-spark-area="' + key + '"]');
+    if (area && area.getAttribute('d') !== data.areaPath) area.setAttribute('d', data.areaPath);
+    const dot = host.querySelector('[data-ov-spark-dot="' + key + '"]');
+    if (dot) {
+      if (data.last) {
+        const leftPct = ((data.last.x / SPARK_W) * 100).toFixed(2) + '%';
+        const topPct = ((data.last.y / SPARK_H) * 100).toFixed(2) + '%';
+        if (dot.style.left !== leftPct) dot.style.left = leftPct;
+        if (dot.style.top !== topPct) dot.style.top = topPct;
+        dot.hidden = false;
+      } else {
+        dot.hidden = true;
+      }
+    }
+    const rangeEl = host.querySelector('[data-ov-spark-range="' + key + '"]');
+    if (rangeEl) {
+      const range = formatSparkRange(key, data);
+      if (rangeEl.textContent !== range.text) rangeEl.textContent = range.text;
+      if (rangeEl.title !== range.title) rangeEl.title = range.title;
+    }
+    const val = host.querySelector('[data-ov-trend-val="' + key + '"]');
+    if (val && valText !== undefined && val.textContent !== valText) val.textContent = valText;
   }
 
   function buildGpuHtml(gpus) {
@@ -1373,19 +1554,11 @@ window.RemotePanel = (() => {
         }
       });
     }
-    const cpus = overviewHistory.map(p => p.cpu);
-    const mems = overviewHistory.map(p => p.mem);
-    const nets = overviewHistory.map(p => p.net);
-    const setSpark = (key, pts, valText) => {
-      const poly = host.querySelector('[data-ov-spark="' + key + '"]');
-      if (poly && poly.getAttribute('points') !== pts) poly.setAttribute('points', pts);
-      const val = host.querySelector('[data-ov-trend-val="' + key + '"]');
-      if (val && valText !== undefined && val.textContent !== valText) val.textContent = valText;
-    };
-    setSpark('cpu', sparkPoints(cpus, 100), (cpus.at(-1) ?? 0) + '%');
-    setSpark('mem', sparkPoints(mems, 100), (mems.at(-1) ?? 0) + '%');
+    const series = collectSparkSeries();
+    syncSparkDom(host, 'cpu', series.cpu, (overviewHistory.at(-1)?.cpu ?? 0) + '%');
+    syncSparkDom(host, 'mem', series.mem, (overviewHistory.at(-1)?.mem ?? 0) + '%');
     if (netInfo) {
-      setSpark('net', sparkPoints(nets, 1024), fmtRate(overviewRxLast + overviewTxLast));
+      syncSparkDom(host, 'net', series.net, fmtRate(overviewRxLast + overviewTxLast));
       const setNet = (sel, text) => {
         const el = host.querySelector(sel);
         if (el && el.textContent !== text) el.textContent = text;
@@ -1394,6 +1567,13 @@ window.RemotePanel = (() => {
       setNet('[data-ov-net="tx"]', netInfo.tx);
       setNet('[data-ov-net="uptime"]', netInfo.uptime);
       setNet('[data-ov-net="time"]', netInfo.time);
+    } else {
+      syncSparkDom(host, 'net', series.net);
+    }
+    if (host.__sparkHover?.key) {
+      const activeWrap = host.querySelector('[data-ov-spark-wrap="' + host.__sparkHover.key + '"]');
+      if (activeWrap) updateSparkHover(host, activeWrap, host.__sparkHover.clientX);
+      else clearSparkHover(host);
     }
     if (gpus !== undefined) {
       const monBand = host.querySelector('.remote-ov-band');
@@ -1549,6 +1729,8 @@ window.RemotePanel = (() => {
       overviewLast = null; overviewCpuPrev = null; overviewNetPrev = null; overviewLastAt = 0;
       overviewCpuLast = 0; overviewRxLast = 0; overviewTxLast = 0;
       overviewHistory = []; overviewHistorySid = null;
+      host.__sparkMeta = null;
+      clearSparkHover(host);
       return;
     }
     const isSameSample = ov === overviewLast;
@@ -1592,7 +1774,7 @@ window.RemotePanel = (() => {
     const diskUsed = disks.reduce((s, d) => s + d.used, 0);
     const diskPercent = pct(diskUsed, diskTotal);
     if (!isSameSample) {
-      pushOverviewSample({ t: now, cpu: cpuPercent, mem: memPercent, net: rxRate + txRate });
+      pushOverviewSample({ ts: now, cpu: cpuPercent, mem: memPercent, net: rxRate + txRate });
     }
     const memDetail = '可用 ' + fmtBytes(memory.available)
       + (memory.swapTotal ? ' · Swap ' + fmtBytes(memory.swapUsed || 0) + ' / ' + fmtBytes(memory.swapTotal) : '');
@@ -1602,12 +1784,35 @@ window.RemotePanel = (() => {
     const diskAvail = disks.length ? Math.max(0, diskTotal - diskUsed) : 0;
     const diskSub = disks.length ? '可用 ' + fmtBytes(diskAvail) : '无分区数据';
     const diskDetail = disks.length + ' 个分区' + (disks[0]?.mount ? ' · 根 ' + disks[0].mount : '');
-    const cpus = overviewHistory.map(p => p.cpu);
-    const mems = overviewHistory.map(p => p.mem);
-    const nets = overviewHistory.map(p => p.net);
-    const sparkSvg = (key, cls, values, minCeil) =>
-      '<svg class="remote-ov-spark ' + cls + '" viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true">'
-      + '<polyline data-ov-spark="' + key + '" points="' + sparkPoints(values, minCeil) + '"/></svg>';
+    const sparkSeries = collectSparkSeries();
+    const sparkRangeHtml = key => {
+      const range = formatSparkRange(key, sparkSeries[key]);
+      return '<span class="remote-ov-spark-range" data-ov-spark-range="' + key + '" title="' + esc(range.title) + '">' + esc(range.text) + '</span>';
+    };
+    const sparkSvg = (key, cls, data) => {
+      const gradId = 'remote-ov-grad-' + key;
+      const last = data.last;
+      const dotStyle = last
+        ? ' style="left:' + ((last.x / SPARK_W) * 100).toFixed(2) + '%;top:' + ((last.y / SPARK_H) * 100).toFixed(2) + '%"'
+        : ' hidden';
+      return '<div class="remote-ov-spark-wrap ' + cls + '" data-ov-spark-wrap="' + key + '">'
+        + '<svg class="remote-ov-spark ' + cls + '" viewBox="0 0 ' + SPARK_W + ' ' + SPARK_H + '" preserveAspectRatio="none" aria-hidden="true">'
+        + '<defs><linearGradient id="' + gradId + '" x1="0" y1="0" x2="0" y2="1">'
+        + '<stop offset="0%" stop-color="currentColor" stop-opacity="0.38"/>'
+        + '<stop offset="100%" stop-color="currentColor" stop-opacity="0.03"/>'
+        + '</linearGradient></defs>'
+        + '<g class="remote-ov-spark-guides">'
+        + '<line class="remote-ov-spark-mid" x1="' + SPARK_X_MIN + '" y1="12" x2="' + SPARK_X_MAX + '" y2="12"/>'
+        + '<line class="remote-ov-spark-base" x1="' + SPARK_X_MIN + '" y1="' + SPARK_Y_BOT + '" x2="' + SPARK_X_MAX + '" y2="' + SPARK_Y_BOT + '"/>'
+        + '</g>'
+        + '<path class="remote-ov-spark-area" data-ov-spark-area="' + key + '" d="' + data.areaPath + '" fill="url(#' + gradId + ')"/>'
+        + '<polyline data-ov-spark="' + key + '" points="' + data.pointsAttr + '"/>'
+        + '<line class="remote-ov-spark-guide" data-ov-spark-guide="' + key + '" x1="0" y1="1.5" x2="0" y2="22.5"/>'
+        + '</svg>'
+        + '<span class="remote-ov-spark-dot" data-ov-spark-dot="' + key + '"' + dotStyle + '></span>'
+        + '<span class="remote-ov-spark-hover-dot" data-ov-spark-hover-dot="' + key + '"></span>'
+        + '</div>';
+    };
 
     lastMeters = [
       { percent: cpuPercent, level: level(cpuPercent), figure: cpuPercent + '%', detail: cpuDetail },
@@ -1623,14 +1828,14 @@ window.RemotePanel = (() => {
     const monitor = '<section class="remote-ov-band" aria-label="服务器资源指标">'
       + '<div class="remote-ov-minis">'
       + '<div class="remote-ov-mini" data-level="' + level(cpuPercent) + '">'
-      + '<div class="remote-ov-mini-head"><span>CPU</span><span class="remote-ov-mini-figs"><strong data-ov-trend-val="cpu">' + cpuPercent + '%</strong></span></div>'
+      + '<div class="remote-ov-mini-head"><span class="remote-ov-mini-title"><span>CPU</span>' + sparkRangeHtml('cpu') + '</span><span class="remote-ov-mini-figs"><strong data-ov-trend-val="cpu">' + cpuPercent + '%</strong></span></div>'
       + '<div class="remote-ov-mini-viz"><div class="remote-ov-mini-bar"><i style="width:' + cpuPercent + '%"></i></div>'
-      + sparkSvg('cpu', 'is-cpu', cpus, 100) + '</div>'
+      + sparkSvg('cpu', 'is-cpu', sparkSeries.cpu) + '</div>'
       + '<div class="remote-ov-mini-foot" title="' + esc(cpuDetail) + '">' + esc(cpuDetail) + '</div></div>'
       + '<div class="remote-ov-mini" data-level="' + level(memPercent) + '">'
-      + '<div class="remote-ov-mini-head"><span>内存</span><span class="remote-ov-mini-figs"><strong>' + fmtBytes(memory.used) + ' / ' + fmtBytes(memory.total) + '</strong><em class="remote-ov-pct" data-ov-trend-val="mem">' + memPercent + '%</em></span></div>'
+      + '<div class="remote-ov-mini-head"><span class="remote-ov-mini-title"><span>内存</span>' + sparkRangeHtml('mem') + '</span><span class="remote-ov-mini-figs"><strong>' + fmtBytes(memory.used) + ' / ' + fmtBytes(memory.total) + '</strong><em class="remote-ov-pct" data-ov-trend-val="mem">' + memPercent + '%</em></span></div>'
       + '<div class="remote-ov-mini-viz"><div class="remote-ov-mini-bar"><i style="width:' + memPercent + '%"></i></div>'
-      + sparkSvg('mem', 'is-mem', mems, 100) + '</div>'
+      + sparkSvg('mem', 'is-mem', sparkSeries.mem) + '</div>'
       + '<div class="remote-ov-mini-foot" title="' + esc(memDetail) + '">' + esc(memDetail) + '</div></div>'
       + '<div class="remote-ov-mini" data-level="' + level(diskPercent) + '">'
       + '<div class="remote-ov-mini-head"><span>磁盘</span><span class="remote-ov-mini-figs"><strong>' + fmtBytes(diskUsed) + ' / ' + fmtBytes(diskTotal) + '</strong><em class="remote-ov-pct" data-ov-disk-pct>' + diskPercent + '%</em></span></div>'
@@ -1638,8 +1843,8 @@ window.RemotePanel = (() => {
       + '<div class="remote-ov-mini-sub" data-ov-disk-sub>' + esc(diskSub) + '</div></div>'
       + '<div class="remote-ov-mini-foot" title="' + esc(diskDetail) + '">' + esc(diskDetail) + '</div></div>'
       + '<div class="remote-ov-mini" data-level="ok">'
-      + '<div class="remote-ov-mini-head"><span>网卡</span><span class="remote-ov-mini-figs"><strong data-ov-trend-val="net">' + fmtRate(rxRate + txRate) + '</strong></span></div>'
-      + '<div class="remote-ov-mini-viz is-spark-only">' + sparkSvg('net', 'is-net', nets, 1024) + '</div>'
+      + '<div class="remote-ov-mini-head"><span class="remote-ov-mini-title"><span>网卡</span>' + sparkRangeHtml('net') + '</span><span class="remote-ov-mini-figs"><strong data-ov-trend-val="net">' + fmtRate(rxRate + txRate) + '</strong></span></div>'
+      + '<div class="remote-ov-mini-viz is-spark-only">' + sparkSvg('net', 'is-net', sparkSeries.net) + '</div>'
       + '<div class="remote-ov-mini-foot"><span>入站 <strong data-ov-net="rx">' + netInfo.rx + '</strong></span> · <span>出站 <strong data-ov-net="tx">' + netInfo.tx + '</strong></span></div></div>'
       + '</div>'
       + '<div class="remote-ov-band-foot">'
@@ -1648,6 +1853,13 @@ window.RemotePanel = (() => {
       + '<span>采样 <span data-ov-net="time">' + esc(netInfo.time) + '</span></span>'
       + '</div>'
       + buildGpuHtml(gpu)
+      + '<div class="remote-ov-spark-tip" data-ov-spark-tip aria-hidden="true">'
+      + '<span class="remote-ov-spark-tip-dot"></span>'
+      + '<span class="remote-ov-spark-tip-name" data-ov-tip-name></span>'
+      + '<strong class="remote-ov-spark-tip-val" data-ov-tip-val></strong>'
+      + '<span class="remote-ov-spark-tip-sep">·</span>'
+      + '<span class="remote-ov-spark-tip-time" data-ov-tip-time></span>'
+      + '</div>'
       + '</section>';
 
     const opsHtml = buildOpsPanel(ov);
@@ -1727,6 +1939,8 @@ window.RemotePanel = (() => {
 
     const nextHtml = '<div class="remote-ov-grid single">' + monitor + alertSlot + opsHtml + '</div>';
     host.innerHTML = nextHtml;
+    host.__sparkMeta = { cpu: sparkSeries.cpu, mem: sparkSeries.mem, net: sparkSeries.net };
+    clearSparkHover(host);
     bindOverviewClicks(host);
   }
 
@@ -3036,6 +3250,20 @@ window.RemotePanel = (() => {
       listState[k].sort = sel.value;
       if (overviewLast) renderOverview(overviewLast);
     });
+    const onSparkMove = event => {
+      const wrap = event.target.closest?.('[data-ov-spark-wrap]');
+      if (wrap) updateSparkHover(host, wrap, event.clientX);
+      else if (host.__sparkHover) clearSparkHover(host);
+    };
+    host.addEventListener('pointermove', onSparkMove);
+    host.addEventListener('mousemove', onSparkMove);
+    host.addEventListener('mouseout', event => {
+      const wrap = event.target.closest?.('[data-ov-spark-wrap]');
+      if (wrap && (!event.relatedTarget || !wrap.contains(event.relatedTarget))) {
+        clearSparkHover(host);
+      }
+    });
+    host.addEventListener('mouseleave', () => clearSparkHover(host));
 
   }
 
@@ -4394,5 +4622,6 @@ window.RemotePanel = (() => {
     __testOutput: (action, name, data, reqArgs) => showOpsOutput(action, name, data, reqArgs),
     // 仅自检用：大小格式化是纯函数，单独验单位进位（GB/TB）不必造 128GB 的真实目录
     __testDisplaySize: displaySize,
+    __testOverviewHistory: () => overviewHistory.map(p => ({ ...p })),
     __getPlus: () => plus };
 })();
