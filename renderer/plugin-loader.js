@@ -467,6 +467,702 @@ MI.showImgLightbox = function (src, alt, onClose) {
   return Object.assign(z, { close });
 };
 
+// ---------- Mermaid 主题调色板 & 宽图内联可读性工具（可独立单测） ----------
+const MERMAID_THEME_VARS = [
+  '--bg', '--bg-panel', '--bg-hover',
+  '--text', '--text-bright', '--text-dim',
+  '--border-mid', '--accent', '--green', '--yellow', '--red',
+  '--ui-font-size',
+];
+
+function clampByte(n) {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function parseMmdColor(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const hexM = /^#([0-9a-fA-F]{3,8})$/.exec(s);
+  if (hexM) {
+    const h = hexM[1];
+    if (h.length === 3 || h.length === 4) {
+      const r = parseInt(h[0] + h[0], 16);
+      const g = parseInt(h[1] + h[1], 16);
+      const b = parseInt(h[2] + h[2], 16);
+      const a = h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1;
+      return { r, g, b, a };
+    }
+    if (h.length === 6 || h.length === 8) {
+      const r = parseInt(h.slice(0, 2), 16);
+      const g = parseInt(h.slice(2, 4), 16);
+      const b = parseInt(h.slice(4, 6), 16);
+      const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+      return { r, g, b, a };
+    }
+    return null;
+  }
+  const srgbM = /^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/i.exec(s);
+  if (srgbM) {
+    let a = 1;
+    if (srgbM[4] != null) a = srgbM[4].endsWith('%') ? parseFloat(srgbM[4]) / 100 : parseFloat(srgbM[4]);
+    return {
+      r: parseFloat(srgbM[1]) * 255,
+      g: parseFloat(srgbM[2]) * 255,
+      b: parseFloat(srgbM[3]) * 255,
+      a: Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 1,
+    };
+  }
+  const rgbM = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(s);
+  if (rgbM) {
+    let a = 1;
+    if (rgbM[4] != null) a = rgbM[4].endsWith('%') ? parseFloat(rgbM[4]) / 100 : parseFloat(rgbM[4]);
+    return {
+      r: parseFloat(rgbM[1]),
+      g: parseFloat(rgbM[2]),
+      b: parseFloat(rgbM[3]),
+      a: Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 1,
+    };
+  }
+  return null;
+}
+
+function toHexMmd(c) {
+  return '#' + [c.r, c.g, c.b].map((v) => clampByte(v).toString(16).padStart(2, '0')).join('');
+}
+
+function normalizeHexMmd(raw, fallbackHex, backdropHex) {
+  const parsed = parseMmdColor(raw);
+  if (!parsed) return fallbackHex;
+  if (parsed.a >= 0.999 || !backdropHex) return toHexMmd(parsed);
+  const bg = parseMmdColor(backdropHex) || { r: 33, g: 33, b: 33, a: 1 };
+  const a = Math.max(0, Math.min(1, parsed.a));
+  return toHexMmd({
+    r: parsed.r * a + bg.r * (1 - a),
+    g: parsed.g * a + bg.g * (1 - a),
+    b: parsed.b * a + bg.b * (1 - a),
+  });
+}
+
+function mixHexMmd(hexA, hexB, weightB) {
+  const a = parseMmdColor(hexA) || { r: 0, g: 0, b: 0 };
+  const b = parseMmdColor(hexB) || { r: 0, g: 0, b: 0 };
+  const w = Math.max(0, Math.min(1, Number(weightB) || 0));
+  return toHexMmd({
+    r: a.r * (1 - w) + b.r * w,
+    g: a.g * (1 - w) + b.g * w,
+    b: a.b * (1 - w) + b.b * w,
+  });
+}
+
+function relativeLuminanceMmd(hex) {
+  const c = parseMmdColor(hex);
+  if (!c) return 0;
+  const lin = [c.r, c.g, c.b].map((v) => {
+    const s = Math.max(0, Math.min(255, v)) / 255;
+    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+
+function contrastRatioMmd(hex1, hex2) {
+  const l1 = relativeLuminanceMmd(hex1);
+  const l2 = relativeLuminanceMmd(hex2);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function pickContrastPole(bgHex) {
+  const lightPole = '#ffffff';
+  const darkPole = '#0d1117';
+  return contrastRatioMmd(lightPole, bgHex) >= contrastRatioMmd(darkPole, bgHex) ? lightPole : darkPole;
+}
+
+function ensureContrastMmd(fgHex, bgHex, minRatio = 4.5) {
+  if (contrastRatioMmd(fgHex, bgHex) >= minRatio) return fgHex;
+  const pole = pickContrastPole(bgHex);
+  if (contrastRatioMmd(pole, bgHex) < minRatio) return pole;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) / 2;
+    if (contrastRatioMmd(mixHexMmd(fgHex, pole, mid), bgHex) >= minRatio) hi = mid;
+    else lo = mid;
+  }
+  return mixHexMmd(fgHex, pole, hi);
+}
+
+function ensureDualContrastMmd(fgHex, bg1Hex, bg2Hex, minRatio = 4.5) {
+  const c1 = ensureContrastMmd(fgHex, bg1Hex, minRatio);
+  if (!bg2Hex || contrastRatioMmd(c1, bg2Hex) >= minRatio) return c1;
+  return ensureContrastMmd(c1, bg2Hex, minRatio);
+}
+
+function pickContrastingTextMmd(bgHex, lightCandidate, darkCandidate, minRatio = 5.5) {
+  const cLight = contrastRatioMmd(lightCandidate, bgHex);
+  const cDark = contrastRatioMmd(darkCandidate, bgHex);
+  const best = cLight >= cDark ? lightCandidate : darkCandidate;
+  return ensureContrastMmd(best, bgHex, minRatio);
+}
+
+function shiftHueMmd(hex, deg) {
+  const c = parseMmdColor(hex);
+  if (!c) return hex;
+  const r = c.r / 255, g = c.g / 255, b = c.b / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  let h = 0, s = 0;
+  const l = (max + min) / 2;
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+  }
+  h = (h + deg + 360) % 360;
+  if (s < 0.08) s = 0.45;
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hue2rgb = (t) => {
+    let x = t;
+    if (x < 0) x += 1;
+    if (x > 1) x -= 1;
+    if (x < 1 / 6) return p + (q - p) * 6 * x;
+    if (x < 1 / 2) return q;
+    if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+    return p;
+  };
+  return toHexMmd({
+    r: hue2rgb(h / 360 + 1 / 3) * 255,
+    g: hue2rgb(h / 360) * 255,
+    b: hue2rgb(h / 360 - 1 / 3) * 255,
+  });
+}
+
+function buildMermaidThemeVars(tokens = {}, isLight) {
+  const src = tokens || {};
+  const pick = (camel, cssName) => {
+    const v = src[camel] != null && src[camel] !== '' ? src[camel] : src[cssName];
+    return v != null ? String(v).trim() : '';
+  };
+
+  const rawBg = pick('bg', '--bg');
+  const parsedBg = parseMmdColor(rawBg);
+  let lightMode;
+  if (typeof isLight === 'boolean') lightMode = isLight;
+  else if (typeof src.isLight === 'boolean') lightMode = src.isLight;
+  else if (parsedBg) lightMode = relativeLuminanceMmd(toHexMmd(parsedBg)) > 0.42;
+  else lightMode = false;
+
+  const def = lightMode
+    ? {
+        bg: '#ffffff', bgPanel: '#f5f5f5', bgHover: '#ebebed',
+        text: '#262626', textBright: '#111111', textDim: '#737373',
+        borderMid: '#c4c4cc', accent: '#2563eb',
+        green: '#16a34a', yellow: '#ca8a04', red: '#dc2626',
+      }
+    : {
+        bg: '#1f2223', bgPanel: '#16191a', bgHover: '#24292b',
+        text: '#d3d9d7', textBright: '#f1f4f2', textDim: '#9da8a7',
+        borderMid: '#4c5457', accent: '#68bb78',
+        green: '#83c78e', yellow: '#dbba73', red: '#e5898a',
+      };
+
+  const bg = normalizeHexMmd(rawBg, def.bg, def.bg);
+  const rawBgPanel = pick('bgPanel', '--bg-panel');
+  const rawBgHover = pick('bgHover', '--bg-hover');
+  const rawText = pick('text', '--text');
+  const rawTextBright = pick('textBright', '--text-bright');
+  const rawTextDim = pick('textDim', '--text-dim');
+  const rawBorderMid = pick('borderMid', '--border-mid');
+  const rawAccent = pick('accent', '--accent');
+  const rawGreen = pick('green', '--green');
+  const rawYellow = pick('yellow', '--yellow');
+  const rawRed = pick('red', '--red');
+
+  const textFallback = rawBg && !rawText ? (lightMode ? '#1e2430' : '#dde4ed') : def.text;
+  const text = normalizeHexMmd(rawText, textFallback, bg);
+  const textBrightFallback = rawText
+    ? mixHexMmd(text, lightMode ? '#0b0e14' : '#ffffff', 0.42)
+    : def.textBright;
+  const textBright = normalizeHexMmd(rawTextBright, textBrightFallback, bg);
+  const textDimFallback = rawText
+    ? mixHexMmd(text, bg, 0.34)
+    : def.textDim;
+  const textDim = normalizeHexMmd(rawTextDim, textDimFallback, bg);
+
+  const bgPanelFallback = rawBg
+    ? mixHexMmd(bg, '#000000', lightMode ? 0.045 : 0.18)
+    : def.bgPanel;
+  const bgPanel = normalizeHexMmd(rawBgPanel, bgPanelFallback, bg);
+
+  const bgHoverFallback = rawBg
+    ? mixHexMmd(bg, lightMode ? '#000000' : '#ffffff', lightMode ? 0.075 : 0.07)
+    : def.bgHover;
+  const bgHover = normalizeHexMmd(rawBgHover, bgHoverFallback, bg);
+
+  const borderMidFallback = rawBg || rawText
+    ? mixHexMmd(bg, text, 0.28)
+    : def.borderMid;
+  const borderMid = normalizeHexMmd(rawBorderMid, borderMidFallback, bg);
+
+  const accent = normalizeHexMmd(rawAccent, def.accent, bg);
+  const green = normalizeHexMmd(rawGreen, def.green, bg);
+  const yellow = normalizeHexMmd(rawYellow, def.yellow, bg);
+  const red = normalizeHexMmd(rawRed, def.red, bg);
+
+  const rawFont = pick('uiFontSize', '--ui-font-size');
+  const fontNum = parseFloat(rawFont);
+  const uiFontPx = Number.isFinite(fontNum) && fontNum > 0 ? Math.max(11, Math.min(20, fontNum)) : 13;
+  const fontSize = Math.round(Math.max(13, Math.min(18, uiFontPx + 1))) + 'px';
+  const fontFamily = 'Segoe UI, Microsoft YaHei, system-ui, sans-serif';
+
+  // 卡片实际底色与 styles.css `.mermaid-box` 一致（暗色 +4.8% text / 浅色 +3.5% text）
+  const cardBg = mixHexMmd(bg, text, lightMode ? 0.035 : 0.048);
+
+  const accentRgb = parseMmdColor(accent) || { r: 0, g: 0, b: 0 };
+  const accentChroma = Math.max(accentRgb.r, accentRgb.g, accentRgb.b) - Math.min(accentRgb.r, accentRgb.g, accentRgb.b);
+  const isNeutralAccent = accentChroma < 18;
+  const accentLum = relativeLuminanceMmd(accent);
+
+  let primaryColor;
+  if (lightMode) {
+    const lifted = mixHexMmd(bg, '#ffffff', 0.45);
+    const tintW = isNeutralAccent ? 0 : (accentLum < 0.2 ? 0.055 : 0.085);
+    primaryColor = tintW ? mixHexMmd(lifted, accent, tintW) : lifted;
+  } else {
+    const cardLum = relativeLuminanceMmd(cardBg);
+    const baseNode = relativeLuminanceMmd(bgHover) > cardLum + 0.008
+      ? bgHover
+      : mixHexMmd(cardBg, textBright, 0.085);
+    const tintW = isNeutralAccent ? 0 : (accentLum > 0.52 ? 0.08 : 0.14);
+    primaryColor = tintW ? mixHexMmd(baseNode, accent, tintW) : baseNode;
+    // 防止高亮度强调色把深色节点背景冲淡，导致文字对比度下降
+    if (relativeLuminanceMmd(primaryColor) > 0.23) {
+      primaryColor = mixHexMmd(baseNode, accent, 0.05);
+    }
+  }
+
+  let clusterBkg;
+  if (lightMode) {
+    clusterBkg = mixHexMmd(bgPanel, bgHover, 0.55);
+    if (Math.abs(relativeLuminanceMmd(clusterBkg) - relativeLuminanceMmd(cardBg)) < 0.025) {
+      clusterBkg = mixHexMmd(clusterBkg, text, 0.055);
+    }
+  } else {
+    clusterBkg = relativeLuminanceMmd(bgPanel) < relativeLuminanceMmd(bg) - 0.004
+      ? mixHexMmd(bgPanel, bg, 0.30)
+      : mixHexMmd(bg, '#000000', 0.22);
+  }
+
+  const edgeLabelBackground = mixHexMmd(cardBg, bgPanel, 0.45);
+  const primaryTextColor = ensureDualContrastMmd(textBright, primaryColor, cardBg, 6.0);
+  const textColor = ensureDualContrastMmd(textBright, cardBg, clusterBkg, 6.0);
+  const titleColor = ensureDualContrastMmd(textBright, clusterBkg, cardBg, 5.8);
+
+  const primaryBorderColor = ensureDualContrastMmd(mixHexMmd(borderMid, accent, 0.36), primaryColor, cardBg, 2.5);
+  const clusterBorder = ensureDualContrastMmd(mixHexMmd(borderMid, textDim, 0.25), clusterBkg, cardBg, 1.9);
+  const lineColor = ensureDualContrastMmd(mixHexMmd(text, accent, 0.15), cardBg, clusterBkg, 5.2);
+
+  const secondaryColor = mixHexMmd(cardBg, green, lightMode ? 0.14 : 0.20);
+  const secondaryBorderColor = ensureContrastMmd(mixHexMmd(borderMid, green, 0.45), secondaryColor, 2.4);
+  const secondaryTextColor = ensureContrastMmd(textBright, secondaryColor, 5.5);
+
+  const tertiaryColor = mixHexMmd(cardBg, bgHover, 0.50);
+  const tertiaryBorderColor = clusterBorder;
+  const tertiaryTextColor = ensureContrastMmd(textBright, tertiaryColor, 5.5);
+
+  // 时序图
+  const actorLineColor = ensureContrastMmd(mixHexMmd(borderMid, textDim, 0.35), cardBg, 2.3);
+  const sequenceNumberColor = pickContrastingTextMmd(lineColor, textBright, bg, 5.5);
+  const labelBoxBkgColor = mixHexMmd(clusterBkg, accent, lightMode ? 0.12 : 0.16);
+  const labelTextColor = ensureContrastMmd(textBright, labelBoxBkgColor, 5.5);
+  const loopTextColor = ensureContrastMmd(text, cardBg, 5.0);
+  const activationBkgColor = mixHexMmd(cardBg, accent, lightMode ? 0.16 : 0.24);
+  const activationBorderColor = ensureContrastMmd(mixHexMmd(accent, borderMid, 0.25), activationBkgColor, 2.4);
+  const noteBkgColor = mixHexMmd(cardBg, yellow, lightMode ? 0.22 : 0.20);
+  const noteBorderColor = ensureContrastMmd(mixHexMmd(yellow, borderMid, 0.30), noteBkgColor, 2.3);
+  const noteTextColor = ensureContrastMmd(textBright, noteBkgColor, 5.8);
+  const rectBkgColor = mixHexMmd(cardBg, accent, lightMode ? 0.08 : 0.10);
+
+  // ER 图 & 类图 & 状态图
+  let rowOdd = mixHexMmd(primaryColor, cardBg, 0.22);
+  let rowEven = mixHexMmd(clusterBkg, primaryColor, 0.32);
+  if (contrastRatioMmd(primaryTextColor, rowOdd) < 5.2) rowOdd = cardBg;
+  if (contrastRatioMmd(primaryTextColor, rowEven) < 5.2) rowEven = clusterBkg;
+  const edgeLabelTextColor = ensureContrastMmd(textBright, edgeLabelBackground, 5.5);
+  const compositeTitleBackground = mixHexMmd(clusterBkg, primaryColor, 0.45);
+  const altBackground = mixHexMmd(clusterBkg, cardBg, 0.50);
+  const errorBkgColor = mixHexMmd(cardBg, red, lightMode ? 0.16 : 0.24);
+  const errorTextColor = ensureContrastMmd(textBright, errorBkgColor, 5.5);
+
+  // 甘特图
+  const sectionBkgColor = mixHexMmd(cardBg, bgPanel, 0.50);
+  const altSectionBkgColor = mixHexMmd(cardBg, bgHover, 0.45);
+  const gridColor = ensureContrastMmd(mixHexMmd(borderMid, cardBg, 0.35), cardBg, 1.5);
+  const taskBkgColor = mixHexMmd(cardBg, accent, lightMode ? 0.28 : 0.36);
+  const taskBorderColor = ensureContrastMmd(accent, taskBkgColor, 2.0);
+  const taskTextColor = ensureContrastMmd(textBright, taskBkgColor, 5.0);
+  const taskTextDarkColor = ensureContrastMmd(textBright, sectionBkgColor, 5.0);
+  const activeTaskBkgColor = mixHexMmd(cardBg, green, lightMode ? 0.28 : 0.36);
+  const activeTaskBorderColor = ensureContrastMmd(green, activeTaskBkgColor, 2.0);
+  const doneTaskBkgColor = mixHexMmd(cardBg, textDim, 0.24);
+  const doneTaskBorderColor = borderMid;
+  const critBkgColor = mixHexMmd(cardBg, red, lightMode ? 0.30 : 0.40);
+  const critBorderColor = ensureContrastMmd(red, critBkgColor, 2.0);
+
+  // 分类色板（Mindmap / Timeline / Pie / GitGraph）
+  const paletteSeeds = [
+    accent,
+    green,
+    yellow,
+    shiftHueMmd(accent, 140),
+    shiftHueMmd(accent, 210),
+    red,
+    shiftHueMmd(green, 65),
+    shiftHueMmd(accent, -75),
+    shiftHueMmd(yellow, 45),
+    shiftHueMmd(accent, 95),
+    shiftHueMmd(green, -60),
+    shiftHueMmd(red, 45),
+  ];
+  const scaleVars = {};
+  for (let i = 0; i < 8; i++) {
+    const cFill = mixHexMmd(cardBg, paletteSeeds[i], lightMode ? 0.24 : 0.30);
+    scaleVars['cScale' + i] = cFill;
+    scaleVars['cScaleLabel' + i] = ensureContrastMmd(textBright, cFill, 5.5);
+    const gFill = mixHexMmd(cardBg, paletteSeeds[i], lightMode ? 0.55 : 0.62);
+    scaleVars['git' + i] = gFill;
+    scaleVars['gitInv' + i] = pickContrastingTextMmd(gFill, '#ffffff', '#0d1117', 4.5);
+    scaleVars['gitBranchLabel' + i] = textColor;
+  }
+  const pieVars = {};
+  for (let i = 0; i < 12; i++) {
+    pieVars['pie' + (i + 1)] = mixHexMmd(cardBg, paletteSeeds[i], lightMode ? 0.62 : 0.66);
+  }
+
+  return {
+    darkMode: !lightMode,
+    background: cardBg,
+    fontFamily,
+    fontSize,
+    primaryColor,
+    primaryTextColor,
+    primaryBorderColor,
+    secondaryColor,
+    secondaryTextColor,
+    secondaryBorderColor,
+    tertiaryColor,
+    tertiaryTextColor,
+    tertiaryBorderColor,
+    mainBkg: primaryColor,
+    nodeBkg: primaryColor,
+    nodeBorder: primaryBorderColor,
+    nodeTextColor: primaryTextColor,
+    lineColor,
+    arrowheadColor: lineColor,
+    defaultLinkColor: lineColor,
+    textColor,
+    titleColor,
+    edgeLabelBackground,
+    clusterBkg,
+    clusterBorder,
+    // 时序图
+    actorBkg: primaryColor,
+    actorBorder: primaryBorderColor,
+    actorTextColor: primaryTextColor,
+    actorLineColor,
+    signalColor: lineColor,
+    signalTextColor: textColor,
+    sequenceNumberColor,
+    labelBoxBkgColor,
+    labelBoxBorderColor: clusterBorder,
+    labelTextColor,
+    loopTextColor,
+    activationBkgColor,
+    activationBorderColor,
+    noteBkgColor,
+    noteBorderColor,
+    noteTextColor,
+    rectBkgColor,
+    // ER / 类 / 状态图
+    rowOdd,
+    rowEven,
+    attributeBackgroundColorOdd: rowOdd,
+    attributeBackgroundColorEven: rowEven,
+    classText: primaryTextColor,
+    relationColor: lineColor,
+    relationLabelBackground: edgeLabelBackground,
+    relationLabelColor: edgeLabelTextColor,
+    stateBkg: primaryColor,
+    stateLabelColor: primaryTextColor,
+    transitionColor: lineColor,
+    transitionLabelColor: edgeLabelTextColor,
+    labelBackgroundColor: edgeLabelBackground,
+    compositeBackground: clusterBkg,
+    compositeTitleBackground,
+    compositeBorder: clusterBorder,
+    altBackground,
+    errorBkgColor,
+    errorTextColor,
+    // 甘特图
+    sectionBkgColor,
+    altSectionBkgColor,
+    sectionBkgColor2: altSectionBkgColor,
+    gridColor,
+    taskBkgColor,
+    taskBorderColor,
+    taskTextColor,
+    taskTextDarkColor,
+    taskTextLightColor: taskTextColor,
+    taskTextOutsideColor: textColor,
+    activeTaskBkgColor,
+    activeTaskBorderColor,
+    doneTaskBkgColor,
+    doneTaskBorderColor,
+    critBkgColor,
+    critBorderColor,
+    todayLineColor: red,
+    // 饼图 & 象限图 & 分类色板
+    pieTitleTextColor: textColor,
+    pieSectionTextColor: textColor,
+    pieLegendTextColor: textColor,
+    pieStrokeColor: cardBg,
+    pieOuterStrokeColor: clusterBorder,
+    quadrant1Fill: primaryColor,
+    quadrant2Fill: mixHexMmd(cardBg, accent, lightMode ? 0.14 : 0.18),
+    quadrant3Fill: clusterBkg,
+    quadrant4Fill: secondaryColor,
+    quadrant1TextFill: primaryTextColor,
+    quadrant2TextFill: textColor,
+    quadrant3TextFill: titleColor,
+    quadrant4TextFill: secondaryTextColor,
+    quadrantTitleFill: textColor,
+    quadrantXAxisTextFill: textColor,
+    quadrantYAxisTextFill: textColor,
+    quadrantInternalBorderStrokeFill: clusterBorder,
+    quadrantExternalBorderStrokeFill: primaryBorderColor,
+    tagLabelColor: primaryTextColor,
+    tagLabelBackground: primaryColor,
+    tagLabelBorder: primaryBorderColor,
+    commitLabelColor: textColor,
+    commitLabelBackground: edgeLabelBackground,
+    ...pieVars,
+    ...scaleVars,
+  };
+}
+
+function readMermaidThemeTokens() {
+  const out = {};
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return out;
+  const rootEl = document.documentElement;
+  const bodyEl = document.body;
+  const rootCs = rootEl ? getComputedStyle(rootEl) : null;
+  const bodyCs = bodyEl ? getComputedStyle(bodyEl) : null;
+
+  let probe = null;
+  const resolveExpr = (expr) => {
+    if (!bodyEl && !rootEl) return '';
+    try {
+      if (!probe) {
+        probe = document.createElement('span');
+        probe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;';
+        (bodyEl || rootEl).appendChild(probe);
+      }
+      probe.style.color = '';
+      probe.style.color = expr;
+      return String(getComputedStyle(probe).color || '').trim();
+    } catch {
+      return '';
+    }
+  };
+
+  try {
+    const map = [
+      ['bg', '--bg'], ['bgPanel', '--bg-panel'], ['bgHover', '--bg-hover'],
+      ['text', '--text'], ['textBright', '--text-bright'], ['textDim', '--text-dim'],
+      ['borderMid', '--border-mid'], ['accent', '--accent'],
+      ['green', '--green'], ['yellow', '--yellow'], ['red', '--red'],
+      ['uiFontSize', '--ui-font-size'],
+    ];
+    for (const [key, cssVar] of map) {
+      const bv = bodyCs ? String(bodyCs.getPropertyValue(cssVar) || '').trim() : '';
+      const rv = rootCs ? String(rootCs.getPropertyValue(cssVar) || '').trim() : '';
+      let val = bv || rv;
+      if (key !== 'uiFontSize' && val && /(?:var|color-mix)\s*\(/i.test(val)) {
+        const resolved = resolveExpr(val);
+        if (resolved) val = resolved;
+      }
+      out[key] = val;
+    }
+  } finally {
+    if (probe) probe.remove();
+  }
+  return out;
+}
+
+function readMermaidThemeState() {
+  const tokens = readMermaidThemeTokens();
+  const hasThemeApi = typeof window !== 'undefined' && window.Theme;
+  let isLight;
+  if (hasThemeApi && typeof window.Theme.isLight === 'function') {
+    isLight = !!window.Theme.isLight();
+  } else if (typeof document !== 'undefined' && document.body && document.body.classList) {
+    isLight = document.body.classList.contains('theme-light-family');
+  } else if (tokens.bg && parseMmdColor(tokens.bg)) {
+    isLight = relativeLuminanceMmd(toHexMmd(parseMmdColor(tokens.bg))) > 0.42;
+  } else {
+    isLight = false;
+  }
+
+  let themeId = '';
+  if (hasThemeApi && typeof window.Theme.current === 'function') {
+    themeId = String(window.Theme.current() || '');
+  }
+  const bodyThemeClasses = typeof document !== 'undefined' && document.body && document.body.className
+    ? String(document.body.className)
+        .split(/\s+/)
+        .filter((c) => /^theme-/.test(c))
+        .sort()
+        .join(',')
+    : '';
+  const tokenSig = MERMAID_THEME_VARS.map((cssVar, idx) => {
+    const keys = ['bg', 'bgPanel', 'bgHover', 'text', 'textBright', 'textDim', 'borderMid', 'accent', 'green', 'yellow', 'red', 'uiFontSize'];
+    return tokens[keys[idx]] || '';
+  }).join('|');
+
+  const signature = [isLight ? 'light' : 'dark', themeId, bodyThemeClasses, tokenSig].join('::');
+  return { isLight, themeId, tokens, signature };
+}
+
+function extractMermaidSvgSize(svg) {
+  if (!svg) return { width: 0, height: 0 };
+  let width = 0;
+  let height = 0;
+  try {
+    const vb = svg.viewBox && svg.viewBox.baseVal;
+    if (vb && Number.isFinite(vb.width) && vb.width > 0) {
+      width = vb.width;
+      height = Number.isFinite(vb.height) && vb.height > 0 ? vb.height : 0;
+    }
+  } catch {}
+  if (width <= 0 && typeof svg.getAttribute === 'function') {
+    const vbAttr = String(svg.getAttribute('viewBox') || '').trim();
+    if (vbAttr) {
+      const parts = vbAttr.split(/[\s,]+/).map(Number);
+      if (parts.length === 4 && Number.isFinite(parts[2]) && parts[2] > 0) {
+        width = parts[2];
+        if (Number.isFinite(parts[3]) && parts[3] > 0) height = parts[3];
+      }
+    }
+  }
+  if (width <= 0) {
+    const styleStr = (svg.style && svg.style.maxWidth) || (typeof svg.getAttribute === 'function' ? svg.getAttribute('style') : '') || '';
+    const mwM = /(?:^|;|\s)max-width\s*:\s*([\d.]+)px/i.exec(String(styleStr)) || /^([\d.]+)px$/i.exec(String(styleStr).trim());
+    if (mwM && Number(mwM[1]) > 0) width = Number(mwM[1]);
+  }
+  if (width <= 0 && typeof svg.getAttribute === 'function') {
+    const wAttr = String(svg.getAttribute('width') || '').trim();
+    if (/^[\d.]+(?:px)?$/i.test(wAttr)) width = parseFloat(wAttr);
+  }
+  if (width <= 0 && typeof svg.getBoundingClientRect === 'function') {
+    const rect = svg.getBoundingClientRect();
+    if (rect && rect.width > 0) {
+      width = rect.width;
+      if (rect.height > 0) height = rect.height;
+    }
+  }
+  return { width: Number.isFinite(width) && width > 0 ? width : 0, height: Number.isFinite(height) && height > 0 ? height : 0 };
+}
+
+function measureMermaidBoxInnerWidth(container) {
+  if (!container) return 0;
+  let cw = Number(container.clientWidth) || 0;
+  if (cw <= 0 && typeof container.getBoundingClientRect === 'function') {
+    const r = container.getBoundingClientRect();
+    if (r && r.width > 0) cw = r.width;
+  }
+  if (cw <= 0) return 0;
+  if (typeof getComputedStyle === 'function') {
+    try {
+      const cs = getComputedStyle(container);
+      const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      if (Number.isFinite(pad) && pad > 0 && cw > pad) cw -= pad;
+    } catch {}
+  }
+  return Math.max(0, cw);
+}
+
+function evaluateMermaidWideScroll(naturalWidthOrOpts, containerWidthArg, optsArg) {
+  let naturalWidth;
+  let containerWidth;
+  let opts;
+  if (naturalWidthOrOpts && typeof naturalWidthOrOpts === 'object') {
+    naturalWidth = Number(naturalWidthOrOpts.naturalWidth);
+    containerWidth = Number(naturalWidthOrOpts.containerWidth);
+    opts = naturalWidthOrOpts;
+  } else {
+    naturalWidth = Number(naturalWidthOrOpts);
+    containerWidth = Number(containerWidthArg);
+    opts = optsArg || {};
+  }
+  const minScale = Number.isFinite(opts.minScale) && opts.minScale > 0 ? opts.minScale : 0.68;
+  const targetScale = Number.isFinite(opts.targetScale) && opts.targetScale > 0 ? opts.targetScale : 0.88;
+  if (!Number.isFinite(naturalWidth) || naturalWidth <= 0 || !Number.isFinite(containerWidth) || containerWidth <= 0) {
+    return {
+      wide: false,
+      scale: 1,
+      naturalWidth: Number.isFinite(naturalWidth) && naturalWidth > 0 ? naturalWidth : 0,
+      containerWidth: Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 0,
+      targetWidth: 0,
+    };
+  }
+  const scale = containerWidth / naturalWidth;
+  const wide = scale < minScale;
+  const targetWidth = wide
+    ? Math.min(Math.round(naturalWidth), Math.max(Math.ceil(containerWidth + 24), Math.round(naturalWidth * targetScale)))
+    : 0;
+  return { wide, scale, naturalWidth, containerWidth, targetWidth };
+}
+
+function applyMermaidWideScroll(container, svg, opts) {
+  if (!container) return { wide: false, scale: 1, naturalWidth: 0, containerWidth: 0, targetWidth: 0 };
+  const liveSvg = svg || [...container.children].find((n) => n.tagName && n.tagName.toLowerCase() === 'svg') || container.querySelector('svg');
+  const natW = opts && Number.isFinite(opts.naturalWidth) ? opts.naturalWidth : extractMermaidSvgSize(liveSvg).width;
+  const boxW = opts && Number.isFinite(opts.containerWidth) ? opts.containerWidth : measureMermaidBoxInnerWidth(container);
+  const res = evaluateMermaidWideScroll(natW, boxW, opts);
+  const prevWide = container.classList.contains('mmd-wide-scroll');
+  const prevW = container.style.getPropertyValue('--mmd-wide-w');
+  container.classList.toggle('mmd-wide-scroll', res.wide);
+  let scrollHint = [...container.children].find((n) => n.classList && n.classList.contains('mmd-scroll-hint'));
+  if (res.wide && res.targetWidth > 0) {
+    const nextW = res.targetWidth + 'px';
+    if (prevW !== nextW) container.style.setProperty('--mmd-wide-w', nextW);
+    if (!scrollHint && typeof document !== 'undefined') {
+      scrollHint = document.createElement('span');
+      scrollHint.className = 'mmd-scroll-hint';
+      scrollHint.setAttribute('aria-hidden', 'true');
+      scrollHint.textContent = '↔ 宽图可横向滚动';
+      container.appendChild(scrollHint);
+    }
+  } else {
+    if (prevW) container.style.removeProperty('--mmd-wide-w');
+    container.classList.remove('is-scrolled');
+    if (scrollHint) scrollHint.remove();
+  }
+  const changed = prevWide !== res.wide || prevW !== container.style.getPropertyValue('--mmd-wide-w');
+  if (changed && opts && typeof opts.onLayoutResize === 'function') {
+    try { opts.onLayoutResize(res); } catch {}
+  }
+  return res;
+}
+
+MI.buildMermaidThemeVars = buildMermaidThemeVars;
+MI.readMermaidThemeTokens = readMermaidThemeTokens;
+MI.evaluateMermaidWideScroll = evaluateMermaidWideScroll;
+MI.applyMermaidWideScroll = applyMermaidWideScroll;
+
 // ---------- Mermaid 排列方式切换（纯预览重排，不修改原 Markdown 源码） ----------
 // 支持：流程图（原样 / 紧凑竖排 / 直角竖排 / 多列 ELK / 横排 / 横排直角）及状态/类/ER图（原样 / 竖排 / 横排）。
 // 预览、Live Preview、全屏查看器三处共用同一套预设、源码改写与 SVG 缓存；ELK 引擎按需懒加载。
@@ -485,7 +1181,7 @@ MI.MermaidLayout = (() => {
     { id: 'lr', short: '横排', title: '横向展开（LR · 自左向右）', dir: 'LR', init: null },
   ];
   const prefMap = new Map();     // hash(code) -> modeId（同会话内记住每张图的选择）
-  const svgCache = new Map();    // theme|mode|code -> svg string
+  const svgCache = new Map();    // themeSig|mode|code -> svg string
   let lastTheme = null;
   let lastMermaid = null;
   let elkRegisteredFor = null;
@@ -589,20 +1285,26 @@ MI.MermaidLayout = (() => {
   }
 
   function currentTheme() {
-    // 浅色判断走 Theme.isLight()：写死 contains('theme-light') 时，
-    // 新加的浅色主题（雾白/樱雾/纸墨）会被当成深色，mermaid 出白底白框。
-    return (window.Theme && Theme.isLight && Theme.isLight()) ? 'default' : 'dark';
+    return readMermaidThemeState().signature;
   }
 
   function ensureTheme() {
-    if (!window.mermaid || !mermaid.initialize) return currentTheme();
-    const want = currentTheme();
-    if (lastTheme === want && lastMermaid === window.mermaid) return want;
-    try { mermaid.initialize({ startOnLoad: false, securityLevel: 'loose', theme: want }); } catch {}
-    lastTheme = want;
+    const state = readMermaidThemeState();
+    if (!window.mermaid || !mermaid.initialize) return state.signature;
+    if (lastTheme === state.signature && lastMermaid === window.mermaid) return state.signature;
+    const themeVariables = buildMermaidThemeVars(state.tokens, state.isLight);
+    try {
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'loose',
+        theme: 'base',
+        themeVariables,
+      });
+    } catch {}
+    lastTheme = state.signature;
     lastMermaid = window.mermaid;
     svgCache.clear();
-    return want;
+    return state.signature;
   }
 
   function cacheKey(code, modeId) {
@@ -627,6 +1329,7 @@ MI.MermaidLayout = (() => {
   }
 
   async function render(code, modeId) {
+    ensureMermaidThemeSync();
     if (window.VendorLoader) await VendorLoader.load('mermaid');
     if (!window.mermaid || !mermaid.render) throw new Error('mermaid 未加载');
     const mode = modeId || getMode(code);
@@ -647,8 +1350,58 @@ MI.MermaidLayout = (() => {
 
   function clearCache() { svgCache.clear(); }
 
-  return { modesFor, getMode, setMode, isHorizontal, rewrite, ensureTheme, getCached, render, clearCache };
+  return {
+    modesFor,
+    getMode,
+    setMode,
+    isHorizontal,
+    rewrite,
+    currentTheme,
+    readThemeTokens: readMermaidThemeTokens,
+    buildThemeVars: buildMermaidThemeVars,
+    evaluateWideScroll: evaluateMermaidWideScroll,
+    applyWideScroll: applyMermaidWideScroll,
+    ensureTheme,
+    getCached,
+    render,
+    clearCache,
+  };
 })();
+
+let mermaidSyncInstalled = false;
+let mermaidSyncedSignature = null;
+let mermaidSyncQueued = false;
+function scheduleMermaidThemeRepaint() {
+  if (mermaidSyncQueued) return;
+  mermaidSyncQueued = true;
+  Promise.resolve().then(() => {
+    mermaidSyncQueued = false;
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const nextSig = MI.MermaidLayout.currentTheme();
+    if (nextSig === mermaidSyncedSignature) return;
+    mermaidSyncedSignature = nextSig;
+    MI.MermaidLayout.clearCache();
+    document.querySelectorAll('.md-view .mermaid-box[data-mermaid-source]').forEach((box) => {
+      if (typeof box.__mmdRepaint === 'function') box.__mmdRepaint();
+    });
+    document.querySelectorAll('.cm-md-mermaid-card').forEach((card) => {
+      if (typeof card.__cmMmdRepaint === 'function') card.__cmMmdRepaint();
+    });
+  });
+}
+function ensureMermaidThemeSync() {
+  if (mermaidSyncInstalled || typeof window === 'undefined' || typeof document === 'undefined') return;
+  mermaidSyncInstalled = true;
+  mermaidSyncedSignature = MI.MermaidLayout.currentTheme();
+  window.addEventListener('myide:theme-change', scheduleMermaidThemeRepaint);
+  if (typeof MutationObserver === 'function') {
+    const obs = new MutationObserver(scheduleMermaidThemeRepaint);
+    try {
+      if (document.body) obs.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+      if (document.documentElement) obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
+    } catch {}
+  }
+}
 
 // ---------- SVG（mermaid 图）全屏查看 ----------
 // md 预览 / Live Preview 两处的 mermaid 图共用：克隆 SVG 进浮层，可缩放、双击切换、Esc/点空白关闭；
@@ -669,6 +1422,10 @@ MI.showSvgFullscreen = function (svgEl, opts) {
     try {
       s.removeAttribute('width');
       s.removeAttribute('height');
+      s.style.width = '';
+      s.style.height = '';
+      s.style.minWidth = '';
+      s.style.minHeight = '';
       s.style.maxWidth = 'none';
       s.style.maxHeight = 'none';
     } catch {}
@@ -1040,12 +1797,37 @@ MI.attachMermaidFullscreen = function (container, svg, opts) {
   container.title = '点击放大查看';
   // 重新挂载前先清掉旧浮层控件，防止切换排列重绘时叠出重复按钮
   [...container.children].forEach((n) => {
-    if (n.classList && (n.classList.contains('mmd-actions') || n.classList.contains('mmd-zoom-hint'))) n.remove();
+    if (n.classList && (n.classList.contains('mmd-actions') || n.classList.contains('mmd-zoom-hint') || n.classList.contains('mmd-scroll-hint'))) n.remove();
   });
   const code = opts && opts.code;
   const modes = code && MI.MermaidLayout ? MI.MermaidLayout.modesFor(code) : [];
   const curMode = (opts && opts.mode) || (code && MI.MermaidLayout ? MI.MermaidLayout.getMode(code) : 'auto');
   container.classList.toggle('mmd-layout-lr', !!(code && MI.MermaidLayout && MI.MermaidLayout.isHorizontal(code, curMode)));
+
+  const syncWide = () => applyMermaidWideScroll(container, svg, opts && opts.onLayoutResize ? { onLayoutResize: opts.onLayoutResize } : undefined);
+  syncWide();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => { if (container.isConnected) syncWide(); });
+  }
+  if (container.__mmdWideRo) {
+    try { container.__mmdWideRo.disconnect(); } catch {}
+    container.__mmdWideRo = null;
+  }
+  if (typeof ResizeObserver === 'function') {
+    try {
+      const ro = new ResizeObserver(() => { if (container.isConnected) syncWide(); });
+      ro.observe(container);
+      container.__mmdWideRo = ro;
+    } catch {}
+  }
+  if (!container.__mmdScrollBound) {
+    container.__mmdScrollBound = true;
+    container.addEventListener('scroll', () => {
+      if (container.classList.contains('mmd-wide-scroll')) {
+        container.classList.toggle('is-scrolled', container.scrollLeft > 12);
+      }
+    }, { passive: true });
+  }
 
   const openFs = () => {
     const liveSvg = [...container.children].find((n) => n.tagName && n.tagName.toLowerCase() === 'svg') || svg;
@@ -1125,6 +1907,8 @@ MI.attachMermaidFullscreen = function (container, svg, opts) {
     container.__mmdClickBound = true;
     container.addEventListener('click', (e) => {
       if (e.target && e.target.closest && e.target.closest('.mmd-actions')) return;
+      if (container.clientWidth > 0 && e.offsetX > container.clientWidth) return;
+      if (container.clientHeight > 0 && e.offsetY > container.clientHeight) return;
       const sel = window.getSelection && window.getSelection();
       if (sel && sel.type === 'Range' && String(sel).trim()) return;
       e.preventDefault();
@@ -1407,6 +2191,7 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
   if (window.mermaid || window.VendorLoader) {
     const blocks = [...wrap.querySelectorAll('pre code.language-mermaid, pre code.lang-mermaid')];
     if (blocks.length) {
+      ensureMermaidThemeSync();
       blocks.forEach((el) => {
         const code = el.textContent;
         const pre = el.parentElement;
@@ -1442,6 +2227,7 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
             div.replaceWith(pre2);
           }
         };
+        div.__mmdRepaint = () => { if (div.isConnected) paint(); };
         paint();
       });
     }

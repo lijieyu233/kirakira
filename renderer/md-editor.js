@@ -396,6 +396,7 @@ window.MdEditor = (() => {
     // 内层 .cm-md-mermaid-card 承载柔和抬升微卡底色 + 极淡点阵（与 .mermaid-box 共用 styles.css 规则）
     '.cm-md-mermaid': { position: 'relative', margin: '0', padding: '0.77em 0' },
     '.cm-md-mermaid svg': { maxWidth: '100%' },
+    '.cm-md-mermaid .cm-md-mermaid-card.mmd-layout-lr > svg, .cm-md-mermaid .cm-md-mermaid-card.mmd-wide-scroll > svg': { maxWidth: 'none' },
     '.cm-md-mermaid .mermaid-err': { textAlign: 'left', color: 'var(--del-text)', whiteSpace: 'pre-wrap' },
     // 标题折叠箭头（Obsidian 式）：hover 标题行浮现，已折叠时常显 ▸
     '.cm-md-foldctrl': {
@@ -1419,12 +1420,24 @@ window.MdEditor = (() => {
   let mmdTheme = null;
   function ensureMermaidTheme() {
     if (!window.mermaid || !mermaid.initialize) return;
-    // 浅色判断统一走 Theme.isLight()（认 theme-light-family）。
-    // 原来这里写死 contains('theme-light')，新加的雾白/樱雾/纸墨会被当成深色 →
-    // mermaid 图渲染成白底白框（这个坑在浅色主题上已经踩过一次）。
-    const want = (window.Theme && Theme.isLight && Theme.isLight()) ? 'default' : 'dark';
+    if (window.MI && MI.MermaidLayout && typeof MI.MermaidLayout.ensureTheme === 'function') {
+      const sig = MI.MermaidLayout.ensureTheme();
+      if (mmdTheme !== sig) { mmdTheme = sig; mermaidCache.clear(); }
+      return;
+    }
+    const isLight = !!(window.Theme && Theme.isLight && Theme.isLight());
+    const want = (window.Theme && typeof Theme.current === 'function' ? Theme.current() : '') + '|' + (isLight ? 'light' : 'dark');
     if (mmdTheme === want) return;
-    try { mermaid.initialize({ startOnLoad: false, securityLevel: 'loose', theme: want }); } catch {}
+    try {
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'loose',
+        theme: 'base',
+        themeVariables: isLight
+          ? { darkMode: false, background: '#f6f6f6', primaryColor: '#ffffff', primaryTextColor: '#111111', primaryBorderColor: '#9ca3af', lineColor: '#374151', textColor: '#111111', clusterBkg: '#eff0f2', clusterBorder: '#cbd5e1' }
+          : { darkMode: true, background: '#282b2c', primaryColor: '#2e3d36', primaryTextColor: '#f1f4f2', primaryBorderColor: '#5e866d', lineColor: '#c2d4c8', textColor: '#f1f4f2', clusterBkg: '#181b1c', clusterBorder: '#4c5457' },
+      });
+    } catch {}
     mmdTheme = want;
     mermaidCache.clear();
   }
@@ -1446,6 +1459,7 @@ window.MdEditor = (() => {
     MI.attachMermaidFullscreen(card, svgNode, {
       code,
       mode: modeId,
+      ...(view ? { onLayoutResize: () => measureView(view) } : {}),
       ...(onEditSource ? { onEditSource } : {}),
       ...(onRenderMode ? { onRenderMode } : {}),
       ...(onApplySvg ? { onApplySvg } : {}),
@@ -1511,6 +1525,7 @@ window.MdEditor = (() => {
           if (wrap.isConnected) card.innerHTML = '<pre class="mermaid-err">mermaid 渲染失败: ' + msg.replace(/</g, '&lt;') + '</pre>';
         }
       };
+      card.__cmMmdRepaint = () => { if (wrap.isConnected) paint(); };
       // 命中缓存时同步渲染，避免 CM6 重建 widget 闪烁
       const initMode = layout ? layout.getMode(this.code) : 'auto';
       const initCached = layout ? layout.getCached(this.code, initMode) : mermaidCache.get(this.code);

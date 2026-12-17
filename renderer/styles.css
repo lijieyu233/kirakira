@@ -2634,7 +2634,7 @@ body.theme-light-family .svg-fullscreen { background: var(--bg, #ffffff); }
   padding: 24px 28px;
   border-radius: 12px;
   background-color: color-mix(in srgb, var(--text) 4.8%, var(--bg));
-  background-image: radial-gradient(color-mix(in srgb, var(--text) 11%, transparent) 1px, transparent 1px);
+  background-image: radial-gradient(color-mix(in srgb, var(--text) 6%, transparent) 1px, transparent 1px);
   background-size: 16px 16px;
   border: 1px solid color-mix(in srgb, var(--text) 11%, transparent);
   box-shadow: 0 12px 40px rgba(0, 0, 0, .28);
@@ -2703,6 +2703,21 @@ body.theme-light-family .svg-fs-card {
   opacity: 0; transition: opacity .14s ease;
 }
 .mermaid-box:hover .mmd-zoom-hint, .cm-md-mermaid-card:hover .mmd-zoom-hint { opacity: .88; }
+.mmd-scroll-hint {
+  position: absolute; top: 8px; left: 10px; z-index: 2;
+  font-size: 11px; line-height: 1.4; color: var(--text-dim);
+  background: color-mix(in srgb, var(--bg-panel) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  padding: 2px 8px; border-radius: 999px;
+  pointer-events: none;
+  opacity: .72; transition: opacity .16s ease;
+}
+.mermaid-box:not(.mmd-wide-scroll) > .mmd-scroll-hint,
+.cm-md-mermaid-card:not(.mmd-wide-scroll) > .mmd-scroll-hint { display: none; }
+.mermaid-box.mmd-wide-scroll:hover > .mmd-scroll-hint,
+.cm-md-mermaid-card.mmd-wide-scroll:hover > .mmd-scroll-hint { opacity: .92; }
+.mermaid-box.mmd-wide-scroll.is-scrolled > .mmd-scroll-hint,
+.cm-md-mermaid-card.mmd-wide-scroll.is-scrolled > .mmd-scroll-hint { opacity: .35; }
 
 /* 视频 / 音频查看器 */
 .media-view {
@@ -4635,7 +4650,7 @@ body.theme-light-family .tr-dst-card {
 .mermaid-box, .cm-md-mermaid-card {
   position: relative; text-align: center;
   background-color: color-mix(in srgb, var(--text) 4.8%, var(--bg));
-  background-image: radial-gradient(color-mix(in srgb, var(--text) 11%, transparent) 1px, transparent 1px);
+  background-image: radial-gradient(color-mix(in srgb, var(--text) 6%, transparent) 1px, transparent 1px);
   background-size: 16px 16px;
   border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
   border-radius: 10px; padding: 1.45em 1.2em; overflow: auto; max-width: 100%;
@@ -4653,6 +4668,24 @@ body.theme-light-family .cm-md-mermaid-card {
 }
 .mermaid-box svg, .cm-md-mermaid-card svg { max-width: 100%; height: auto; display: inline-block; vertical-align: middle; }
 .mermaid-box.mmd-layout-lr > svg, .cm-md-mermaid-card.mmd-layout-lr > svg { max-width: none; }
+.mermaid-box.mmd-wide-scroll,
+.cm-md-mermaid-card.mmd-wide-scroll,
+.ai-md .ai-mermaid-box.mmd-wide-scroll {
+  text-align: left;
+  overflow-x: auto;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  padding-top: 2.15em;
+}
+.mermaid-box.mmd-wide-scroll > svg,
+.cm-md-mermaid-card.mmd-wide-scroll > svg,
+.cm-md-mermaid .cm-md-mermaid-card.mmd-wide-scroll > svg {
+  max-width: none !important;
+  width: var(--mmd-wide-w, auto) !important;
+  min-width: var(--mmd-wide-w, 0) !important;
+  height: auto !important;
+}
 .mermaid-box .mermaid-err { color: var(--red); font-size: 12px; padding: 6px; white-space: pre-wrap; }
 
 #empty-recent { display: block; }
