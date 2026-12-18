@@ -292,7 +292,11 @@ function createFixture(options = {}) {
     const cardRule = css.match(/\.space-sw-card\s*\{([^}]*)\}/) || [];
     assert(/width:\s*104px\s*;/.test(cardRule[1]) && /height:\s*96px\s*;/.test(cardRule[1]));
     const svgRule = css.match(/\.space-sw-card\s+\.ic\s*\{([^}]*)\}/) || [];
-    assert(/width:\s*30px\s*;/.test(svgRule[1]) && /height:\s*30px\s*;/.test(svgRule[1]) && /stroke-width:\s*1\.35\s*;/.test(svgRule[1]));
+    assert(/width:\s*28px\s*;/.test(svgRule[1]) && /height:\s*28px\s*;/.test(svgRule[1]) && /stroke-width:\s*1\.4\s*;/.test(svgRule[1]));
+    assert(!/(?:^|\n)\.space-sw-name\s*\{[^}]*flex:\s*1/.test(css), '顶栏菜单 .space-sw-name 必须限定在 .space-sw-item 内，防止污染弹窗卡片');
+    assert(/\.space-sw-item\s+\.space-sw-name\s*\{[^}]*flex:\s*1/.test(css));
+    assert(/\.space-sw-card\s+\.space-sw-name\s*\{[^}]*flex:\s*0\s+0\s+auto/.test(css));
+    assert(/\.space-sw-card\.selected\s+\.ic\s*\{[^}]*color:\s*var\(--accent\)/.test(css));
     assert(/\.space-sw-current-dot\s*\{[^}]*width:\s*6px\s*;[^}]*height:\s*6px\s*;/.test(css));
   });
 
