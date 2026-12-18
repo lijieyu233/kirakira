@@ -4731,6 +4731,7 @@ table.diff-table.diff-font-prose {
 #modal-mask {
   position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 100;
   display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+  -webkit-app-region: no-drag;
 }
 #modal-mask.hidden { display: none; }
 /* 将嵌套弹窗叠放在同一格，打开确认框时不会挤动底层面板。 */
@@ -5303,6 +5304,7 @@ body.has-bg #empty-state { background: color-mix(in srgb, var(--bg) 94%, transpa
   position: fixed; z-index: 200; min-width: 170px;
   background: var(--btn-bg); border: 1px solid var(--menu-border); border-radius: 6px;
   padding: 4px 0; box-shadow: 0 6px 20px rgba(0,0,0,.5);
+  -webkit-app-region: no-drag; user-select: none;
   /* 菜单项可能很长（项目列表 + 最近打开 + 分组标题）→ 限高并自己滚动，
      否则会顶出窗口底部、后面的项点不到 */
   max-height: min(70vh, 520px); overflow-y: auto; overscroll-behavior: contain;
@@ -7738,6 +7740,7 @@ body.theme-light-family .bw-tab-favicon.is-light-mono { filter: invert(1) bright
   padding: 4px; border-radius: 8px;
   background: var(--bg-panel); border: 1px solid var(--menu-border, var(--border));
   box-shadow: 0 8px 24px rgba(0, 0, 0, .42);
+  -webkit-app-region: no-drag; user-select: none;
   max-height: min(60vh, 420px); overflow: auto;
 }
 #ctx-submenu.hidden { display: none; }

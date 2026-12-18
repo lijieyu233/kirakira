@@ -1271,11 +1271,35 @@ const BrowserPanel = (() => {
   function openNewGroupPopover(snapshot, x, y) {
     const picked = (snapshot || [tabStore.active]).filter(t => t && t.url);
     if (!picked.length) { MI.toast('先把网页打开再分组', 'err'); return; }
+    // 共享 #ctx-menu 先统一清理（卸载上一个菜单的监听/类/滚动位置），无 App 时兜底。
+    if (window.App?.resetCtxMenu) window.App.resetCtxMenu('bw-new-group-menu');
+    else {
+      const ctxMenu = document.getElementById('ctx-menu');
+      if (ctxMenu) {
+        const prev = ctxMenu.__ctxCleanup;
+        if (typeof prev === 'function') { ctxMenu.__ctxCleanup = null; try { prev(); } catch {} }
+        else ctxMenu.__ctxCleanup = null;
+        ctxMenu.className = 'bw-new-group-menu hidden';
+        ctxMenu.scrollTop = 0;
+        ctxMenu.scrollLeft = 0;
+        ctxMenu.replaceChildren();
+        delete ctxMenu.dataset.toolOwner;
+        ctxMenu.removeAttribute('role');
+        ctxMenu.removeAttribute('aria-label');
+        document.getElementById('ctx-submenu')?.classList.add('hidden');
+      }
+    }
     const menu = document.getElementById('ctx-menu');
+    if (!menu) return;
     menu.replaceChildren();
-    menu.className = 'bw-new-group-menu';
-    delete menu.dataset.toolOwner;
     let color = 'blue';
+    const ac = new AbortController();
+    const close = () => {
+      ac.abort();
+      if (menu.__ctxCleanup === close) menu.__ctxCleanup = null;
+      menu.classList.add('hidden');
+    };
+    menu.__ctxCleanup = close;
 
     const nameInput = document.createElement('input');
     nameInput.type = 'text'; nameInput.className = 'bw-new-group-name';
@@ -1317,7 +1341,7 @@ const BrowserPanel = (() => {
       if (!menu.isConnected || menu.classList.contains('hidden')) return;
       const name = nameInput.value.trim() || '新组';
       const r = tabStore.createGroup(picked.map(t => t.id), name, color);
-      menu.classList.add('hidden');
+      close();
       if (!r.ok) { MI.toast(r.error, 'err'); return; }
       if (createInner) {
         // 「在组中新建标签页」：建组之后再开一个空白页并归入该组
@@ -1331,11 +1355,12 @@ const BrowserPanel = (() => {
     nameInput.onkeydown = event => {
       event.stopPropagation();
       if (event.key === 'Enter') { event.preventDefault(); submit(false); }
-      else if (event.key === 'Escape') { event.preventDefault(); menu.classList.add('hidden'); }
+      else if (event.key === 'Escape') { event.preventDefault(); close(); }
     };
-    // 点面板外面关闭（与 ctx-menu 其它用法一致）
-    const onDown = event => { if (!menu.contains(event.target)) { menu.classList.add('hidden'); document.removeEventListener('pointerdown', onDown, true); } };
-    document.addEventListener('pointerdown', onDown, true);
+    // 点面板外面关闭（与 ctx-menu 其它用法一致）：捕获阶段监听由 AbortController 统一卸载
+    const onDown = event => { if (!menu.contains(event.target)) close(); };
+    document.addEventListener('pointerdown', onDown, { capture: true, signal: ac.signal });
+    window.addEventListener('blur', () => close(), { signal: ac.signal });
 
     menu.classList.remove('hidden');
     // 贴边约束：先把宽度量出来再夹，否则 offsetWidth 还是 0（元素刚显示）。

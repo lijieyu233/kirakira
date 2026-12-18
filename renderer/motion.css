@@ -220,7 +220,7 @@ body.gl-resizing #git-log-panel {
 /* ---------- P0：弹出菜单、气泡与 Modal 栈入场 ---------- */
 #ctx-menu:not(.hidden) {
   transform-origin: var(--ctx-origin, top left);
-  animation: mi-pop-in var(--dur-fast) var(--ease-out);
+  animation: mi-mask-in var(--dur-instant) var(--ease-out);
 }
 
 #theme-menu:not([hidden]),

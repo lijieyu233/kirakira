@@ -270,15 +270,39 @@ window.ToolStrip = (() => {
     if(best)return {targetId:best.targetId,after:best.after,indicatorEl:best.indicatorEl,indicatorClass:best.after?'tool-drop-after':'tool-drop-before'};
     return {targetId:gapId,after:true,indicatorEl:pinBtn||nodes.get(gapId),indicatorClass:'tool-drop-before'};
   }
+  // 共享 #ctx-menu 的打开前清理：先关上一个工具条菜单，再走 App.resetCtxMenu 卸载残留监听/类/滚动位置；
+  // 单测或脚本没有 App 时兜底清理 __ctxCleanup 与 class/滚动位置，然后才去掉 hidden 并标记新 owner。
+  function prepareMenu(menu, owner) {
+    try { closeMenu?.(); } catch {}
+    if (window.App?.resetCtxMenu) window.App.resetCtxMenu('tool-strip-menu');
+    else {
+      const cleanup = menu.__ctxCleanup;
+      if (typeof cleanup === 'function') { menu.__ctxCleanup = null; try { cleanup(); } catch {} }
+      else menu.__ctxCleanup = null;
+      menu.className = 'tool-strip-menu hidden';
+      menu.scrollTop = 0;
+      menu.scrollLeft = 0;
+      menu.replaceChildren();
+      delete menu.dataset.toolOwner;
+      menu.removeAttribute('role');
+      menu.removeAttribute('aria-label');
+    }
+    menu.classList.remove('hidden');
+    menu.dataset.toolOwner = owner;
+    return menu;
+  }
   function menu(button,name,x,y,fixedAction) {
-    closeMenu();const menu=document.getElementById('ctx-menu');
+    const menu=document.getElementById('ctx-menu');
     const actionId=fixedAction || (name==='sidebar'?'toggle-sidebar':actions[name]);
-    const binding=Shortcuts.bindings().find(item=>item.id===actionId);if(!binding)return;
+    const binding=Shortcuts.bindings().find(item=>item.id===actionId);if(!binding){try{closeMenu?.();}catch{}return;}
     const events=new AbortController();let observer;
     const owner = button.id || actionId;
-    closeMenu=(focus=false)=>{events.abort();observer?.disconnect();if(menu.dataset.toolOwner===owner){menu.classList.add('hidden');menu.classList.remove('tool-strip-menu');delete menu.dataset.toolOwner;}if(focus&&button.isConnected)button.focus({preventScroll:true});};
+    const close=(focus=false)=>{events.abort();observer?.disconnect();if(menu.dataset.toolOwner===owner){menu.classList.add('hidden');menu.classList.remove('tool-strip-menu');delete menu.dataset.toolOwner;}if(closeMenu===close)closeMenu=()=>{};if(focus&&button.isConnected)button.focus({preventScroll:true});};
+    prepareMenu(menu, owner);
+    closeMenu=close;
+    menu.__ctxCleanup=close;
     const label = fixedAction ? binding.desc : (labels[name] || '收起 / 展开侧栏');
-    menu.className='tool-strip-menu';menu.replaceChildren();menu.dataset.toolOwner=owner;menu.setAttribute('role','menu');menu.setAttribute('aria-label',fixedAction ? label : (labels[name] || '侧栏') + '设置');
+    menu.setAttribute('role','menu');menu.setAttribute('aria-label',fixedAction ? label : (labels[name] || '侧栏') + '设置');
     const heading=document.createElement('div');heading.className='tool-menu-heading';heading.textContent=label;
     const keys=document.createElement('kbd');keys.textContent=binding.effectiveCombos.join(' / ')||'未设置';
     const item=makeMenuButton('shortcut',(fixedAction || name==='sidebar')?'设置快捷键…':'设置跳转快捷键…',[keys]);
@@ -368,12 +392,14 @@ window.ToolStrip = (() => {
   }
   // 工具条空白处 / 隐藏列表的右键菜单：恢复入口。
   function emptyMenu(x,y) {
-    closeMenu();
     const menu=document.getElementById('ctx-menu');
     const events=new AbortController();let items=[];
-    const close=()=>{events.abort();menu.classList.add('hidden');menu.classList.remove('tool-strip-menu');delete menu.dataset.toolOwner;};
+    const owner='tool-strip';
+    const close=()=>{events.abort();if(menu.dataset.toolOwner===owner){menu.classList.add('hidden');menu.classList.remove('tool-strip-menu');delete menu.dataset.toolOwner;}if(closeMenu===close)closeMenu=()=>{};};
+    prepareMenu(menu, owner);
     closeMenu=close;
-    menu.className='tool-strip-menu';menu.replaceChildren();menu.dataset.toolOwner='tool-strip';menu.setAttribute('role','menu');
+    menu.__ctxCleanup=close;
+    menu.setAttribute('role','menu');
     const heading=document.createElement('div');heading.className='tool-menu-heading';
     heading.textContent=hidden.size?'隐藏的工具（'+hidden.size+'）':'工具条';
     menu.append(heading);
@@ -679,15 +705,14 @@ window.ToolStrip = (() => {
     syncAutoHideUI();
   }
   function toolbarContextMenu(x, y) {
-    closeMenu();
     const menu = document.getElementById('ctx-menu');
     if (!menu) return;
     const events = new AbortController();
-    const close = () => { events.abort(); menu.classList.add('hidden'); menu.classList.remove('tool-strip-menu'); delete menu.dataset.toolOwner; };
+    const owner = 'toolbar';
+    const close = () => { events.abort(); if (menu.dataset.toolOwner === owner) { menu.classList.add('hidden'); menu.classList.remove('tool-strip-menu'); delete menu.dataset.toolOwner; } if (closeMenu === close) closeMenu = () => {}; };
+    prepareMenu(menu, owner);
     closeMenu = close;
-    menu.className = 'tool-strip-menu';
-    menu.replaceChildren();
-    menu.dataset.toolOwner = 'toolbar';
+    menu.__ctxCleanup = close;
     menu.setAttribute('role', 'menu');
     const heading = document.createElement('div');
     heading.className = 'tool-menu-heading';
@@ -1006,7 +1031,17 @@ window.ToolStrip = (() => {
     const actionId=isCollapse?'toggle-sidebar-right':rightActions[button.id.replace(/^tool-/,'')];
     const name=button.id.replace(/^tool-/,'');
     const menu=document.getElementById('ctx-menu');
-    menu.className='tool-strip-menu';menu.replaceChildren();delete menu.dataset.toolOwner;
+    const owner='right:'+button.id;
+    const events=new AbortController();
+    const close=()=>{
+      events.abort();
+      if(menu.dataset.toolOwner===owner){menu.classList.add('hidden');menu.classList.remove('tool-strip-menu');delete menu.dataset.toolOwner;}
+      if(closeMenu===close)closeMenu=()=>{};
+    };
+    prepareMenu(menu, owner);
+    closeMenu=close;
+    menu.__ctxCleanup=close;
+    menu.setAttribute('role','menu');
     const heading=document.createElement('div');heading.className='tool-menu-heading';
     heading.textContent=isCollapse?'收起 / 展开右侧栏':(rightLabels[name]||name);
     menu.append(heading);
@@ -1014,14 +1049,14 @@ window.ToolStrip = (() => {
       const binding=Shortcuts.bindings().find(item=>item.id===actionId);
       const keys=document.createElement('kbd');keys.textContent=binding?binding.effectiveCombos.join(' / ')||'未设置':'未设置';
       const item=makeMenuButton('shortcut','设置快捷键…',[keys]);
-      item.onclick=event=>{event.stopPropagation();menu.classList.add('hidden');Settings.editShortcut(actionId,button);};
+      item.onclick=event=>{event.stopPropagation();close();Settings.editShortcut(actionId,button);};
       menu.append(item);
     }
     if(!isCollapse){
       const hiddenNow=rightHidden.has(name);
       const hide=makeMenuButton(hiddenNow?'show':'hide',(hiddenNow?'显示「':'隐藏「')+(rightLabels[name]||name)+'」');
       hide.onclick=event=>{
-        event.stopPropagation();menu.classList.add('hidden');
+        event.stopPropagation();close();
         if(hiddenNow)rightHidden.delete(name);else rightHidden.add(name);
         try{localStorage.setItem(rightHiddenKey,JSON.stringify([...rightHidden]));}catch{}
         applyRightHidden();
@@ -1035,23 +1070,33 @@ window.ToolStrip = (() => {
     const mw=menu.offsetWidth||180, mh=menu.offsetHeight||120;
     menu.style.left=Math.max(8,Math.min(r.left-mw-6,innerWidth-mw-8))+'px';
     menu.style.top=Math.max(8,Math.min(r.top,innerHeight-mh-8))+'px';
-    const close=()=>{menu.classList.add('hidden');document.removeEventListener('pointerdown',onDown,true);document.removeEventListener('keydown',onKey,true);};
     const onDown=event=>{if(!menu.contains(event.target))close();};
     const onKey=event=>{if(event.key==='Escape'||event.key==='Tab'){event.preventDefault();event.stopImmediatePropagation();close();if(button.isConnected&&!button.classList.contains('tool-hidden'))button.focus({preventScroll:true});}};
-    document.addEventListener('pointerdown',onDown,true);
-    document.addEventListener('keydown',onKey,true);
+    document.addEventListener('pointerdown',onDown,{capture:true,signal:events.signal});
+    document.addEventListener('keydown',onKey,{capture:true,signal:events.signal});
+    window.addEventListener('blur',()=>close(),{signal:events.signal});
     if(focusMenu)menu.querySelector('.ctx-item')?.focus({preventScroll:true});
   }
   // 右侧空白处：列出被隐藏的按钮，可逐个恢复。
   function rightStripMenu(x,y){
     const menu=document.getElementById('ctx-menu');
-    menu.className='tool-strip-menu';menu.replaceChildren();delete menu.dataset.toolOwner;
+    const owner='right-strip';
+    const events=new AbortController();
+    const close=()=>{
+      events.abort();
+      if(menu.dataset.toolOwner===owner){menu.classList.add('hidden');menu.classList.remove('tool-strip-menu');delete menu.dataset.toolOwner;}
+      if(closeMenu===close)closeMenu=()=>{};
+    };
+    prepareMenu(menu, owner);
+    closeMenu=close;
+    menu.__ctxCleanup=close;
+    menu.setAttribute('role','menu');
     const heading=document.createElement('div');heading.className='tool-menu-heading';
     heading.textContent=rightHidden.size?'隐藏的按钮（'+rightHidden.size+'）':'右侧工具条';
     menu.append(heading);
     for(const name of rightHidden){
       const item=makeMenuButton('show','显示「'+(rightLabels[name]||name)+'」');
-      item.onclick=event=>{event.stopPropagation();rightHidden.delete(name);try{localStorage.setItem(rightHiddenKey,JSON.stringify([...rightHidden]));}catch{}applyRightHidden();menu.classList.add('hidden');};
+      item.onclick=event=>{event.stopPropagation();rightHidden.delete(name);try{localStorage.setItem(rightHiddenKey,JSON.stringify([...rightHidden]));}catch{}applyRightHidden();close();};
       menu.append(item);
     }
     if(!rightHidden.size){
@@ -1063,11 +1108,11 @@ window.ToolStrip = (() => {
     const mw=menu.offsetWidth,mh=menu.offsetHeight;
     menu.style.left=Math.max(8,Math.min(x,innerWidth-mw-8))+'px';
     menu.style.top=(y+mh+8>innerHeight?Math.max(8,y-mh):Math.max(8,Math.min(y,innerHeight-mh-8)))+'px';
-    const close=()=>{menu.classList.add('hidden');document.removeEventListener('pointerdown',onDown,true);document.removeEventListener('keydown',onKey,true);};
     const onDown=event=>{if(!menu.contains(event.target))close();};
     const onKey=event=>{if(event.key==='Escape'||event.key==='Tab'){event.preventDefault();event.stopImmediatePropagation();close();}};
-    document.addEventListener('pointerdown',onDown,true);
-    document.addEventListener('keydown',onKey,true);
+    document.addEventListener('pointerdown',onDown,{capture:true,signal:events.signal});
+    document.addEventListener('keydown',onKey,{capture:true,signal:events.signal});
+    window.addEventListener('blur',()=>close(),{signal:events.signal});
   }
   return {init,showAll,hide:hideTool,show:showTool_,hiddenTools:()=>[...hidden],syncPanelTitles,autoHide};
 })();

@@ -699,6 +699,7 @@ const Tree = (() => {
         const row = makeFileResult({ ...file, rel: file.rel.slice(0, Math.max(0, file.rel.lastIndexOf('/'))) }, false, 'button');
         row.type = 'button';
         row.classList.add('tree-open-file');
+        row.__rowItem = { name: file.name, path: file.path, type: 'file' };
         row.onclick = () => {
           if (isOpenView() && row.isConnected) Viewer.openFile(file.path, { intent: 'browse', reveal: false });
         };
@@ -815,7 +816,7 @@ const Tree = (() => {
         if(!browsing)endSearch();Viewer.openFile(f.path,{intent:browsing?'browse':'regular',reveal:!browsing});
       };
       rowEl.ondblclick=()=>{if(searchUsable(state)){endSearch();Viewer.openFile(f.path,{intent:'regular'});}};
-      rowEl.oncontextmenu = (e) => { e.preventDefault(); };
+      rowEl.__rowItem = { name: f.name, path: f.path, type: 'file' };
       el.appendChild(rowEl);
     });
     if (matches.length > hits.length) {
@@ -1059,6 +1060,11 @@ const Tree = (() => {
 
   // 展开/收起目录（懒加载 + 重建行列表）
   async function toggleDir(item) {
+    // buildRows 始终展开根目录：根行折叠三角必须与子项展开状态一致，否则会出现矛盾的 '>' 图标
+    if (norm(item.path) === norm(rootPath)) {
+      expanded.add(rootPath);
+      return;
+    }
     if (expanded.has(item.path)) {
       expanded.delete(item.path);
     } else {
@@ -1741,7 +1747,26 @@ const Tree = (() => {
   }
 
   function showCtxMenu(x, y, item) {
-    menu.innerHTML = '';
+    // 共享 #ctx-menu 先统一清理：优先走 App.resetCtxMenu（会卸载上一个菜单的捕获监听/Observer），
+    // 单测或脚本只加载 tree.js 时兜底清理 __ctxCleanup 与残留类/滚动位置。
+    if (window.App?.resetCtxMenu) window.App.resetCtxMenu();
+    else {
+      const cleanup = menu.__ctxCleanup;
+      if (typeof cleanup === 'function') { menu.__ctxCleanup = null; try { cleanup(); } catch {} }
+      else menu.__ctxCleanup = null;
+      menu.className = 'hidden';
+      menu.scrollTop = 0;
+      menu.scrollLeft = 0;
+      menu.replaceChildren();
+      delete menu.dataset.toolOwner;
+      menu.removeAttribute('role');
+      menu.removeAttribute('aria-label');
+      document.getElementById('ctx-submenu')?.classList.add('hidden');
+    }
+    // 防吞点击与防重复触发：mousedown 先记录 pressedRun，mouseup 若因手抖落在 .ctx-sep / #ctx-menu 自身
+    // （原生 click 只落在 #ctx-menu 上、不会触发 .ctx-item 的 onclick）则兜底触发；同时 activated 幂等防双发。
+    let activated = false;
+    let pressedRun = null;
     const multi = selectedPaths.size > 1;
     // 多选时作用对象是整组，单选时就是右键那一项。
     // （右键已保证：右键项不在选中集里 → 先重置为单选，见 rowEl 的 contextmenu）
@@ -1753,9 +1778,20 @@ const Tree = (() => {
       // 复用全局 .ctx-item.with-icon + .ctx-item-ic 规范（styles.css 已定义），
       // 不再自己造一套 class，否则两边对齐规则会打架。
       d.className = 'ctx-item with-icon' + (danger ? ' danger' : '');
+      d.setAttribute('role', 'menuitem');
       d.innerHTML = ctxIcon(icon) + '<span class="ctx-label"></span>';
       d.querySelector('.ctx-label').textContent = label;
-      d.onclick = () => { hideCtxMenu(); fn(); };
+      const invoke = (e) => {
+        e?.stopPropagation?.();
+        if (activated) return;
+        activated = true;
+        pressedRun = null;
+        hideCtxMenu();
+        fn();
+      };
+      // 防止文本选区拖拽或失焦打断点击：按下即记下待触发项，松开时由 mouseup 兜底或原生 click 触发
+      d.addEventListener('mousedown', (e) => { if (e.button !== 0) return; e.preventDefault(); pressedRun = invoke; });
+      d.onclick = (e) => invoke(e);
       menu.appendChild(d);
     };
     // 分组（2026-10-28 用户要求）：原来 15 项平铺成一长条，扫读要一行行找。
@@ -1896,8 +1932,20 @@ const Tree = (() => {
     }, true, 'trash');
     menu.classList.remove('hidden');
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
-    menu.style.left = Math.min(x, window.innerWidth - mw - 8) + 'px';
-    menu.style.top = Math.min(y, window.innerHeight - mh - 8) + 'px';
+    const vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
+    menu.style.left = Math.max(8, Math.min(x, vw - mw - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(y, vh - mh - 8)) + 'px';
+    // 监听用 AbortController 统一管理：resetCtxMenu/hideCtxMenu 通过 __ctxCleanup 一次性卸载
+    const ac = new AbortController();
+    menu.addEventListener('mouseup', (e) => {
+      if (e.button !== 0 || !pressedRun || activated) return;
+      const hitItem = e.target?.closest?.('.ctx-item');
+      if (!hitItem && menu.contains(e.target)) { pressedRun(e); }
+      else if (hitItem) { pressedRun = null; }
+    }, { signal: ac.signal });
+    window.addEventListener('mouseup', () => { pressedRun = null; }, { signal: ac.signal });
+    window.addEventListener('blur', () => { pressedRun = null; }, { signal: ac.signal });
+    menu.__ctxCleanup = () => { pressedRun = null; ac.abort(); };
   }
 
   // ---------- 应用内隐藏 ----------
@@ -1953,7 +2001,12 @@ const Tree = (() => {
     }
     syncTreeFilterToggle();
   }
-  function hideCtxMenu() { menu.classList.add('hidden'); }
+  function hideCtxMenu() {
+    const cleanup = menu.__ctxCleanup;
+    if (typeof cleanup === 'function') { menu.__ctxCleanup = null; try { cleanup(); } catch {} }
+    menu.classList.add('hidden');
+    document.getElementById('ctx-submenu')?.classList.add('hidden');
+  }
   document.addEventListener('click', (e) => { if (!menu.contains(e.target)) hideCtxMenu(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
 
@@ -2209,6 +2262,24 @@ const Tree = (() => {
       applySelection();
     }
   });
+  // 文件树全区域右键覆盖：行内由 rowEl 自己处理（已 stopPropagation），这里兜底搜索结果行、
+  // 已打开文件行、虚拟滚动重绘空窗以及树容器空白区/内边距 —— 空白区回落根目录菜单。
+  el.addEventListener('contextmenu', (e) => {
+    if (e.defaultPrevented || !rootPath) return;
+    const row = e.target?.closest?.('.tree-row');
+    let item = row?.__rowItem;
+    if (!item && row?.dataset?.path) {
+      const p = row.dataset.path;
+      item = { name: p.split(/[\\/]/).pop() || p, path: p, type: row.dataset.rowType || 'file' };
+    }
+    if (!item) {
+      item = { name: rootPath.split(/[\\/]/).pop() || rootPath, path: rootPath, type: 'dir' };
+    }
+    if (!isSelected(item.path)) select(item.path, item.type);
+    e.preventDefault();
+    e.stopPropagation();
+    showCtxMenu(e.clientX, e.clientY, item);
+  });
 
   // ---------- 键盘导航（↑↓ 移动选中，← 收起/到父级，→ 展开/进子级，Enter 打开/切换） ----------
   function rowElOf(path) {
@@ -2418,14 +2489,26 @@ const Tree = (() => {
       applySortBtn();
       sb.onclick = (e) => {
         e.stopPropagation();
-        const menu = document.getElementById('ctx-menu');
-        menu.innerHTML = '';
+        if (window.App?.resetCtxMenu) window.App.resetCtxMenu();
+        else {
+          const cleanup = menu.__ctxCleanup;
+          if (typeof cleanup === 'function') { menu.__ctxCleanup = null; try { cleanup(); } catch {} }
+          else menu.__ctxCleanup = null;
+          menu.className = 'hidden';
+          menu.scrollTop = 0;
+          menu.scrollLeft = 0;
+          menu.replaceChildren();
+          delete menu.dataset.toolOwner;
+          menu.removeAttribute('role');
+          menu.removeAttribute('aria-label');
+          document.getElementById('ctx-submenu')?.classList.add('hidden');
+        }
         Object.keys(SORT_LABELS).forEach((k) => {
           const d = document.createElement('div');
           d.className = 'ctx-item' + (k === sortMode ? ' sel' : '');
           d.textContent = (k === sortMode ? '● ' : '') + SORT_LABELS[k];
           d.onclick = () => {
-            menu.classList.add('hidden');
+            hideCtxMenu();
             if (k === sortMode) return;
             Tree.setSortMode(k);
           };
@@ -2433,8 +2516,9 @@ const Tree = (() => {
         });
         menu.classList.remove('hidden');
         const r = sb.getBoundingClientRect();
-        menu.style.left = Math.min(r.left, window.innerWidth - 230) + 'px';
-        menu.style.top = Math.min(r.bottom + 2, window.innerHeight - 200) + 'px';
+        const vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
+        menu.style.left = Math.max(8, Math.min(r.left, vw - 230)) + 'px';
+        menu.style.top = Math.max(8, Math.min(r.bottom + 2, vh - 200)) + 'px';
       };
     }
   })();

@@ -1865,9 +1865,34 @@ window.ReadingSpace = (() => {
 
     while (items.length && items[items.length - 1].sep) items.pop();
 
-    const menu = window.App?.resetCtxMenu?.('') || document.getElementById('ctx-menu');
+    // 共享 #ctx-menu 先统一清理（卸载上一个菜单的监听），没有 App 时兜底执行 __ctxCleanup 与重置。
+    if (window.App?.resetCtxMenu) window.App.resetCtxMenu('');
+    else {
+      const ctxMenu = document.getElementById('ctx-menu');
+      if (ctxMenu) {
+        const prev = ctxMenu.__ctxCleanup;
+        if (typeof prev === 'function') { ctxMenu.__ctxCleanup = null; try { prev(); } catch {} }
+        else ctxMenu.__ctxCleanup = null;
+        ctxMenu.className = 'hidden';
+        ctxMenu.scrollTop = 0;
+        ctxMenu.scrollLeft = 0;
+        ctxMenu.replaceChildren();
+        delete ctxMenu.dataset.toolOwner;
+        ctxMenu.removeAttribute('role');
+        ctxMenu.removeAttribute('aria-label');
+        document.getElementById('ctx-submenu')?.classList.add('hidden');
+      }
+    }
+    const menu = document.getElementById('ctx-menu');
     if (!menu) return;
-    menu.innerHTML = '';
+    menu.replaceChildren();
+    const close = () => {
+      ac.abort();
+      if (menu.__ctxCleanup === close) menu.__ctxCleanup = null;
+      menu.classList.add('hidden');
+    };
+    const ac = new AbortController();
+    menu.__ctxCleanup = close;
     for (const it of items) {
       if (it.sep) {
         const sepEl = document.createElement('div');
@@ -1881,7 +1906,7 @@ window.ReadingSpace = (() => {
       btn.querySelector('.ctx-label').textContent = it.label;
       btn.onclick = (e) => {
         e.stopPropagation();
-        menu.classList.add('hidden');
+        close();
         it.act?.();
       };
       menu.appendChild(btn);
@@ -1900,14 +1925,20 @@ window.ReadingSpace = (() => {
     const vh = typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : 800;
     menu.style.left = Math.max(8, Math.min(x, vw - w - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(y, vh - h - 8)) + 'px';
-    if (!menu.__rsCloseBound) {
-      menu.__rsCloseBound = true;
-      document.addEventListener('pointerdown', (e) => {
-        if (!menu.classList.contains('hidden') && !menu.contains(e.target) && !e.target.closest?.('.study-file-more')) {
-          menu.classList.add('hidden');
-        }
-      }, true);
-    }
+    // 每次打开单独挂捕获阶段监听，关闭/被抢占时由 close() 经 AbortController 一次性卸载。
+    document.addEventListener('pointerdown', (e) => {
+      if (!menu.classList.contains('hidden') && !menu.contains(e.target) && !e.target.closest?.('.study-file-more')) {
+        close();
+      }
+    }, { capture: true, signal: ac.signal });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !menu.classList.contains('hidden')) {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    }, { capture: true, signal: ac.signal });
+    window.addEventListener('blur', () => close(), { signal: ac.signal });
   }
 
   function ensureCompanionFilesPanel() {

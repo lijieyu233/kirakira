@@ -21,12 +21,23 @@ const App = (() => {
   function resetCtxMenu(extraClass = '') {
     const menu = document.getElementById('ctx-menu');
     if (!menu) return null;
+    // 先卸载上一个菜单持有的捕获阶段监听 / Observer，避免共享菜单反复打开时泄漏
+    const cleanup = menu.__ctxCleanup;
+    if (typeof cleanup === 'function') {
+      menu.__ctxCleanup = null;
+      try { cleanup(); } catch {}
+    } else {
+      menu.__ctxCleanup = null;
+    }
     // 清空重建菜单期间保持 hidden，避免 MutationObserver 在定位前按旧坐标/0高度抢跑 syncOverlay
     menu.className = extraClass ? extraClass + ' hidden' : 'hidden';
+    menu.scrollTop = 0;
+    menu.scrollLeft = 0;
     menu.replaceChildren();
     delete menu.dataset.toolOwner;
     menu.removeAttribute('role');
     menu.removeAttribute('aria-label');
+    document.getElementById('ctx-submenu')?.classList.add('hidden');
     return menu;
   }
   const mask = document.getElementById('modal-mask');
@@ -1517,7 +1528,8 @@ const App = (() => {
     projMenuState?.cleanup?.(); projMenuState = null;
     const isStudy = spaceMode === 'study';
     const isBookshelf = spaceMode === 'bookshelf';
-    const menu = document.getElementById('ctx-menu'); menu.replaceChildren(); menu.classList.add('project-picker');
+    const menu = resetCtxMenu('project-picker');
+    if (!menu) return;
     const input = document.createElement('input'); input.id = 'project-filter'; input.type = 'search';
     input.placeholder = isStudy ? '搜索学习目录或路径…' : isBookshelf ? '搜索书库目录或路径…' : '搜索项目或路径…';
     input.setAttribute('aria-label', isStudy ? '搜索全部学习目录' : isBookshelf ? '搜索全部书库目录' : '搜索全部项目');
@@ -1935,8 +1947,8 @@ const App = (() => {
           e.preventDefault();
           e.stopPropagation();
           closeProjMenuNow();
-          const menu = document.getElementById('ctx-menu');
-          menu.innerHTML = '';
+          const menu = resetCtxMenu();
+          if (!menu) return;
           const mk = (label, fn, danger) => {
             const d = document.createElement('div');
             d.className = 'ctx-item' + (danger ? ' danger' : '');
@@ -1950,8 +1962,8 @@ const App = (() => {
           mk('✕ 从学习栏移除' + (isAct ? '（当前）' : ''), () => { void removeStudyProject(pr.path); }, true);
           menu.classList.remove('hidden');
           const mw = menu.offsetWidth, mh = menu.offsetHeight;
-          menu.style.left = Math.min(e.clientX, window.innerWidth - mw - 8) + 'px';
-          menu.style.top = Math.min(e.clientY, window.innerHeight - mh - 8) + 'px';
+          menu.style.left = Math.max(8, Math.min(e.clientX, (window.innerWidth || 1200) - mw - 8)) + 'px';
+          menu.style.top = Math.max(8, Math.min(e.clientY, (window.innerHeight || 800) - mh - 8)) + 'px';
         };
         bar.appendChild(btn);
       }
@@ -2020,8 +2032,8 @@ const App = (() => {
           e.preventDefault();
           e.stopPropagation();
           closeProjMenuNow();
-          const menu = document.getElementById('ctx-menu');
-          menu.innerHTML = '';
+          const menu = resetCtxMenu();
+          if (!menu) return;
           const mk = (label, fn, danger) => {
             const d = document.createElement('div');
             d.className = 'ctx-item' + (danger ? ' danger' : '');
@@ -2035,8 +2047,8 @@ const App = (() => {
           mk('✕ 从书库栏移除' + (isAct ? '（当前）' : ''), () => { void removeBookshelfLibrary(lib.path); }, true);
           menu.classList.remove('hidden');
           const mw = menu.offsetWidth, mh = menu.offsetHeight;
-          menu.style.left = Math.min(e.clientX, window.innerWidth - mw - 8) + 'px';
-          menu.style.top = Math.min(e.clientY, window.innerHeight - mh - 8) + 'px';
+          menu.style.left = Math.max(8, Math.min(e.clientX, (window.innerWidth || 1200) - mw - 8)) + 'px';
+          menu.style.top = Math.max(8, Math.min(e.clientY, (window.innerHeight || 800) - mh - 8)) + 'px';
         };
         bar.appendChild(btn);
       }
@@ -2099,8 +2111,8 @@ const App = (() => {
         e.preventDefault();
         e.stopPropagation();
         closeProjMenuNow();
-        const menu = document.getElementById('ctx-menu');
-        menu.innerHTML = '';
+        const menu = resetCtxMenu();
+        if (!menu) return;
         const mk = (label, fn, danger) => {
           const d = document.createElement('div');
           d.className = 'ctx-item' + (danger ? ' danger' : '');
@@ -2116,8 +2128,8 @@ const App = (() => {
         mk('✕ 关闭项目' + (pr.path === root ? '（当前）' : ''), () => doRemove(), true);
         menu.classList.remove('hidden');
         const mw = menu.offsetWidth, mh = menu.offsetHeight;
-        menu.style.left = Math.min(e.clientX, window.innerWidth - mw - 8) + 'px';
-        menu.style.top = Math.min(e.clientY, window.innerHeight - mh - 8) + 'px';
+        menu.style.left = Math.max(8, Math.min(e.clientX, (window.innerWidth || 1200) - mw - 8)) + 'px';
+        menu.style.top = Math.max(8, Math.min(e.clientY, (window.innerHeight || 800) - mh - 8)) + 'px';
       };
       // 拖拽排序（PyCharm 项目栏习惯；dragover 中 getData 恒为空 → 用模块级变量记录源）
       btn.addEventListener('dragstart', (e) => {
