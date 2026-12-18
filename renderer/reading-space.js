@@ -2191,13 +2191,20 @@ window.ReadingSpace = (() => {
         row.tabIndex = 0;
         row.style.paddingLeft = `${8 + depth * 14}px`;
         row.title = node.relPath;
-        if (!node.isIndex) {
-          row.draggable = true;
-          row.ondragstart = (e) => {
+        // 伴读树所有节点都能拖到 AI 对话框引用（含 index.md）；用绝对路径给 AI 面板拼 @ 引用。
+        row.draggable = true;
+        row.ondragstart = (e) => {
+          const compDir = compState.binding?.dir || '';
+          const absPath = node.relPath ? (compDir ? joinAbs(compDir, node.relPath) : node.relPath) : '';
+          if (!node.isIndex) {
             e.dataTransfer?.setData?.('application/x-myide-comp-path', node.relPath);
-            if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-          };
-        }
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copyMove';
+          } else if (e.dataTransfer) {
+            // index.md 是伴读树自己的主笔记，不能写 comp-path 触发树内移动，只允许 copy 给 AI 引用。
+            e.dataTransfer.effectAllowed = 'copy';
+          }
+          if (absPath) e.dataTransfer?.setData?.('text/myide-path', absPath);
+        };
         if (isDir) {
           row.ondragover = (e) => {
             if (e.dataTransfer?.types?.includes('application/x-myide-comp-path') || e.dataTransfer?.files?.length) {

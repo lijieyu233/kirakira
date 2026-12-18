@@ -13124,30 +13124,144 @@ const AiPanel = (() => {
   }
 
   // ---------- 拖拽引用 ----------
-  // 把文件/文件夹直接拖进面板就进上下文。两类来源：
-  //   ① 项目树里拖过来（tree.js 已经在发 text/myide-path / text/myide-paths 自定义 MIME）
-  //   ② 从系统（资源管理器 / Finder）拖文件进来（Electron 32+ 移除了 File.path，得用 webUtils）
-  async function addDropped(paths) {
-    if (!usesProjectContext()) { contextUnavailable(); return; }
+  // 把文件/文件夹直接拖进面板：先往输入框插 `@引用`，项目页里再尽量补上下文芯片。
+  // 所有引擎（含 DSH / AGY CLI / AGY 桌面 / Codex / 普通助手）和非项目页都走 `@引用`，
+  // 这样拖拽不再是「只有项目页才生效」的隐藏功能。
+  const DROP_IMAGE_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i;
+  const MAX_DROP_IMAGE = 4 * 1024 * 1024;
+  const DROP_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif' };
+  // 与 @ 补全的 pickMention 保持同一套相对路径写法，避免输入框里出现两种路径口径
+  function mentionRefForPath(p) {
+    const raw = String(p || '').replace(/\\/g, '/');
+    const roots = [workspaceRoot(), window.App && App.root].map((r) => String(r || '').replace(/\\/g, '/').replace(/\/+$/, '')).filter(Boolean);
+    for (const root of roots) {
+      if (raw.toLowerCase().startsWith(root.toLowerCase() + '/')) return raw.slice(root.length + 1);
+    }
+    return raw;
+  }
+  // `@ref` 只有前后都是空白/文本边界才算已存在，避免把 `@a` 当成 `@ab` 的前缀
+  function hasMentionToken(value, ref) {
+    const tok = '@' + ref;
+    let from = 0;
+    for (;;) {
+      const i = value.indexOf(tok, from);
+      if (i < 0) return false;
+      const before = i === 0 ? '' : value[i - 1];
+      const after = value[i + tok.length] || '';
+      if ((!before || /\s/.test(before)) && (!after || /\s/.test(after))) return true;
+      from = i + 1;
+    }
+  }
+  function insertAtMentions(refs) {
+    if (!inputEl) return 0;
+    const pending = [...new Set((refs || []).filter(Boolean))].filter((r) => !hasMentionToken(inputEl.value, r));
+    if (!pending.length) return 0;
+    const ins = pending.map((r) => '@' + r).join(' ') + ' ';
+    const val = inputEl.value || '';
+    const start = inputEl.selectionStart == null ? val.length : inputEl.selectionStart;
+    const end = inputEl.selectionEnd == null ? start : inputEl.selectionEnd;
+    const before = val.slice(0, start);
+    const lead = before && !/\s$/.test(before) ? ' ' : '';
+    inputEl.value = before + lead + ins + val.slice(end);
+    const caret = (before + lead + ins).length;
+    inputEl.focus();
+    try { inputEl.setSelectionRange(caret, caret); } catch {}
+    // 不依赖 input 监听自动关弹窗：光标落在尾随空格后，activeMentionToken 不会命中，
+    // 但弹窗可能还停在上一轮；显式关掉，避免拖拽后残留 @ 菜单。
+    closeMention(); closeSlash(); closeSkill();
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    if (getConfig().engine === 'antigravity') saveAntigravityComposer();
+    autoGrowInput();
+    return pending.length;
+  }
+  function dataUrlFromBuffer(buf, p) {
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    const ext = (/\.([^.\\/]+)$/.exec(String(p || '')) || [])[1] || '';
+    const mime = DROP_MIME[ext.toLowerCase()] || 'image/png';
+    return 'data:' + mime + ';base64,' + btoa(bin);
+  }
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve) => {
+      try {
+        const fr = new FileReader();
+        fr.onload = () => resolve(typeof fr.result === 'string' ? fr.result : '');
+        fr.onerror = () => resolve('');
+        fr.readAsDataURL(file);
+      } catch { resolve(''); }
+    });
+  }
+  async function addDropped(paths, droppedFileObjects = []) {
     const uniq = [...new Set((paths || []).filter(Boolean))];
+    const droppedFiles = [...(droppedFileObjects || [])];
+    const projectCtx = usesProjectContext();
+    const cfg = getConfig();
+    const imageAllowed = !isAgyDesktop() && !(cfg.engine === 'antigravity' && !antigravityCap('image'));
+    const refsToInsert = [];
     let added = 0;
+    // 同一个文件可能已以相对路径（@ 补全）或绝对路径挂在 ctxFiles 里，两种键都算重复
+    const inCtx = (p, ref) => ctxFiles.some((f) => {
+      const k = pathKey(f.path);
+      return k === pathKey(p) || k === pathKey(ref);
+    });
+    const baseName = (x) => String(x || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop();
     for (const p of uniq) {
-      if (ctxFiles.some((f) => f.path === p)) continue;
-      const rf = await window.myIDE.fs.readFile(p);
-      if (rf && !rf.error) {                       // 是文件 → 附内容
-        let content = rf.content || '';
+      const ref = mentionRefForPath(p);
+      if (DROP_IMAGE_RE.test(p)) {
+        let attached = false;
+        if (imageAllowed) {
+          const fo = droppedFiles.find((f) => {
+            const fp = window.myIDE?.fs?.pathOfDroppedFile?.(f) || f?.path || f?.name || '';
+            return (fp && pathKey(fp) === pathKey(p)) || (f?.name && f.name === baseName(p));
+          });
+          let size = fo && typeof fo.size === 'number' ? fo.size : null;
+          if (size == null && typeof window.myIDE?.fs?.fileSize === 'function') {
+            const st = await window.myIDE.fs.fileSize(p).catch(() => null);
+            if (st && st.ok) size = st.size;
+          }
+          let dataUrl = '';
+          if (size == null || size <= MAX_DROP_IMAGE) {
+            if (fo) dataUrl = await readFileAsDataUrl(fo);
+            // File 对象读失败（jsdom/受限 webUtils 场景）再退回 fs.readBuffer，避免白丢图片引用
+            if (!dataUrl && typeof window.myIDE?.fs?.readBuffer === 'function') {
+              const rb = await window.myIDE.fs.readBuffer(p).catch(() => null);
+              if (rb && rb.buffer && !rb.error && !rb.tooLarge) {
+                const bytes = rb.buffer instanceof Uint8Array ? rb.buffer : new Uint8Array(rb.buffer);
+                if (bytes.byteLength <= MAX_DROP_IMAGE) dataUrl = dataUrlFromBuffer(bytes, p);
+              }
+            }
+          }
+          if (dataUrl) {
+            pendingImages.push(dataUrl);
+            renderImages();
+            attached = true;
+            added++;
+          }
+        }
+        // 超 4MB / 读失败 / 当前引擎不支持发图：平滑退回 @引用，不报错打断
+        if (attached) continue;
+      }
+      refsToInsert.push(ref);
+      if (!projectCtx) continue;
+      if (inCtx(p, ref)) continue;
+      const rf = await window.myIDE.fs.readFile(p).catch(() => null);
+      if (rf && !rf.error && !rf.binary && !rf.tooLarge && typeof rf.content === 'string') {
+        let content = rf.content;
         if (content.length > MAX_CTX) content = content.slice(0, MAX_CTX) + '\n…（已截断）';
         ctxFiles.push({ path: p, content, isDir: false, dropped: true });
         added++;
         continue;
       }
+      // 二进制（如 .pdf/.xlsx）或超限文件只做 @引用，不再当目录去列树
+      if (rf && (rf.binary || rf.tooLarge)) continue;
       const root = String((window.App && App.root) || '').replace(/[\\/]+$/, '');
       const norm = (x) => String(x).replace(/\\/g, '/');
       let tree = '';
       if (root && norm(p).startsWith(norm(root) + '/')) {
         tree = await dirTreeText(norm(p).slice(norm(root).length + 1)); // 项目内目录：复用已有实现
       } else {
-        const al = await window.myIDE.fs.listAll(p, false);             // 项目外目录：列一层路径清单
+        const al = await window.myIDE.fs.listAll(p, false).catch(() => null); // 项目外目录：列一层路径清单
         const files = ((al && al.files) || []).slice(0, 300);
         if (files.length) {
           const base = norm(p);
@@ -13155,51 +13269,69 @@ const AiPanel = (() => {
             + (files.length >= 300 ? '\n…（仅列前 300 个）' : '');
         }
       }
-      if (!tree) continue;
-      ctxFiles.push({ path: p, content: tree, isDir: true, dropped: true });
-      added++;
+      if (tree) {
+        ctxFiles.push({ path: p, content: tree, isDir: true, dropped: true });
+        added++;
+      }
     }
-    renderChips();
-    if (!added) MI.toast('没有可加入的内容（可能已在上下文里）', 'err');
+    const inserted = insertAtMentions(refsToInsert);
+    if (projectCtx) renderChips();
+    // 没有任何新引用/芯片/图片（例如重复拖入且输入框已有 @ref）时静默聚焦，不再弹错误 Toast
+    if (!inserted && !added) inputEl?.focus?.();
   }
   function initDrop() {
     if (!panel) return;
+    const clearDropActive = () => {
+      panel.classList.remove('drop-active');
+      panel.querySelectorAll('.ai-input-box.drop-active').forEach((el) => el.classList.remove('drop-active'));
+    };
+    // 拖拽中途松手/取消时面板收不到 drop，靠 window 的 dragend 兜底清掉高亮
+    window.addEventListener('dragend', clearDropActive);
     const isFileDrag = (e) => {
       const dt = e.dataTransfer;
       if (!dt) return false;
       const types = [...(dt.types || [])];
       // 只接管「文件类」拖拽：树内拖拽（自定义 MIME）或系统文件；纯文本拖拽不拦
-      return types.includes('Files') || types.includes('text/myide-path') || types.includes('text/myide-paths');
+      return types.includes('Files') || types.includes('text/myide-path') || types.includes('text/myide-paths')
+        || types.includes('application/x-myide-study-path');
     };
     panel.addEventListener('dragover', (e) => {
       if (!isFileDrag(e)) return;
       e.preventDefault();
       try { e.dataTransfer.dropEffect = 'copy'; } catch {}
       panel.classList.add('drop-active');
+      panel.querySelector('.ai-input-box')?.classList.add('drop-active');
     });
     panel.addEventListener('dragleave', (e) => {
-      if (!panel.contains(e.relatedTarget)) panel.classList.remove('drop-active');
+      if (!panel.contains(e.relatedTarget)) clearDropActive();
     });
     panel.addEventListener('drop', async (e) => {
       if (!isFileDrag(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      panel.classList.remove('drop-active');
+      clearDropActive();
       const paths = [];
-      try {                                          // ① 项目树里拖来的
+      let fileObjects = [];
+      try {                                          // ① 项目树/伴读/学习树里拖来的
         const many = e.dataTransfer.getData('text/myide-paths');
         if (many) paths.push(...JSON.parse(many));
         const one = e.dataTransfer.getData('text/myide-path');
         if (one) paths.push(one);
+        const study = e.dataTransfer.getData('application/x-myide-study-path');
+        if (study) paths.push(study);
       } catch {}
       const fl = e.dataTransfer.files;               // ② 从系统拖来的
       if (fl && fl.length) {
+        fileObjects = [...fl];
         for (const f of fl) {
-          try { const p = window.myIDE.fs.pathOfDroppedFile(f); if (p) paths.push(p); } catch {}
+          try {
+            const p = window.myIDE?.fs?.pathOfDroppedFile?.(f) || f.path || '';
+            if (p) paths.push(p);
+          } catch {}
         }
       }
-      if (!paths.length) { MI.toast('没识别到文件路径', 'err'); return; }
-      await addDropped(paths);
+      if (!paths.length) { inputEl?.focus?.(); return; }
+      await addDropped(paths, fileObjects);
     });
   }
 

@@ -4176,7 +4176,9 @@ const StudyPanel = (() => {
         row.draggable = true;
         row.ondragstart = (e) => {
           e.dataTransfer?.setData?.('application/x-myide-study-path', item.path);
-          if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+          // 同时写文本路径给 AI 面板引用；copyMove 防止面板设 copy 时被源端 move 卡死 drop。
+          e.dataTransfer?.setData?.('text/myide-path', item.path);
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copyMove';
         };
         if (isDir) {
           row.ondragover = (e) => {

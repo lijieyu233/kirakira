@@ -985,7 +985,9 @@ const Tree = (() => {
         e.dataTransfer.setData('text/myide-paths', JSON.stringify(dragSrcPaths));
         e.dataTransfer.setData('text/myide-path', curItem.path);
       } catch {}
-      e.dataTransfer.effectAllowed = 'move';
+      // 为什么不是 'move'：Chromium 在源设 move、AI 面板 dragover 设 dropEffect='copy' 时会直接拒绝 drop；
+      // copyMove 既保住树内拖到目录行的移动，也让 AI 面板以 copy 接收。
+      try { e.dataTransfer.effectAllowed = 'copyMove'; } catch {}
       rowEl.classList.add('dragging-src');
     });
     rowEl.addEventListener('dragend', () => { rowEl.classList.remove('dragging-src'); dragSrcPaths = null; });

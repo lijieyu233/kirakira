@@ -9013,6 +9013,8 @@ body[data-workbench-layout="study-right"] #sidebar { order: 4; }
   padding: 5px 5px 5px 10px;
 }
 .ai-input-box:focus-within { border-color: var(--accent); }
+/* 拖拽经过输入框时给落点本身一圈高亮，避免只亮整块面板看不出会插到哪 */
+.ai-input-box.drop-active { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
 #ai-input {
   flex: 1; height: 28px; min-height: 28px; max-height: 160px; resize: none; overflow-y: auto;
   background: transparent; color: var(--text-bright);
@@ -9023,7 +9025,7 @@ body[data-workbench-layout="study-right"] #sidebar { order: 4; }
 /* 附件按钮：只留回形针图标 —— 中文按钮太宽，会把输入框压窄 */
 /* 拖拽进面板：整块高亮 + 一句话说明（不让人猜"松手会怎样"） */
 #ai-panel.drop-active::after {
-  content: '松手 → 加入上下文';
+  content: '松手 → 引用文件';
   position: absolute; inset: 8px; z-index: 20; pointer-events: none;
   display: flex; align-items: center; justify-content: center;
   border: 2px dashed var(--accent); border-radius: 10px;
