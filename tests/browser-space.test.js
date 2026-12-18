@@ -267,6 +267,61 @@ const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
   assert(/#statusbar:has\(#sb-space-dock\):has\(#tool-strip-bottom\.has-items\)::after/.test(css), '50% 中线绘制分割线');
   assert(/#statusbar:has\(#sb-space-dock\)\s+#tool-strip-bottom\s*\{[^}]*left:\s*calc\(50%\s*\+\s*6px\)/.test(css), '底部工具槽锚定在 50% 中线右侧');
 
+  // 9. AI 切换按钮文案、会话历史文字按钮、浏览器空间隐藏关闭按钮、.win-btns 停靠宿主演变
+  const bwAiToggle = d.getElementById('bw-ai-toggle');
+  assert(bwAiToggle && bwAiToggle.textContent.includes('AI 助手'), '#bw-ai-toggle 包含「AI 助手」文字');
+  const viewerSrc = read('renderer/viewer.js');
+  assert(/space-ai-toggle-btn[\s\S]{0,800}?<span>AI 助手<\/span>/.test(viewerSrc), 'viewer.js 学习空间 .space-ai-toggle-btn 包含「AI 助手」文字');
+  const aiHistory = d.getElementById('ai-history');
+  assert.equal(aiHistory.textContent.trim(), '历史会话', '#ai-history 直接显示「历史会话」文字');
+  assert.equal(aiHistory.querySelector('svg'), null, '#ai-history 不再包含 svg 图标');
+  assert(d.querySelector('#bw-close')?.previousElementSibling?.classList.contains('bw-close-sep'), '#bw-close 前分隔线带 bw-close-sep 类');
+  const stylesSrc = read('renderer/styles.css');
+  assert(/body\[data-app-space="browser"\]\s+#bw-close\s*,\s*body\[data-app-space="browser"\]\s+\.bw-close-sep\s*\{[^}]*display:\s*none\s*!important/.test(stylesSrc), '浏览器空间隐藏 #bw-close 与 .bw-close-sep');
+  assert(/\.browser-toolbar \.vt-btn\.bw-ai-toggle[\s\S]*?width:\s*auto/.test(stylesSrc), 'AI 助手按钮宽度自适应');
+  assert(/\.ai-head #ai-history\.vt-btn\s*\{[^}]*width:\s*auto/.test(stylesSrc), '会话历史文字按钮宽度自适应');
+  assert(/body\[data-app-space="browser"\] #browser-panel #bw-htabs\s*\{[^}]*\-webkit-app-region:\s*drag/.test(stylesSrc), '浏览器空间水平标签栏可拖动');
+  assert(/#bw-htabs > \.win-btns\.is-docked\s*\{[^}]*margin-left:\s*auto/.test(stylesSrc), '水平标签栏内窗口按钮靠右停靠');
+  const browserSrc = read('renderer/browser.js');
+  assert(/window\.App\?\.syncFramelessChrome\?\.\(\)/.test(browserSrc), 'browser.js 切换标签布局后同步窗口按钮宿主');
+
+  const bwPanel = d.getElementById('browser-panel');
+  const bwHtabs = d.getElementById('bw-htabs');
+  const winBtns = d.querySelector('#toolbar .win-btns, .win-btns');
+  assert(winBtns, '存在 .win-btns 窗口控制按钮组');
+
+  // 浏览器空间关闭 AI：垂直布局停靠到 .bw-act-group，水平布局停靠到 #bw-htabs
+  w.App.setAiOpen(false);
+  await tick();
+  assert.equal(w.App.getSpaceMode(), 'browser');
+  bwPanel.dataset.tabLayout = 'vertical';
+  bwHtabs.classList.add('hidden');
+  w.App.syncFramelessChrome();
+  assert.equal(winBtns.parentElement, bwPanel.querySelector('.bw-act-group'), '垂直标签页时 .win-btns 停靠到 .bw-act-group');
+  assert(winBtns.classList.contains('is-docked'), '浏览器空间停靠时带 is-docked');
+  bwPanel.dataset.tabLayout = 'horizontal';
+  bwHtabs.classList.remove('hidden');
+  w.App.syncFramelessChrome();
+  assert.equal(winBtns.parentElement, bwHtabs, '水平标签页时 .win-btns 停靠到 #bw-htabs');
+  assert(winBtns.classList.contains('is-docked'), '水平标签栏停靠时带 is-docked');
+
+  // 打开 AI 面板：窗口按钮改停靠到 AI 面板标题栏
+  w.App.setAiOpen(true);
+  await tick();
+  assert.equal(aiPanel.classList.contains('hidden'), false, '浏览器空间打开 AI 面板');
+  assert.equal(winBtns.parentElement, d.querySelector('#ai-panel .ai-head .panel-title-actions'), '打开 AI 时 .win-btns 停靠到 AI 标题栏');
+  assert(winBtns.classList.contains('is-docked'), 'AI 标题栏停靠时带 is-docked');
+  w.App.setAiOpen(false);
+  await tick();
+  assert.equal(winBtns.parentElement, bwHtabs, '关闭 AI 后 .win-btns 回到水平标签栏');
+
+  // 切回开发空间：窗口按钮回到顶部工具栏且移除 is-docked
+  dockBtns[0].click();
+  await tick();
+  assert.equal(w.App.getSpaceMode(), 'dev');
+  assert.equal(winBtns.parentElement, d.getElementById('toolbar'), '切回开发空间 .win-btns 回到顶部工具栏');
+  assert.equal(winBtns.classList.contains('is-docked'), false, '开发空间移除 is-docked');
+
   dom.window.close();
   console.log('PASS 第 4 独立浏览器空间 / BrowserService / 独立小窗预览 / 底部 4 空间快捷条全部通过');
 })().catch((err) => {

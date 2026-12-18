@@ -647,6 +647,7 @@ const BrowserPanel = (() => {
       vtabsBtn.setAttribute('aria-label', '切换为顶部水平标签页');
       vtabsBtn.setAttribute('aria-pressed', String(isH));
     }
+    window.App?.syncFramelessChrome?.();
   }
   function setTabLayout(nextLayout, { persist = true, sync = true } = {}) {
     const next = nextLayout === 'horizontal' ? 'horizontal' : 'vertical';

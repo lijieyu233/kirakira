@@ -3442,7 +3442,11 @@ const App = (() => {
     }
 
     if (!host && spaceMode === 'browser') {
-      host = document.querySelector('#browser-panel .bw-act-group');
+      const bwPanel = document.getElementById('browser-panel');
+      const htabs = document.getElementById('bw-htabs');
+      const useHtabs = bwPanel?.dataset?.tabLayout === 'horizontal'
+        && htabs && !htabs.classList.contains('hidden');
+      host = useHtabs ? htabs : document.querySelector('#browser-panel .bw-act-group');
     }
     if (!host && spaceMode === 'bookshelf' && window.ReadingSpace?.getViewMode?.() !== 'book') {
       host = document.querySelector('#bookshelf-main .shelf-actions');
