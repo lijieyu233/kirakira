@@ -6335,10 +6335,60 @@ const AiPanel = (() => {
     if (aiMermaidThemeObserver || typeof MutationObserver === 'undefined' || !document.body) return;
     aiMermaidThemeSig = readAiMermaidThemeSig();
     let queued = false;
+    let rafId = 0;
+    let timerId = 0;
+    let generation = 0;
+    let currentGen = 0;
+    const run = () => {
+      queued = false;
+      rafId = 0;
+      timerId = 0;
+      if (!msgsEl) return;
+      const boxes = [...msgsEl.querySelectorAll('.ai-mermaid-box')].filter((box) =>
+        !box.closest?.('.hidden, [hidden]') && typeof box.__aiMmdRepaint === 'function'
+      );
+      if (!boxes.length) { syncAiMermaidTheme(); return; }
+      const nextSig = readAiMermaidThemeSig();
+      if (nextSig === aiMermaidThemeSig) return;
+      aiMermaidThemeSig = nextSig;
+      if (window.MI?.MermaidLayout?.clearCache) MI.MermaidLayout.clearCache();
+      if (boxes.length <= 2) {
+        boxes.forEach((box) => box.__aiMmdRepaint());
+        return;
+      }
+      const batchGen = currentGen;
+      let cursor = 0;
+      const batch = () => {
+        timerId = 0;
+        if (batchGen !== currentGen) return;
+        for (let i = 0; i < 2 && cursor < boxes.length; i++) {
+          try { boxes[cursor++].__aiMmdRepaint(); } catch {}
+        }
+        if (cursor >= boxes.length) return;
+        if (typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(() => { rafId = 0; timerId = setTimeout(batch, 0); });
+        else timerId = setTimeout(batch, 0);
+      };
+      batch();
+    };
     const onMutate = () => {
       if (queued) return;
+      // 切主题结束时移除 theme-switching 仍会触发一次 class 观察；签名未变就不能递增代际，
+      // 否则正在分帧的第二批会被取消且后续新调度因签名相同而直接退出。
+      if (readAiMermaidThemeSig() === aiMermaidThemeSig) return;
       queued = true;
-      Promise.resolve().then(() => { queued = false; syncAiMermaidTheme(); });
+      const myGen = currentGen = ++generation;
+      // 首帧后再派发，避免隐藏窗口 rAF 挂起；100ms 兜底保证队列不永久卡住。
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => { rafId = 0; timerId = setTimeout(run, 0); });
+        setTimeout(() => {
+          if (myGen !== currentGen || !queued) return;
+          try { if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId); } catch {}
+          rafId = 0;
+          run();
+        }, 100);
+      } else {
+        timerId = setTimeout(run, 0);
+      }
     };
     aiMermaidThemeObserver = new MutationObserver(onMutate);
     aiMermaidThemeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });

@@ -124,6 +124,39 @@ const Theme = (() => {
     return STYLE_CLS[baseOf(id)] || '';
   }
 
+  let freezeToken = 0, freezeRaf1 = 0, freezeRaf2 = 0, freezeTimer = 0;
+  function freezeTransitionsDuring(fn) {
+    const token = ++freezeToken;
+    const clearTimers = () => {
+      try { if (freezeRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(freezeRaf1); } catch {}
+      try { if (freezeRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(freezeRaf2); } catch {}
+      try { if (freezeTimer) clearTimeout(freezeTimer); } catch {}
+      freezeRaf1 = freezeRaf2 = freezeTimer = 0;
+    };
+    clearTimers();
+    const root = document.documentElement;
+    root?.classList?.add('theme-switching');
+    const release = () => {
+      clearTimers();
+      if (token === freezeToken) root?.classList?.remove('theme-switching');
+    };
+    try {
+      return fn();
+    } finally {
+      if (typeof requestAnimationFrame === 'function') {
+        // 两帧后再解除冻结：等 body class / inline 变量一起生效并完成首次样式计算，避免过渡从旧色开始补间。
+        freezeRaf1 = requestAnimationFrame(() => {
+          freezeRaf1 = 0;
+          freezeRaf2 = requestAnimationFrame(() => { freezeRaf2 = 0; release(); });
+        });
+        // 隐藏窗口会暂停 rAF，若没有兜底定时器会让 html.theme-switching 永久残留。
+        freezeTimer = setTimeout(() => { freezeTimer = 0; release(); }, 120);
+      } else {
+        freezeTimer = setTimeout(() => { freezeTimer = 0; release(); }, 0);
+      }
+    }
+  }
+
   function syncStyleLevelBody() {
     const body = document.body;
     if (!body) return;
@@ -181,8 +214,10 @@ const Theme = (() => {
     const next = normalizeStyleLevel(level);
     styleLevel = next;
     try { localStorage.setItem(STYLE_LEVEL_KEY, next); } catch {}
-    syncStyleLevelBody();
-    syncStyleLevelControls();
+    freezeTransitionsDuring(() => {
+      syncStyleLevelBody();
+      syncStyleLevelControls();
+    });
     notifyChange('style-level');
     return styleLevel;
   }
@@ -231,7 +266,13 @@ const Theme = (() => {
     return c;
   }
   function saveCustom(c) {
-    try { localStorage.setItem(C_KEY, JSON.stringify(c)); } catch {}
+    try {
+      const next = JSON.stringify(c || {});
+      const prev = localStorage.getItem(C_KEY);
+      // 内置主题互切每次都写相同 '{}' 也会触发 storage 事件与重读，先比较避免无效写入。
+      if (next === prev || (next === '{}' && (prev == null || prev === '{}'))) return;
+      localStorage.setItem(C_KEY, next);
+    } catch {}
   }
   // 应用：有值写变量，无值移除（恢复当前预设主题默认）
   // 必须写 body inline style：主题变量定义在 body.theme-* 选择器上，
@@ -241,8 +282,16 @@ const Theme = (() => {
     const host = document.body;
     for (const k in FIELDS) {
       const v = c[k];
-      if (typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v)) host.style.setProperty(FIELDS[k].css, v);
-      else host.style.removeProperty(FIELDS[k].css);
+      const css = FIELDS[k].css;
+      const valid = typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v);
+      const target = valid ? v : '';
+      // 先读现有 inline 值再写：内置主题互切时自定义覆盖层通常为空，逐项 removeProperty 也是无谓的样式失效。
+      const current = host.style.getPropertyValue(css).trim();
+      if (valid) {
+        if (current !== target) host.style.setProperty(css, target);
+      } else if (current !== '') {
+        host.style.removeProperty(css);
+      }
     }
   }
   // 设置单项（color 为空 = 该项恢复预设）
@@ -270,36 +319,38 @@ const Theme = (() => {
   // ---------- 主题切换 ----------
   // set：内置主题 → 恢复其默认配色（清空覆盖层）；用户主题 → 载入其配色快照
   function set(t) {
-    const prevLight = isLight();
-    let nextId;
-    if (isUserId(t)) {
-      const ut = findUser(t.slice(5));
-      if (ut) {
-        activeId = 'user:' + ut.id;
-        applyBase(ut && ORDER.includes(ut.base) ? ut.base : DEFAULT);
-        saveCustom(ut.colors || {});
-        try { localStorage.setItem(KEY, activeId); } catch {}
-        applyCustom();
-        nextId = activeId;
-      } else {
-        t = DEFAULT; // 主题已被删除 → 回退默认主题
+    return freezeTransitionsDuring(() => {
+      const prevLight = isLight();
+      let nextId;
+      if (isUserId(t)) {
+        const ut = findUser(t.slice(5));
+        if (ut) {
+          activeId = 'user:' + ut.id;
+          applyBase(ut && ORDER.includes(ut.base) ? ut.base : DEFAULT);
+          saveCustom(ut.colors || {});
+          try { localStorage.setItem(KEY, activeId); } catch {}
+          applyCustom();
+          nextId = activeId;
+        } else {
+          t = DEFAULT; // 主题已被删除 → 回退默认主题
+        }
       }
-    }
-    if (!nextId) {
-      const b = ORDER.includes(t) ? t : DEFAULT;
-      activeId = b;
-      applyBase(b);
-      saveCustom({});
-      try { localStorage.setItem(KEY, b); } catch {}
-      applyCustom();
-      nextId = b;
-    }
-    const nextLight = isLight();
-    if (prevLight !== nextLight) {
-      try { window.BrowserPanel?.syncThemeColorScheme?.({ prevLight, nextLight }); } catch {}
-    }
-    notifyChange('theme');
-    return nextId;
+      if (!nextId) {
+        const b = ORDER.includes(t) ? t : DEFAULT;
+        activeId = b;
+        applyBase(b);
+        saveCustom({});
+        try { localStorage.setItem(KEY, b); } catch {}
+        applyCustom();
+        nextId = b;
+      }
+      const nextLight = isLight();
+      if (prevLight !== nextLight) {
+        try { window.BrowserPanel?.syncThemeColorScheme?.({ prevLight, nextLight }); } catch {}
+      }
+      notifyChange('theme');
+      return nextId;
+    });
   }
   function current() { return activeId; }
   // 当前主题是否为浅色族。mermaid 图主题、原生控件配色都按这个分支走 ——

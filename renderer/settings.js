@@ -1161,6 +1161,52 @@ const Settings = (() => {
     return preview;
   }
 
+  function syncCustomColorInputs(list) {
+    if (!list?.isConnected) return;
+    const box = list.querySelector('#set-custom-colors');
+    if (!box || !box.open) return;
+    const custom = Theme.getCustom ? Theme.getCustom() : { accent: Theme.getAccent ? Theme.getAccent() : '' };
+    const fields = Theme.getFields ? Theme.getFields() : { accent: { label: '强调色', group: '' } };
+    const FALLBACKS = {
+      accent: '#4f9cd6', green: '#6aab73', red: '#d16969',
+      bg: '#1e1e1e', bgPanel: '#191919', bgHover: '#2a2a2a', bgSelected: '#2d4f6b', bgInput: '#232323', panelStrong: '#202020',
+      text: '#b8b8b8', textBright: '#e4e4e4', textDim: '#808080', editorText: '#c8c8c8', codeText: '#e8c98a',
+      border: '#101010', borderMid: '#3a3a3a', btnBorder: '#333333',
+    };
+    // body 才是主题变量真源（body.theme-* 与 inline 覆盖层都在这里）；单次快照避免逐项 getComputedStyle 强制样式重算。
+    const bodyStyle = typeof getComputedStyle === 'function' ? getComputedStyle(document.body) : null;
+    const currentColor = key => {
+      const css = fields[key]?.css;
+      const raw = css && bodyStyle ? String(bodyStyle.getPropertyValue(css) || '').trim() : '';
+      if (raw && /^#[0-9a-f]{3,8}$/i.test(raw)) return raw;
+      if (raw) {
+        const rgb = raw.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+        const srgb = raw.match(/^color\(srgb\s+([\d.e+-]+)\s+([\d.e+-]+)\s+([\d.e+-]+)/);
+        const channels = rgb ? rgb.slice(1, 4).map(Number) : srgb ? srgb.slice(1, 4).map(v => Number(v) * 255) : null;
+        if (channels) return '#' + channels.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+      }
+      return custom[key] || FALLBACKS[key] || '#888888';
+    };
+    box.querySelectorAll('.custom-theme-row').forEach((row) => {
+      const input = row.querySelector('.ct-color');
+      if (!input) return;
+      const next = currentColor(row.dataset.field);
+      if (input.value !== next) input.value = next;
+    });
+  }
+
+  function syncThemeSelection(list, targetId) {
+    if (!list?.isConnected) return;
+    const cur = targetId || Theme.current();
+    list.querySelectorAll('.theme-opt').forEach((btn) => {
+      const id = btn.dataset.ut ? 'user:' + btn.dataset.ut : btn.dataset.th;
+      const selected = id === cur;
+      btn.classList.toggle('sel', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+    });
+    syncCustomColorInputs(list);
+  }
+
   function renderTheme(list) {
     if (!list.isConnected) return;
     const colorsOpen = list.querySelector('#set-custom-colors')?.open;
@@ -1268,7 +1314,7 @@ const Settings = (() => {
         if (choice.id === Theme.current()) return;
         const focus = document.activeElement === button;
         Theme.set(choice.id);
-        renderTheme(list);
+        syncThemeSelection(list, choice.id);
         if (focus) list.querySelector('.theme-opt.sel')?.focus({ preventScroll: true });
       };
       if (choice.userId) {
@@ -1313,6 +1359,9 @@ const Settings = (() => {
         renderTheme(list);
       };
     }
+    const colorsBox = list.querySelector('#set-custom-colors');
+    if (colorsBox) colorsBox.addEventListener('toggle', () => syncCustomColorInputs(list));
+    syncCustomColorInputs(list);
     list.querySelectorAll('.custom-theme-row').forEach((row) => {
       const key = row.dataset.field;
       const input = row.querySelector('.ct-color');
@@ -4105,6 +4154,11 @@ const Settings = (() => {
     d.textContent = s == null ? '' : String(s);
     return d.innerHTML;
   }
+
+  window.addEventListener('myide:theme-change', () => {
+    const list = document.getElementById('set-list');
+    if (list && list.querySelector('.theme-options')) syncThemeSelection(list);
+  });
 
   return { open, editShortcut };
 })();

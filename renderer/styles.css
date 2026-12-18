@@ -87,6 +87,13 @@ button, input, select, textarea { accent-color: var(--accent); }
 input:focus-visible, textarea:focus-visible, select:focus-visible,
 .cm-content:focus, .cm-content:focus-visible { outline: none; }
 html, body { height: 100%; overflow: hidden; }
+/* 切换主题瞬间冻结全页 250+ 条颜色/阴影过渡，避免 --disable-gpu 软件渲染连续整屏重绘 15~20 帧 */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
 body {
   color-scheme: dark;
   background: var(--bg);

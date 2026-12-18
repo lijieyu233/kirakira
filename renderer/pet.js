@@ -1365,8 +1365,15 @@ const Pet = (() => {
     });
 
     if (typeof MutationObserver === 'function') {
-      const mo = new MutationObserver(() => {
-        if (isFullscreen()) hideBubble();
+      let lastFs = isFullscreen();
+      const mo = new MutationObserver((mutations) => {
+        const nextFs = isFullscreen();
+        const fromBodyOnly = !mutations || !mutations.length || mutations.every((m) => m.target === document.body);
+        // body.className 平时频繁变化（主题、全屏类等）；非全屏变化且不来自 #ai-panel 时位置没变，
+        // 继续 applyPosition() 会在每次切主题时用 getBoundingClientRect 强制整页回流。
+        if (fromBodyOnly && nextFs === lastFs) return;
+        lastFs = nextFs;
+        if (nextFs) hideBubble();
         applyPosition();
       });
       mo.observe(document.body, { attributes: true, attributeFilter: ['class'] });

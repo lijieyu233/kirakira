@@ -160,8 +160,17 @@ const ThemeFX = (() => {
     }
   }
 
-  function sync() {
+  let lastSyncKey = '';
+  function computeSyncKey() {
+    if (typeof document === 'undefined' || !document || !document.body) return '';
+    return `${document.body.className}|${prefersReducedMotion() ? 1 : 0}|${registry.size}`;
+  }
+
+  function sync(force = false) {
     if (typeof document === 'undefined' || !document || !document.body) return;
+    const key = computeSyncKey();
+    if (!force && key === lastSyncKey) return;
+    lastSyncKey = key;
     for (const styleClass of [...mounted.keys()]) {
       if (!isActive(styleClass)) unmountOne(styleClass);
     }
@@ -179,7 +188,7 @@ const ThemeFX = (() => {
       mount: handler.mount,
       unmount: typeof handler.unmount === 'function' ? handler.unmount : null,
     });
-    sync();
+    sync(true);
     return () => unregister(styleClass);
   }
 
@@ -193,22 +202,23 @@ const ThemeFX = (() => {
   }
 
   function bindEvents() {
-    window.addEventListener('myide:theme-change', sync);
-    window.addEventListener('myide:style-level-change', sync);
-    window.addEventListener('myide:motion-change', sync);
+    const onStateEvent = () => sync(false);
+    window.addEventListener('myide:theme-change', onStateEvent);
+    window.addEventListener('myide:style-level-change', onStateEvent);
+    window.addEventListener('myide:motion-change', onStateEvent);
     try {
-      window.Theme?.onChange?.(sync);
+      window.Theme?.onChange?.(onStateEvent);
     } catch {}
     try {
       const mq = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
       if (mq && typeof mq.addEventListener === 'function') {
-        mq.addEventListener('change', sync);
+        mq.addEventListener('change', onStateEvent);
       }
     } catch {}
     if (typeof MutationObserver === 'function' && document.body) {
       const obs = new MutationObserver(() => {
         if (typeof document === 'undefined' || !document || !document.body) return;
-        sync();
+        sync(false);
       });
       obs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     }
@@ -221,7 +231,7 @@ const ThemeFX = (() => {
     isInsideEditor,
     register,
     unregister,
-    sync,
+    sync: () => sync(true),
     mountedStyles,
   };
 })();

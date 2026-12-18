@@ -304,9 +304,11 @@ const Motion = (() => {
     const wrapped = function (...args) {
       const nextId = args[0];
       const sameTheme = typeof Theme.current === 'function' && nextId === Theme.current();
+      const isSoftwareRender = !!document.documentElement?.classList?.contains('software-render');
       const canAnimate =
         effectiveLevel() === 'standard' &&
         !sameTheme &&
+        !isSoftwareRender && // --disable-gpu 软件渲染下跳过根文档 View Transition，避免 CPU 全窗截屏卡顿
         !document.hidden &&
         !isNativeBrowserViewVisible() &&
         typeof document.startViewTransition === 'function' &&
@@ -362,7 +364,7 @@ const Motion = (() => {
   function bindGlobalObservers() {
     // 主题点击坐标捕获（供 View Transition 计算扩散原点）
     document.addEventListener('pointerdown', (e) => {
-      const target = e.target && e.target.closest ? e.target.closest('#theme-menu button[data-theme], .theme-opt[data-theme]') : null;
+      const target = e.target && e.target.closest ? e.target.closest('#theme-menu button[data-theme], .theme-opt[data-theme], .theme-opt[data-th], .theme-opt[data-ut]') : null;
       if (target) {
         lastThemeClick = { x: e.clientX, y: e.clientY, ts: Date.now() };
       }

@@ -1450,23 +1450,72 @@ MI.MermaidLayout = (() => {
 let mermaidSyncInstalled = false;
 let mermaidSyncedSignature = null;
 let mermaidSyncQueued = false;
+let mermaidRepaintGeneration = 0;
+let mermaidRepaintRaf = 0;
+let mermaidRepaintTimer = 0;
 function scheduleMermaidThemeRepaint() {
   if (mermaidSyncQueued) return;
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  // theme-switching 类移除也会触发 MutationObserver；同签名必须直接忽略，
+  // 否则会递增 generation 把上一主题还在分帧的第二批队列无故取消。
+  if (MI.MermaidLayout.currentTheme() === mermaidSyncedSignature) return;
   mermaidSyncQueued = true;
-  Promise.resolve().then(() => {
+  const generation = ++mermaidRepaintGeneration;
+  const run = () => {
     mermaidSyncQueued = false;
+    mermaidRepaintRaf = 0;
+    if (mermaidRepaintTimer) { clearTimeout(mermaidRepaintTimer); mermaidRepaintTimer = 0; }
+    if (generation !== mermaidRepaintGeneration) return;
     if (typeof document === 'undefined' || !document.documentElement) return;
     const nextSig = MI.MermaidLayout.currentTheme();
     if (nextSig === mermaidSyncedSignature) return;
     mermaidSyncedSignature = nextSig;
     MI.MermaidLayout.clearCache();
+    const targets = [];
     document.querySelectorAll('.md-view .mermaid-box[data-mermaid-source]').forEach((box) => {
-      if (typeof box.__mmdRepaint === 'function') box.__mmdRepaint();
+      if (!box.closest?.('.hidden, [hidden]') && typeof box.__mmdRepaint === 'function') targets.push(box.__mmdRepaint);
     });
     document.querySelectorAll('.cm-md-mermaid-card').forEach((card) => {
-      if (typeof card.__cmMmdRepaint === 'function') card.__cmMmdRepaint();
+      if (!card.closest?.('.hidden, [hidden]') && typeof card.__cmMmdRepaint === 'function') targets.push(card.__cmMmdRepaint);
     });
-  });
+    if (!targets.length) return;
+    if (targets.length <= 2) {
+      targets.forEach((fn) => fn());
+      return;
+    }
+    // 多图同帧上色会和首帧绘制抢预算：每帧最多重绘 2 张，先保证主题切换后首屏图立刻完成。
+    let cursor = 0;
+    const batch = () => {
+      mermaidRepaintTimer = 0;
+      if (generation !== mermaidRepaintGeneration) return;
+      for (let i = 0; i < 2 && cursor < targets.length; i++) {
+        try { targets[cursor++](); } catch {}
+      }
+      if (cursor >= targets.length) return;
+      if (typeof requestAnimationFrame === 'function') mermaidRepaintRaf = requestAnimationFrame(() => { mermaidRepaintRaf = 0; mermaidRepaintTimer = setTimeout(batch, 0); });
+      else mermaidRepaintTimer = setTimeout(batch, 0);
+    };
+    batch();
+  };
+  // rAF 让出当前任务，等首帧绘制完成后再 setTimeout(0) 合并派发；隐藏窗口 rAF 暂停时用 100ms 兜底避免永久卡住队列。
+  if (typeof requestAnimationFrame === 'function') {
+    mermaidRepaintRaf = requestAnimationFrame(() => {
+      mermaidRepaintRaf = 0;
+      if (mermaidRepaintTimer) { clearTimeout(mermaidRepaintTimer); mermaidRepaintTimer = 0; }
+      mermaidRepaintTimer = setTimeout(run, 0);
+    });
+    if (!mermaidRepaintTimer) {
+      mermaidRepaintTimer = setTimeout(() => {
+        if (generation !== mermaidRepaintGeneration || !mermaidSyncQueued) return;
+        try { if (mermaidRepaintRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(mermaidRepaintRaf); } catch {}
+        mermaidRepaintRaf = 0;
+        mermaidRepaintTimer = 0;
+        run();
+      }, 100);
+    }
+  } else {
+    mermaidRepaintTimer = setTimeout(run, 0);
+  }
 }
 function ensureMermaidThemeSync() {
   if (mermaidSyncInstalled || typeof window === 'undefined' || typeof document === 'undefined') return;

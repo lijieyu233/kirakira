@@ -28,7 +28,7 @@ window.RemotePanel = (() => {
   let profileQuery = '', tunnelPopover = null, tunnelCreateOpen = false, tunnelDraftType = 'L';
   let sessionMenu = null, sideMoreOpen = false, transfersOpen = false;
   const sessions = new Map(), terminals = new Map(), jobs = new Map(), collapsedProfileGroups = {}, tunnelsBySession = new Map();
-  let fitFrame = 0, appearanceDirty = false, plus = null;
+  let fitFrame = 0, appearanceDirty = false, appearanceRaf = 0, plus = null;
   // sizes：路径 → 字节。由「算大小」按钮填充（2026-10-29），刷新目录不丢。
   const panes = { local: { side: 'local', path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null, sort: { key: 'name', dir: 'asc' } }, remote: { side: 'remote', path: '', entries: [], selected: new Set(), serial: 0, sizes: new Map(), anchor: null, sort: { key: 'name', dir: 'asc' } } };
   const formatFileStatus = pane => pane.selected.size > 0
@@ -702,7 +702,16 @@ window.RemotePanel = (() => {
   }
   function requestAppearance() {
     appearanceDirty = true;
-    if (visible) syncTerminalAppearance();
+    if (!visible || !terminals.size) return;
+    if (appearanceRaf) return;
+    const run = () => {
+      appearanceRaf = 0;
+      if (!appearanceDirty || !visible || !terminals.size) return;
+      syncTerminalAppearance();
+    };
+    // 主题切换会先动 body class 再写 inline 变量，合并到下一帧再读样式，避免半更新状态反复 getComputedStyle 重排。
+    if (typeof requestAnimationFrame === 'function') appearanceRaf = requestAnimationFrame(run) || 1;
+    else Promise.resolve().then(run);
   }
   function mountTerminal(id,sessionId,opened=false){
     if(terminals.has(id))return terminals.get(id);
