@@ -1071,6 +1071,7 @@ function initMermaidInteractive() {
     let hoverTarget = null;
     let lastResult = null;
     let minimapCollapsed = false;
+    let lastClearAt = 0;
     try {
       minimapCollapsed = localStorage.getItem(MINIMAP_COLLAPSED_KEY) === '1';
     } catch {}
@@ -1084,6 +1085,7 @@ function initMermaidInteractive() {
     inspector.addEventListener('click', stopEvt);
     inspector.addEventListener('dblclick', stopEvt);
     inspector.addEventListener('mousedown', stopEvt);
+    inspector.addEventListener('pointerdown', stopEvt);
     inspector.addEventListener('wheel', stopEvt, { passive: true });
     box.appendChild(inspector);
 
@@ -1094,6 +1096,7 @@ function initMermaidInteractive() {
     minimapWrap.addEventListener('click', stopEvt);
     minimapWrap.addEventListener('dblclick', stopEvt);
     minimapWrap.addEventListener('mousedown', stopEvt);
+    minimapWrap.addEventListener('pointerdown', stopEvt);
 
     const minimapCard = document.createElement('div');
     minimapCard.className = 'mmd-minimap';
@@ -1460,6 +1463,7 @@ function initMermaidInteractive() {
       relOpen = false;
       selection = null;
       recomputeAndPaint();
+      lastClearAt = Date.now();
       return true;
     }
 
@@ -1629,6 +1633,7 @@ function initMermaidInteractive() {
     return {
       get graph() { return graph; },
       hasSelection: () => Boolean(selection),
+      wasRecentlyCleared: (ms = 450) => lastClearAt > 0 && (Date.now() - lastClearAt) < ms,
       getSelection: () => (selection ? { ...selection } : null),
       setSelection,
       clearSelection,

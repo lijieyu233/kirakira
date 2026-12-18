@@ -1663,6 +1663,7 @@ MI.showSvgFullscreen = function (svgEl, opts) {
       if (e.target === stage || e.target === card) ix.clearSelection();
       return;
     }
+    if (ix && ix.wasRecentlyCleared && ix.wasRecentlyCleared(450)) return;
     if (e.target === stage) close();
   });
   window.addEventListener('keydown', onKey);

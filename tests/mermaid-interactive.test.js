@@ -247,5 +247,117 @@ ok('jsdom 全屏交互挂载：点击节点高亮、极净隐藏、关系小卡�
   assert.equal(doc.querySelector('.svg-fullscreen'), null, '第 2 次 Esc 关闭全屏');
 });
 
+ok('样式表：全屏浮层与 Mermaid 悬浮控制条声明 -webkit-app-region: no-drag，避免被无边框标题栏拖拽区吞掉焦点', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'renderer', 'styles.css'), 'utf8');
+  const hasNoDrag = (block) => /-webkit-app-region\s*:\s*no-drag\s*;/.test(block);
+  const rules = [
+    ['.md-table-fullscreen', /^\.md-table-fullscreen\s*\{([^}]*)\}/m],
+    ['.img-lightbox, .svg-fullscreen', /^\.img-lightbox\s*,\s*\.svg-fullscreen\s*\{([^}]*)\}/m],
+    ['.mmd-inspector', /^\.mmd-inspector\s*\{([^}]*)\}/m],
+    ['.mmd-ix-bar', /^\.mmd-ix-bar\s*\{([^}]*)\}/m],
+    ['.mmd-ix-mode-btn 组', /^\.mmd-ix-mode-btn[\s\S]*?\{([^}]*)\}/m],
+  ];
+  for (const [name, re] of rules) {
+    const m = re.exec(css);
+    assert.ok(m, `未找到 ${name} 规则块`);
+    assert.ok(hasNoDrag(m[1]), `${name} 规则块缺少 -webkit-app-region: no-drag`);
+  }
+});
+
+ok('jsdom 全屏交互：.mmd-inspector 拦截 mousedown 与 pointerdown 不冒泡到 .svg-fs-stage', () => {
+  const doc = dom.window.document;
+  doc.body.innerHTML = '';
+  const code = `flowchart LR
+  A["甲"] -->|边| B["乙"]`;
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 400 200');
+  svg.innerHTML = `
+    <g class="edgePaths"><path id="L_A_B_0" class="flowchart-link" d="M 120 100 L 240 100"/></g>
+    <g class="edgeLabels"><g class="edgeLabel"><g class="label" data-id="L_A_B_0"><text>边</text></g></g></g>
+    <g class="nodes">
+      <g class="node" id="flowchart-A-0" data-id="A" transform="translate(80,100)"><rect x="-40" y="-20" width="80" height="40"/><text>甲</text></g>
+      <g class="node" id="flowchart-B-1" data-id="B" transform="translate(280,100)"><rect x="-40" y="-20" width="80" height="40"/><text>乙</text></g>
+    </g>
+  `;
+  MI.showSvgFullscreen(svg, { code });
+  const fsBox = doc.querySelector('.svg-fullscreen');
+  const stage = fsBox.querySelector('.svg-fs-stage');
+  const fsSvg = fsBox.querySelector('.svg-fs-card svg');
+  fsSvg.querySelector('[data-mmd-ix-id="A"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+  const inspector = fsBox.querySelector('.mmd-inspector');
+  assert.equal(inspector.hidden, false, '选中后悬浮条出现');
+  let bubbled = 0;
+  const onBubble = () => { bubbled++; };
+  stage.addEventListener('mousedown', onBubble);
+  stage.addEventListener('pointerdown', onBubble);
+  inspector.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  inspector.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true, cancelable: true }));
+  const clearBtn = inspector.querySelector('[data-ix-clear]');
+  clearBtn.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  clearBtn.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true, cancelable: true }));
+  assert.equal(bubbled, 0, 'mousedown/pointerdown 不应冒泡到 .svg-fs-stage');
+
+  // 收尾：第 1 次 Esc 清选中，第 2 次 Esc 关闭全屏
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(doc.querySelector('.svg-fullscreen'), null, '测试收尾已关闭全屏');
+});
+
+ok('jsdom 全屏交互：清选中后快速再次点击 stage 不误退全屏，Escape 仍立即关闭', () => {
+  const doc = dom.window.document;
+  doc.body.innerHTML = '';
+  const code = `flowchart LR
+  A["甲"] -->|边| B["乙"]`;
+  const makeSvg = () => {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 400 200');
+    svg.innerHTML = `
+      <g class="edgePaths"><path id="L_A_B_0" class="flowchart-link" d="M 120 100 L 240 100"/></g>
+      <g class="edgeLabels"><g class="edgeLabel"><g class="label" data-id="L_A_B_0"><text>边</text></g></g></g>
+      <g class="nodes">
+        <g class="node" id="flowchart-A-0" data-id="A" transform="translate(80,100)"><rect x="-40" y="-20" width="80" height="40"/><text>甲</text></g>
+        <g class="node" id="flowchart-B-1" data-id="B" transform="translate(280,100)"><rect x="-40" y="-20" width="80" height="40"/><text>乙</text></g>
+      </g>
+    `;
+    return svg;
+  };
+
+  // 场景一：选中节点后连续两次快速点击 stage 空白
+  MI.showSvgFullscreen(makeSvg(), { code });
+  const fsBox = doc.querySelector('.svg-fullscreen');
+  const stage = fsBox.querySelector('.svg-fs-stage');
+  const fsSvg = fsBox.querySelector('.svg-fs-card svg');
+  fsSvg.querySelector('[data-mmd-ix-id="A"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const inspector = fsBox.querySelector('.mmd-inspector');
+  assert.equal(inspector.hidden, false, '选中后悬浮条出现');
+
+  stage.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.ok(!fsSvg.classList.contains('mmd-ix-has-sel'), '第 1 下清除了选中');
+  assert.equal(inspector.hidden, true, '第 1 下隐藏顶栏');
+  assert.ok(doc.querySelector('.svg-fullscreen'), '第 1 下保留全屏');
+
+  stage.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.ok(doc.querySelector('.svg-fullscreen'), '快速连点第 2 下不误退全屏');
+
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(doc.querySelector('.svg-fullscreen'), null, 'Escape 立即关闭全屏');
+
+  // 场景二：点击顶栏清除选中按钮 × 后立即点击 stage 空白
+  MI.showSvgFullscreen(makeSvg(), { code });
+  const fsBox2 = doc.querySelector('.svg-fullscreen');
+  const stage2 = fsBox2.querySelector('.svg-fs-stage');
+  const fsSvg2 = fsBox2.querySelector('.svg-fs-card svg');
+  fsSvg2.querySelector('[data-mmd-ix-id="A"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const inspector2 = fsBox2.querySelector('.mmd-inspector');
+  inspector2.querySelector('[data-ix-clear]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.ok(!fsSvg2.classList.contains('mmd-ix-has-sel'), '顶栏 × 清除了选中');
+  stage2.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  assert.ok(doc.querySelector('.svg-fullscreen'), '顶栏 × 后立即点击 stage 不误退全屏');
+
+  dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(doc.querySelector('.svg-fullscreen'), null, '收尾 Escape 立即关闭全屏');
+});
+
 console.log(`结果：${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

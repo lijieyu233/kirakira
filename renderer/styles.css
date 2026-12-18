@@ -2452,6 +2452,7 @@ textarea.editor {
   background: rgba(0, 0, 0, .64); backdrop-filter: blur(4px);
   display: flex; align-items: center; justify-content: center;
   padding: 14px;
+  -webkit-app-region: no-drag;
 }
 body.theme-light-family .md-table-fullscreen { background: rgba(15, 23, 42, .42); }
 .md-table-fs-card {
@@ -2642,6 +2643,7 @@ body.theme-light-family .zoom-bar {
 .img-lightbox, .svg-fullscreen {
   position: fixed; inset: 0; z-index: 9999; background: rgba(0, 0, 0, .88);
   display: flex;
+  -webkit-app-region: no-drag;
 }
 /* Mermaid / SVG 图表本身背景透明，全屏必须用不透明主题画布完全遮住底层编辑器与侧栏 */
 .svg-fullscreen { background: color-mix(in srgb, var(--bg, #171717) 96%, #000); }
@@ -2918,6 +2920,7 @@ body.motion-off .svg-fs-card svg.mmd-ix-ready .mmd-ix-flow {
   max-width: calc(100vw - 32px);
   display: flex; flex-direction: column; align-items: center;
   color: var(--text); font-size: 12px; user-select: none;
+  -webkit-app-region: no-drag;
 }
 .mmd-ix-bar {
   display: inline-flex; align-items: center; gap: 2px;
@@ -2927,6 +2930,7 @@ body.motion-off .svg-fs-card svg.mmd-ix-ready .mmd-ix-flow {
   border-radius: 10px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, .38);
   backdrop-filter: blur(12px);
+  -webkit-app-region: no-drag;
 }
 body.theme-light-family .mmd-ix-bar {
   background: color-mix(in srgb, var(--bg, #ffffff) 92%, var(--bg-panel, #f5f5f5));
@@ -2945,6 +2949,7 @@ body.theme-light-family .mmd-ix-bar {
   background: transparent; color: var(--text-dim); font: inherit; font-size: 12px; line-height: 1; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   transition: color .12s, background .12s;
+  -webkit-app-region: no-drag;
 }
 .mmd-ix-mode-btn:hover,
 .mmd-ix-op-btn:hover,
