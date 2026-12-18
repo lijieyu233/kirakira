@@ -1650,6 +1650,48 @@ ipcMain.handle('browser:translation-keys',(event,keys)=>{
   browserTranslationKeys=[...keys];return {ok:true};
 });
 const browserInteractions=require('./src/main/browser/browser-interactions').createService({directory:()=>path.join(app.getPath('userData'),'ai-browser-artifacts')});
+// 内置浏览器下载管理：与 AI 自动化下载共用 BROWSER_PARTITION；browserInteractions.isTrackingDownload
+// 负责让路，避免服务抢走 AI 正在追踪的下载导致其校验路径拿不到文件。
+const browserDownloads=require('./src/main/browser/browser-downloads').createService({
+  dataFile:()=>path.join(app.getPath('userData'),'browser-downloads.json'),
+  defaultDir:()=>app.getPath('downloads'),
+  getWindow:()=>mainWindow,
+  getWebContents:()=>(bwView||browserTabViews.active)?.webContents||null,
+  getSession:()=>session.fromPartition(BROWSER_PARTITION),
+  openPath:target=>shell.openPath(target),
+  showItemInFolder:target=>shell.showItemInFolder(target),
+  showOpenDialog:options=>mainWindow?dialog.showOpenDialog(mainWindow,options):dialog.showOpenDialog(options),
+  isIgnored:(source,item)=>browserInteractions.isTrackingDownload(source,item),
+});
+const isTrustedBrowserFrame=event=>event.sender===mainWindow?.webContents&&event.senderFrame===event.sender.mainFrame;
+ipcMain.handle('browser:downloads-list',(event)=>{
+  if(!isTrustedBrowserFrame(event))return {ok:false,error:'只能在 KiraKira 窗口查看下载'};
+  try{return browserDownloads.list();}catch(error){return {ok:false,error:String(error?.message||error)};}
+});
+ipcMain.handle('browser:downloads-settings-save',(event,patch)=>{
+  if(!isTrustedBrowserFrame(event))return {ok:false,error:'只能在 KiraKira 窗口设置下载'};
+  try{return browserDownloads.saveSettings(patch);}catch(error){return {ok:false,error:String(error?.message||error)};}
+});
+ipcMain.handle('browser:downloads-pick-dir',async(event)=>{
+  if(!isTrustedBrowserFrame(event))return {ok:false,error:'只能在 KiraKira 窗口设置下载'};
+  try{return await browserDownloads.pickDir();}catch(error){return {ok:false,error:String(error?.message||error)};}
+});
+ipcMain.handle('browser:downloads-control',(event,id,action)=>{
+  if(!isTrustedBrowserFrame(event))return {ok:false,error:'只能在 KiraKira 窗口操作下载'};
+  try{return browserDownloads.control(id,action);}catch(error){return {ok:false,error:String(error?.message||error)};}
+});
+ipcMain.handle('browser:downloads-open-file',async(event,id)=>{
+  if(!isTrustedBrowserFrame(event))return {ok:false,error:'只能在 KiraKira 窗口打开下载文件'};
+  try{return await browserDownloads.openFile(id);}catch(error){return {ok:false,error:String(error?.message||error)};}
+});
+ipcMain.handle('browser:downloads-show-in-folder',async(event,id)=>{
+  if(!isTrustedBrowserFrame(event))return {ok:false,error:'只能在 KiraKira 窗口定位下载文件'};
+  try{return await browserDownloads.showInFolder(id);}catch(error){return {ok:false,error:String(error?.message||error)};}
+});
+ipcMain.handle('browser:downloads-open-folder',async(event)=>{
+  if(!isTrustedBrowserFrame(event))return {ok:false,error:'只能在 KiraKira 窗口打开下载目录'};
+  try{return await browserDownloads.openFolder();}catch(error){return {ok:false,error:String(error?.message||error)};}
+});
 const browserNetwork=require('./src/main/browser/browser-network').createService();
 const browserFavicon=require('./src/main/browser/browser-favicon').createService();
 const browserColorScheme=require('./src/main/browser/browser-color-scheme').createService({nativeTheme,onError:error=>sendBrowserState({colorSchemeError:String(error.message||error)})});
@@ -6198,6 +6240,8 @@ ipcMain.handle('plugins:loadAll', () => {
 app.whenReady().then(async () => {
   await browserProxy.init();
   biliPurify.init();
+  // 在首次创建内置浏览器视图前挂上下载会话监听，确保首屏触发的下载也被管理
+  browserDownloads.bindSession(session.fromPartition(BROWSER_PARTITION));
   protocol.handle(HtmlPreview.SCHEME,request=>htmlPreview.handle(request));
   stateFile = path.join(app.getPath('userData'), 'my-ide-state.json');
   writeUsage(`===== 启动 version=${JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || '?'} electron=${process.versions.electron} node=${process.versions.node} =====\n`);

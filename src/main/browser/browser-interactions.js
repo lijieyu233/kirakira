@@ -109,6 +109,19 @@ function createService({directory,timeoutMs=5000,downloadStartMs=15000,downloadL
       }
 try{await command(wc,'Page.handleJavaScriptDialog',{accept,...(text!==undefined?{promptText:text}:{})});}catch(error){error.committed=true;throw error;}return {ok:true,committed:true,id,accepted:accept,note:'已处理原生网页弹窗；业务操作结果仍需读取网页核对。'};},
     downloads(context){return {ok:true,jobs:[...jobs.values()].filter(j=>j.scope===scope(context)).slice(-100).map(output)};},
+    // 普通下载服务接手 will-download 前调用：AI 任务仍在等待开始或刚超时进入宽限期的同一 URL，
+    // 必须留给本模块的监听器拦截/追踪，否则会被普通下载抢走保存路径导致 AI 下载拿不到文件。
+    isTrackingDownload(wc,item){
+      if(!wc||!item)return false;
+      const chain=(typeof item.getURLChain==='function'&&item.getURLChain())||[item.getURL?.()];
+      if(!Array.isArray(chain)||!chain.length)return false;
+      const now=Date.now();
+      for(const j of jobs.values()){
+        if(j.wc!==wc||!chain.includes(j.url))continue;
+        if(j.status==='waiting'||(j.lateUntil||0)>now)return true;
+      }
+      return false;
+    },
     start(wc,url,context,verify){
       verify();if(!isWcAlive(wc))throw fail('BROWSER_PAGE_CLOSED','原网页已关闭');if([...jobs.values()].filter(j=>['waiting','progressing','paused','interrupted','verifying'].includes(j.status)).length>=8)throw fail('BROWSER_DOWNLOAD_LIMIT','最多同时保留8个在途下载');
       while(jobs.size>=200){const entry=[...jobs].find(([,j])=>['completed','cancelled','failed'].includes(j.status));if(!entry)break;jobs.delete(entry[0]);}

@@ -390,6 +390,13 @@
         </div>
         <div class="bw-act-group">
           <button id="bw-favs-btn" type="button" class="vt-btn bw-favs-btn" title="收藏夹 (Ctrl+Shift+O)" aria-label="收藏夹" aria-pressed="false" aria-controls="bw-favs-panel"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 2.4l1.05 2.15 2.35.34-1.7 1.66.4 2.35-2.1-1.1-2.1 1.1.4-2.35-1.7-1.66 2.35-.34z"/><path d="M10 5.2h4M10 8.4h4M2.8 12.2h11.2"/></svg></button>
+          <button id="bw-downloads-btn" type="button" class="vt-btn bw-dl-btn" title="下载" aria-label="下载" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-downloads-panel">
+            <svg class="bw-dl-ring" viewBox="0 0 24 24" aria-hidden="true">
+              <circle class="bw-dl-ring-track" cx="12" cy="12" r="10"></circle>
+              <circle id="bw-dl-ring-fill" class="bw-dl-ring-fill" cx="12" cy="12" r="10" stroke-dasharray="62.83" stroke-dashoffset="62.83"></circle>
+            </svg>
+            <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.8M4.8 7.5 8 10.7l3.2-3.2M3 13h10"/></svg>
+          </button>
           <button id="bw-bili-purify" type="button" class="vt-btn bw-bili-purify-btn" title="B 站推荐净化" aria-label="B 站推荐净化" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-bili-purify-panel"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 3.2h11.2L9.4 8.1v4.2l-2.8 1.3V8.1z"/></svg><span class="bw-bili-purify-dot" aria-hidden="true"></span><span id="bw-bili-purify-badge" class="bw-bili-purify-badge" hidden>0</span></button>
           <button id="bw-proxy" type="button" class="vt-btn" title="浏览器代理" aria-label="浏览器代理" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-proxy-settings"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.8" fill="var(--bg-panel)"/><circle cx="10" cy="11" r="1.8" fill="var(--bg-panel)"/></svg></button>
           <button id="bw-dark" class="vt-btn" title="网页深色模式"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/></svg></button>
@@ -425,6 +432,35 @@
             <button id="bw-proxy-save" class="tb-btn primary" type="submit">保存</button>
           </div>
         </form>
+        <div id="bw-downloads-panel" class="bw-dl-panel" role="dialog" aria-label="下载管理器" hidden>
+          <div class="dl-head">
+            <div class="dl-head-title" id="bw-dl-title">下载</div>
+            <div class="dl-filter" role="tablist" aria-label="下载筛选">
+              <button id="bw-dl-filter-all" type="button" class="dl-filter-btn is-active" role="tab" aria-selected="true" data-dl-filter="all">全部</button>
+              <button id="bw-dl-filter-active" type="button" class="dl-filter-btn" role="tab" aria-selected="false" data-dl-filter="active">进行中</button>
+            </div>
+            <span class="dl-head-spacer"></span>
+            <button id="bw-dl-clear-done" type="button" class="dl-icon-btn" title="清空已完成" aria-label="清空已完成"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 4.2h10.8M6 4.2V2.8h4v1.4M4 4.2l.7 9h6.6l.7-9M6.5 6.8v4.2M9.5 6.8v4.2"/></svg></button>
+            <button id="bw-dl-toggle-settings" type="button" class="dl-icon-btn" title="保存设置" aria-label="保存设置" aria-expanded="false" aria-controls="bw-dl-settings"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="1.9"/><path d="M6.66 3.86L6.76 2.18L9.24 2.18L9.34 3.86L10.91 4.77L12.42 4.02L13.66 6.16L12.25 7.1L12.25 8.9L13.66 9.84L12.42 11.98L10.91 11.23L9.34 12.14L9.24 13.82L6.76 13.82L6.66 12.14L5.09 11.23L3.58 11.98L2.34 9.84L3.75 8.9L3.75 7.1L2.34 6.16L3.58 4.02L5.09 4.77Z"/></svg></button>
+          </div>
+          <div id="bw-dl-settings" class="dl-settings" hidden>
+            <div class="dl-set-row">
+              <div class="dl-set-label">保存至</div>
+              <div class="dl-dir-row">
+                <span id="bw-dl-dir-path" class="dl-dir-path" title=""></span>
+                <button id="bw-dl-pick-dir" type="button" class="dl-text-btn">更改目录</button>
+              </div>
+            </div>
+            <label class="dl-check-row" for="bw-dl-ask-check">
+              <input id="bw-dl-ask-check" type="checkbox">
+              <span>每次下载前询问保存位置</span>
+            </label>
+          </div>
+          <div id="bw-dl-list" class="dl-list" role="list"></div>
+          <div class="dl-foot">
+            <button id="bw-dl-open-folder" type="button" class="dl-foot-btn"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.2a1 1 0 0 1 1-1h3l1.3 1.5H13a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg><span>打开下载文件夹</span></button>
+          </div>
+        </div>
         <form id="bw-bili-purify-panel" class="bw-bili-purify-panel" role="dialog" aria-labelledby="bp-title" hidden>
           <div class="bp-head">
             <div class="bp-head-title">
@@ -862,6 +898,7 @@
 <script src="file-locks.js"></script>
 <script src="settings.js"></script>
 <script src="browser-tabs.js"></script>
+<script src="browser-downloads.js"></script>
 <script src="browser.js"></script>
 <script src="study-prompts.js"></script>
 <script src="study.js"></script>

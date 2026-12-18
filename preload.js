@@ -547,6 +547,19 @@ contextBridge.exposeInMainWorld('myIDE', {
     onToolShortcut: cb=>ipcRenderer.on('browser:tool-shortcut',(_event,id)=>cb(id)),
     // 主进程推送的页面状态（url/title/loading/canBack/canFwd/progress/err）
     onState: (cb) => ipcRenderer.on('browser:state', (_e, s) => cb(s)),
+    // 内置浏览器下载管理（主进程统一接管 will-download 并落盘历史）
+    getDownloads: () => ipcRenderer.invoke('browser:downloads-list'),
+    saveDownloadSettings: (patch) => ipcRenderer.invoke('browser:downloads-settings-save', patch),
+    pickDownloadDir: () => ipcRenderer.invoke('browser:downloads-pick-dir'),
+    controlDownload: (id, action) => ipcRenderer.invoke('browser:downloads-control', id, action),
+    openDownloadFile: (id) => ipcRenderer.invoke('browser:downloads-open-file', id),
+    showDownloadInFolder: (id) => ipcRenderer.invoke('browser:downloads-show-in-folder', id),
+    openDownloadFolder: () => ipcRenderer.invoke('browser:downloads-open-folder'),
+    onDownloadsState: (cb) => {
+      const fn = (_e, state) => cb(state);
+      ipcRenderer.on('browser:downloads-state', fn);
+      return () => ipcRenderer.removeListener('browser:downloads-state', fn);
+    },
   },
   appInfo: () => ipcRenderer.invoke('app:info'),
   db: {

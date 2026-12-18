@@ -1919,6 +1919,7 @@ const BrowserPanel = (() => {
     '#ctx-submenu:not(.hidden)',
     '#bw-dd:not(.hidden)',
     '#bw-proxy-settings:not([hidden])',
+    '#bw-downloads-panel:not([hidden])',
     '#bw-bili-purify-panel:not([hidden])',
     '#theme-menu:not([hidden])',
     '#space-switcher-menu:not([hidden])',
@@ -1958,6 +1959,7 @@ const BrowserPanel = (() => {
     '#ctx-submenu:not(.hidden)',
     '#bw-dd:not(.hidden)',
     '#bw-proxy-settings:not([hidden])',
+    '#bw-downloads-panel:not([hidden])',
     '#bw-bili-purify-panel:not([hidden])',
     '#theme-menu:not([hidden])',
     '#space-switcher-menu:not([hidden])',
@@ -2456,6 +2458,10 @@ const BrowserPanel = (() => {
     if (restoreFocus) proxyButton.focus({ preventScroll: true });
     syncOverlay();
   }
+  // 下载弹层与代理设置/净化/地址栏下拉互斥：都绝对定位在工具栏右下方，同屏会互相盖住
+  const closeDownloadsPanel = (restoreFocus) => {
+    try { window.BrowserDownloads?.close?.(restoreFocus); } catch {}
+  };
 
   function initProxySettings() {
     proxyForm = document.getElementById('bw-proxy-settings');
@@ -2484,6 +2490,7 @@ const BrowserPanel = (() => {
         refresh();
         closeDd();
         closeBiliPurifyPanel();
+        closeDownloadsPanel();
         proxyForm.hidden = false;
         proxyButton.setAttribute('aria-expanded', 'true');
         syncOverlay();
@@ -2861,6 +2868,7 @@ const BrowserPanel = (() => {
       hydrateForm();
       closeDd();
       closeProxySettings();
+      closeDownloadsPanel();
       biliPurifyForm.hidden = false;
       biliPurifyBtn.classList.add('active');
       biliPurifyBtn.setAttribute('aria-expanded', 'true');
@@ -3313,6 +3321,7 @@ const BrowserPanel = (() => {
   function renderDd(q) {
     const s = String(q || '').trim().toLowerCase();
     if(!s){closeDd();return;}
+    closeDownloadsPanel();
     const src = [
       ...favs().map((f) => ({ url: f.url, title: f.title, fav: true })),
       ...history().map((h) => ({ url: h.url, title: h.title, fav: false })),
@@ -4564,6 +4573,10 @@ const BrowserPanel = (() => {
     initDarkMode();
     initProxySettings();
     initBiliPurifySettings();
+    window.BrowserDownloads?.init?.({
+      onBeforeOpen: () => { closeProxySettings(); closeBiliPurifyPanel?.(); closeDd(); },
+      onVisibilityChange: () => syncOverlay(),
+    });
     devTabStore = BrowserTabs.create(localStorage);
     // 开发空间浏览器标签：全局独立（@global），切项目不清空；同时接管旧版按项目记录（adoptLegacySession）。
     devTabStore.load(window.App?.root || null);
@@ -4881,6 +4894,7 @@ const BrowserPanel = (() => {
     observeOverlayAttr(document.getElementById('ctx-submenu'), ['class', 'hidden', 'style']);
     observeOverlayAttr(ddEl, ['class', 'hidden']);
     observeOverlayAttr(document.getElementById('bw-proxy-settings'), ['hidden', 'class']);
+    observeOverlayAttr(document.getElementById('bw-downloads-panel'), ['hidden', 'class']);
     observeOverlayAttr(document.getElementById('bw-bili-purify-panel'), ['hidden', 'class']);
     observeOverlayAttr(document.getElementById('theme-menu'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('space-switcher-menu'), ['hidden', 'class', 'style']);
