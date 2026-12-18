@@ -93,7 +93,7 @@ const Viewer = (() => {
     if(!paneLayout?.groups.includes(group)||Modal.stack.length)return;
     closeFind();usePane(group);previewSequence++;previewFeedback='';focusedTabId=activeTabId;
     refreshPanes();window.Session?.save();const tab=currentTab();refreshSelectionStatus();
-    App.updateStatusbar({file:tab?.path||'',lines:tab?.content?.split('\n').length||0,encoding:tab?formatLabel(tab):'',encodingEnabled:!!tab&&canChooseEncoding(tab),eol:tab?.eol||null});
+    App.updateStatusbar({file:tab?.path||'',lines:tab?tabLineCount(tab):0,encoding:tab?formatLabel(tab):'',encodingEnabled:!!tab&&canChooseEncoding(tab),eol:tab?.eol||null});
     App.refreshOutline(tab);try{window.AiPanel?.followActive();}catch{}
   }
   function focusPaneByIndex(index){const group=paneLayout?.groups[index];if(group){focusPane(group);focusEditor();return true;}return false;}
@@ -371,14 +371,29 @@ const Viewer = (() => {
     const token = ++sizeToken;
     const current = tab || currentTab();
     const path = current?.path || '';
-    // 先立刻清掉上一个文件的大小，避免新文件短暂显示旧值
-    App.updateStatusbar({ bytes: null });
+    // 已知大小且未改写：把磁盘 stat 延后到微任务/空闲，先不阻塞切标签同步帧。
+    const hasKnownSize = current && Number.isFinite(current.size) && !current.dirty && !current.saveError;
+    if (hasKnownSize) {
+      await new Promise((resolve) => {
+        const task = () => resolve();
+        if (typeof window.requestIdleCallback === 'function') {
+          try { window.requestIdleCallback(task, { timeout: 300 }); return; } catch {}
+        }
+        if (typeof queueMicrotask === 'function') { queueMicrotask(task); return; }
+        Promise.resolve().then(task);
+      });
+      if (token !== sizeToken || (tab || currentTab()) !== current) return;
+    } else {
+      // 先立刻清掉上一个文件的大小，避免新文件短暂显示旧值
+      App.updateStatusbar({ bytes: null });
+    }
     if (!path) return;
     let info = null;
     try { info = await window.myIDE?.fs?.fileSize?.(path); } catch { info = null; }
     // 期间又切了文件 / 同一文件被重新打开：这份结果作废
     if (token !== sizeToken || (tab || currentTab()) !== current) return;
     if (info?.ok) {
+      if (!current.dirty) current.size = info.size;
       // 有未保存修改时明确标注，避免用户拿脏缓冲的大小当真
       App.updateStatusbar({ bytes: info.size, sizeNote: current.dirty ? '磁盘上的值，未保存修改不含在内' : '' });
     }
@@ -413,6 +428,7 @@ const Viewer = (() => {
         return { ok: false, errorCode: r.errorCode || 'READ_FAILED' };
       }
       tab.content = r.content; tab.encoding = r.encoding || encoding; tab.diskVersion = r.version;
+      bumpTabContentRev(tab); evictMdViewCacheForTab(tab.id);
       // 记住「从磁盘读进来时本来就有内容」：保存前的空内容保护据此判断
       // 「是不是把有内容的文件清空了」（见 saveSnapshot 里的 EMPTY_GUARD）。
       tab.__hadContent = String(r.content || '').trim() !== ''; tab.__loadRevision = tab.editRevision;
@@ -948,6 +964,7 @@ const Viewer = (() => {
     else if (r.binary) { tab.binary = true; tab.mode = 'error'; }
     else {
       tab.content = r.content;
+      bumpTabContentRev(tab); evictMdViewCacheForTab(tab.id);
       // 同 loadTab：记录「读进来时是否有内容」，供保存前的空内容保护判断
       tab.__hadContent = String(r.content || '').trim() !== ''; tab.__loadRevision = tab.editRevision;
       tab.diskVersion = r.version;
@@ -1313,6 +1330,7 @@ const Viewer = (() => {
     }
     for (const child of [...viewer.children]) child.previewDispose?.();
     viewer.replaceChildren();
+    clearMdViewCache();
     tabWorkspaces.set(currentWorkspaceKey, {
       tabs: tabs.slice(),
       activeTabId,
@@ -1372,6 +1390,7 @@ const Viewer = (() => {
     activeTabId = null;
     focusedTabId = null;
     if (cmApi) { cmApi.destroy(); cmApi = null; }
+    clearMdViewCache();
     for (const child of [...viewer.children]) child.previewDispose?.();
     viewer.innerHTML = '';
     syncEmptyState();
@@ -1391,6 +1410,7 @@ const Viewer = (() => {
     const groupAt=sameGroup.indexOf(current);
     const successor=removed.has(current) ? sameGroup.slice(groupAt+1).find(t=>!removed.has(t)) || sameGroup.slice(0,groupAt).reverse().find(t=>!removed.has(t)) : current;
     for(const tab of selected)releaseBookShells(tab);
+    for(const tab of selected){evictMdViewCacheForTab(tab.id);if(renderedMdView&&renderedMdView.tabId===tab.id){try{renderedMdView.node?.remove?.();}catch{}renderedMdView=null;}}
     for(let i=tabs.length-1;i>=0;i--)if(removed.has(tabs[i]))tabs.splice(i,1);
     if(paneLayout?.visible&&removed.has(current)){activeTabId=null;renderView();}
     else activeTabId=successor?.id ?? null;
@@ -1995,6 +2015,116 @@ const Viewer = (() => {
     focusedTabId=target.id;for(const button of (paneFor(target)?.strip||tabScroll).querySelectorAll('[role="tab"]'))button.tabIndex=Number(button.dataset.tabId)===target.id?0:-1;
     const button=tabButton(target.id);button?.focus({preventScroll:true});revealTab(target.id);
   }
+  // ---------- 标签同步热路径与 Markdown 预览 DOM 缓存 ----------
+  // 切标签时 renderViewBody 需要行数；每次 split('\n') 在大文档上是纯同步开销，
+  // 按 tab 惰性缓存，内容变更时清掉。
+  function updateTabLineCount(tab) {
+    if (!tab) return 0;
+    tab.lineCount = tab.content ? String(tab.content).split('\n').length : 0;
+    return tab.lineCount;
+  }
+  function tabLineCount(tab) {
+    if (!tab) return 0;
+    if (tab.lineCount == null) return updateTabLineCount(tab);
+    return tab.lineCount;
+  }
+  function bumpTabContentRev(tab) {
+    if (!tab) return 0;
+    tab.contentRev = (tab.contentRev || 0) + 1;
+    tab.lineCount = null;
+    return tab.contentRev;
+  }
+  // 主题/风格签名：切主题后缓存必须立即失效（themeSig 参与 cacheKey）。
+  function currentThemeSig() {
+    try {
+      const body = document.body;
+      const root = document.documentElement;
+      const cls = body ? [...body.classList] : [];
+      const rootCls = root ? [...root.classList] : [];
+      const themeId = window.Theme?.current?.() || '';
+      const light = body?.classList.contains('theme-light-family') ? 'light' : 'dark';
+      const styleLevel = body?.dataset?.styleLevel || '';
+      return [themeId, light, styleLevel, cls.filter((c) => /^(theme-|style-|has-visual-style)/.test(c)).sort().join(','), rootCls.filter((c) => /^theme-/.test(c)).sort().join(',')].join('|');
+    } catch { return ''; }
+  }
+  function currentTableMode() {
+    try { return window.MI?.getTableMode ? MI.getTableMode() : 'auto'; } catch { return 'auto'; }
+  }
+  // Markdown 预览 DOM LRU 缓存（容量 8）：切走只摘下缓存节点，不销毁已高亮代码块、
+  // 宽表排版与 Mermaid SVG；切回且 cacheKey 命中时直接挂回 DOM 并恢复滚动位置。
+  const MD_VIEW_CACHE_LIMIT = 8;
+  const mdViewCache = new Map(); // cacheKey -> { node, tabId, scrollTop }
+  let renderedMdView = null;     // 当前挂在 viewer 里的 .md-view 属于哪个标签/哪把 key
+  let mdViewCacheRoot = null;    // 缓存归属项目根的快照：项目切换后整体失效
+  function mdViewCacheKey(tab) {
+    return String(tab.id) + '|' + (tab.contentRev || 0) + '|' + currentThemeSig() + '|' + currentTableMode();
+  }
+  function touchMdViewCache(key) {
+    if (!mdViewCache.has(key)) return null;
+    const entry = mdViewCache.get(key);
+    mdViewCache.delete(key);
+    mdViewCache.set(key, entry);
+    return entry;
+  }
+  function releaseMdViewEntry(entry) {
+    if (!entry) return;
+    try { entry.node?.previewDispose?.(); } catch {}
+    try { entry.node?.remove?.(); } catch {}
+  }
+  function pruneMdViewCache() {
+    while (mdViewCache.size > MD_VIEW_CACHE_LIMIT) {
+      const oldestKey = mdViewCache.keys().next().value;
+      const oldest = mdViewCache.get(oldestKey);
+      mdViewCache.delete(oldestKey);
+      releaseMdViewEntry(oldest);
+    }
+  }
+  function evictMdViewCacheForTab(tabId) {
+    for (const [key, entry] of [...mdViewCache.entries()]) {
+      if (entry.tabId === tabId) {
+        mdViewCache.delete(key);
+        releaseMdViewEntry(entry);
+      }
+    }
+  }
+  // 仅保留指定 tab 当前有效 cacheKey 的条目：内容版本或主题/表格模式变更后旧节点立即释放
+  function evictStaleMdViewCacheForTab(tabId, keepKey) {
+    for (const [key, entry] of [...mdViewCache.entries()]) {
+      if (entry.tabId === tabId && key !== keepKey) {
+        mdViewCache.delete(key);
+        releaseMdViewEntry(entry);
+      }
+    }
+  }
+  function clearMdViewCache() {
+    for (const [, entry] of mdViewCache) releaseMdViewEntry(entry);
+    mdViewCache.clear();
+    if (renderedMdView && renderedMdView.node && renderedMdView.node.isConnected) {
+      try { renderedMdView.node.remove(); } catch {}
+    }
+    renderedMdView = null;
+  }
+  function stashActiveMdViewInCache() {
+    const hosted = renderedMdView;
+    // 分屏下每个窗格各自持有 #viewer：只处理属于当前渲染窗格的节点，
+    // 另一窗格的挂载状态保留，等它自己的 renderViewBody 再处理。
+    if (hosted && hosted.view && hosted.view !== viewer) return;
+    renderedMdView = null;
+    if (!hosted || !hosted.node) return;
+    const mdView = hosted.node;
+    if (!mdView.isConnected) return;
+    if (hosted.view && !hosted.view.contains(mdView)) return;
+    const tab = tabs.find((t) => t.id === hosted.tabId);
+    if (!tab || tab.mode !== 'preview') { try { mdView.remove(); } catch {} return; }
+    const scroller = mdView.matches('.md-view') ? mdView : (mdView.querySelector('.md-view') || mdView);
+    try { if (scroller) tab.scrollTop = scroller.scrollTop; } catch {}
+    try { mdView.remove(); } catch {}
+    const prev = mdViewCache.get(hosted.key);
+    if (prev && prev.node !== mdView) releaseMdViewEntry(prev);
+    mdViewCache.set(hosted.key, { node: mdView, tabId: tab.id, scrollTop: tab.scrollTop || 0 });
+    touchMdViewCache(hosted.key);
+    pruneMdViewCache();
+  }
   // 复用单一持久化离屏 canvas 与字体缓存，消除每次 fitTabLabels 新建 canvas 与强制同步回流
   let measureCanvas = null;
   let measureCtx = undefined;
@@ -2134,9 +2264,61 @@ const Viewer = (() => {
     if (window.Session) Session.save();
   }
 
-  // 已有标签切换快路径：标签集合未增删/重排时仅原地切 active/aria-selected/tabIndex，零 DOM 重建、零 fitTabLabels
+  // 已有标签切换快路径：标签集合未增删/重排时仅原地切 active/aria-selected/tabIndex，零 DOM 重建、零 fitTabLabels。
+  // 分屏模式同样走原地切换：各窗格当前渲染的标签 ID 列表与各自 #strip 中的 .tab[data-tab-id] 顺序一致即可。
   function syncActiveTabDom(target) {
-    if (tabBatchDepth || paneLayout?.visible || !target || !tabScroll.isConnected) return false;
+    if (tabBatchDepth || !target) return false;
+    if (paneLayout?.visible) {
+      const groups = paneLayout.groups || [];
+      if (!groups.length) return false;
+      cancelDrag(false);
+      const oldFocus = document.activeElement;
+      const wasTabFocus = !!oldFocus?.closest?.('.tab');
+      for (const group of groups) {
+        const scope = group.strip || group.tabsEl;
+        if (!scope || !scope.isConnected) return false;
+        const domRows = [...scope.querySelectorAll(':scope > .tab')];
+        const expected = group.tabIds || [];
+        if (domRows.length !== expected.length) return false;
+        for (let i = 0; i < domRows.length; i++) {
+          if (Number(domRows[i].dataset.tabId) !== Number(expected[i])) return false;
+        }
+      }
+      let foundTarget = false;
+      for (const group of groups) {
+        const scope = group.strip || group.tabsEl;
+        const domRows = [...scope.querySelectorAll(':scope > .tab')];
+        const expected = group.tabIds || [];
+        // 激活目标所在窗格用 target.id（activateRaw 此刻已更新 activeTabId，但 group.tabId 尚未同步）
+        const activeIdForGroup = group === activePane ? target.id : group.tabId;
+        if (group === activePane && !expected.includes(target.id)) return false;
+        for (const row of domRows) {
+          const id = Number(row.dataset.tabId);
+          const isAct = id === Number(activeIdForGroup);
+          if (id === Number(target.id) && group === activePane) foundTarget = true;
+          row.classList.toggle('active', isAct);
+          const btn = row.querySelector('[role="tab"]');
+          if (btn) {
+            btn.setAttribute('aria-selected', String(isAct));
+            btn.tabIndex = id === Number(focusedTabId) ? 0 : -1;
+          }
+        }
+      }
+      if (!foundTarget) return false;
+      perfStats.activeSwitchFastCount++;
+      renderTabActions();
+      storePane();
+      refreshPanes();
+      const paneSuffix = activePane.index != null ? '-' + activePane.index : '';
+      activePane.view.setAttribute('aria-labelledby', 'file-tab-' + target.id + paneSuffix);
+      window.TabPicker?.refresh?.();
+      if (wasTabFocus) focusTab(target.id);
+      syncEmptyState();
+      window.Tree?.syncOpenFiles?.();
+      if (window.Session) Session.save();
+      return true;
+    }
+    if (!tabScroll.isConnected) return false;
     const domRows = [...tabScroll.querySelectorAll(':scope > .tab')];
     if (domRows.length !== tabs.length) return false;
     let foundTarget = false;
@@ -2167,7 +2349,6 @@ const Viewer = (() => {
     window.TabPicker?.refresh?.();
     if (wasTabFocus) focusTab(target.id);
     syncEmptyState();
-    window.App?.syncFramelessChrome?.();
     window.Tree?.syncOpenFiles?.();
     if (window.Session) Session.save();
     return true;
@@ -2262,7 +2443,6 @@ const Viewer = (() => {
     if(wasTabFocus)focusTab(tabs.some(tab=>tab.id===focusId)?focusId:activeTabId);
     else if(wasAll)document.querySelector('#tab-scroll .tab-all,.editor-pane-tabs .tab-all')?.focus({preventScroll:true});
     syncEmptyState();
-    window.App?.syncFramelessChrome?.();
     window.Tree?.syncOpenFiles?.();
     if (window.Session) Session.save();
   }
@@ -2427,6 +2607,12 @@ const Viewer = (() => {
     }
     for (const tab of tabs) if(tab.ta&&viewer.contains(tab.ta))tab.ta=null;
     window.PreviewLocation?.clear();
+    // 切走 Markdown 预览：只把 .md-view 节点从 #viewer 摘下暂存（LRU），
+    // 不销毁内部已高亮代码块、宽表排版与 Mermaid SVG。
+    stashActiveMdViewInCache();
+    // 项目切换（含未走 closeAll 的路径）后缓存全部失效
+    const curRoot = (window.MI && MI.activeRoot) || '';
+    if (mdViewCacheRoot !== curRoot) { clearMdViewCache(); mdViewCacheRoot = curRoot; }
     for(const child of viewer.children)child.previewDispose?.();
     viewer.innerHTML = '';
     syncEmptyState();
@@ -2442,7 +2628,7 @@ const Viewer = (() => {
     if (window.App) App.updateStatusbar({
       file: tab.path,
       selectedChars: 0,
-      lines: tab.content ? tab.content.split('\n').length : 0,
+      lines: tabLineCount(tab),
       encoding: formatLabel(tab),
       encodingEnabled: canChooseEncoding(tab),
       eol: tab.eol,
@@ -2655,6 +2841,33 @@ const Viewer = (() => {
     }
 
     // 预览模式：交给插件渲染
+    // Markdown 预览先查 DOM LRU 缓存：cacheKey 命中时直接挂回节点并恢复滚动，
+    // 跳过 marked.parse / hljs / 宽表测量 / Mermaid 重排。
+    if (isMarkdown && !tab.preparedPreview) {
+      const cacheKey = mdViewCacheKey(tab);
+      const hit = touchMdViewCache(cacheKey);
+      if (hit && hit.tabId === tab.id) {
+        const cachedNode = hit.node;
+        mdViewCache.delete(cacheKey);
+        evictStaleMdViewCacheForTab(tab.id, cacheKey);
+        viewer.appendChild(cachedNode);
+        renderedMdView = { node: cachedNode, key: cacheKey, tabId: tab.id, view: viewer };
+        const scroller = cachedNode.matches('.md-view') ? cachedNode : (cachedNode.querySelector('.md-view') || cachedNode);
+        try {
+          if (hit.scrollTop) scroller.scrollTop = hit.scrollTop;
+          if (!cachedNode.__scrollBound) {
+            cachedNode.__scrollBound = true;
+            scroller.addEventListener('scroll', () => { tab.scrollTop = scroller.scrollTop; }, { passive: true });
+          }
+          tab.scrollTop = hit.scrollTop || tab.scrollTop || 0;
+        } catch {}
+        if (isMarkdown) mountMdHeadingNav(viewer, tab, { scroller, getContent: () => tab.content || '' });
+        return;
+      }
+      if (hit) { mdViewCache.delete(cacheKey); releaseMdViewEntry(hit); }
+      // 内容版本/主题/表格模式已变：同 tab 的旧缓存节点立即淘汰释放
+      evictStaleMdViewCacheForTab(tab.id, cacheKey);
+    }
     const fn = MI.renderFor({ path: tab.path, name: tab.name, ext: extOf(tab.name) });
     const node = tab.preparedPreview || (fn ? fn({ path: tab.path, name: tab.name, ext: extOf(tab.name), content: tab.content,htmlDiskPreview:!!tab.htmlDiskPreview }) : null);
     tab.preparedPreview=null;
@@ -2664,8 +2877,15 @@ const Viewer = (() => {
       const scroller = node.matches('.md-view') ? node : (node.querySelector('.md-view') || node);
       try {
         if (tab.scrollTop) scroller.scrollTop = tab.scrollTop;
-        scroller.addEventListener('scroll', () => { tab.scrollTop = scroller.scrollTop; }, { passive: true });
+        if (!node.__scrollBound) {
+          node.__scrollBound = true;
+          scroller.addEventListener('scroll', () => { tab.scrollTop = scroller.scrollTop; }, { passive: true });
+        }
       } catch {}
+      if (isMarkdown && node.classList.contains('md-view')) {
+        renderedMdView = { node, key: mdViewCacheKey(tab), tabId: tab.id, view: viewer };
+        mdViewCache.delete(renderedMdView.key);
+      }
       if (isMarkdown) mountMdHeadingNav(viewer, tab, { scroller, getContent: () => tab.content || '' });
     }
     else {
@@ -3388,6 +3608,7 @@ const Viewer = (() => {
     if (tab.textFormat) tab.textFormat.eol = tab.eol;
     updateFormatStatus(tab);
     if (!tab.dirty) { tab.dirty = true; updateTabStateDom(tab); }
+    bumpTabContentRev(tab);
   }
 
   function saveTab(i, quiet) {
@@ -3457,7 +3678,7 @@ const Viewer = (() => {
           tab.diagramView?.setSaveStatus?.(tab.dirty ? '还有未保存的修改' : '已保存到项目文件', tab.dirty);
           // 保存后磁盘大小会变（尤其压缩/编码转换），重新 stat 一次
           if (tab === currentTab()) refreshFileSize(tab);
-          renderTabs();
+          updateTabStateDom(tab);
           if (!quiet && tab.dirty) MI.toast('已保存先前版本，仍有未保存的修改', 'ok');
           if (window.App) App.refreshGit();
         } else {
@@ -3472,7 +3693,7 @@ const Viewer = (() => {
           tab.saveErrorCode = result.errorCode;
           tab.dirty = true;
           tab.diagramView?.setSaveStatus?.('保存失败，请在 KiraKira 中检查文件状态', true);
-          renderTabs();
+          updateTabStateDom(tab);
           MI.log('ERROR', 'viewer.save', '写入失败 ' + snapshot.path + ' → ' + result.error);
         }
       }
@@ -3615,6 +3836,7 @@ const Viewer = (() => {
           t.mode=defaultTextMode(t.name);
         }
         t.content=r.content;t.diskVersion=r.version;t.textFormat=r.textFormat;t.encoding=r.encoding||t.encoding;t.eol=r.textFormat?.eol;
+        bumpTabContentRev(t); evictMdViewCacheForTab(t.id);
         t.saveError=null;t.saveErrorCode=null;t.cmState=null;
         if(t===currentTab()) {
           if(cmApi?.__tab===t){t.__extLoading=true;try{cmApi.setValue(r.content);}finally{t.__extLoading=false;}}
@@ -3684,6 +3906,7 @@ const Viewer = (() => {
       const sameFormat = JSON.stringify(t.textFormat) === JSON.stringify(r.textFormat);
       if (sameContent && sameFormat) return;
       t.content = r.content;
+      bumpTabContentRev(t); evictMdViewCacheForTab(t.id);
       if (t !== currentTab()) t.cmState = null;
       t.encoding = r.encoding || t.encoding;
       t.textFormat = r.textFormat || { encoding: t.encoding, bom: t.encoding.startsWith('utf16') };
@@ -3875,6 +4098,7 @@ const Viewer = (() => {
     const api = cmApi?.__tab === tab ? cmApi : paneLayout?.groups.find((g) => g.cm?.__tab === tab)?.cm;
     if (silentExternal && !tab.dirty) {
       tab.content = text;
+      bumpTabContentRev(tab); evictMdViewCacheForTab(tab.id);
       tab.__hadContent = String(text).trim() !== '';
       tab.__loadRevision = tab.editRevision;
       if (diskVersion) tab.diskVersion = diskVersion;
@@ -3905,6 +4129,7 @@ const Viewer = (() => {
       const docLen = api.view.state.doc.length;
       const specChanges = changes || { from: 0, to: docLen, insert: text };
       api.view.dispatch({ changes: specChanges });
+      bumpTabContentRev(tab); evictMdViewCacheForTab(tab.id);
       return true;
     }
     if (tab.ta?.isConnected) {
@@ -3926,6 +4151,7 @@ const Viewer = (() => {
       }).state;
     }
     tab.content = text;
+    bumpTabContentRev(tab); evictMdViewCacheForTab(tab.id);
     markEdited(tab);
     syncPaneDocument(tab);
     scheduleAutosave();

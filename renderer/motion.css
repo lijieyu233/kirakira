@@ -175,7 +175,6 @@ body.gl-resizing #git-log-panel {
   transform: translateY(var(--tool-ind-y, 0px));
   transition:
     transform var(--dur-normal) var(--ease-out),
-    height var(--dur-normal) var(--ease-out),
     opacity var(--dur-fast) var(--ease-out);
 }
 
@@ -207,7 +206,6 @@ body.gl-resizing #git-log-panel {
   transform: translate(var(--set-ind-x, 10px), var(--set-ind-y, 0px));
   transition:
     transform var(--dur-normal) var(--ease-out),
-    height var(--dur-normal) var(--ease-out),
     opacity var(--dur-fast) var(--ease-out);
 }
 
@@ -662,4 +660,28 @@ details.ai-tool-group[open] > .ai-tool-group-items {
     opacity: 1;
     transform: none;
   }
+}
+
+/* ---------- 软件渲染降级：关闭面板入场动效与指示条过渡 ---------- */
+html.software-render #sidebar,
+html.software-render #ai-panel,
+html.software-render #git-log-panel,
+html.software-render #sidebar > [id^="panel-"],
+html.software-render #browser-panel,
+html.software-render #remote-main,
+html.software-render #db-panel,
+html.software-render #launch-main,
+html.software-render #clipboard-main,
+html.software-render #quick-launch-main,
+html.software-render #bookshelf-main,
+html.software-render #set-list.mi-cat-swap,
+html.software-render .tab.mi-tab-enter,
+html.software-render .remote-drawer-mask,
+html.software-render .remote-drawer {
+  animation: none !important;
+}
+
+html.software-render #tool-strip.mi-ind-ready::after,
+html.software-render .set-side.mi-ind-ready::after {
+  transition: none !important;
 }

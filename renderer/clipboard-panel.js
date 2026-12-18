@@ -17,6 +17,7 @@ window.ClipboardPanel = (() => {
   let entries = [], settings = {}, stats = {}, selectedId = null, filter = 'all', query = '', watching = true;
   let loading = false, visible = false, initialized = false, unsubscribe = null;
   let draftDirty = false;
+  let lastRefreshAt = 0, refreshQueued = false;
   // 已收起的分组日期键（纯视图状态，不落盘）
   const collapsedDays = new Set();
 
@@ -529,6 +530,7 @@ async function pinSelection(picked) {
       if (!keepDraft) renderDetail();
       renderStats();
       if (listEl) listEl.scrollTop = prevScroll;
+      lastRefreshAt = Date.now();
     } catch (error) {
       MI.toast('读取剪贴板历史失败：' + error.message, 'err');
     } finally { loading = false; }
@@ -685,12 +687,29 @@ async function pinSelection(picked) {
     void refresh();     // 因为 install 还没跑、refresh 也没被调用。
   }
   function hide() { visible = false; }
+  function scheduleRefresh() {
+    if (refreshQueued) return;
+    refreshQueued = true;
+    const run = () => {
+      refreshQueued = false;
+      if (!visible) return;
+      // 后台静默刷新：不阻塞切面板首帧，且刷新期间保留现有列表 DOM
+      void refresh();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else Promise.resolve().then(run);
+  }
   function syncVisible(value) {
     visible = !!value;
     // ⚠ 必须先 install 再 refresh：syncVisible 是面板打开时唯一的入口
     // （app.js 在 activeTool 变化时调它），漏了 install 就会出现
     // 「列表空着、点了也没反应」，而手动调 refresh 却能出内容。
-    if (visible) { install(); void refresh(); }
+    if (!visible) return;
+    install();
+    // 切入时先保留并展示现有 DOM；已加载且距上次刷新 < 3s 不重复刷新，
+    // 否则让出当前帧后台静默 refresh，避免阻塞切面板首帧。
+    if (lastRefreshAt && Date.now() - lastRefreshAt < 3000) return;
+    scheduleRefresh();
   }
   function getPageContext() {
     return { selected: entries.find(e => e.id === selectedId)?.kind || null, total: stats.total || 0, watching };

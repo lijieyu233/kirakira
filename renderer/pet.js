@@ -382,7 +382,7 @@ const Pet = (() => {
   };
   const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
   const prefersReducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const isFullscreen = () => document.body.classList.contains('browser-fullscreen') || document.body.classList.contains('editor-fullscreen');
+  const isFullscreen = () => typeof document !== 'undefined' && !!document && !!document.body && (document.body.classList.contains('browser-fullscreen') || document.body.classList.contains('editor-fullscreen'));
 
   function escapeHtml(s) {
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -727,8 +727,35 @@ const Pet = (() => {
     return { left, top, right: left + state.size, bottom: top + state.size, width: state.size, height: state.size };
   }
 
-  function applyPosition() {
+  // 布局几何签名缓存：窗口尺寸、全屏态、侧栏/AI 展开态与相关侧栏宽度未变化时，
+  // 跳过重复样式写入与 positionBubble() 的 getBoundingClientRect 同步回流。
+  let lastLayoutSig = null;
+  let lastLayoutPet = null;
+  function layoutSignature() {
+    const body = document.body;
+    const aiEl = document.getElementById('ai-panel');
+    const sbEl = document.getElementById('sidebar');
+    const aiVisible = !!(aiEl && !aiEl.classList.contains('hidden') && !body.classList.contains('rsb-collapsed'));
+    const sbVisible = !!(sbEl && !sbEl.classList.contains('hidden') && !body.classList.contains('sidebar-collapsed'));
+    return [
+      window.innerWidth || 0, window.innerHeight || 0,
+      isFullscreen() ? 1 : 0,
+      body.classList.contains('rsb-collapsed') ? 1 : 0,
+      body.classList.contains('sidebar-collapsed') ? 1 : 0,
+      body.classList.contains('side-panel-empty') ? 1 : 0,
+      aiVisible ? 1 : 0, aiEl ? (aiEl.offsetWidth || parseFloat(aiEl.style?.width) || 0) : 0,
+      sbVisible ? 1 : 0, sbEl ? (sbEl.offsetWidth || parseFloat(sbEl.style?.width) || 0) : 0,
+      state.size, state.opacity, state.peek || '', state.manualPos ? Math.round(state.manualPos.x) + ',' + Math.round(state.manualPos.y) : 'auto',
+      state.enabled ? 1 : 0,
+      bubbleEl && bubbleEl.classList.contains('show') ? 1 : 0,
+    ].join('|');
+  }
+  function applyPosition(force = false) {
     if (!petEl) return;
+    const sig = layoutSignature();
+    if (!force && sig === lastLayoutSig && lastLayoutPet === petEl) return;
+    lastLayoutSig = sig;
+    lastLayoutPet = petEl;
     const pos = state.manualPos
       ? clampPos(state.manualPos.x, state.manualPos.y, state.peek)
       : defaultAutoPos();
@@ -1367,6 +1394,7 @@ const Pet = (() => {
     if (typeof MutationObserver === 'function') {
       let lastFs = isFullscreen();
       const mo = new MutationObserver((mutations) => {
+        if (typeof document === 'undefined' || !document || !document.body) return;
         const nextFs = isFullscreen();
         const fromBodyOnly = !mutations || !mutations.length || mutations.every((m) => m.target === document.body);
         // body.className 平时频繁变化（主题、全屏类等）；非全屏变化且不来自 #ai-panel 时位置没变，

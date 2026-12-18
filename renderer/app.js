@@ -587,9 +587,26 @@ const App = (() => {
 
   // ---------- 工具窗口状态按项目记忆（不同项目各自记住侧栏/主区工具） ----------
   const TOOL_STATE_PREFIX = 'myide-tool-state:';
-  function saveToolState() {
+  let toolStateTimer = 0;
+  let toolStateDirty = false;
+  function flushToolState() {
+    if (toolStateTimer) { clearTimeout(toolStateTimer); toolStateTimer = 0; }
+    if (!toolStateDirty) return;
+    toolStateDirty = false;
     if (!root || spaceMode !== 'dev') return;
     try { localStorage.setItem(TOOL_STATE_PREFIX + root, JSON.stringify({ activeTool, sideTool })); } catch {}
+  }
+  function saveToolState() {
+    if (!root || spaceMode !== 'dev') return;
+    toolStateDirty = true;
+    clearTimeout(toolStateTimer);
+    toolStateTimer = setTimeout(() => {
+      toolStateTimer = 0;
+      flushToolState();
+    }, 300);
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('beforeunload', flushToolState);
   }
   function restoreToolState(sessionSidebar) {
     browserReturn = null; // 跨项目恢复不能携带上一项目的来源页面。
@@ -682,7 +699,7 @@ const App = (() => {
           return sidePanel === t && !!p && !p.classList.contains('hidden');
         }));
     document.body.classList.toggle('side-panel-empty', !hasSidePanel);
-    syncSidebarScrollHint();
+    scheduleSidebarScrollHint();
     const studyHostSpaceAllowed = spaceMode === 'study';
     window.StudyPanel?.syncVisible?.(studyHostSpaceAllowed && !sideCollapsed && sidePanel === 'study' && !document.body.classList.contains('sidebar-collapsed'));
     window.Bookshelf?.syncSidebarVisible?.(!sideCollapsed && sidePanel === 'bookshelf' && readingView === 'shelf' && !document.body.classList.contains('sidebar-collapsed'));
@@ -690,7 +707,7 @@ const App = (() => {
     if (projectPanelVisible && !lastProjectPanelVisible) requestAnimationFrame(() => window.Tree?.scrollSelectedIntoView?.());
     lastProjectPanelVisible = projectPanelVisible;
     const launchPanelVisible = !sideCollapsed && sidePanel === 'launch' && !document.body.classList.contains('sidebar-collapsed');
-    if (launchPanelVisible && !lastLaunchPanelVisible) window.LaunchPanel?.refresh?.();
+    if (launchPanelVisible && !lastLaunchPanelVisible) window.LaunchPanel?.refresh?.({ fromSidebar: true });
     lastLaunchPanelVisible = launchPanelVisible;
     window.AiPanel?.syncSessionSidebar?.(!sideCollapsed && sidePanel === 'sessions' && !document.body.classList.contains('sidebar-collapsed'));
     window.GitPanel?.syncVisible?.(!sideCollapsed && sidePanel==='git' && !document.body.classList.contains('sidebar-collapsed'));
@@ -2173,7 +2190,14 @@ const App = (() => {
     MI.toast('当前项目仍有未保存的修改，已保留标签；请按 Ctrl+S 保存成功后重试', 'err');
     return false;
   }
+  let watchedRoot = null;
+  function watchRootAsync(dir) {
+    if (!dir || watchedRoot === dir) return;
+    watchedRoot = dir;
+    try { void Promise.resolve(window.myIDE?.fs?.watch?.(dir)).catch(() => {}); } catch {}
+  }
   function saveProjectState() {
+    flushToolState();
     const browserSaved=window.BrowserPanel?.saveTabs?.(true);
     if(browserSaved?.ok===false)return false;
     const result=Session.saveNow();
@@ -2278,7 +2302,7 @@ const App = (() => {
       activeTool = isMainOnlyActive() ? activeTool : 'study';
       sideTool = 'study';
       sideCollapsed = false;
-      try { await window.myIDE.fs.watch?.(root); } catch {}
+      watchRootAsync(root);
     } else {
       activeTool = isMainOnlyActive() ? activeTool : 'study';
       sideTool = 'study';
@@ -2364,7 +2388,7 @@ const App = (() => {
         root = studyRoot || null;
         MI.activeRoot = root;
         if (studyRoot) {
-          try { await window.myIDE.fs.watch?.(studyRoot); } catch {}
+          watchRootAsync(studyRoot);
         }
         Viewer.syncEmptyState?.();
         window.Shortcuts?.invalidateContext?.();
@@ -2401,7 +2425,7 @@ const App = (() => {
       root = devRoot;
       MI.activeRoot = devRoot;
       if (devRoot) {
-        try { await window.myIDE.fs.watch?.(devRoot); } catch {}
+        watchRootAsync(devRoot);
         window.Tree?.refresh?.();
       }
       Viewer.syncEmptyState?.();
@@ -2581,8 +2605,7 @@ const App = (() => {
     root = devRoot;
     MI.activeRoot = devRoot;
     if (devRoot) {
-      try { await window.myIDE.fs.watch?.(devRoot); } catch {}
-      window.Tree?.refresh?.();
+      watchRootAsync(devRoot);
     }
     activeTool = lastDevSnapshot.activeTool && lastDevSnapshot.activeTool !== 'browser' ? lastDevSnapshot.activeTool : 'project';
     sideTool = lastDevSnapshot.sideTool && SIDE_TOOLS.includes(lastDevSnapshot.sideTool) && lastDevSnapshot.sideTool !== 'study' && lastDevSnapshot.sideTool !== 'bookshelf' ? lastDevSnapshot.sideTool : 'project';
@@ -2660,11 +2683,10 @@ const App = (() => {
     window.AiPanel?.onEditorProjectChange?.(restoreStudy ? { followEditor: true } : undefined);
     if (restoreStudy) {
       if (studyRoot) {
-        try { await window.myIDE.fs.watch?.(studyRoot); } catch {}
+        watchRootAsync(studyRoot);
       }
     } else if (devRoot) {
-      try { await window.myIDE.fs.watch?.(devRoot); } catch {}
-      window.Tree?.refresh?.();
+      watchRootAsync(devRoot);
     }
     return true;
   }
@@ -2889,7 +2911,8 @@ const App = (() => {
     Viewer.syncEmptyState?.();
     MI.activeRoot = p;
     MI.log('INFO', 'app', '打开项目: ' + p);
-    Tree.setRoot(p);
+    Tree.setRoot(p, { deferRender: true });
+    watchedRoot = p;
     GitPanel.rootDir = p;
     if (window.GitLog) GitLog.setRoot(p);
     QuickOpen.invalidate(true);
@@ -2902,7 +2925,8 @@ const App = (() => {
     addProject(p);
     renderProjectBar();
     renderEmptyRecent();
-    await Session.restore();
+    const restoreRes = await Session.restore();
+    if (!restoreRes?.restoredExpanded) window.Tree?.render?.();
     restoreToolState(sessionSidebar);
     window.AiPanel?.onEditorProjectChange?.();
     // 选择目录和预检都不算激活；原项目的保存/恢复流程结束后才更新成功记录。
@@ -3084,12 +3108,24 @@ const App = (() => {
 
   // ---------- 悬浮岛屿：滚动显线（内容滚入头部下方才浮现发丝线与轻投影） ----------
   const SIDEBAR_SCROLL_SEL = '#tree, #outline, #cd-files, #db-tables, #launch-body, #remote-profiles, .ai-hist-rows';
+  let scrollHintRaf = 0;
   function syncSidebarScrollHint() {
     const sidebar = document.getElementById('sidebar');
     if (!sidebar) return;
     const panel = [...sidebar.children].find((el) => !el.classList.contains('hidden'));
     const scroller = panel?.querySelector(SIDEBAR_SCROLL_SEL);
     sidebar.classList.toggle('is-scrolled', !!(scroller && scroller.scrollTop > 4));
+  }
+  function scheduleSidebarScrollHint() {
+    if (scrollHintRaf) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      syncSidebarScrollHint();
+      return;
+    }
+    scrollHintRaf = requestAnimationFrame(() => {
+      scrollHintRaf = 0;
+      syncSidebarScrollHint();
+    });
   }
   function initIslandScrollHints() {
     const sidebar = document.getElementById('sidebar');

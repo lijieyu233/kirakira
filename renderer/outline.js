@@ -16,6 +16,9 @@ const Outline = (() => {
   let selKey = '';            // 选中项 key，刷新后尽量保持在同一条目上
   let owner=null;
   let composing = false;
+  // 上次完整渲染的大纲签名；一致且树仍挂载时 O(1) 跳过重解析与逐行建 DOM。
+  let renderedSig = null;
+  let renderedListEl = null;
   // 焦点入口留在稳定容器上，折叠重绘不会移除用户正在操作的节点。
   el.tabIndex = 0;
   el.setAttribute('role', 'tree');
@@ -183,7 +186,7 @@ const Outline = (() => {
     cm.fold({folded,recursive,range});
     const end=recursive?sectionEnd(i):i+1;
     for(let k=i;k<end;k++){if(folded)collapsed.add(hKey(headings[k]));else collapsed.delete(hKey(headings[k]));}
-    saveCollapsed();refresh(Viewer.activeTab);return true;
+    saveCollapsed();renderedSig=null;refresh(Viewer.activeTab);return true;
   }
   function foldAll(folded) {
     if(!ownsDocument())return false;
@@ -329,6 +332,7 @@ const Outline = (() => {
       }
     } else collapsed.clear();
     saveCollapsed();
+    renderedSig = null;
     refresh(Viewer.activeTab);
   }
 
@@ -503,6 +507,19 @@ const Outline = (() => {
     const prevScroll = el.scrollTop;
     const sameDoc = !!tab && prevDoc === tab.id;
     if (!sameDoc) setFilter('');           // 换文件时过滤条件跟着换，别残留到下一篇
+    // 轻量签名：同一 tab / 同内容引用 / 同长度 / 同空状态，且列表仍在挂载时直接返回，
+    // 避免切回大纲等无变化场景反复清空 innerHTML、parse 与逐行建 DOM。
+    const name = tab ? String(tab.name || '') : '';
+    const kind = /\.(md|markdown)$/i.test(name) ? 'md' : /\.json$/i.test(name) ? 'json' : /\.docx$/i.test(name) ? 'docx' : 'other';
+    const emptyReason = tab?.reader ? 'reader' : (tab && /\.pdf$/i.test(name) ? 'pdf' : kind);
+    const sig = { tabId: tab ? tab.id : null, contentRef: tab ? tab.content : null, len: tab && tab.content != null ? String(tab.content).length : -1, emptyReason };
+    const last = renderedSig;
+    if (last && last.tabId === sig.tabId && last.contentRef === sig.contentRef && last.len === sig.len && last.emptyReason === sig.emptyReason
+      && renderedListEl && renderedListEl.isConnected && el.contains(renderedListEl)) {
+      return;
+    }
+    renderedSig = sig;
+    renderedListEl = null;
     el.innerHTML = '';
     el.removeAttribute('aria-activedescendant');
     headings = [];
@@ -601,6 +618,7 @@ const Outline = (() => {
       wrap.appendChild(row);
     });
     el.appendChild(wrap);
+    renderedListEl = wrap;
     // 选中项在刷新后尽量还原（否则键盘导航每次刷新都从 0 开始）
     const keep = selKey ? headings.findIndex((h) => hKey(h) === selKey) : -1;
     select(keep);
@@ -628,6 +646,7 @@ const Outline = (() => {
     if (collapsed.has(k)) collapsed.delete(k);
     else collapsed.add(k);
     saveCollapsed();
+    renderedSig = null;
     refresh(Viewer.activeTab);
   }
 
@@ -727,8 +746,8 @@ const Outline = (() => {
 
   return {
     refresh, parse, copySection, sectionText, setAllCollapsed, foldItem, foldAll, setSync, syncFromEditor, controlFold, controlState, followCursor,
-    async controlExpand(index,value){if(index==null){if(syncActive())controlFold(null,value,'all');else setAllCollapsed(!value);return;}if(!headings[index])throw Error('章节不存在');if(isJson()&&!canToggle(index))throw Object.assign(Error('此项没有可折叠的内部内容'),{code:'OUTLINE_NOT_FOLDABLE'});if(syncActive()||leafFold(index)){controlFold(index,value);return;}const k=hKey(headings[index]);if(value)collapsed.delete(k);else collapsed.add(k);saveCollapsed();await refresh(Viewer.activeTab);},
-    async controlJump(index){const h=headings[index];if(!h||!owner)return {ok:false,error:'章节已失效'};for(let k=index-1,lv=h.level;k>=0;k--)if(headings[k].level<lv){collapsed.delete(hKey(headings[k]));lv=headings[k].level;}saveCollapsed();await refresh(Viewer.activeTab);select(index);if(h.key?.startsWith('docx:'))return {ok:jumpDocxHeading(h)};return await Viewer.navigateTo({...owner,line:h.line,headingIndex:index,...(h.key?{offset:h.from}:{})});},
+    async controlExpand(index,value){if(index==null){if(syncActive())controlFold(null,value,'all');else setAllCollapsed(!value);return;}if(!headings[index])throw Error('章节不存在');if(isJson()&&!canToggle(index))throw Object.assign(Error('此项没有可折叠的内部内容'),{code:'OUTLINE_NOT_FOLDABLE'});if(syncActive()||leafFold(index)){controlFold(index,value);return;}const k=hKey(headings[index]);if(value)collapsed.delete(k);else collapsed.add(k);saveCollapsed();renderedSig=null;await refresh(Viewer.activeTab);},
+    async controlJump(index){const h=headings[index];if(!h||!owner)return {ok:false,error:'章节已失效'};for(let k=index-1,lv=h.level;k>=0;k--)if(headings[k].level<lv){collapsed.delete(hKey(headings[k]));lv=headings[k].level;}saveCollapsed();renderedSig=null;await refresh(Viewer.activeTab);select(index);if(h.key?.startsWith('docx:'))return {ok:jumpDocxHeading(h)};return await Viewer.navigateTo({...owner,line:h.line,headingIndex:index,...(h.key?{offset:h.from}:{})});},
     getSnapshot() {
       const tab = Viewer.activeTab || null;
       const name = tab?.name || '';

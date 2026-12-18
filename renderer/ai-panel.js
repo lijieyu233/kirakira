@@ -2161,6 +2161,7 @@ const AiPanel = (() => {
   const PROJECT_TOOLS = new Set(['list_files','read_file','search_files','write_file','replace_edit','run_command',...(window.AiProjectTools?.projectOnly||[])]);
   function isProjectTool(name){const d=window.AiWorkbenchTools?.definitions[name];return PROJECT_TOOLS.has(name)||(['reader','bookshelf'].includes(currentPage().id)&&!!d&&(d.project||['project','editor','markdown','git'].includes(d.module)));}
   let pageKey = null, pageEpoch = 0, followTask = null, pageEditorRoot;
+  let panelVisibilityKnown = false, panelHidden = false, pendingEditorProject = null, pendingFollowActive = false, pendingPageSync = false;
   function currentPage() {
     if(backgroundView?.run.engine==='antigravity')return {...backgroundView.run.page,projectContext:false};
     if((getConfig().engine==='antigravity'||isStandardEngine())&&conversationPage?.id==='project'&&/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(sessionRoot()))return {...conversationPage,projectContext:true};
@@ -2184,6 +2185,11 @@ const AiPanel = (() => {
     if (key === pageKey) return;
     pageKey = key; pageEpoch++;
     if((isCodex()||currentSpaceMode()==='bookshelf'||(conversationRoot===null&&loadedSessionKey!==null))&&loadedSessionKey!==sessKey()){onProjectChange();return;}
+    const isPanelHidden = panelVisibilityKnown && (panelHidden || !!(panel && panel.classList.contains('hidden')));
+    if (isPanelHidden && currentSpaceMode() === 'dev' && !editorChanged && loadedSessionKey === sessKey()) {
+      pendingPageSync = true;
+      return;
+    }
     // 2026-11-01 用户反馈：「切换侧边栏模块会开启新对话，旧会话在后台，这是不允许的，
     // 只有切换项目才这样。」
     //
@@ -3760,6 +3766,7 @@ const AiPanel = (() => {
   }
   // setConfig 改为合并：局部更新（如只切模型）不丢 apiKey 等其他字段
   async function setConfig(c) {
+    flushPendingEditorProject();
     const previousConfig=getConfig();
     const injectionChanged=Object.hasOwn(c||{},'injectMyideRules')&&c.injectMyideRules!==previousConfig.injectMyideRules;
     const contextChanged=Object.hasOwn(c||{},'autoIdeContext')&&c.autoIdeContext!==previousConfig.autoIdeContext;
@@ -3811,7 +3818,7 @@ const AiPanel = (() => {
     // 空会话的引导也应跟着配置刷新，避免模型已选好却仍提示“还没配置”。
     if (!msgs.length && !busy && msgsEl?.querySelector('.ai-welcome')) { msgsEl.querySelector('.ai-welcome').remove(); showWelcome(); }
     if(contextChanged&&other.autoIdeContext!==true){ctxFiles=ctxFiles.filter(f=>!f.auto);followPath=null;renderChips();}
-    if(injectionChanged&&other.injectMyideRules!==true){rulesRequest++;rulesText='';rulesFile='';rulesRoot=null;}
+    if(injectionChanged){rulesCache.clear();if(other.injectMyideRules!==true){rulesRequest++;rulesText='';rulesFile='';rulesRoot=null;}}
     if(nativeEngine(other.engine||'standard')||nativeEngine()&&(injectionChanged||toolkitPolicyChanged)||(getConfig().engine==='antigravity'&&agyProxyChanged))refreshDshOptions();return result;
   }
 
@@ -5336,6 +5343,8 @@ const AiPanel = (() => {
   }
 
   function syncVisible(v) {
+    panelVisibilityKnown = true;
+    panelHidden = !v;
     if (panel) panel.classList.toggle('hidden', !v);
     syncAiLifecycle();
     // 2026-10-28：收起 AI 面板不再中断 DSH 会话。
@@ -5347,6 +5356,21 @@ const AiPanel = (() => {
       if (aiContextMenu?.kind === 'reply') aiContextMenu.close();
       resetDshWatch();
       releaseSessionPermissions(detachRun());
+    }
+    if (v) {
+      if (!flushPendingEditorProject()) {
+        if (pendingPageSync) {
+          pendingPageSync = false;
+          followPath = null;
+          ctxFiles = ctxFiles.filter(f => !f.auto);
+          renderChips(); renderUsage();
+          if (usesProjectContext()) followActive();
+        }
+        if (pendingFollowActive) {
+          pendingFollowActive = false;
+          followActive();
+        }
+      }
     }
     if (v && inputEl) {inputEl.focus();restoreBackgroundRun();refreshDshOptions();ensureDshWatch();}
     if (['codex','codex-cli','antigravity'].includes(getConfig().engine)) syncHistoryCatalog();
@@ -8771,6 +8795,7 @@ const AiPanel = (() => {
   }
 
   async function send(inputOptions) {
+    flushPendingEditorProject();
     if(isAgyDesktop())return sendAntigravityDesktop();
     if(getConfig().engine==='antigravity'&&pendingImages.length&&!antigravityCap('image')){MI.toast('当前 Antigravity 连接未开放图片发送，图片已保留','err');return;}
     if (standardSelectedSessionArchived()) { MI.toast('请先取消归档再发送', 'err'); return; }
@@ -12778,7 +12803,25 @@ const AiPanel = (() => {
     }
     updateDevSpaceAnchor();
   }
+  function flushPendingEditorProject() {
+    if (!pendingEditorProject) return false;
+    const pendingOpts = pendingEditorProject.options;
+    pendingEditorProject = null;
+    pendingPageSync = false;
+    pendingFollowActive = false;
+    onEditorProjectChange({ ...(pendingOpts && typeof pendingOpts === 'object' ? pendingOpts : {}), force: true });
+    return true;
+  }
   function onEditorProjectChange(options = null) {
+    const isPanelHidden = !options?.force && (
+      panelVisibilityKnown
+        ? (panelHidden || !!(panel && panel.classList.contains('hidden')))
+        : !!(typeof document !== 'undefined' && document.body?.classList?.contains('rsb-collapsed'))
+    );
+    if (isPanelHidden) {
+      pendingEditorProject = { options };
+      return;
+    }
     const space = currentSpaceMode();
     const prevSpace = lastSessionSpace;
     if (space !== 'browser') lastSessionSpace = space;
@@ -13099,24 +13142,37 @@ const AiPanel = (() => {
   let rulesText = '';
   let rulesFile = '';
   let rulesRoot = null, rulesRequest = 0;
+  const rulesCache = new Map();
   async function loadProjectRules(force) {
     if(getConfig().injectMyideRules!==true){rulesRequest++;rulesText='';rulesFile='';rulesRoot=null;return '';}
     const root = (window.App && App.root) || '';
     if (!usesProjectContext()) return '';
     if (!root) { rulesText = ''; rulesFile = ''; rulesRoot = null; return ''; }
+    if (force) rulesCache.delete(root);
     if (rulesRoot === root && !force) return rulesText;
+    if (!force && rulesCache.has(root)) {
+      const hit = rulesCache.get(root);
+      rulesText = hit.text;
+      rulesFile = hit.file;
+      rulesRoot = root;
+      return rulesText;
+    }
     const request = ++rulesRequest, epoch = pageEpoch;
     rulesText = '';
     rulesFile = '';
-    for (const f of RULE_FILES) {
-      const r = await window.myIDE.fs.readFile(root + '/' + f).catch(() => null);
-      if (getConfig().injectMyideRules!==true || epoch !== pageEpoch || !usesProjectContext() || request !== rulesRequest || root !== ((window.App && App.root) || '')) return '';
+    const results = await Promise.all(
+      RULE_FILES.map((f) => window.myIDE.fs.readFile(root + '/' + f).catch(() => null))
+    );
+    if (getConfig().injectMyideRules!==true || epoch !== pageEpoch || !usesProjectContext() || request !== rulesRequest || root !== ((window.App && App.root) || '')) return '';
+    for (let i = 0; i < RULE_FILES.length; i++) {
+      const r = results[i];
       if (r && !r.error && r.content && String(r.content).trim()) {
         rulesText = String(r.content).trim().slice(0, 8000);
-        rulesFile = f;
+        rulesFile = RULE_FILES[i];
         break;
       }
     }
+    if (rulesText) rulesCache.set(root, { text: rulesText, file: rulesFile });
     rulesRoot = root;
     return rulesText;
   }
@@ -13150,9 +13206,15 @@ const AiPanel = (() => {
     followPath = path;
     ctxFiles = ctxFiles.filter((x) => !x.auto);
     if (path && !followMuted.has(path)) {
-      // 标签读取失败时，自动跟随同样可能失败；不能留下未处理的拒绝或沿用旧文件上下文。
-      const r = await window.myIDE.fs.readFile(path, tab.textFormat?.detection === 'selected' ? tab.encoding : undefined).catch(() => null);
-      if(getConfig().autoIdeContext!==true || epoch!==pageEpoch || !usesProjectContext() || scope!==generation || root!==((window.App && App.root)||'') || followPath!==path || Viewer.activeTab!==tab || tab.path!==path)return;
+      // 优先复用 Viewer 已在内存加载的正文，跳过切标签重复 readFile IPC；仅未截断或无内存副本时读盘。
+      let r = null;
+      if (typeof tab.content === 'string' && !tab.truncated) {
+        r = { content: tab.content };
+      } else {
+        // 标签读取失败时，自动跟随同样可能失败；不能留下未处理的拒绝或沿用旧文件上下文。
+        r = await window.myIDE.fs.readFile(path, tab.textFormat?.detection === 'selected' ? tab.encoding : undefined).catch(() => null);
+        if(getConfig().autoIdeContext!==true || epoch!==pageEpoch || !usesProjectContext() || scope!==generation || root!==((window.App && App.root)||'') || followPath!==path || Viewer.activeTab!==tab || tab.path!==path)return;
+      }
       if (r && !r.error) {
         let content = r.content || '';
         if (content.length > MAX_CTX) content = content.slice(0, MAX_CTX) + '\n…（已截断）';
@@ -14797,6 +14859,7 @@ const AiPanel = (() => {
   }
 
   function startNewSession(project = null) {
+    flushPendingEditorProject();
     if(isAgyDesktop()){agyDesktopActiveId='';agyDesktopActiveData=null;stopAgyDesktopRunState(true);void window.myIDE?.ai?.antigravityDesktopWatch?.('');}
     if(getConfig().engine==='antigravity')saveAntigravityComposer();
     const projectRoot = project ? normalizeConversationRoot(project.roots?.[0] || project.path || project.rootDir) : '';

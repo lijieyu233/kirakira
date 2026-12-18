@@ -23,6 +23,7 @@ const Motion = (() => {
   let tabTimer = 0;
   let msgTimer = 0;
   let toolQueued = false;
+  let toolIndCache = { btn: null, top: NaN, height: NaN, ready: false, valid: false };
   let setNavQueued = false;
   const dirtyTabs = new Set();
 
@@ -101,25 +102,38 @@ const Motion = (() => {
     }
   }
 
+  function invalidateToolGeometry() {
+    toolIndCache.valid = false;
+  }
+
   function syncToolIndicator() {
     const strip = document.getElementById('tool-strip');
     if (!strip) return;
     const active = strip.querySelector('.tool-btn.active:not(.tool-hidden)');
     if (!active) {
+      toolIndCache.btn = null;
+      toolIndCache.valid = false;
       if (strip.classList.contains('mi-ind-ready')) {
         setStyleIfChanged(strip, '--tool-ind-o', '0');
       }
       return;
     }
-    const h = active.offsetHeight;
-    if (!h) {
-      // jsdom 等无真实几何布局的环境下保留默认静态样式
-      return;
+    const cache = toolIndCache;
+    if (!cache.valid || cache.btn !== active || !cache.ready) {
+      const h = active.offsetHeight;
+      if (!h) {
+        // jsdom 等无真实几何布局的环境下保留默认静态样式；下次再试
+        cache.ready = false;
+        return;
+      }
+      cache.btn = active;
+      cache.top = Math.round(active.offsetTop + 9);
+      cache.height = Math.max(12, Math.round(h - 18));
+      cache.ready = true;
+      cache.valid = true;
     }
-    const top = Math.round(active.offsetTop + 9);
-    const barH = Math.max(12, Math.round(h - 18));
-    setStyleIfChanged(strip, '--tool-ind-y', top + 'px');
-    setStyleIfChanged(strip, '--tool-ind-h', barH + 'px');
+    setStyleIfChanged(strip, '--tool-ind-y', cache.top + 'px');
+    setStyleIfChanged(strip, '--tool-ind-h', cache.height + 'px');
     setStyleIfChanged(strip, '--tool-ind-o', '1');
     if (!strip.classList.contains('mi-ind-ready')) {
       strip.classList.add('mi-ind-ready');
@@ -129,11 +143,13 @@ const Motion = (() => {
   function scheduleToolIndicator() {
     if (toolQueued) return;
     toolQueued = true;
-    Promise.resolve().then(() => {
+    const run = () => {
       toolQueued = false;
       if (typeof document === 'undefined' || !document) return;
       syncToolIndicator();
-    });
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else Promise.resolve().then(run);
   }
 
   function syncSettingsNavIndicator() {
@@ -416,6 +432,7 @@ const Motion = (() => {
         attributeFilter: ['class', 'aria-expanded', 'hidden'],
       });
       window.addEventListener('resize', () => {
+        invalidateToolGeometry();
         scheduleToolIndicator();
         scheduleSettingsNavIndicator();
       });

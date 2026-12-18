@@ -236,15 +236,14 @@ const Session = (() => {
   }
 
   // 保存（viewer.renderTabs 每次标签变化都会调用，400ms 防抖；
-  // 防抖期内不再重复 capture 与读取 localStorage，到期后无变化直接跳过写盘）
+  // 防抖期内不再重复 capture 与读取 localStorage，到期后无变化直接跳过写盘；优先在空闲帧序列化）
   function save() {
     clearTimeout(timer);
     const spaceMode = window.App?.getSpaceMode?.();
     if (spaceMode === 'bookshelf' || spaceMode === 'browser' || window.Viewer?.getWorkspaceKey?.() === 'bookshelf') return;
     const root = App.root;
     if (!root || restoring?.root === root) return;
-    timer = setTimeout(() => {
-      timer = null;
+    const runSave = () => {
       if (!root || App.root !== root || restoring?.root === root) return;
       try {
         const state = capture(root);
@@ -254,6 +253,15 @@ const Session = (() => {
         }
         publish(root, state);
       } catch {}
+    };
+    timer = setTimeout(() => {
+      timer = null;
+      if (!root || App.root !== root || restoring?.root === root) return;
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(runSave, { timeout: 600 });
+      } else {
+        runSave();
+      }
     }, 400);
   }
 
@@ -300,6 +308,7 @@ const Session = (() => {
       errors: report.errors,
       blocked: report.blocked,
       status: report.status,
+      ...(report.restoredExpanded ? { restoredExpanded: true } : {}),
       ...(report.asyncLoading ? { asyncLoading: true } : {}),
       ...(report.slimmed ? { slimmed: report.slimmed } : {}),
     }));
@@ -459,7 +468,7 @@ const Session = (() => {
         const expanded = state.expanded.filter(p => validPath(p, root));
         if (expanded.length !== state.expanded.length) fail('目录展开', '已跳过无效或其他项目的目录');
         const bounded = expanded.length > MAX_EXPANDED ? sanitizeExpanded(expanded, root) : expanded;
-        try { if (window.Tree) Tree.setExpandedPaths(bounded); } catch (error) { fail('目录展开', error); }
+        try { if (window.Tree) { Tree.setExpandedPaths(bounded); report.restoredExpanded = true; } } catch (error) { fail('目录展开', error); }
       }
     }
     if (target && Viewer.activeTab === target) window.Tree?.select?.(target.path, 'file');

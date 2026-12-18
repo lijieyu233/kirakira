@@ -1679,12 +1679,18 @@ MI.MD_TABLE_MODES = [
   { id: 'wide', label: '全部全宽铺满', short: '全部全宽', desc: '所有表格统一铺满编辑区，超宽列内部横滚' },
   { id: 'prose', label: '全部贴合正文', short: '贴合正文', desc: '所有表格对齐正文阅读列宽居中' },
 ];
-MI.getTableMode = function () {
+// 缓存表格模式，避免渲染每张表格都同步读一次 localStorage（渲染期热路径）
+let cachedTableMode = null;
+function readTableModeFromStorage() {
   try {
     const v = localStorage.getItem(MD_TABLE_MODE_KEY);
     if (v && MI.MD_TABLE_MODES.some((m) => m.id === v)) return v;
   } catch {}
   return 'auto';
+}
+MI.getTableMode = function () {
+  if (cachedTableMode == null) cachedTableMode = readTableModeFromStorage();
+  return cachedTableMode;
 };
 MI.applyPreviewTablesMode = function (mode) {
   const m = mode || MI.getTableMode();
@@ -1709,6 +1715,7 @@ MI.applyPreviewTablesMode = function (mode) {
 };
 MI.setTableMode = function (mode) {
   const next = MI.MD_TABLE_MODES.some((m) => m.id === mode) ? mode : 'auto';
+  cachedTableMode = next;
   try { localStorage.setItem(MD_TABLE_MODE_KEY, next); } catch {}
   try { document.body.dataset.mdTableMode = next; } catch {}
   MI.applyPreviewTablesMode(next);

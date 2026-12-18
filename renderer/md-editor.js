@@ -3088,7 +3088,19 @@ window.MdEditor = (() => {
       ],
     });
     const context={baseDir:MdEditor.__baseDir,openLink:MdEditor.__openLink,onPasteImage:MdEditor.__onPasteImage};
-    state=state.update({effects:[contextComp.get(state)===undefined?State.StateEffect.appendConfig.of(contextComp.of(documentContext.of(context))):contextComp.reconfigure(documentContext.of(context)),liveRefresh.of(null)]}).state;
+    const reusedState = !!opts.state;
+    // 复用有效旧 EditorState 时：liveField 已带着上次构建好的装饰（含缓存 liveField 装饰、
+    // 已高亮代码块、宽表 Widget），无条件派发 liveRefresh 会作废它并同步全篇重算
+    // buildDecorations，再在 150ms 后触发 livePlugin 的二次全量重建。
+    // 因此首次新建状态才附带 liveRefresh；复用旧状态仅在确有新上下文需求时刷新。
+    const contextChanged = contextComp.get(state) === undefined || state.facet(documentContext)?.baseDir !== context.baseDir
+      || state.facet(documentContext)?.openLink !== context.openLink
+      || state.facet(documentContext)?.onPasteImage !== context.onPasteImage;
+    const initEffects = [contextComp.get(state)===undefined
+      ? State.StateEffect.appendConfig.of(contextComp.of(documentContext.of(context)))
+      : contextComp.reconfigure(documentContext.of(context))];
+    if (!reusedState || (contextChanged && reusedState)) initEffects.push(liveRefresh.of(null));
+    state=state.update({ effects: initEffects }).state;
     const view = new EditorView({ state, parent, dispatchTransactions(trs, current) {
       if (opts.canEdit && !opts.canEdit() && trs.some(tr => tr.docChanged || TextLines.raw(tr.startState) !== TextLines.raw(tr.state))) return;
       current.update(trs);

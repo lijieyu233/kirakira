@@ -103,12 +103,34 @@ window.SpaceSwitcher = (() => {
     return 'Enter / 点击切换 · ← → 选择 · Esc 取消';
   }
 
+  // 原地切换选中态：只更新 .selected 与 aria-selected，不销毁重建卡片。
+  function syncSelection() {
+    const el = overlay;
+    const row = el && el.querySelector('.space-sw-row');
+    if (!row) return;
+    for (const card of row.children) {
+      const idx = Number(card.dataset.spaceIndex);
+      const on = idx === selectedIdx;
+      card.classList.toggle('selected', on);
+      card.setAttribute('aria-selected', String(on));
+    }
+    const footer = el.querySelector('.space-sw-footer');
+    if (footer) footer.textContent = footerText();
+  }
+
+  // 弹窗打开时只构建一次 4 张 .space-sw-card；后续选中切换走 syncSelection() 原地更新。
   function render() {
     const el = ensureOverlay();
     const row = el.querySelector('.space-sw-row');
     const footer = el.querySelector('.space-sw-footer');
     if (!row) return;
     const current = window.App?.getSpaceMode?.();
+    const sameOrder = row.children.length === order.length &&
+      order.every((id, idx) => row.children[idx] && row.children[idx].dataset.space === id);
+    if (sameOrder) {
+      syncSelection();
+      return;
+    }
     row.replaceChildren();
     order.forEach((id, idx) => {
       const space = SPACE_BY_ID.get(id);
@@ -117,19 +139,21 @@ window.SpaceSwitcher = (() => {
       card.type = 'button';
       card.className = 'space-sw-card' + (idx === selectedIdx ? ' selected' : '');
       card.dataset.space = id;
+      card.dataset.spaceIndex = String(idx);
       card.setAttribute('role', 'option');
       card.setAttribute('aria-selected', String(idx === selectedIdx));
       card.title = space.fullName;
       card.innerHTML = space.icon + '<span class="space-sw-name">' + space.name + '</span>' +
         (id === current ? '<span class="space-sw-current-dot" aria-hidden="true"></span>' : '');
       card.addEventListener('mouseenter', () => {
-        if (!open || selectedIdx === idx) return;
-        selectedIdx = idx;
-        render();
+        const index = Number(card.dataset.spaceIndex);
+        if (!open || selectedIdx === index) return;
+        selectedIdx = index;
+        syncSelection();
       });
       card.addEventListener('click', (event) => {
         event.stopPropagation();
-        selectedIdx = idx;
+        selectedIdx = Number(card.dataset.spaceIndex);
         commit();
       });
       row.appendChild(card);

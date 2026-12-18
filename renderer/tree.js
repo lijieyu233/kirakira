@@ -290,16 +290,22 @@ const Tree = (() => {
       render();
       return;
     }
-    // 不整体重建：只刷新已有行的颜色（大目录下更轻量）
+    // 不整体重建：只刷新已有行的颜色（大目录下更轻量）。
+    // 缓存上次每条路径的 git 状态类名，仅更新状态实际变化的行，跳过无变化行的 classList 写入。
     el.querySelectorAll('.tree-row').forEach((r) => {
       const nmEl = r.querySelector('.nm');
       if (!nmEl) return;
       const cls = gitClassFor(nmEl.title || r.dataset.path);
-      for (const c of GIT_CLASSES) nmEl.classList.toggle(c, c === cls);
+      if ((r.dataset.gitCls || '') === cls) return;
+      const prevCls = r.dataset.gitCls || '';
+      if (prevCls) nmEl.classList.remove(prevCls);
+      if (cls) nmEl.classList.add(cls);
+      r.dataset.gitCls = cls;
     });
   }
 
-  function setRoot(p) {
+  function setRoot(p, opts) {
+    const deferRender = !!(opts && opts.deferRender);
     expandAllSeq++;
     clearTimeout(searchDeb);
     searchState = null; fileIndex = null; searchIdx = 0;
@@ -327,7 +333,7 @@ const Tree = (() => {
     }
     if (!isOpenView()) syncOpenFiles();
     invalidateAll();
-    render();
+    if (!deferRender) render();
   }
 
   // 展开状态持久化（按项目隔离，切换项目后恢复目录结构）
@@ -868,7 +874,12 @@ const Tree = (() => {
       if (rowEl.__nm.textContent !== item.name) rowEl.__nm.textContent = item.name;
       if (rowEl.__nm.title !== item.path) rowEl.__nm.title = item.path;
       const cls = gitClassFor(item.path);
-      for (const c of GIT_CLASSES) rowEl.__nm.classList.toggle(c, c === cls);
+      if ((rowEl.dataset.gitCls || '') !== cls) {
+        const prevCls = rowEl.dataset.gitCls || '';
+        if (prevCls) rowEl.__nm.classList.remove(prevCls);
+        if (cls) rowEl.__nm.classList.add(cls);
+        rowEl.dataset.gitCls = cls;
+      }
     }
     return rowEl;
   }
@@ -900,13 +911,15 @@ const Tree = (() => {
     rowEl.appendChild(ic);
     rowEl.__ic = ic;
 
+    const initialGitCls = gitClassFor(item.path);
     const nm = document.createElement('span');
     nm.className = 'nm' + (item.type === 'dir' ? ' nm-dir' : '')
-      + (gitClassFor(item.path) ? ' ' + gitClassFor(item.path) : '');
+      + (initialGitCls ? ' ' + initialGitCls : '');
     nm.textContent = item.name;
     nm.title = item.path;
     rowEl.appendChild(nm);
     rowEl.__nm = nm;
+    rowEl.dataset.gitCls = initialGitCls;
     // 根行只显示项目名（曾经在右侧再挂一遍完整绝对路径 —— 230px 宽的树里必然截断，
     // 而且项目名就在同一行左边、路径在编辑器工具条的 title 里也有，纯占地方）
     rowEl.dataset.path = item.path;

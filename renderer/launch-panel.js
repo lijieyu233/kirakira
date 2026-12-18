@@ -5,7 +5,7 @@ const LaunchPanel = (() => {
   const L = () => (window.myIDE && window.myIDE.launch) || null;
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const q = (id) => document.getElementById(id);
+  const q = (id) => (typeof document !== 'undefined' && document ? document.getElementById(id) : null);
   const setText = (id, value) => { const element = q(id); if (element && element.textContent !== value) element.textContent = value; };
 
   let cfg = { apiOrigins: [], entries: [] };
@@ -21,6 +21,7 @@ const LaunchPanel = (() => {
   let timer = null, statusPoll = null;
   let inited = false;
   let renderedEntryId = null;
+  let lastLoadAt = 0, loadedRoot = null;
   const operations = new Map(), outcomes = new Map();
   let statusSerial = 0, configSerial = 0, revision = 0, checkedAt = 0, statusError = '', configError = '';
   let batch = null, configBusy = false, configLoading = false;
@@ -327,23 +328,29 @@ const LaunchPanel = (() => {
       const okMsg = value && value.ok && value.message ? value.message : '';
       const details = [...errParts, okMsg].filter(Boolean);
       const opEl = q('lm-operation');
-      setText('lm-operation-text', details.join('；'));
-      // 纯成功回执（无错误且非异常）在状态已确认运行或停止后不霸占整行，仅以轻量 info 态按需浮现
-      const infoOnly = !errParts.length && !!okMsg;
-      const settledOk = infoOnly && ((value.kind === 'start' && detectedRunning(s)) || (value.kind === 'stop' && !detectedRunning(s)));
-      opEl.dataset.tone = errParts.length ? 'error' : 'info';
-      opEl.classList.toggle('lm-op-settled', settledOk);
-      opEl.hidden = !details.length;
-      q('lm-operation-retry').hidden = !(value && !value.ok); q('lm-operation-retry').disabled = !!pending || blockedConfig();
-      if (q('lm-operation-dismiss')) q('lm-operation-dismiss').hidden = !infoOnly;
-    } else q('lm-operation').hidden = true;
+      if (opEl) {
+        setText('lm-operation-text', details.join('；'));
+        // 纯成功回执（无错误且非异常）在状态已确认运行或停止后不霸占整行，仅以轻量 info 态按需浮现
+        const infoOnly = !errParts.length && !!okMsg;
+        const settledOk = infoOnly && ((value.kind === 'start' && detectedRunning(s)) || (value.kind === 'stop' && !detectedRunning(s)));
+        opEl.dataset.tone = errParts.length ? 'error' : 'info';
+        opEl.classList.toggle('lm-op-settled', settledOk);
+        opEl.hidden = !details.length;
+        if (q('lm-operation-retry')) {
+          q('lm-operation-retry').hidden = !(value && !value.ok);
+          q('lm-operation-retry').disabled = !!pending || blockedConfig();
+        }
+        if (q('lm-operation-dismiss')) q('lm-operation-dismiss').hidden = !infoOnly;
+      }
+    } else if (q('lm-operation')) q('lm-operation').hidden = true;
     for (const id of ['launch-start-all', 'launch-stop-all']) if (q(id)) q(id).disabled = !!batch || blockedConfig() || !!operations.size || !!statusError;
     for (const id of ['launch-add', 'launch-import', 'launch-dialog-ok', 'lm-empty-add']) if (q(id)) q(id).disabled = blockedConfig() || !!operations.size;
     document.querySelectorAll('.lp-keep').forEach(k => { k.disabled = blockedConfig(); });
     // 顶部 #launch-operation-summary 仅在阻断性的配置/状态读取异常时出现；批量操作走 Toast 轻反馈，不挤占服务列表顶部空间
     const parts = [configLoading && '正在读取配置，请等待', configError && '配置暂不可用', statusError && '状态暂不可用'].filter(Boolean);
-    setText('launch-summary-text', parts.join('；')); q('launch-operation-summary').hidden = !parts.length;
-    q('launch-status-retry').hidden = !configError && !statusError;
+    setText('launch-summary-text', parts.join('；'));
+    if (q('launch-operation-summary')) q('launch-operation-summary').hidden = !parts.length;
+    if (q('launch-status-retry')) q('launch-status-retry').hidden = !configError && !statusError;
   }
 
   const stOf = (id) => status[id] || { alive: false, by: 'none', pid: 0 };
@@ -1036,6 +1043,8 @@ const LaunchPanel = (() => {
       syncKeep(cfg.keepOnExit === true);
       logReader.prune(cfg.entries.map(entry => entry.id));
       if (selectedId && !byId(selectedId)) selectedId = null;
+      lastLoadAt = Date.now();
+      loadedRoot = currentProjectRoot();
     } catch (error) {
       if (serial !== configSerial) return;
       configError = reason(error);
@@ -1334,6 +1343,19 @@ const LaunchPanel = (() => {
     if(refresh)await load();
     if(id&&byId(id)){selectedId=id;renderList();renderMain();}
   }
-  return { init, refresh: load, isOpen, selectEntry };
+  function currentProjectRoot() {
+    try { return (window.App && window.App.root) || ''; } catch { return ''; }
+  }
+  // 切入面板传 { fromSidebar: true } 时保留现有 DOM 且 3s 内同一项目根跳过 api.config() 全量加载；
+  // 显式调用 refresh() 不带该标记时直接执行 load()，确保配置重载测试与手动刷新契约。
+  async function refresh(opts) {
+    const rootKey = currentProjectRoot();
+    if (opts && opts.fromSidebar && lastLoadAt && loadedRoot === rootKey && Date.now() - lastLoadAt < 3000) {
+      if (isOpen()) await pollOnce();
+      return;
+    }
+    return load();
+  }
+  return { init, refresh, isOpen, selectEntry };
 })();
 window.LaunchPanel = LaunchPanel;

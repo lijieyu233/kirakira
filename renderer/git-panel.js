@@ -6,6 +6,7 @@ const GitPanel = (() => {
   let state = null; // {isRepo, branch, changed, unborn}
   let lastTracked = null, lastTrackedVersion = null, lastTrackedRoot = null;
   let panelDirty = false;
+  let clsDirty = false;
   const checked = new Set(); // 勾选的待提交文件（跨刷新保留）
   let knownFiles = new Set(); // 只对首次出现的已跟踪改动使用默认选择，手动选择跨刷新保留
   let commitMsg = ''; // 刷新时保留未发出的提交信息
@@ -155,6 +156,7 @@ const GitPanel = (() => {
     if (!f) { cls = { active: 'default', lists: [] }; return; }
     let raw = null;
     try { raw = await readConfig(f); } catch {}
+    if (typeof document === 'undefined' || !document) return;
     if (!raw) { try { raw = JSON.parse(localStorage.getItem(CL_LSKEY(root)) || 'null'); } catch {} }
     cls = clNormalize(raw);
     render();
@@ -1273,13 +1275,44 @@ const GitPanel = (() => {
     return !!p && p.classList.contains('hidden');
   }
   function syncVisible(visible) {
-    if (visible && panelDirty) {
+    if (!visible) return;
+    if (clsDirty) {
+      clsDirty = false;
+      void loadCls();
+    }
+    if (panelDirty) {
       panelDirty = false;
       render(true);
     }
   }
+  function fileListContentSignature() {
+    const parts = [];
+    parts.push(root, rootGeneration, state && state.isRepo ? 1 : 0, state && state.root || '', state && state.branch || '',
+      state && state.completeness || '', state && state.error || '');
+    parts.push(op ? [op.state, op.target, op.onto, op.step, op.total].join('\u0001') : '');
+    parts.push(groupByDir ? 1 : 0, showIgnored ? 1 : 0, dirAllCollapsed ? 1 : 0);
+    parts.push(secCollapsed.changes ? 1 : 0, secCollapsed.untracked ? 1 : 0, secCollapsed.staged ? 1 : 0, secCollapsed.ignored ? 1 : 0);
+    for (const k of Object.keys(dirCollapsed)) if (dirCollapsed[k]) parts.push('d:' + k);
+    parts.push('a:' + (cls.active || 'default'));
+    if (Array.isArray(cls.lists)) for (const l of cls.lists) parts.push('l:' + l.id + ':' + l.name + ':' + (l.files || []).join('|'));
+    const changed = Array.isArray(state && state.changed) ? state.changed : [];
+    const staged = [], unstaged = [], untracked = [];
+    for (const c of changed) {
+      const entry = (c.file || '') + '\u0002' + (c.status || '') + '\u0002' + (c.label || '') + '\u0002' + (c.xy || '') + '\u0002' + (c.inIndexOnly ? '1' : '0');
+      if (c.inIndexOnly) staged.push(entry);
+      else if (c.status === 'added') untracked.push(entry);
+      else unstaged.push(clListOf(c.file) + '\u0002' + entry);
+    }
+    parts.push('S' + staged.length, ...staged);
+    parts.push('U' + unstaged.length, ...unstaged);
+    parts.push('N' + untracked.length, ...untracked);
+    const cf = Array.isArray(conflictFiles) ? conflictFiles : [];
+    parts.push('C' + cf.length);
+    for (const f of cf) if (f) parts.push((f.file || '') + '\u0002' + (f.resolved ? '1' : '0'));
+    return parts.join('\u0003');
+  }
   function render(forceVisible = false) {
-    if (!filesEl) return;
+    if (!filesEl || typeof document === 'undefined' || !document) return;
     const panelEl = document.getElementById('panel-git');
     if (panelEl) panelEl.classList.toggle('git-not-repo', !state || !state.isRepo);
     // ⚡ 面板隐藏时跳过构建数万个文件行 DOM，仅标脏位，切回 Git 面板时再一次性渲染
@@ -1289,10 +1322,11 @@ const GitPanel = (() => {
       return;
     }
     panelDirty = false;
-    // 快照ID每次扫描都变，但相同列表无需重建；保留行、展开状态、滚动与焦点。
-    const signature=JSON.stringify([root,rootGeneration,state?.isRepo,state?.root,state?.branch,state?.completeness,state?.error,state?.changed,op,conflictFiles,cls,groupByDir,showIgnored,secCollapsed,dirCollapsed,dirAllCollapsed]);
-    if(signature===renderedSignature&&filesEl.childElementCount){updateCheckUI();return;}
-    renderedSignature=signature;
+    // 轻量内容签名：分支、opState、staged/unstaged/untracked/conflicts 的路径与状态。
+    // 非强刷且签名一致、容器仍有内容时跳过全量销毁重建，保留行、展开状态、滚动与焦点。
+    const signature = fileListContentSignature();
+    if (!forceVisible && signature === renderedSignature && filesEl.childElementCount) { updateCheckUI(); return; }
+    renderedSignature = signature;
     const toolbarHost=document.getElementById('cd-toolbar-host');
     if(toolbarHost&&!toolbarHost.querySelector('.git-cp-bar'))toolbarHost.replaceChildren(buildToolbar());
     refreshBusy(!!refreshActive);
@@ -4984,7 +5018,7 @@ const GitPanel = (() => {
       // ⚠ 「忽略的文件」是**整个会话缓存**的（ignoredFiles/ignoredAll），不随 root 走：
       //   切项目不清会让新项目显示上一个项目的忽略清单（自检截图抓到过：新仓库里列出 48 个忽略文件）。
       invalidateIgnored();
-      loadCls();   // 变更列表随项目：切项目要换成该项目自己的列表（异步，读完自己 render）
+      if (isPanelHidden()) clsDirty = true; else { clsDirty = false; loadCls(); }   // 隐藏时延迟到 syncVisible(true) 补加载
     },
     // 变更列表（M1）：给测试/自检用的读写口
     openChangelistDialog, clMoveTo, clSetActive, clNameOf, clListOf,
