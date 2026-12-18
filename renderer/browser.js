@@ -1922,6 +1922,7 @@ const BrowserPanel = (() => {
     '#bw-bili-purify-panel:not([hidden])',
     '#theme-menu:not([hidden])',
     '#space-switcher-menu:not([hidden])',
+    '#space-switcher-overlay:not(.hidden)',
     '#toolbar-more-pop:not([hidden]):not(.hidden)',
     '#tree-hide-menu:not([hidden])',
     '.proj-all-menu:not(.hidden):not([hidden])',
@@ -4861,7 +4862,7 @@ const BrowserPanel = (() => {
         for (const node of m.addedNodes) {
           if (node.nodeType !== 1) continue;
           if (node.tagName === 'DIALOG' || node.id === 'ctx-submenu' || node.id === 'theme-menu' ||
-            node.id === 'space-switcher-menu' || node.id === 'toolbar-more-pop' || node.id === 'tree-hide-menu' ||
+            node.id === 'space-switcher-menu' || node.id === 'space-switcher-overlay' || node.id === 'toolbar-more-pop' || node.id === 'tree-hide-menu' ||
             node.matches?.('.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay')) {
             overlayMo.observe(node, { attributes: true, attributeFilter: ['open', 'class', 'hidden', 'style'] });
           }
@@ -4883,6 +4884,8 @@ const BrowserPanel = (() => {
     observeOverlayAttr(document.getElementById('bw-bili-purify-panel'), ['hidden', 'class']);
     observeOverlayAttr(document.getElementById('theme-menu'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('space-switcher-menu'), ['hidden', 'class', 'style']);
+    const swOverlay = document.getElementById('space-switcher-overlay');
+    if (swOverlay) observeOverlayAttr(swOverlay, ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('toolbar-more-pop'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('tree-hide-menu'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('statusbar'), ['class']);

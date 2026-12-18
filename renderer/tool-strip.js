@@ -32,7 +32,7 @@ window.ToolStrip = (() => {
   // 那个按钮点了完全没反应（剪贴板历史就是这样漏掉的 —— 我加按钮时只改了
   // index.html 和 app.js 的 ALL_TOOLS，忘了这里，真实点击走不通）。
   const actions={sessions:'tool-sessions',project:'tool-project',outline:'tool-outline',git:'commit-tool-window',browser:'tool-browser',study:'tool-study',bookshelf:'tool-bookshelf',remote:'tool-remote',clipboard:'tool-clipboard',db:'tool-db',launch:'tool-launch','quick-launch':'tool-quick-launch',log:'git-log'};
-  const browserActions = [...Object.values(actions), ...Object.values(panelActions), ...Object.values(rightActions), 'ai-toggle'];
+  const browserActions = [...Object.values(actions), ...Object.values(panelActions), ...Object.values(rightActions), 'ai-toggle', 'space-switcher', 'space-switcher-prev'];
   // 右侧工具条（AI 助手等右侧停靠工具）的按钮与动作。左右两条是同一套交互：
   // 右键设快捷键、拖拽排序、隐藏。之前只给左侧做了这些，右侧只有两个裸按钮，
   // 右键毫无反应 —— 用户截图里问的就是这个。
@@ -860,7 +860,10 @@ window.ToolStrip = (() => {
     readHidden();applyHidden();
     initFixedShortcuts();
     Shortcuts.markToolJumps(browserActions);Shortcuts.onChanged(syncKeys);syncKeys();
-    window.myIDE?.browser?.onToolShortcut?.(id=>{if(browserActions.includes(id)&&!Modal.stack.length&&!Shortcuts.isCapturing()&&!document.querySelector('dialog[open]'))Shortcuts.execute(id);});
+    window.myIDE?.browser?.onToolShortcut?.(id=>{
+      if(id==='space-switcher-release'){window.SpaceSwitcher?.handleModifierRelease?.();return;}
+      if(browserActions.includes(id)&&!Modal.stack.length&&!Shortcuts.isCapturing()&&!document.querySelector('dialog[open]'))Shortcuts.execute(id);
+    });
     for(const [name,id] of Object.entries(actions)) {
       const button=document.getElementById('tool-'+name);if(!button)continue;button.draggable=true;
       button.addEventListener('dragstart',event=>{closeMenu();dragging=button.id;document.body.classList.add('tool-dock-dragging');strip.classList.add('is-dragging');bottomStrip?.classList.add('is-dragging');button.classList.add('tool-dragging');if(autoLeft&&strip.contains(button))showPeekLeft();event.dataTransfer?.setData('application/x-myide-tool',button.id);if(event.dataTransfer)event.dataTransfer.effectAllowed='move';});

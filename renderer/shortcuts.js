@@ -500,3 +500,6 @@ Shortcuts.register('study-capture-frame', { desc: '学习工作台：截取当�
   isEnabled: () => !!window.StudyPanel || '学习工作台未加载', run: () => { App.showTool('study'); window.StudyPanel.insertFrameIntoNotes(); } });
 Shortcuts.register('study-import-video', { desc: '学习工作台：导入本地学习视频', keys: [], palette: true, category: '学习工作台', aliases: ['study video', '导入视频', '本地视频'],
   isEnabled: () => !!window.StudyPanel || '学习工作台未加载', run: () => { App.showTool('study'); window.StudyPanel.importLocalVideo(); } });
+// 工作空间切换走独立按住态弹窗，不占用 Mod 键默认面板开关的既有组合
+Shortcuts.register('space-switcher', { desc: '切换工作空间（最近使用）', keys: ['alt+q'], category: '工作空间', palette: true, aliases: ['switch space', 'workspace', '工作空间', '切空间'], run: () => window.SpaceSwitcher?.trigger?.(1) });
+Shortcuts.register('space-switcher-prev', { desc: '切换工作空间（上一个）', keys: ['alt+shift+q'], category: '工作空间', palette: true, aliases: ['prev space', '反向切换空间'], run: () => window.SpaceSwitcher?.trigger?.(-1) });

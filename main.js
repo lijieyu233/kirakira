@@ -1636,6 +1636,9 @@ const sendBrowserState = payload => {
   try { mainWindow.webContents.send('browser:state', payload); } catch {}
 };
 const browserToolKeys=require('./src/main/browser/tool-shortcuts').createService();
+// 原生于 WebContentsView 的网页会吞掉修饰键 keyUp，记录最近一次空间切换按键，
+// 3000ms 内收到 Alt/Control/Meta 释放时转发兜底事件，避免弹窗卡在“按住中”。
+let lastWebviewSpaceSwitchAt=0;
 ipcMain.handle('browser:tool-keys',(event,entries)=>{
   if(event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)return {ok:false};
   return browserToolKeys.set(entries);
@@ -1706,9 +1709,24 @@ function createBwView(tabId) {
   });
   // view 聚焦时宿主收不到 keydown → 导航类快捷键主进程拦截后转发宿主
   wc.on('before-input-event', (ev, input) => {
-    if (!isWcAlive(wc) || input.type !== 'keyDown') return;
+    if (!isWcAlive(wc)) return;
+    if (input.type === 'keyUp' && lastWebviewSpaceSwitchAt > 0 && Date.now() - lastWebviewSpaceSwitchAt <= 3000 &&
+        ['alt', 'control', 'meta'].includes((input.key || '').toLowerCase())) {
+      lastWebviewSpaceSwitchAt = 0;
+      ev.preventDefault();
+      if (isMainWinAlive()) try { mainWindow.webContents.send('browser:tool-shortcut', 'space-switcher-release'); } catch {}
+      return;
+    }
+    if (input.type !== 'keyDown') return;
     const tool=browserToolKeys.match(input);
-    if(tool){ev.preventDefault();if(!input.isAutoRepeat&&isMainWinAlive())try{mainWindow.webContents.send('browser:tool-shortcut',tool);}catch{}return;}
+    if(tool){ev.preventDefault();if(!input.isAutoRepeat&&isMainWinAlive()){
+      if(tool==='space-switcher'||tool==='space-switcher-prev'){
+        // OS 焦点还在原生视图时，宿主渲染层收不到键盘事件；必须先拉回宿主再发切换
+        try { mainWindow.webContents.focus(); } catch {}
+        lastWebviewSpaceSwitchAt=Date.now();
+      }
+      try{mainWindow.webContents.send('browser:tool-shortcut',tool);}catch{}
+    }return;}
     const k = (input.key || '').toLowerCase();
     let cmd = null;
     if (input.alt && !input.control && k === 'arrowleft') cmd = 'back';
@@ -2973,14 +2991,22 @@ function ensureStudyBiliView() {
     if (studyBiliAutoPauseLock && (input.type === 'mouseDown' || (input.type === 'keyDown' && [' ', 'enter'].includes((input.key || '').toLowerCase())))) {
       releaseStudyAutoPauseLock(view);
     }
-    if (input.type !== 'keyDown') return;
     const isInPopout = studyPopout.isHostingView(view);
+    if (input.type === 'keyUp' && lastWebviewSpaceSwitchAt > 0 && Date.now() - lastWebviewSpaceSwitchAt <= 3000 &&
+        ['alt', 'control', 'meta'].includes((input.key || '').toLowerCase())) {
+      lastWebviewSpaceSwitchAt = 0;
+      ev.preventDefault();
+      if (isMainWinAlive()) try { mainWindow.webContents.send('browser:tool-shortcut', 'space-switcher-release'); } catch {}
+      return;
+    }
+    if (input.type !== 'keyDown') return;
     if (!isInPopout) {
       const tool = browserToolKeys.match(input);
       if (tool) {
         ev.preventDefault();
         if (!input.isAutoRepeat && isMainWinAlive()) {
           try { mainWindow.webContents.focus(); } catch {}
+          if (tool === 'space-switcher' || tool === 'space-switcher-prev') lastWebviewSpaceSwitchAt = Date.now();
           try { mainWindow.webContents.send('browser:tool-shortcut', tool); } catch {}
         }
         return;

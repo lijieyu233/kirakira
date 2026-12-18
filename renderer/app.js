@@ -1865,6 +1865,8 @@ const App = (() => {
         retBtn.title = '一键返回上一个空间';
       }
     }
+    // 空间实际切换完成后再写 MRU：这里被各进入/离开入口统一调用，避免提前记录失败目标
+    window.SpaceSwitcher?.recordSpace?.(spaceMode);
     syncActionButtonsRef?.();
   }
 
@@ -3172,6 +3174,18 @@ const App = (() => {
       'btn-settings': 'settings' };
     const syncActionButtons = () => {
       const bindings = new Map(Shortcuts.bindings().map(binding => [binding.id, binding]));
+      const spaceDock = document.getElementById('sb-space-dock');
+      if (spaceDock) {
+        const spaceBinding = bindings.get('space-switcher');
+        const combo = spaceBinding?.effectiveCombos?.[0];
+        const label = combo ? combo.split('+').map((part) => {
+          if (part === 'ctrl') return 'Ctrl';
+          if (part === 'alt') return 'Alt';
+          if (part === 'shift') return 'Shift';
+          return part.length === 1 ? part.toUpperCase() : part;
+        }).join('+') : '';
+        spaceDock.title = '快速切换工作空间' + (label ? '（' + label + '）' : '');
+      }
       for (const [buttonId, actionId] of Object.entries(actionButtons)) {
         const button = document.getElementById(buttonId), binding = bindings.get(actionId);
         if (button && binding) {
