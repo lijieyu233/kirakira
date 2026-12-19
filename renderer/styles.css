@@ -5783,6 +5783,7 @@ body.theme-light-family #set-box .mi-motion-opt.active {
 .set-mini-ide .mini-line.w4 { width: 42%; }
 .set-mini-ide[data-theme-base="codex"]             { --m-top: #0e1012; --m-side: #15191b; --m-bg: #1e2224; --m-ac: #68bb78; --m-dim: #7f8c92; }
 .set-mini-ide[data-theme-base="antigravity"]       { --m-top: #090a0d; --m-side: #101114; --m-bg: #17181c; --m-ac: #79adff; --m-dim: #7d8594; }
+.set-mini-ide[data-theme-base="daylight"]          { --m-top: #eceef1; --m-side: #f3f4f6; --m-bg: #fbfbfa; --m-ac: #0969da; --m-dim: #57606a; }
 .set-mini-ide[data-theme-base="construct-red"]     { --m-top: #dfdcd4; --m-side: #eceae3; --m-bg: #f5f3ed; --m-ac: #d62424; --m-dim: #5c5850; border-radius: 0; border-color: rgba(18, 18, 17, 0.25); }
 .set-mini-ide[data-theme-base="construct-bauhaus"] { --m-top: #e0dfd9; --m-side: #eeede7; --m-bg: #f6f5f0; --m-ac: #1849a9; --m-dim: #575b64; border-radius: 0; border-color: rgba(18, 20, 24, 0.25); }
 .set-mini-ide[data-theme-base="construct-iron"]    { --m-top: #0d0d0c; --m-side: #161513; --m-bg: #1d1c19; --m-ac: #e83b3b; --m-dim: #9c9484; border-radius: 0; border-color: #f2ece0; }
@@ -6167,6 +6168,7 @@ details.set-fold[open] > summary .set-fold-chev { transform: rotate(90deg); }
 }
 .set-theme-swatch[data-theme-base="codex"]             { --swatch-bg: #191d1f; --swatch-accent: #68bb78; }
 .set-theme-swatch[data-theme-base="antigravity"]       { --swatch-bg: #121214; --swatch-accent: #79adff; }
+.set-theme-swatch[data-theme-base="daylight"]          { --swatch-bg: #fbfbfa; --swatch-accent: #0969da; }
 .set-theme-swatch[data-theme-base="construct-red"]     { --swatch-bg: #f5f3ed; --swatch-accent: #d62424; border-radius: 0; border-color: rgba(18, 18, 17, 0.28); }
 .set-theme-swatch[data-theme-base="construct-bauhaus"] { --swatch-bg: #f6f5f0; --swatch-accent: #1849a9; border-radius: 0; border-color: rgba(18, 20, 24, 0.28); }
 .set-theme-swatch[data-theme-base="construct-iron"]    { --swatch-bg: #1d1c19; --swatch-accent: #e83b3b; border-radius: 0; border-color: #f2ece0; }
@@ -6562,6 +6564,64 @@ body.theme-antigravity .tree-row:focus { box-shadow: none; }
 body.theme-antigravity :is(.ai-hist-group-title, .ai-hist-open, .ai-hist-other-toggle, .proj-btn, .tab, .tool-btn, .tree-row, .outline-item):focus-visible {
   outline: 1px solid var(--text-dim);
   outline-offset: -1px;
+}
+
+/* ---------- 日间浅色：纯工具向浅色工作台（中性冷灰、低眩光高对比，编辑区不用纯白） ----------
+   与 codex/antigravity 同级的内置主题，刻意不挂任何 style-* 视觉风格类：
+   工具主题的价值是「无色个性、零装饰」，一旦套上风格家族的覆写就无法当日常默认用。
+   浅色通用补丁由 body.theme-light-family 承载（daylight 在 Theme.LIGHT 里自动获得），
+   但语法高亮/描边这类需要更冷、更硬的取值，在这里显式覆盖（本块在 light-family 之后，优先级更高）。 */
+body.theme-daylight {
+  --bg: #fbfbfa;
+  --bg-tabbar: #eceef1;
+  --bg-panel: #f3f4f6;
+  --bg-title: #eceef1;
+  --bg-hover: #e8ebef;
+  --bg-selected: #dbe7fb;
+  --bg-input: #ffffff;
+  --border: #d8dde3;
+  --border-mid: #c4cbd3;
+  --text: #24292f;
+  --text-bright: #1f2328;
+  /* 对 --bg-panel(#f3f4f6) 实测对比度 ≈ 5.1:1，弱化文字仍满足 4.5:1 */
+  --text-dim: #57606a;
+  --accent: #0969da;
+  --on-accent: #ffffff;
+  --style-btn-lo: #0757b8;
+  --green: #1a7f37;
+  --red: #cf222e;
+  --yellow: #9a6700;
+  --btn-bg: #f3f4f6;
+  --btn-border: #d0d7de;
+  --btn-hover: #e8ebef;
+  --panel-strong: #ffffff;
+  --menu-border: #d0d7de;
+  --code-bg: #f6f8fa;
+  --code-text: #953800;
+  --editor-text: #1f2328;
+  --num-dim: #6e7781;
+  --md-title: #1f2328;
+  --md-heading: #0b3b82;
+  --md-table-head: #f3f4f6;
+  --ui-slider-track: #d8dde3;
+  /* 语法高亮对齐 GitHub Light：红关键字 / 深蓝字符串 / 蓝数字 / 紫函数 / 棕类型 / 灰注释 */
+  --syn-kw: #cf222e;
+  --syn-str: #0a3069;
+  --syn-num: #0550ae;
+  --syn-com: #6e7781;
+  --syn-var: #24292f;
+  --syn-fn: #8250df;
+  --syn-def: #8250df;
+  --syn-type: #953800;
+  --syn-prop: #24292f;
+  --syn-op: #0550ae;
+  --syn-punct: #57606a;
+  --syn-tag: #116329;
+  --syn-attr: #0550ae;
+  /* 浮岛层次：极淡冷灰描边保证侧栏/编辑区/AI 面板分层清晰，又不出现生硬的实线 */
+  --island-ring: rgba(87, 96, 106, 0.16);
+  --scroll-line: rgba(87, 96, 106, 0.18);
+  --border-pane: rgba(87, 96, 106, 0.14);
 }
 
 /* ==========================================================================

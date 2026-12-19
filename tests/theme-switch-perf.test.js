@@ -97,7 +97,7 @@ function makeDom(html = '<!doctype html><html><head></head><body></body></html>'
       const list = d.getElementById('set-list');
       assert.ok(list, '设置页已打开');
       const cards = [...d.querySelectorAll('.theme-card')];
-      assert.equal(cards.length, 29, '应有 29 张主题卡片, got ' + cards.length);
+      assert.equal(cards.length, 30, '应有 30 张主题卡片, got ' + cards.length);
       const beforeRefs = cards.slice();
       const origGcs = w.getComputedStyle;
       let gcsCalls = 0;
@@ -105,7 +105,7 @@ function makeDom(html = '<!doctype html><html><head></head><body></body></html>'
       const bgBtn = d.querySelector('.theme-opt[data-th="tactical-light"]');
       bgBtn.click();
       const afterCards = [...d.querySelectorAll('.theme-card')];
-      assert.equal(afterCards.length, 29);
+      assert.equal(afterCards.length, 30);
       afterCards.forEach((card, i) => assert.strictEqual(card, beforeRefs[i], '点击主题卡片后 DOM 引用必须原地复用'));
       assert.equal(bgBtn.classList.contains('sel'), true, '点击卡片应更新 .sel');
       assert.equal(bgBtn.getAttribute('aria-pressed'), 'true', '点击卡片应更新 aria-pressed');

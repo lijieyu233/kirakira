@@ -1977,7 +1977,7 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
     assert_($(dom, 'body').classList.contains('theme-codex'), '默认 Codex 主题: ' + cls());
     assert_(g(dom, 'Theme.current()') === 'codex', '初始 current 为 codex');
     const expectedOrder = [
-      'codex', 'antigravity',
+      'codex', 'antigravity', 'daylight',
       'construct-red', 'construct-bauhaus', 'construct-iron',
       'impress-sunrise',
       'pixel-parchment', 'pixel-arcade',
@@ -1991,8 +1991,9 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
       'y2k-miku', 'y2k-sakura',
       'washi-light', 'washi-dark',
     ];
-    assert_(JSON.stringify(g(dom, 'Theme.ORDER')) === JSON.stringify(expectedOrder), 'ORDER 应包含全部 29 套内置主题');
+    assert_(JSON.stringify(g(dom, 'Theme.ORDER')) === JSON.stringify(expectedOrder), 'ORDER 应包含全部 30 套内置主题');
     const lightIds = new Set([
+      'daylight',
       'construct-red', 'construct-bauhaus',
       'impress-sunrise',
       'pixel-parchment',
@@ -2004,7 +2005,7 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
       'y2k-miku', 'y2k-sakura',
       'washi-light',
     ]);
-    assert_(lightIds.size === 15, '浅色族应为 15 套，实有 ' + lightIds.size);
+    assert_(lightIds.size === 16, '浅色族应为 16 套，实有 ' + lightIds.size);
     const styleByPrefix = [
       ['construct-', 'style-construct'],
       ['impress-', 'style-impress'],
@@ -3707,19 +3708,23 @@ assert_(panel, 'CM6 搜索面板出现');
     assert_(g(dom, 'Theme.current()') === 'codex', '打开下拉时主题未切换');
     assert_(menu.querySelector('[aria-checked=true]').dataset.theme === 'codex', '显示当前主题');
     assert_(menu.querySelectorAll('.theme-menu-group').length === 14, '下拉菜单应渲染 13 个内置分组 + 1 个自定义主题分组');
-    assert_(menu.querySelectorAll('button[role="menuitemradio"]').length === 30, '下拉菜单应包含全部 29 套内置主题 + 1 套自定义主题');
+    assert_(menu.querySelectorAll('button[role="menuitemradio"]').length === 31, '下拉菜单应包含全部 30 套内置主题 + 1 套自定义主题');
     const antigravity = menu.querySelector('[data-theme="antigravity"]');
     assert_(antigravity?.textContent === '反重力深色' && antigravity.querySelector('[data-theme-base="antigravity"]'), '反重力深色有独立主题色卡');
+    const daylightItem = menu.querySelector('[data-theme="daylight"]');
+    assert_(daylightItem?.textContent === '日间浅色' && daylightItem.querySelector('[data-theme-base="daylight"]'), '日间浅色有独立主题色卡');
     const tacticalItem = menu.querySelector('[data-theme="tactical-light"]');
     assert_(tacticalItem?.textContent === '战术 · 冷白机能' && tacticalItem.querySelector('[data-theme-base="tactical-light"]'), '战术 · 冷白机能有独立主题色卡');
     const popItem = menu.querySelector('[data-theme="pop-warhol"]');
     assert_(popItem?.textContent === '波普 · 沃霍尔丝网' && popItem.querySelector('[data-theme-base="pop-warhol"]'), '波普 · 沃霍尔丝网有独立主题色卡');
     const cyberItem = menu.querySelector('[data-theme="cyber-nightcity"]');
     assert_(cyberItem?.textContent === '赛博 · 夜之城电光黄' && cyberItem.querySelector('[data-theme-base="cyber-nightcity"]'), '赛博 · 夜之城电光黄有独立主题色卡');
-    // 方向键应跳过分组标题聚焦到下一个 menuitemradio
+    // 方向键应先在默认内置组内聚焦到 daylight，再跳过分组标题聚焦到下一组首项 construct-red
     menu.querySelector('[data-theme="antigravity"]').focus();
     dom.window.document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', {key:'ArrowDown', bubbles:true, cancelable:true}));
-    assert_(dom.window.document.activeElement?.dataset?.theme === 'construct-red', '方向键应先聚焦到 construct-red');
+    assert_(dom.window.document.activeElement?.dataset?.theme === 'daylight', '方向键应先在默认内置组内聚焦到 daylight');
+    dom.window.document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', {key:'ArrowDown', bubbles:true, cancelable:true}));
+    assert_(dom.window.document.activeElement?.dataset?.theme === 'construct-red', '方向键应跳过分组标题聚焦到 construct-red');
     dom.window.document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', {key:'ArrowDown', bubbles:true, cancelable:true}));
     assert_(dom.window.document.activeElement?.dataset?.theme === 'construct-bauhaus', '方向键应在组内继续聚焦到 construct-bauhaus');
     // 浓度切控：顶栏菜单顶部三段切换实时生效、不关菜单
@@ -3767,10 +3772,10 @@ assert_(panel, 'CM6 搜索面板出现');
     assert_($(dom, '#set-pet-fold') && $allIn($(dom, '#set-pet-gallery'), '.pet-card').length === 4, '设置页外观包含玩宠折叠卡与 4 个内置角色包');
     const sel = $allIn(dom.window.document, '.theme-opt').find((b) => b.classList.contains('sel'));
     assert_(sel && sel.dataset.th === 'codex', '当前主题高亮: ' + (sel && sel.dataset.th));
-    // 应展示全部 29 张内置主题卡片
+    // 应展示全部 30 张内置主题卡片
     const ids = $allIn(dom.window.document, '.theme-opt').filter((b) => b.dataset.th).map((b) => b.dataset.th);
     const expectedIds = [
-      'codex', 'antigravity',
+      'codex', 'antigravity', 'daylight',
       'construct-red', 'construct-bauhaus', 'construct-iron',
       'impress-sunrise',
       'pixel-parchment', 'pixel-arcade',
@@ -3784,8 +3789,8 @@ assert_(panel, 'CM6 搜索面板出现');
       'y2k-miku', 'y2k-sakura',
       'washi-light', 'washi-dark',
     ];
-    assert_(JSON.stringify(ids) === JSON.stringify(expectedIds), '内置主题应包含 29 套，实有 ' + ids.join(','));
-    assert_(ids.length === 29, '内置主题卡片应为 29 张，实有 ' + ids.length);
+    assert_(JSON.stringify(ids) === JSON.stringify(expectedIds), '内置主题应包含 30 套，实有 ' + ids.join(','));
+    assert_(ids.length === 30, '内置主题卡片应为 30 张，实有 ' + ids.length);
     for (const [id, wantStyle, wantLight] of [
       ['construct-bauhaus', 'style-construct', true],
       ['impress-sunrise', 'style-impress', true],

@@ -12,10 +12,10 @@ const Theme = (() => {
   ];
   const STYLE_LEVEL_IDS = STYLE_LEVELS.map((item) => item.id);
   const DEFAULT_STYLE_LEVEL = 'l2';
-  // 内置 2 套经典工作台主题 + 11 大视觉风格共 27 套子主题（合计 29 套）；未知主题回退 Codex
+  // 内置 3 套经典工作台主题 + 11 大视觉风格共 27 套子主题（合计 30 套）；未知主题回退 Codex
   const DEFAULT = 'codex';
   const ORDER = [
-    'codex', 'antigravity',
+    'codex', 'antigravity', 'daylight',
     'construct-red', 'construct-bauhaus', 'construct-iron',
     'impress-sunrise',
     'pixel-parchment', 'pixel-arcade',
@@ -32,6 +32,7 @@ const Theme = (() => {
   const NAMES = {
     codex: 'Codex',
     antigravity: '反重力深色',
+    daylight: '日间浅色',
     'construct-red': '构成 · 先锋红黑',
     'construct-bauhaus': '构成 · 包豪斯原色',
     'construct-iron': '构成 · 工业铁黑',
@@ -76,7 +77,7 @@ const Theme = (() => {
     'washi-light': 'style-washi', 'washi-dark': 'style-washi',
   };
   const GROUPS = [
-    { id: 'builtin', label: '默认内置', ids: ['codex', 'antigravity'] },
+    { id: 'builtin', label: '默认内置', ids: ['codex', 'antigravity', 'daylight'] },
     { id: 'construct', label: '构成主义', ids: ['construct-red', 'construct-bauhaus', 'construct-iron'] },
     { id: 'impress', label: '印象派', ids: ['impress-sunrise'] },
     { id: 'pixel', label: '复古像素', ids: ['pixel-parchment', 'pixel-arcade'] },
@@ -91,6 +92,7 @@ const Theme = (() => {
     { id: 'washi', label: '和风纸墨', ids: ['washi-light', 'washi-dark'] },
   ];
   const LIGHT = [
+    'daylight',
     'construct-red', 'construct-bauhaus',
     'impress-sunrise',
     'pixel-parchment',

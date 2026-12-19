@@ -44,22 +44,22 @@ const NEW_THEMES = {
 };
 
 (async () => {
-  await test('1. Theme.ORDER 恰好 29 套、8 套旧主题不存在、14 套新主题极性全对', async () => {
+  await test('1. Theme.ORDER 恰好 30 套、8 套旧主题不存在、14 套新主题极性全对', async () => {
     const dom = makeDom();
     const w = dom.window;
     try {
       w.eval(read('renderer/theme.js'));
       const order = [...w.Theme.ORDER];
-      assert.equal(order.length, 29, 'ORDER 应恰好 29 套，实有 ' + order.length + '：' + order.join(','));
-      assert.equal(new Set(order).size, 29, 'ORDER 不应有重复项');
+      assert.equal(order.length, 30, 'ORDER 应恰好 30 套，实有 ' + order.length + '：' + order.join(','));
+      assert.equal(new Set(order).size, 30, 'ORDER 不应有重复项');
       for (const dead of REMOVED) {
         assert.equal(order.includes(dead), false, 'ORDER 不应再含已删主题 ' + dead);
         assert.equal(w.Theme.NAMES[dead], undefined, 'NAMES 不应再含已删主题 ' + dead);
       }
-      // 浅色 15 / 深色 14
+      // 浅色 16 / 深色 14
       const light = order.filter((id) => w.Theme.isLightBase(id));
-      assert.equal(light.length, 15, '浅色主题应 15 套，实有 ' + light.length + '：' + light.join(','));
-      assert.equal(29 - light.length, 14, '深色主题应 14 套');
+      assert.equal(light.length, 16, '浅色主题应 16 套，实有 ' + light.length + '：' + light.join(','));
+      assert.equal(30 - light.length, 14, '深色主题应 14 套');
       // 14 套新主题：存在 + 极性 100% 准确
       for (const [id, expect] of Object.entries(NEW_THEMES)) {
         assert.ok(order.includes(id), '新主题 ' + id + ' 应在 ORDER 中');
@@ -91,7 +91,7 @@ const NEW_THEMES = {
     } finally { w.close(); }
   });
 
-  await test('3. Theme.GROUPS 13 组且覆盖全部 29 套，无重复无遗漏', async () => {
+  await test('3. Theme.GROUPS 13 组且覆盖全部 30 套，无重复无遗漏', async () => {
     const dom = makeDom();
     const w = dom.window;
     try {
@@ -105,8 +105,8 @@ const NEW_THEMES = {
         assert.ok(Array.isArray(grp.ids) && grp.ids.length > 0, '组 ' + grp.id + ' 必须有主题');
         flat.push(...grp.ids);
       }
-      assert.equal(flat.length, 29, '分组展开应恰好 29 套，实有 ' + flat.length);
-      assert.equal(new Set(flat).size, 29, '分组内不应有重复主题');
+      assert.equal(flat.length, 30, '分组展开应恰好 30 套，实有 ' + flat.length);
+      assert.equal(new Set(flat).size, 30, '分组内不应有重复主题');
       assert.deepEqual([...flat].sort(), [...w.Theme.ORDER].sort(), '分组应无遗漏地覆盖 ORDER');
       // 14 套新主题必须落在各自家族分组里
       const byId = new Map(groups.map((g) => [g.id, g.ids]));
@@ -134,6 +134,40 @@ const NEW_THEMES = {
       assert.ok(css.includes('.set-theme-swatch[data-theme-base="' + id + '"]'),
         'styles.css 应含 .set-theme-swatch[data-theme-base="' + id + '"]');
     }
+    // 内置浅色工作台 daylight：同样是三类钩子齐全（变量块 + 设置页小窗 + 色卡）
+    assert.ok(/body\.theme-daylight\s*\{/.test(css), 'styles.css 应含 body.theme-daylight 主题块');
+    assert.ok(css.includes('.set-mini-ide[data-theme-base="daylight"]'),
+      'styles.css 应含 .set-mini-ide[data-theme-base="daylight"]');
+    assert.ok(css.includes('.set-theme-swatch[data-theme-base="daylight"]'),
+      'styles.css 应含 .set-theme-swatch[data-theme-base="daylight"]');
+  });
+
+  await test('4c. daylight 是默认内置组的浅色工作台主题，且刻意不挂任何 style-* 视觉风格类', async () => {
+    const dom = makeDom();
+    const w = dom.window, d = w.document;
+    try {
+      w.eval(read('renderer/theme.js'));
+      const builtin = w.Theme.GROUPS.find((g) => g.id === 'builtin');
+      assert.ok(builtin, '应有默认内置分组');
+      // 注意：GROUPS 来自 jsdom 另一个 realm，deepEqual 会栽在「原型不同」上，用 JSON 比内容
+      assert.equal(JSON.stringify(builtin.ids), JSON.stringify(['codex', 'antigravity', 'daylight']),
+        '默认内置组应为 codex / antigravity / daylight，实际 ' + builtin.ids.join(','));
+      assert.equal(w.Theme.NAMES.daylight, '日间浅色', 'daylight 中文名应为「日间浅色」');
+      assert.equal(w.Theme.isLightBase('daylight'), true, 'daylight 应属于浅色族');
+      // ORDER 里紧跟 antigravity 之后
+      const order = [...w.Theme.ORDER];
+      assert.equal(order.indexOf('daylight'), order.indexOf('antigravity') + 1,
+        'daylight 应插在 antigravity 之后');
+      w.Theme.set('daylight');
+      assert.ok(d.body.classList.contains('theme-daylight'), '应挂 theme-daylight，实际 ' + d.body.className);
+      assert.equal(d.body.classList.contains('theme-light-family'), true, 'daylight 应带 theme-light-family');
+      assert.equal(w.Theme.isLight(), true, 'daylight 的 Theme.isLight() 应为 true');
+      // 纯工具主题：不许出现任何视觉风格类，也不许带 has-visual-style
+      const styleCls = [...d.body.classList].filter((c) => c.startsWith('style-') && !c.startsWith('style-level-'));
+      assert.deepEqual(styleCls, [], 'daylight 不应挂任何 style-* 视觉风格类，实际 ' + styleCls.join(','));
+      assert.equal(d.body.classList.contains('has-visual-style'), false,
+        'daylight 不应带 has-visual-style（无风格家族特效/覆写）');
+    } finally { w.close(); }
   });
 
   await test('5. base-controls.css 涵盖 12 个 style-*，且不含 .style-jelly', async () => {
