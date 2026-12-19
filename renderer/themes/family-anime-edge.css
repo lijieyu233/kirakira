@@ -123,7 +123,9 @@ body.style-tactical {
   --tac-hi: color-mix(in srgb, #ffffff 88%, transparent);
   --tac-signal: #0088ff;
   --tac-signal-glow: color-mix(in srgb, #0088ff 34%, transparent);
-  --tac-cut: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
+  /* 45° 机械切角：右上 + 左下对角各切 7px，是战术机能的招牌轮廓 */
+  --tac-cut: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
+  --tac-cut-lg: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
   --st-focus-ring: 0 0 0 2px color-mix(in srgb, #0088ff 42%, transparent);
   --st-shadow-btn: 0 3px 0 color-mix(in srgb, #141923 22%, transparent);
 }
@@ -844,4 +846,450 @@ body:is(.style-tactical, .style-arcana, .style-phantom).motion-reduced *::before
     animation-play-state: paused !important;
     transition-duration: 1ms !important;
   }
+}
+
+/* ==========================================================================
+   5. 全外壳签名强化：让三风格在 **L2 默认档**就一眼认出，L3 只在其上加氛围
+   真实 DOM 依据 renderer/index.html + renderer/styles.css：
+   - 顶栏 #toolbar、底栏 #statusbar、空间切换条 .sb-space-dock / .sb-space-btn
+   - 浏览器 #bw-htabs / .bw-htab / .browser-toolbar / #bw-url
+   - 工作台 #sidebar / #content / #ai-panel / #tabbar / .tab / #tree / #tree-search
+   - 设置与弹层 #set-box / .set-side / .set-cat / .set-card / .set-page-head /
+     .modal-panel / #theme-menu / .tb-btn.primary / .ai-input-box
+   红线：正文（.cm-editor / #viewer / #ai-msgs）零纹理零倾斜，本节不打正文主意。
+   ========================================================================== */
+
+/* 5.0 非开发空间一律贴边：#main 的 seam 内边距只服务于开发空间的悬浮岛美学，
+     在外壳自带完整边线的空间里再留 seam 就会变成用户抱怨的"四周空隙"。 */
+body:is(.style-tactical, .style-arcana, .style-phantom)[data-app-space="browser"] #main,
+body:is(.style-tactical, .style-arcana, .style-phantom)[data-app-space="bookshelf"] #main,
+body:is(.style-tactical, .style-arcana, .style-phantom)[data-app-space="study"] #main {
+  padding: 0;
+}
+
+/* ==========================================================================
+   5.1 战术机能：0–2px 工业结构线 + 45° 机械切角 + 3px 警戒工程条
+   ========================================================================== */
+
+/* 顶/底栏：3px 实色警戒工程条 + 遥测等宽读数 + 细机械分隔线 */
+body.style-tactical #toolbar {
+  position: relative;
+  box-shadow: inset 0 3px 0 var(--accent);
+}
+body.style-tactical #statusbar {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  border-top: 1px solid color-mix(in srgb, var(--tac-signal) 34%, var(--border));
+}
+body.style-tactical #statusbar :is(#sb-info, #sb-branch) {
+  padding-inline: 6px;
+  border-right: 1px solid color-mix(in srgb, var(--tac-signal) 22%, transparent);
+}
+body.style-tactical #bw-htabs {
+  position: relative;
+  box-shadow: inset 0 3px 0 var(--accent);
+}
+
+/* 空间切换条：直角 + 45° 切角激活块 + 深黑字（浅/暗两档都保对比） */
+body.style-tactical :is(.sb-space-dock, .space-switcher) {
+  border-radius: 0;
+}
+body.style-tactical :is(.sb-space-btn, .space-pill) {
+  border-radius: 0;
+}
+body.style-tactical
+  :is(
+    .sb-space-btn.active,
+    .sb-space-btn[aria-selected="true"],
+    .space-pill.active,
+    .space-sw-item.active,
+    .space-sw-card.selected
+  ) {
+  clip-path: var(--tac-cut);
+  background: var(--accent);
+  color: #141923;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 62%, transparent);
+}
+body.style-tactical :is(.sb-space-btn.active, .space-pill.active):active {
+  transform: translateY(1px);
+}
+
+/* 浏览器外壳：直角标签 + 顶部 2px 警戒亮条 + 工业边框 */
+body.style-tactical .bw-htab {
+  border-radius: 0;
+}
+body.style-tactical .bw-htab.active {
+  border-radius: 0;
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+  color: var(--text-bright);
+  box-shadow:
+    inset 0 2px 0 0 var(--accent),
+    inset 1px 0 0 var(--border-mid),
+    inset -1px 0 0 var(--border-mid);
+}
+body.style-tactical .bw-htab.active::before {
+  background: var(--accent);
+  height: 2px;
+}
+body.style-tactical .browser-toolbar {
+  border-bottom: 1px solid color-mix(in srgb, var(--tac-signal) 40%, var(--border));
+}
+body.style-tactical #bw-url {
+  border-radius: 0;
+  letter-spacing: 0.01em;
+}
+
+/* 工作台骨架：侧栏结构线 + 激活页签顶部亮条 + 选中行左侧信号锚条 */
+body.style-tactical #sidebar {
+  box-shadow: inset -2px 0 0 color-mix(in srgb, var(--tac-signal) 26%, var(--border));
+}
+body.style-tactical #tabbar {
+  border-bottom: 1px solid color-mix(in srgb, var(--tac-signal) 30%, var(--border));
+}
+body.style-tactical .tab.active {
+  border-radius: 0;
+  background: var(--bg);
+  color: var(--text-bright);
+  box-shadow:
+    inset 0 2px 0 0 var(--accent),
+    inset 0 0 0 1px var(--border-mid);
+}
+body.style-tactical #tree .tree-row.selected {
+  border-radius: 0;
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
+body.style-tactical #tree-search {
+  border-radius: 0;
+}
+body.style-tactical #ai-panel {
+  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--tac-signal) 26%, var(--border));
+}
+
+/* 设置与弹层：顶部工程条 + 四角 6px 精密定位角标（纯渐变，不增 DOM 不挡交互） */
+body.style-tactical #set-box {
+  border-radius: 0;
+  border-top: 3px solid var(--accent);
+}
+body.style-tactical :is(#set-box, .modal-panel, .set-card, .set-nav, #set-nav) {
+  position: relative;
+}
+body.style-tactical :is(#set-box, .modal-panel, .set-card, .set-page-head)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background-image:
+    linear-gradient(var(--tac-signal), var(--tac-signal)),
+    linear-gradient(var(--tac-signal), var(--tac-signal)),
+    linear-gradient(var(--tac-signal), var(--tac-signal)),
+    linear-gradient(var(--tac-signal), var(--tac-signal)),
+    linear-gradient(var(--tac-signal), var(--tac-signal)),
+    linear-gradient(var(--tac-signal), var(--tac-signal)),
+    linear-gradient(var(--tac-signal), var(--tac-signal)),
+    linear-gradient(var(--tac-signal), var(--tac-signal));
+  background-repeat: no-repeat;
+  background-size:
+    6px 1px, 1px 6px,
+    6px 1px, 1px 6px,
+    6px 1px, 1px 6px,
+    6px 1px, 1px 6px;
+  background-position:
+    left 6px top 6px, left 6px top 6px,
+    right 6px top 6px, right 6px top 6px,
+    left 6px bottom 6px, left 6px bottom 6px,
+    right 6px bottom 6px, right 6px bottom 6px;
+  /* L2 0.73 / L3 1.0：默认档就必须看得见，沉到几乎透明等于没做 */
+  opacity: calc(0.55 + 0.45 * var(--edge-fx));
+}
+body.style-tactical :is(.set-card, .modal-panel) {
+  border-radius: 0;
+}
+body.style-tactical #theme-menu {
+  border-radius: 0;
+  border: 1px solid var(--border-mid);
+}
+body.style-tactical .ai-input-box {
+  border-radius: 0;
+  box-shadow:
+    inset 0 1px 0 var(--tac-hi),
+    inset 0 0 0 1px color-mix(in srgb, var(--tac-signal) 30%, transparent);
+}
+
+/* ==========================================================================
+   5.2 星穹魔导：香槟金双线装裱 + 菱形星芒锚点 + 衬线标题 + 星海微渐变
+   ========================================================================== */
+
+/* 顶/底栏与浏览器标签轨：星海深靛/象牙暖金微渐变 + 极细金线上下星轨 */
+body.style-arcana #toolbar {
+  position: relative;
+  border-bottom-color: var(--arc-gold-soft);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--arc-gold) 12%, transparent) 0%,
+    transparent 72%
+  );
+  box-shadow: inset 0 1px 0 var(--arc-gold-faint);
+}
+body.style-arcana #statusbar {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  border-top: 1px solid var(--arc-gold-soft);
+  background-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--arc-gold) 9%, transparent) 100%
+  );
+  box-shadow: inset 0 1px 0 var(--arc-gold-faint);
+}
+body.style-arcana #bw-htabs {
+  position: relative;
+  border-bottom: 1px solid var(--arc-gold-soft);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--arc-gold) 9%, transparent) 0%,
+    transparent 80%
+  );
+  box-shadow: inset 0 1px 0 var(--arc-gold-faint);
+}
+body.style-arcana .browser-toolbar {
+  border-bottom: 1px solid var(--arc-gold-faint);
+}
+body.style-arcana #tabbar {
+  border-bottom: 1px solid var(--arc-gold-faint);
+}
+
+/* 双线金框：外 1px 金线 + 内缩 3px 留白 + 4px 内金线（装裱画框） */
+body.style-arcana :is(#set-box, .modal-panel, #theme-menu, .space-sw-dialog) {
+  border: 1px solid var(--border-mid);
+  border-radius: var(--st-radius-lg);
+  box-shadow:
+    inset 0 0 0 3px var(--bg-panel),
+    inset 0 0 0 4px color-mix(in srgb, var(--border-mid) 50%, transparent);
+}
+body.style-arcana .set-card {
+  border: 1px solid var(--border-mid);
+  box-shadow:
+    inset 0 0 0 3px transparent,
+    inset 0 0 0 4px color-mix(in srgb, var(--border-mid) 50%, transparent);
+}
+body.style-arcana .set-page-head {
+  border-bottom: 1px solid var(--arc-gold-soft);
+  box-shadow: inset 0 -3px 0 -2px var(--arc-gold-faint);
+}
+body.style-arcana .ai-input-box {
+  border: 1px solid var(--arc-gold-soft);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--arc-gold) 12%, transparent);
+}
+
+/* 金色菱形星芒锚点：激活态嵌一枚 45° 旋转小方点（绝对定位于左侧栏距，不挤文字） */
+body.style-arcana
+  :is(.tab, .set-cat, .set-nav-item, .sb-space-btn, .space-pill, .space-sw-item, .bw-htab) {
+  position: relative;
+}
+body.style-arcana
+  :is(
+    .tab.active,
+    .set-cat.active,
+    .set-nav-item.active,
+    .sb-space-btn.active,
+    .space-pill.active,
+    .space-sw-item.active
+  )::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -2.5px;
+  pointer-events: none;
+  background: var(--arc-gold);
+  transform: rotate(45deg);
+  box-shadow: 0 0 5px var(--arc-gold-soft);
+}
+/* .bw-htab.active 的 ::before 已被顶部指示线占用（且 .grouped::after 是分组条），
+   故只给未分组页签挂 ::after 星芒，绝不抢既有语义 */
+body.style-arcana .bw-htab.active:not(.grouped)::after {
+  content: "";
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -2.5px;
+  pointer-events: none;
+  background: var(--arc-gold);
+  transform: rotate(45deg);
+  box-shadow: 0 0 5px var(--arc-gold-soft);
+}
+body.style-arcana .set-cat.active {
+  background: color-mix(in srgb, var(--arc-gold) 14%, transparent);
+  color: var(--text-bright);
+}
+body.style-arcana .tab.active {
+  border-radius: 2px 2px 0 0;
+  background: color-mix(in srgb, var(--arc-gold) 10%, var(--bg));
+  color: var(--text-bright);
+  box-shadow: inset 0 0 0 1px var(--arc-gold-soft), inset 0 -2px 0 0 var(--arc-gold);
+}
+body.style-arcana #tree .tree-row.selected {
+  background: color-mix(in srgb, var(--arc-gold) 14%, transparent);
+  color: var(--text-bright);
+  box-shadow: inset 0 0 0 1px var(--arc-gold-faint);
+}
+
+/* 典雅人文衬线标题：只给标题族，正文与控件保持无衬线 */
+body.style-arcana
+  :is(
+    .set-page-head h2,
+    .set-title,
+    .set-sub + .set-title,
+    .set-group-title,
+    .set-side-head,
+    .m-head,
+    .modal-panel h3,
+    .empty-title,
+    .space-sw-title,
+    #sidebar .panel-title
+  ) {
+  font-family: "Cormorant Garamond", "Noto Serif SC", "Songti SC", Georgia, serif;
+  letter-spacing: 0.09em;
+}
+
+/* ==========================================================================
+   5.3 魅影剧场：2px 锐利硬边 + 偏心实体硬投影 + 猩红锋利切线 + 克制斜切动势
+   ========================================================================== */
+
+/* 顶/底栏与浏览器标签轨：2px 猩红锋利切线（下缘 / 上缘） */
+body.style-phantom #toolbar:not(.chrome-autohide-top) {
+  border-bottom-color: var(--accent);
+}
+/* 原稿的虚线 ::after 与实线猩红切线重叠会糊成两层噪点，这里收敛为单一道硬线。
+   同时给 #toolbar 补定位基准，否则 ::after 会锚到视口、画到窗口最底部。 */
+body.style-phantom #toolbar {
+  position: relative;
+}
+body.style-phantom #toolbar:not(.chrome-autohide-top)::after {
+  content: none;
+}
+body.style-phantom #statusbar {
+  border-top: 2px solid var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+body.style-phantom #bw-htabs {
+  position: relative;
+  border-bottom: 2px solid var(--accent);
+}
+body.style-phantom .browser-toolbar {
+  border-bottom: 2px solid color-mix(in srgb, var(--accent) 62%, var(--ph-hard));
+}
+body.style-phantom #tabbar {
+  border-bottom: 2px solid color-mix(in srgb, var(--ph-hard) 34%, transparent);
+}
+
+/* 2px 硬边 + 偏心实体硬投影：与所有其它主题的柔和阴影彻底拉开距离 */
+body.style-phantom :is(#set-box, .modal-panel, #theme-menu, .space-sw-dialog) {
+  border: 2px solid var(--ph-hard);
+  border-radius: var(--st-radius-sm);
+  box-shadow: 4px 4px 0 var(--accent);
+}
+body.style-phantom .set-card {
+  border: 2px solid var(--ph-hard);
+  border-radius: var(--st-radius-sm);
+  box-shadow: 4px 4px 0 color-mix(in srgb, var(--ph-hard) 62%, transparent);
+}
+body.style-phantom .ai-input-box {
+  border: 2px solid var(--ph-hard);
+  border-radius: var(--st-radius-sm);
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--ph-hard) 52%, transparent);
+}
+body.style-phantom .set-page-head {
+  border-bottom: 2px solid var(--ph-hard);
+}
+body.style-phantom .tb-btn.primary {
+  border-radius: var(--st-radius-sm);
+  box-shadow: var(--st-shadow-btn);
+}
+
+/* 高反差激活块：猩红底纯白字（P5 撞色），按压时硬影归零并压合 */
+body.style-phantom .tab.active {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 700;
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px var(--ph-hard);
+}
+body.style-phantom .tab.active :is(.tic, .tpath, .tname) {
+  color: #ffffff;
+  opacity: 1;
+}
+body.style-phantom .bw-htab.active {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 700;
+  border-radius: 0;
+  box-shadow: none;
+}
+body.style-phantom .bw-htab.active::before {
+  background: #ffffff;
+}
+body.style-phantom .set-cat.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+body.style-phantom .set-cat.active :is(.ic, svg.ic) {
+  color: #ffffff;
+  opacity: 1;
+}
+body.style-phantom .set-cat.active::before {
+  background: #ffffff;
+}
+body.style-phantom #tree .tree-row.selected {
+  background: var(--accent);
+  color: #ffffff;
+  border-radius: 0;
+}
+body.style-phantom #tree .tree-row.selected :is(.nm, .tree-name) {
+  color: #ffffff;
+}
+body.style-phantom :is(.sb-space-btn, .space-pill, .space-sw-item) {
+  border-radius: 0;
+}
+body.style-phantom
+  :is(.sb-space-btn.active, .space-pill.active, .space-sw-item.active, .space-sw-card.selected) {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--ph-hard);
+  box-shadow: 3px 3px 0 var(--ph-hard);
+}
+body.style-phantom
+  :is(.tab, .bw-htab, .set-cat, .sb-space-btn, .space-pill, .space-sw-item):active {
+  transform: translate(1px, 1px);
+}
+
+/* 克制斜切动势：只斜背景块，文字由 z-index:-1 + isolation 保持 0deg 正立 */
+body.style-phantom
+  :is(.sb-space-btn.active, .space-pill.active, .tb-btn.primary, .ig-btn.primary, .lp-foot-btn.primary, #ai-send, .m-ok) {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: transparent;
+}
+body.style-phantom
+  :is(.sb-space-btn.active, .space-pill.active, .tb-btn.primary, .ig-btn.primary, .lp-foot-btn.primary, #ai-send, .m-ok)::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--accent);
+  transform: skewX(-8deg);
+}
+body.style-phantom
+  :is(.sb-space-btn.active, .space-pill.active, .tb-btn.primary, .ig-btn.primary, .lp-foot-btn.primary, #ai-send, .m-ok):active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 0 0 0 var(--accent);
 }

@@ -5,10 +5,15 @@
   if (typeof window === 'undefined' || !window.ThemeFX) return;
 
   const PRIMARY_BTN_SEL =
-    '#ai-send, .tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary';
-  const TAB_SEL = '.tab, .proj-btn, #tool-strip .tool-btn, #tool-strip-bottom .tool-btn';
+    '#ai-send, .tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, .sb-space-btn.active, .space-pill.active';
+  const TAB_SEL =
+    '.tab, .proj-btn, #tool-strip .tool-btn, #tool-strip-bottom .tool-btn, .bw-htab, .set-cat, .sb-space-btn';
   const MAX_NODES = 14;
   const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  // 正文字面量：外部 click 命中的若是编辑器/Markdown/AI 正文，一律不挂特效，
+  // 即便这些区域里恰好嵌了主按钮或标签（如工具栏在正文上方的粘贴控件）。
+  const TEXT_SURFACE_SEL = '.cm-editor, #viewer, #ai-msgs, textarea, input, select, [contenteditable="true"]';
 
   function isMotionResizing() {
     return !!(document.body && document.body.classList.contains('motion-resizing'));
@@ -89,6 +94,7 @@
       ctx.on(document, 'click', (e) => {
         if (ctx.isDisposed() || isMotionResizing()) return;
         if (ctx.isInsideEditor(e.target)) return;
+        if (safeClosest(e.target, TEXT_SURFACE_SEL)) return;
         const btn = safeClosest(e.target, PRIMARY_BTN_SEL);
         if (!btn || btn.disabled) return;
         const r = rectOf(btn);
@@ -223,6 +229,7 @@
       ctx.on(document, 'click', (e) => {
         if (ctx.isDisposed() || isMotionResizing()) return;
         if (ctx.isInsideEditor(e.target)) return;
+        if (safeClosest(e.target, TEXT_SURFACE_SEL)) return;
 
         // 主操作按钮：一道横贯按钮的红黑切线 + 上沿碎片
         const btn = safeClosest(e.target, PRIMARY_BTN_SEL);

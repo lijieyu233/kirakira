@@ -1109,3 +1109,20 @@ body.style-cyber.motion-resizing * {
     opacity: 0;
   }
 }
+
+/* ---------- 非开发空间整窗贴边守卫（阅读 / 学习 / 浏览器） ----------
+   原子朋克 L2/L3 的 --island-radius 圆角 + 内高光、赛博的 1px 霓虹细界都作用于
+   :is(#sidebar, #content, #ai-panel)；整窗贴边时必须撤掉，否则窗口上/左/右会
+   漏出一圈底板缝。顶栏 #bw-htabs、.bw-htab.active、.browser-toolbar 与
+   #statusbar 的霓虹描边保持不变。 */
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #main {
+  padding: 0 !important;
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #content {
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-top: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}

@@ -750,3 +750,21 @@ body.style-pop:is(.motion-reduced, .motion-off, .motion-resizing) .pop-fx-badge 
     animation: none;
   }
 }
+
+/* ---------- 非开发空间整窗贴边守卫（阅读 / 学习 / 浏览器） ----------
+   波普 L1/L2/L3 的 1.5–2px 粗墨外框与印象派的外光细线都画在
+   :is(#sidebar, #content, #ai-panel) 上，浮岛布局下是刻意的「画框」，
+   但非开发空间要整窗贴边 —— 留着就是截图里那圈厚黄边。这里只清外壳，
+   浏览器顶栏 #bw-htabs / .bw-htab.active / .browser-toolbar 与 #statusbar
+   的波普粗墨风味照旧。 */
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #main {
+  padding: 0 !important;
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #content {
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-top: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}

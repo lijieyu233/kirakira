@@ -195,10 +195,36 @@ body[data-app-space="study"] #chrome-hot-top,
 body[data-app-space="browser"] #chrome-hot-top {
   display: none !important;
 }
-body[data-app-space="bookshelf"] #main,
-body[data-app-space="study"] #main,
-body[data-app-space="browser"] #main {
-  padding-top: var(--seam, 6px);
+/* 非开发空间（阅读 / 学习 / 浏览器）整窗即画布：四周一律零缝隙。
+   ⚠ 实测：只要 #main 身上还留着 padding（基础值 `2px var(--seam) 4px 0`、
+   非开发空间的 `--seam` 补顶，或 chrome-autohide-top/left 再补一道），
+   浮岛暗槽就会沿窗口上/左/右漏出 4–6px 底板缝，浏览器标签栏与右上角窗口三键
+   也跟着整体内缩一圈，截图里就是「内容外面套了一圈厚边框」。
+   这里必须用 !important：body.chrome-autohide-top #main 与本条同权重(0,2,1)
+   且书写在后面，普通声明压不住它。 */
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #main {
+  padding: 0 !important;
+}
+/* 同批外壳一并拍平：直接撑满窗口的 #content / #browser-panel / #bookshelf-main /
+   #study-panel 不再带外圈圆角与描边，浮岛内缩边框在这些空间下全部作废，
+   左右两栏（#sidebar / #ai-panel）也回到 0 缝隙 —— 内侧岛的 margin 同样是
+   暗槽泄漏源（#ai-panel 基础 `margin-left: var(--seam)` 与布局预设里的
+   `margin-right: var(--seam)` 会让右边缘留一条底板缝）。 */
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) :is(#content, #browser-panel, #bookshelf-main, #study-panel, #sidebar, #ai-panel) {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) :is(#content, #browser-panel, #bookshelf-main, #study-panel) {
+  border: 0 !important;
+}
+/* 顶栏 / 左侧工具条自动收起时，基础样式会往 #main 上补 --seam 的 padding（L469-470）。
+   那道缝原本是给浮出式 chrome 让位，但在非开发空间里顶栏已被 display:none 关掉，
+   补出来的只是一圈露底的暗槽。这里显式再钉一次，避免依赖上一条的书写顺序。 */
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]).chrome-autohide-top #main,
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]).chrome-autohide-left #main {
+  padding-top: 0 !important;
+  padding-left: 0 !important;
 }
 body[data-app-space="bookshelf"] #tabbar,
 body[data-app-space="bookshelf"] .editor-pane-head,

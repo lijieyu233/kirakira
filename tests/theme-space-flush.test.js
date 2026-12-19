@@ -1,0 +1,250 @@
+// tests/theme-space-flush.test.js —— 非开发空间（浏览器 / 阅读 / 学习）整窗贴边的静态契约。
+//
+// 背景：开发空间是「浮岛」布局，#main 上留 4–6px 的 --seam 暗槽、外壳带圆角和描边，
+// 这是刻意设计。但浏览器 / 阅读 / 学习三个空间是整窗即画布，同样的外壳就成了
+// 四周露出的底板缝（截图里表现为内容外面套一圈厚边框）。
+//
+// 这里只做纯文本断言：读 CSS 源码、按选择器切块、校验声明、校验花括号配平。
+// 纯 Node 单进程，不启动 Electron、不用 jsdom、不跑浏览器。
+
+const assert = require('assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const root = path.resolve(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+
+const SPACES = ['browser', 'bookshelf', 'study'];
+const STYLES = 'renderer/styles.css';
+const THEMES = [
+  'renderer/themes/family-geometric.css',
+  'renderer/themes/family-artistic.css',
+  'renderer/themes/family-scifi.css',
+];
+const ALL_CSS = [STYLES, ...THEMES];
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  passed++;
+  console.log('PASS ' + name);
+}
+
+/** 去掉 CSS 注释，避免注释里的示例声明被当成真实规则命中。 */
+function stripComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+/**
+ * 抽出所有「选择器 { 声明 }」规则块（不递归解析 @media，够用即可）。
+ * @returns {{selector: string, body: string, index: number}[]}
+ */
+function ruleBlocks(css) {
+  const src = stripComments(css);
+  const out = [];
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(src))) {
+    out.push({ selector: m[1].trim(), body: m[2], index: m.index });
+  }
+  return out;
+}
+
+/** 统计花括号配平（忽略注释与字符串里的假括号，CSS 里字符串主要是 url() 和 content）。 */
+function braceBalance(css) {
+  const src = stripComments(css)
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/'(?:[^'\\]|\\.)*'/g, "''");
+  let depth = 0;
+  let min = 0;
+  for (const ch of src) {
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth < min) min = depth;
+    }
+  }
+  return { depth, min };
+}
+
+/** 选择器是否命中某个非开发空间（同时接受属性选择器的三种写法）。 */
+function targetsSpace(selector, space) {
+  return (
+    selector.includes(`[data-app-space="${space}"]`) ||
+    selector.includes(`data-app-space=${space}`)
+  );
+}
+
+/** 从一条规则块里取某属性的值（取最后一次声明，CSS 后写覆盖）。 */
+function decl(body, prop) {
+  const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'gi');
+  let value = null;
+  let m;
+  while ((m = re.exec(body))) value = m[1].trim();
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// 1. styles.css：非开发空间把 #main 的 padding 归零，且不被 chrome-autohide-* 干扰
+// ---------------------------------------------------------------------------
+test('1. styles.css 非开发空间 #main padding 归零且带 !important', () => {
+  const blocks = ruleBlocks(read(STYLES));
+
+  // 找到所有「只作用于非开发空间、且目标含 #main、声明了 padding」的规则。
+  // 要求：每一条这样的规则都必须把 padding 压成 0 !important，不允许再留 --seam。
+  const padRules = blocks.filter((b) => {
+    if (!/(?:^|,)\s*#main(?![-\w])/.test(b.selector) && !b.selector.includes('#main')) return false;
+    if (decl(b.body, 'padding') === null && decl(b.body, 'padding-top') === null) return false;
+    return SPACES.some((s) => targetsSpace(b.selector, s));
+  });
+  assert(padRules.length > 0, 'styles.css 应存在非开发空间的 #main padding 规则');
+
+  const zeroRules = padRules.filter((b) => /^0\s*!important$/.test(decl(b.body, 'padding') || ''));
+  assert(
+    zeroRules.length > 0,
+    'styles.css 必须有 `padding: 0 !important` 的非开发空间 #main 规则，实际命中 ' +
+      padRules.map((b) => b.selector).join(' | ')
+  );
+
+  // 关键回归：非开发空间的 #main 规则不得再对 --seam 补 padding（这正是漏缝根因）。
+  const seamLeaks = padRules.filter((b) => /var\(--seam/.test(b.body));
+  assert.equal(
+    seamLeaks.length,
+    0,
+    '非开发空间的 #main 不应再用 --seam 补 padding：' + seamLeaks.map((b) => b.selector).join(' | ')
+  );
+
+  // 三个空间必须都被覆盖到（browser / bookshelf / study），不能漏掉任何一个。
+  for (const space of SPACES) {
+    const hit = zeroRules.some((b) => targetsSpace(b.selector, space));
+    assert(hit, `非开发空间 ${space} 缺少 #main { padding: 0 !important } 覆盖`);
+  }
+});
+
+test('2. styles.css chrome-autohide-top/left 下非开发空间仍不给 #main 加 padding', () => {
+  const blocks = ruleBlocks(read(STYLES));
+
+  for (const cls of ['chrome-autohide-top', 'chrome-autohide-left']) {
+    // 找出所有「chrome-autohide-* + #main + padding」的规则。
+    const rules = blocks.filter(
+      (b) =>
+        b.selector.includes(cls) &&
+        b.selector.includes('#main') &&
+        (decl(b.body, 'padding-top') !== null || decl(b.body, 'padding') !== null)
+    );
+    assert(rules.length > 0, `styles.css 应存在 .${cls} 作用于 #main 的 padding 规则（开发空间浮出用）`);
+
+    for (const rule of rules) {
+      // 同一条规则里如果同时限定非开发空间，就必须是 0 !important。
+      const constrained = SPACES.some((s) => targetsSpace(rule.selector, s));
+      if (!constrained) continue; // 纯开发空间的浮出规则保持原样
+      const pad =
+        decl(rule.body, 'padding-top') !== null && rule.body.includes('padding-top')
+          ? decl(rule.body, 'padding-top')
+          : decl(rule.body, 'padding');
+      assert(
+        /^0\s*!important$/.test(pad || ''),
+        `.${cls} 下的非开发空间 #main padding 必须是 0 !important，实际 ${pad}（${rule.selector}）`
+      );
+    }
+
+    // 必须存在一条同时限定「非开发空间 + chrome-autohide-*」的 #main 归零规则，
+    // 否则一旦顶栏自动收起开启，前面 L469-470 的 --seam 就会重新把缝补回来。
+    const guard = rules.some((b) => {
+      if (!SPACES.some((s) => targetsSpace(b.selector, s))) return false;
+      const pad = decl(b.body, 'padding') || decl(b.body, 'padding-top');
+      return /^0\s*!important$/.test(pad || '');
+    });
+    assert(guard, `.${cls} 下缺少非开发空间 #main 的 padding 归零守卫`);
+  }
+
+  // 开发空间的浮岛语义必须原样保留：基础 #main 仍有 --seam 内缩。
+  const baseMain = blocks.find((b) => b.selector === '#main' && decl(b.body, 'padding'));
+  assert(baseMain, 'styles.css 应保留基础 #main 的 padding 声明');
+  assert(
+    /var\(--seam/.test(decl(baseMain.body, 'padding')),
+    '基础 #main 应继续使用 --seam 形成开发空间的浮岛缝隙'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 2. 所有 CSS 文件花括号配平
+// ---------------------------------------------------------------------------
+test('3. 所有 CSS 文件花括号配平', () => {
+  for (const rel of ALL_CSS) {
+    const { depth, min } = braceBalance(read(rel));
+    assert.equal(min, 0, `${rel} 出现多余的 ` + '`}`' + `（提前闭合）`);
+    assert.equal(depth, 0, `${rel} 花括号未配平，结尾深度 ${depth}`);
+  }
+});
+
+test('4. styles.css 未被写坏（无 U+FFFD 坏字节 / 非空）', () => {
+  const css = read(STYLES);
+  assert(css.length > 1000, 'styles.css 内容不应为空');
+  assert.equal(css.includes('\uFFFD'), false, 'styles.css 不应含 U+FFFD 坏字节');
+});
+
+// ---------------------------------------------------------------------------
+// 3. 三个主题族：非开发空间不留外圈缝隙
+// ---------------------------------------------------------------------------
+for (const rel of THEMES) {
+  const name = path.basename(rel);
+  test(`5. ${name} 非开发空间 #main padding 归零`, () => {
+    const blocks = ruleBlocks(read(rel));
+    for (const space of SPACES) {
+      const hit = blocks.some((b) => {
+        if (!targetsSpace(b.selector, space)) return false;
+        if (!b.selector.includes('#main')) return false;
+        return /^0\s*!important$/.test(decl(b.body, 'padding') || '');
+      });
+      assert(hit, `${name} 缺少 ${space} 空间 #main { padding: 0 !important } 贴边覆盖`);
+    }
+  });
+
+  test(`6. ${name} 非开发空间 #content 无外圈缩进与外圆角`, () => {
+    const blocks = ruleBlocks(read(rel));
+    const edgeProps = ['border-left', 'border-right', 'border-top', 'border-radius', 'margin'];
+    for (const space of SPACES) {
+      const hit = blocks.filter((b) => targetsSpace(b.selector, space) && b.selector.includes('#content'));
+      assert(hit.length > 0, `${name} 缺少 ${space} 空间 #content 的贴边规则`);
+      const merged = hit.map((b) => b.body).join(';');
+      for (const prop of edgeProps) {
+        const value = decl(merged, prop);
+        assert(value !== null, `${name} 的 ${space} 空间 #content 缺少 ${prop} 归零声明`);
+        assert(/^0\s*!important$/.test(value), `${name} 的 ${space} 空间 #content ${prop} 应为 0 !important，实际 ${value}`);
+      }
+    }
+  });
+
+  test(`7. ${name} 保留浏览器顶栏与状态栏的主题特色`, () => {
+    const blocks = ruleBlocks(read(rel));
+    // 贴边覆盖不得顺手把 #bw-htabs / .bw-htab.active / .browser-toolbar / #statusbar 拍平。
+    for (const b of blocks) {
+      if (!SPACES.some((s) => targetsSpace(b.selector, s))) continue;
+      for (const keep of ['#bw-htabs', '.bw-htab', '.browser-toolbar', '#statusbar']) {
+        assert(
+          !b.selector.includes(keep),
+          `${name} 的贴边覆盖不应命中主题特色元素 ${keep}（${b.selector}）`
+        );
+      }
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 4. 开发空间不受影响
+// ---------------------------------------------------------------------------
+test('8. 三个主题族不为 data-app-space="dev" 写贴边归零规则', () => {
+  for (const rel of THEMES) {
+    const name = path.basename(rel);
+    const blocks = ruleBlocks(read(rel));
+    const devFlush = blocks.filter((b) => {
+      if (!targetsSpace(b.selector, 'dev')) return false;
+      if (!b.selector.includes('#main')) return false;
+      return /^0\s*!important$/.test(decl(b.body, 'padding') || '');
+    });
+    assert.equal(devFlush.length, 0, `${name} 不应给开发空间写 #main 归零规则（会破坏浮岛布局）`);
+  }
+});
+
+console.log(`\n${passed} 项全部通过`);

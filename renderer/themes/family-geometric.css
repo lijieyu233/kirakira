@@ -1452,3 +1452,21 @@ body:is(.style-construct, .style-pixel).motion-resizing :is(.tb-btn.primary, .m-
     opacity: 1 !important;
   }
 }
+
+/* ---------- 非开发空间整窗贴边守卫（阅读 / 学习 / 浏览器） ----------
+   像素 / 构成这两族给 :is(#sidebar, #content, #ai-panel) 上了 2px 粗外框与
+   `#main { padding: 0 }` 之外的暗槽底色，浮岛骨架在开发空间是对的，但非开发空间
+   是「整窗即画布」—— 保留外框就会沿窗口四边露出一圈底板/网点缝，浏览器标签栏
+   和右上角窗口三键也跟着内缩。这里只拍平外壳与 #main，顶栏 #bw-htabs、
+   .bw-htab.active、.browser-toolbar 与 #statusbar 的像素/构成特色保持不动。 */
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #main {
+  padding: 0 !important;
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #content {
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-top: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
