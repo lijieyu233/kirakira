@@ -1906,7 +1906,7 @@ const StudyPanel = (() => {
     void stopBiliPlaybackNow();
   }
 
-  async function activateVideoDescriptor(video, { seekTo = undefined, pause = true, deferBiliLoad = false } = {}) {
+  async function activateVideoDescriptor(video, { seekTo = undefined, pause = true, deferBiliLoad = false, userInitiated = false } = {}) {
     if (!video) return { ok: false, error: '无效的视频描述' };
     const revAtStart = ++stateRevision;
     const seq = ++projectLoadSeq;
@@ -1932,7 +1932,9 @@ const StudyPanel = (() => {
     const hasExplicitSeek = seekTo !== undefined && seekTo !== null && Number.isFinite(Number(seekTo));
     state.currentTime = Math.max(0, hasExplicitSeek ? Number(seekTo) : (Number(video.lastTime) || 0));
     state.duration = Math.max(0, Number(video.duration) || 0);
-    state.paused = typeof pause === 'boolean' ? pause : true;
+    // 只有用户主动播放才允许以「未暂停」进入播放态。自动恢复/联动/切空间一律强制暂停：
+    // 否则上次退出残留的 paused:false 会让打开学习台时立刻起播（黑屏且突然出声）。
+    state.paused = (userInitiated === true && pause === false) ? false : true;
     state.cues = [];
     state.outline = [];
     state.outlineSource = '';
@@ -1998,7 +2000,11 @@ const StudyPanel = (() => {
         videoEl.playbackRate = state.speed;
         applyAudioToVideo();
         try { videoEl.currentTime = state.currentTime; } catch {}
-        if (!popoutMode && state.paused === false) Promise.resolve(videoEl.play?.()).catch(() => {});
+        // 双重校验：state.paused 已在上方被强制为 true，这里再显式要求 userInitiated，
+        // 杜绝任何非用户触发的恢复路径把视频拉起来。
+        if (!popoutMode && userInitiated === true && pause === false && state.paused === false) {
+          Promise.resolve(videoEl.play?.()).catch(() => {});
+        }
       }
     } else {
       clearLocalVideoElement();
@@ -2017,13 +2023,16 @@ const StudyPanel = (() => {
         biliConnState = live.loading ? 'idle' : (live.paused ? 'paused' : 'linked');
         if (Number.isFinite(live.duration) && live.duration > 0) state.duration = live.duration;
         if (window.myIDE?.study?.biliSeek && (state.currentTime > 0 || hasExplicitSeek || typeof pause === 'boolean')) {
-          const seekPause = typeof pause === 'boolean' ? pause : undefined;
+          // 非用户主动触发时绝不传 pause:false —— 主进程 controlBiliPlayer 收到 pause:false
+          // 会 releaseStudyAutoPauseLock 并真的起播，那正是「恢复会话自动响」的根因。
+          const seekPause = (userInitiated === true && pause === false) ? false : true;
           await window.myIDE.study.biliSeek(state.currentTime, seekPause, undefined, state.biliUrl).catch(() => {});
           if (seq !== projectLoadSeq || revAtStart !== stateRevision) return { ok: false, stale: true };
         }
-      } else if (!deferBiliLoad || pause === false) {
+      } else if (!deferBiliLoad || (userInitiated === true && pause === false)) {
         biliConnState = 'idle';
         if (window.myIDE?.study?.biliOpenBackground) {
+          // autoPause 默认 true：后台加载只定位画面不自动起播；仅用户主动播放才放行。
           await window.myIDE.study.biliOpenBackground(state.biliUrl, undefined, state.currentTime).catch(() => {});
           if (seq !== projectLoadSeq || revAtStart !== stateRevision) return { ok: false, stale: true };
         }
@@ -2183,6 +2192,8 @@ const StudyPanel = (() => {
     }
     const activeEntry = activePlaylistVideo();
     if (activeEntry) {
+      // 从缓存/项目恢复学习台一律以暂停态进入：上次退出残留的播放态不得在打开时自动续播。
+      state.paused = true;
       await activateVideoDescriptor(activeEntry, { pause: true, deferBiliLoad: !visible && !centerStageMode && !popoutMode });
       return;
     }
@@ -6133,9 +6144,13 @@ const StudyPanel = (() => {
   }
 
   /* ---------- 播放控制与跨视频跳播 ---------- */
-  async function seek(seconds, { pause } = {}) {
+  async function seek(seconds, { pause, userInitiated = false } = {}) {
     const target = Math.max(0, Number(seconds) || 0);
     state.currentTime = state.duration > 0 ? Math.min(state.duration, target) : target;
+    // seek() 是用户的显式指令口（进度条拖动、字幕/大纲点击、跨视频跳播、快捷键）：
+    // 调用方传 pause:false 本身就是「用户要播」的意图，这里如实执行。
+    // 防自动起播的收敛点在下方的 activateVideoDescriptor（恢复/联动/切空间路径），
+    // 若在此处也强行把 pause:false 改写成暂停，用户主动点播放反而永远播不了。
     if (typeof pause === 'boolean') state.paused = pause;
 
     if (state.mode === 'local' && videoEl && state.sourcePath) {
@@ -6223,7 +6238,8 @@ const StudyPanel = (() => {
       return Promise.resolve({ ok: true, paused: state.paused });
     }
     if (state.mode === 'bilibili') {
-      return seek(state.currentTime, { pause: !state.paused });
+      // 播放按钮 / Space 快捷键是唯一的用户主动起播入口，显式标记 userInitiated
+      return seek(state.currentTime, { pause: !state.paused, userInitiated: true });
     }
     return Promise.resolve({ ok: false, error: '当前没有可播放的视频' });
   }

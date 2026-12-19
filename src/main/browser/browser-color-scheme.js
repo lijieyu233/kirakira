@@ -22,6 +22,16 @@ function createService({nativeTheme,onError=()=>{}}){
   const isAlive = wc => {
     try { return !!(wc && !wc.isDestroyed()); } catch { return false; }
   };
+  // debugger 句柄本身可能整个缺位（页面已销毁、或该 wc 不支持调试协议）。
+  // 任何直接点属性都可能抛 TypeError 并把异常带进首帧渲染路径，统一走这个安全取值。
+  const debuggerOf = wc => {
+    try { return wc && wc.debugger ? wc.debugger : null; } catch { return null; }
+  };
+  const isAttached = wc => {
+    const dbg = debuggerOf(wc);
+    if (!dbg || typeof dbg.isAttached !== 'function') return false;
+    try { return !!dbg.isAttached(); } catch { return false; }
+  };
   const syncSurface=(target,dark)=>{
     const bg=dark?DARK_BG_HEX:LIGHT_BG_HEX;
     const targets=target?[target]:[...contents];
@@ -39,23 +49,38 @@ function createService({nativeTheme,onError=()=>{}}){
       const source=mode,dark=isDark(source),key=source+'|'+(dark?'1':'0');
       syncSurface(target,dark);
       const targets=target?[target]:[...contents];let applied=0;
+      // 单个 target 的 CDP 失败不能中断其余 target 的暗色覆盖（否则一个崩掉的标签会让整窗不变暗、
+      // 甚至因为异常穿到导航事件回调里打断首帧）。先记下首个错误，全部处理完再抛，语义与原来一致。
+      let firstError=null;
       for(const wc of targets){
         if(!isAlive(wc))continue;
         const st=getState(wc);
         const curUrl=currentUrlOf(wc,url);
-        const alreadyAttached=!!(wc.debugger&&wc.debugger.isAttached());
+        const alreadyAttached=isAttached(wc);
         // 同一导航周期内 URL 与深浅模式未变且 debugger 仍附着时，跳过重复下发 3 条完全相同的 Emulation 命令
         if(!force&&alreadyAttached&&curUrl&&st.lastAppliedNavId===st.navId&&st.lastAppliedUrl===curUrl&&st.lastAppliedKey===key){
           applied++;
           continue;
         }
+        const dbg=debuggerOf(wc);
+        if(!dbg||typeof dbg.sendCommand!=='function'){continue;}
         try{
-          if(!wc.debugger.isAttached())wc.debugger.attach('1.3');
+          if(!isAttached(wc)){
+            try{
+              dbg.attach('1.3');
+            }catch{
+              // attach 失败最常见的原因是「已有别的客户端（DevTools / 扩展）占着调试目标」，
+              // 这属于「不变暗」这一视觉降级，绝不能抛出异常打断页面首帧渲染 ——
+              // 直接跳过本 target，等下一次导航/主题切换再试。
+              st.lastAppliedKey='';
+              continue;
+            }
+          }
           if(!isAlive(wc))continue;
           await Promise.all([
-            wc.debugger.sendCommand('Emulation.setDefaultBackgroundColorOverride',dark?{color:DARK_BG_RGBA}:{}),
-            wc.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:source==='system'?'':source}]}),
-            wc.debugger.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:!!dark}),
+            dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',dark?{color:DARK_BG_RGBA}:{}),
+            dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:source==='system'?'':source}]}),
+            dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:!!dark}),
           ]);
           st.lastAppliedNavId=st.navId;
           st.lastAppliedUrl=curUrl;
@@ -64,9 +89,11 @@ function createService({nativeTheme,onError=()=>{}}){
         }catch(error){
           st.lastAppliedKey='';
           if(!isAlive(wc))continue;
-          throw error;
+          if(!firstError)firstError=error;
+          continue;
         }
       }
+      if(firstError)throw firstError;
       return {ok:true,source,dark:!!dark,...(!applied?{pending:true}:{})};
     });queue=next;return next;
   };

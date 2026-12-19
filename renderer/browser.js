@@ -413,7 +413,7 @@ const BrowserPanel = (() => {
     saveTabs();
     tabScope = target;
     tabStore = target === 'browser' ? spaceTabStore : devTabStore;
-    B()?.selectTab?.(tabStore.active.id);
+    selectMainTab(tabStore.active.id);
     if (visible) {
       renderTabs(true);
       renderGroups();
@@ -992,7 +992,7 @@ const BrowserPanel = (() => {
   }
   function presentTab() {
     const tab = tabStore.active, runtime = tabRuntime.get(tab.id) || {};
-    if (!tab.url || !visible || runtime.err) B()?.selectTab?.(tab.id);
+    if (!tab.url || !visible || runtime.err) selectMainTab(tab.id);
     currentUrl = tab.url; currentTitle = tab.title; hasPage = !!tab.url; urlInput.value = tab.url;
     document.getElementById('browser-empty').classList.toggle('hidden', hasPage);
     document.getElementById('browser-error').classList.toggle('hidden', !runtime.err);
@@ -1003,6 +1003,7 @@ const BrowserPanel = (() => {
     if (!hasPage) {
       overlayHid = false;
       clearOverlayImage();
+      cancelCollapseHide();
       nativeMounted = false;
       lastSentBounds = null;
       B()?.viewHide({ snapshot: false });
@@ -1050,12 +1051,12 @@ const BrowserPanel = (() => {
       if (activate && tabStore.state.active !== tab.id) {
         tabStore.activate(tab.id);
         renderTabs(); renderGroups(); storageStatus();
-        if (!visible) B()?.selectTab?.(tab.id);
+        if (!visible) selectMainTab(tab.id);
       }
     } else {
       tab = tabStore.add(normalized, '', !!activate);
       renderTabs(); renderGroups(); storageStatus();
-      if (activate && !visible) B()?.selectTab?.(tab.id);
+      if (activate && !visible) selectMainTab(tab.id);
     }
     if (markMounted && tab) mountedTabs.add(tab.id);
     return tab ? { id: tab.id, url: tab.url, reused: !!matched } : null;
@@ -1744,6 +1745,57 @@ const BrowserPanel = (() => {
   const editorCollapsed = () => document.body.classList.contains('editor-collapsed');
   const activeLoadError = () => tabRuntime.get(tabStore?.active.id)?.err;
   let nativeMounted = false, suppressAutoMount = false, lastSentBounds = null, mountSeq = 0;
+  // 占位区瞬时塌陷（侧栏折叠/拖拽动画中途会有一两帧 0 宽高）不能立刻摘掉原生视图：
+  // 摘了再挂回时 WebContentsView 重新合成必然闪一帧黑底。留 120ms 观察窗，
+  // 期间尺寸恢复就只同步新 bounds；只有真正塌陷（持续 <2px）才 hide。
+  // 显式隐藏（切空间 / 弹层遮挡 / editorCollapsed）绝不受此延时约束，否则原生视图会盖住弹层。
+  const COLLAPSE_HIDE_DELAY_MS = 120;
+  let collapseHideTimer = null;
+  function cancelCollapseHide() {
+    if (collapseHideTimer) { clearTimeout(collapseHideTimer); collapseHideTimer = null; }
+  }
+  function scheduleCollapseHide() {
+    if (collapseHideTimer) return;
+    collapseHideTimer = setTimeout(() => {
+      collapseHideTimer = null;
+      if (overlayHid || overlayOpen()) return;
+      if (!visible || editorCollapsed() || !viewEl || viewEl.classList.contains('hidden')) return;
+      const b = B(); if (!b || !nativeMounted) return;
+      const rect = viewEl.getBoundingClientRect();
+      if (rect.width >= 2 && rect.height >= 2) { syncBounds(); return; }
+      nativeMounted = false;
+      lastSentBounds = null;
+      Promise.resolve(b.viewHide({ snapshot: false })).catch(() => {});
+    }, COLLAPSE_HIDE_DELAY_MS);
+  }
+  // 主进程已摘除视图（detached: true / state.detached）时必须回写挂载标志，
+  // 否则渲染层误判「已挂载」不再发 viewOpen，切换到该标签就是纯黑底。
+  function markNativeDetached() {
+    nativeMounted = false;
+    nativeDetachedConfirmed = true;
+    lastSentBounds = null;
+  }
+  // 所有 selectTab 调用统一走这里收 detached 结果，避免逐个调用点漏接。
+  function selectMainTab(tabId) {
+    const b = B();
+    if (!b || typeof b.selectTab !== 'function' || !tabId) return null;
+    let res = null;
+    const seqAtCall = mountSeq;
+    try { res = b.selectTab(tabId); } catch { return null; }
+    const reconcile = (r) => {
+      // 只认这一次调用的结果：若期间已有更新的挂载发出，迟到的 detached 不得把新挂载抹掉。
+      if (r && r.detached === true && mountSeq === seqAtCall) {
+        markNativeDetached();
+        if (shouldMountNativeView()) {
+          const tab = tabStore?.active;
+          mountView(tab && !mountedTabs.has(tab.id) ? tab.url : null, false);
+        }
+      }
+      return r;
+    };
+    if (res && typeof res.then === 'function') return res.then(reconcile).catch(() => null);
+    return reconcile(res);
+  }
   let uiBatchDepth = 0, uiBatchSyncOverlay = false, uiBatchSyncBounds = false;
   function batchUiUpdate(fn) {
     uiBatchDepth++;
@@ -1816,6 +1868,7 @@ const BrowserPanel = (() => {
     if (!visible || (typeof window.App?.getTool === 'function' && window.App.getTool() !== 'browser') ||
       !panel || panel.classList.contains('hidden') || editorCollapsed() || isBlank ||
       activeLoadError() || !viewEl || viewEl.classList.contains('hidden')) {
+      cancelCollapseHide(); // 显式隐藏必须即时生效，不能被塌陷防抖拖着
       if (nativeMounted) {
         nativeMounted = false;
         lastSentBounds = null;
@@ -1824,15 +1877,13 @@ const BrowserPanel = (() => {
       return;
     }
     const r = viewEl.getBoundingClientRect();
-    // 占位区被侧栏挤没时直接摘除原生视图，不要发送 0x0 bounds 压成黑块。
+    // 占位区被侧栏挤没时不要发送 0x0 bounds 压成黑块，也不能在同一帧立刻摘视图：
+    // 折叠/拖拽动画中途的 0 宽高一两帧就恢复，摘→挂之间必定闪黑。改为 120ms 观察窗仲裁。
     if (r.width < 2 || r.height < 2) {
-      if (hasRealViewLayout() && nativeMounted) {
-        nativeMounted = false;
-        lastSentBounds = null;
-        Promise.resolve(b.viewHide({ snapshot: false })).catch(() => {});
-      }
+      if (hasRealViewLayout() && nativeMounted) scheduleCollapseHide();
       return;
     }
+    cancelCollapseHide();
     if (!nativeMounted && shouldMountNativeView()) {
       const tab = tabStore?.active;
       mountView(tab && !mountedTabs.has(tab.id) ? tab.url : null, false);
@@ -2069,6 +2120,7 @@ const BrowserPanel = (() => {
   function clearOverlayImage(){overlayRevision++;overlayImage?.remove();overlayImage=null;}
   function forceDetachNativeView(focus = false) {
     const b = B();
+    cancelCollapseHide(); // 显式摘除优先于塌陷防抖
     nativeMounted = false;
     lastSentBounds = null;
     if (!b) { nativeDetachedConfirmed = true; return; }
@@ -2130,6 +2182,7 @@ const BrowserPanel = (() => {
         }
       } else if (!overlayHid) {
         overlayHid = true;
+        cancelCollapseHide(); // 弹层遮挡必须立即让位，不能被塌陷防抖推迟
         nativeMounted = false;
         lastSentBounds = null;
         overlayHideInFlight = true;
@@ -2199,6 +2252,15 @@ const BrowserPanel = (() => {
   // ---------- 主进程状态回推 ----------
   function onState(s) {
     if (!s) return;
+    // 主进程在 view-hide / 切空间时自己摘视图（bwView = null），只回推 detached: true 而不通知渲染层。
+    // 若此时渲染层仍认为 nativeMounted，syncBounds 会认为「已挂载」而跳过 viewOpen，切回该标签就是黑底。
+    if (s.detached === true) {
+      markNativeDetached();
+      if (shouldMountNativeView()) {
+        const mountedTab = tabStore?.active;
+        mountView(mountedTab && !mountedTabs.has(mountedTab.id) ? mountedTab.url : null, false);
+      }
+    }
     if (s.tabId && tabStore) {
       // 只有一个 store 了（标签全局），但仍按 tabId 反查一次：
       // 状态回推可能对应已关闭的标签，那种情况直接丢掉，别去污染活动标签。
@@ -2209,6 +2271,7 @@ const BrowserPanel = (() => {
       const nextAudible = s.audible !== undefined ? !!s.audible : !!prevRuntime.audible;
       const nextMuted = s.muted !== undefined ? !!s.muted : !!prevRuntime.muted;
       const runtime = {...prevRuntime, ...s, audible: nextAudible, muted: nextMuted};
+      delete runtime.detached; // 挂载状态是渲染层自持的，不进标签 runtime，免得被回放成"已挂载"
       if (originChanged && s.favicon === undefined && s.favicons === undefined) {
         delete runtime.favicon;
         delete runtime.favicons;
@@ -2321,6 +2384,7 @@ const BrowserPanel = (() => {
     setProg('0');
     // 原生视图盖在渲染层上方，摘掉后才能操作错误页；保留实例和导航历史。
     overlayHid = false;
+    cancelCollapseHide();
     nativeMounted = false;
     lastSentBounds = null;
     clearOverlayImage();
@@ -3062,6 +3126,7 @@ const BrowserPanel = (() => {
       return;
     }
     if (!shouldMountNativeView()) {
+      cancelCollapseHide();
       if (nativeMounted) {
         nativeMounted = false;
         lastSentBounds = null;
@@ -3127,6 +3192,7 @@ const BrowserPanel = (() => {
     // 否则用户切去写代码会发现侧栏不见了、还以为是自己误触。
     if(immersive)setImmersive(false);
     overlayHid = false; // 面板隐藏本身就摘了 view，状态复位
+    cancelCollapseHide();
     nativeMounted = false;
     nativeDetachedConfirmed = true;
     overlayHideInFlight = false;
@@ -4611,7 +4677,7 @@ const BrowserPanel = (() => {
     spaceTabStore.load('@browser-space');
     tabScope = window.App?.getSpaceMode?.() === 'browser' ? 'browser' : 'dev';
     tabStore = tabScope === 'browser' ? spaceTabStore : devTabStore;
-    B()?.selectTab?.(tabStore.active.id);
+    selectMainTab(tabStore.active.id);
     // 一次性把旧的「快照组」（带 tabs 数组的那种）迁移成活标签组：打开其中的网页
     // 并归入同名组。失败不阻断启动 —— 旧的浏览器不该因为一组数据迁移失败就打不开。
     try { devTabStore.migrateLegacyGroups(); } catch {}

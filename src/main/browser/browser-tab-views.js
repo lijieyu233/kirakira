@@ -65,8 +65,27 @@ function createService({ createView, getWindow }) {
       return alive;
     },
     get active() { return activeId ? get(activeId) : null; }, get activeId() { return activeId; },
-    select(id) { const cur = this.active; if (cur && activeId !== id) detach(cur); activeId = id; return this.active; },
-    activate(id) { const cur = this.active; const next = ensure(id); if (cur && cur !== next) detach(cur); activeId = id; return next; },
+    // ⚠ 顺序很重要：原来是「先把当前视图摘掉，再把 activeId 指向目标」。
+    // 一旦目标标签自己的视图已销毁（渲染进程崩溃/被回收），get() 会删掉它的记录并返回 null，
+    // 结果当前那个好视图被摘了、target 又没有，窗口就停在既无视图也无背景的纯黑帧上。
+    // 必须先用 get(id) 判定目标是否真的活着（顺带就地清理死条目），确认可用才摘旧视图，
+    // 且 activeId 绝不指向一个 views 里已不存在的 id。
+    // 注意不能在这里 ensure()：标签页还没打开时 select 不该顺手造出一个空白视图
+    // （tests/browser-tabs.test.js 明确断言 select('blank') 不新增视图）。
+    select(id) {
+      const cur = this.active;
+      const next = get(id);
+      if (cur && cur !== next) detach(cur);
+      activeId = next ? id : null;
+      return next;
+    },
+    activate(id) {
+      const cur = this.active;
+      const next = ensure(id);
+      if (cur && cur !== next) detach(cur);
+      activeId = id;
+      return next;
+    },
     remove(id) {
       const view = views.get(id);
       if (!view) return false;

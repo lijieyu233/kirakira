@@ -50,10 +50,12 @@ async function test(name, fn) {
     assert(scriptMatch, '应提取到 applyBiliCodecPreference 注入脚本');
     const rawTemplate = scriptMatch[1].replace(/\\\\\./g, '\\.');
 
-    const runCodecScript = (initialProfile, forceWrite = false) => {
+    const runCodecScript = (initialProfile, forceWrite = false, noGpu = false) => {
       const store = new Map();
       if (initialProfile !== undefined) store.set('bpx_player_profile', JSON.stringify(initialProfile));
-      const code = rawTemplate.replace('${JSON.stringify(!!force)}', JSON.stringify(!!forceWrite));
+      const code = rawTemplate
+        .replace('${JSON.stringify(!!force)}', JSON.stringify(!!forceWrite))
+        .replace('${JSON.stringify(!!isNoGpu)}', JSON.stringify(!!noGpu));
       const sandbox = {
         location: { hostname: 'www.bilibili.com' },
         localStorage: {
@@ -78,8 +80,12 @@ async function test(name, fn) {
     assert.equal(rAvc.profile.media.videoCodec, 7);
 
     const rAv1 = runCodecScript({ media: { videoCodec: 13 } });
-    assert.equal(rAv1.changed, false, '已是 AV1 (13) 时允许放行');
+    assert.equal(rAv1.changed, false, 'GPU 模式下已是 AV1 (13) 时允许放行');
     assert.equal(rAv1.profile.media.videoCodec, 13);
+
+    const rAv1NoGpu = runCodecScript({ media: { videoCodec: 13 } }, false, true);
+    assert.equal(rAv1NoGpu.changed, true, 'disable-gpu 模式下 AV1 (13) 必须被拦截并降级');
+    assert.equal(rAv1NoGpu.profile.media.videoCodec, 7, 'disable-gpu 模式下 AV1 (13) 应强制切回 AVC (7)');
 
     const rForce = runCodecScript({ media: { videoCodec: 13 } }, true);
     assert.equal(rForce.changed, true, '自愈 force=true 时强制切回 AVC (7)');
@@ -486,15 +492,19 @@ async function test(name, fn) {
     w.BrowserPanel.syncOverlay();
     await tick(20);
 
-    // 0x0 尺寸下不发 viewBounds(0x0) 而是直接 hide
+    // 0x0 尺寸下不发 viewBounds(0x0)，先走 120ms 瞬时塌陷防抖，持续塌陷后才 hide
     calls.length = 0;
     viewEl.getBoundingClientRect = () => ({ left: 40, top: 80, right: 40, bottom: 80, x: 40, y: 80, width: 0, height: 0 });
     w.BrowserPanel.syncBounds();
     assert.equal(calls.filter((c) => c.op === 'bounds').length, 0, '0x0 占位区不发送 0x0 bounds');
-    assert(calls.some((c) => c.op === 'hide'), '0x0 占位区直接隐藏原生视图');
+    assert.equal(calls.some((c) => c.op === 'hide'), false, '0x0 瞬时塌陷在 120ms 防抖窗内不立即 hide');
+    await tick(150);
+    assert(calls.some((c) => c.op === 'hide'), '持续塌陷超过 120ms 后才隐藏原生视图');
+    calls.length = 0;
     viewEl.getBoundingClientRect = () => ({ left: 40, top: 80, right: 940, bottom: 680, x: 40, y: 80, width: 900, height: 600 });
     w.BrowserPanel.syncBounds();
     await tick(20);
+    assert(calls.some((c) => c.op === 'open'), '尺寸恢复后重新挂载原生视图');
 
     // 渲染进程崩溃后清除 mountedTabs，重试或切回携带 URL 重建
     const crashedTabId = w.BrowserPanel.activeTabId;
@@ -1008,8 +1018,8 @@ async function test(name, fn) {
     assert(mainSrc.includes('event.senderFrame !== event.sender.mainFrame'), 'browser:pause-media 校验 mainFrame 安全性');
     assert(mainSrc.includes('window.player.pause'), '第一重：调用 B 站 window.player.pause()');
     assert(mainSrc.includes('.bpx-player-ctrl-play'), '第一重：包含 .bpx-player-ctrl-play 按钮补刀');
-    assert(mainSrc.includes('__kkDisarmPauseGuard') && mainSrc.includes('2500'), '第一重：包含 2.5s 防反弹锁与用户交互立即解除');
-    assert(mainSrc.includes('execJsWithTimeout(frame, pauseScript, true, 200)'), '第二重：子帧并行 200ms 超时隔离');
+    assert(mainSrc.includes('__kkDisarmPauseGuard') && mainSrc.includes('onPlayBounce') && mainSrc.includes('isTrusted'), '第一重：包含防反弹锁与仅可信用户交互解除');
+    assert(mainSrc.includes('execJsWithTimeout(frame, pauseScript, false, 200)'), '第二重：子帧并行 200ms 超时隔离且禁用 userGesture=true');
     assert(mainSrc.includes('bwImportAutoMuted') && mainSrc.includes('restoreBwImportAutoMute'), '第三重：isCurrentlyAudible 复检临时静音且重挂自动恢复');
     assert(mainSrc.includes('!bwMutedTabs.has(tabId)'), '第三重：重挂恢复时绝不覆盖用户手动静音状态');
     assert(mainSrc.includes('pauseAllAudible') && mainSrc.includes('browserTabViews.list()') && mainSrc.includes('bwPopoutWin'), '第四重：多标签发声扫描 + 独立弹窗覆盖 + 兼容字符串/对象传参');
@@ -1053,9 +1063,12 @@ async function test(name, fn) {
     assert.equal(videoPaused, true, '防反弹锁立刻拦截缓冲自动续播并再次暂停');
     assert(videoPauseCalls > pauseBeforeBounce, '防反弹锁确实调用了 el.pause()');
 
-    // 模拟用户回浏览器后点击交互 -> 立即解除防反弹锁，之后手动播放不再被拦
+    // 伪造的 pointerdown（JSDOM isTrusted === false）不得误撤防反弹锁
     pw.dispatchEvent(new pw.Event('pointerdown'));
-    assert.equal(typeof pw.__kkDisarmPauseGuard, 'undefined', '用户交互立即解除防反弹锁');
+    assert.equal(typeof pw.__kkDisarmPauseGuard, 'function', '非可信 pointerdown 不得解除防反弹锁');
+    // 显式解除守卫后（模拟可信用户交互/切回解除），后续手动播放不再被拦
+    pw.__kkDisarmPauseGuard();
+    assert.equal(typeof pw.__kkDisarmPauseGuard, 'undefined', '解除守卫后 __kkDisarmPauseGuard 被清理');
     videoPaused = false;
     v1.dispatchEvent(new pw.Event('play'));
     assert.equal(videoPaused, false, '解除后用户手动播放正常放行');

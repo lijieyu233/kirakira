@@ -1394,8 +1394,8 @@ function createWindow() {
     const cv = mainWindow.contentView;
     const children = Array.isArray(cv?.children) ? cv.children : [];
     if (bwView && !bwHideDesired && isWcAlive(bwView.webContents) && children.includes(bwView)) {
-      try { if (typeof bwView.webContents.setBackgroundThrottling === 'function') bwView.webContents.setBackgroundThrottling(false); } catch {}
-      try { if (typeof bwView.webContents.invalidate === 'function') bwView.webContents.invalidate(); } catch {}
+      // 窗口从最小化恢复 / 重新 show 时合成器常留有空的表面缓存，画面黑但音频在跑
+      refreshBwViewPaint(bwView);
     }
     if (studyBiliView && studyBiliDockMounted && isWcAlive(studyBiliView.webContents) && children.includes(studyBiliView)) {
       wakeStudyMiniView(studyBiliView);
@@ -1568,14 +1568,23 @@ function clearBwImportMuteTimers(wc) {
   }
   if (wc) bwImportMuteTimers.delete(wc);
 }
-function restoreBwImportAutoMute(view, tabId) {
+async function restoreBwImportAutoMute(view, tabId) {
   const wc = view?.webContents;
   if (!wc || !isWcAlive(wc)) return;
   clearBwImportMuteTimers(wc);
-  try {
-    wc.executeJavaScript('window.__kkDisarmPauseGuard?.()', false).catch(() => {});
-  } catch {}
+  // ⚠ 不在这里无条件执行 window.__kkDisarmPauseGuard?.()。
+  // 原来切回浏览器页面时无差别撤锁，会把「刚刚被显式暂停」的防反弹守卫提前拆掉，
+  // B 站缓冲定时器随即续播 → 切回来又响。用户真正自己点页面时，可信 pointerdown/keydown
+  // 会由页面内的 onUserInteract 自动撤锁，无需主进程代劳。
   if (!bwImportAutoMuted.has(wc)) return;
+  // 曾因偷播被兜底静音：切回浏览器解除静音前，先确认它是不是还在响。
+  // 仍在播说明 pause 脚本没压住（常见于暂停后页面又自行 play），此时若直接 setAudioMuted(false)
+  // 就会把偷播声音放出来。先以 userGesture=false 再停一次（不重挂复检定时器，避免来回打架）。
+  let stillAudible = false;
+  try { stillAudible = typeof wc.isCurrentlyAudible === 'function' && !!wc.isCurrentlyAudible(); } catch {}
+  if (stillAudible) {
+    try { await pauseWebContentsMedia(wc, { armAutoMuteRecheck: false }); } catch {}
+  }
   bwImportAutoMuted.delete(wc);
   if (!bwMutedTabs.has(tabId)) {
     try { if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(false); } catch {}
@@ -1724,7 +1733,15 @@ ipcMain.handle('browser:open-default', async (e, fallbackUrl)=>{
 function ensureBwView() { return bwView || (bwView = browserTabViews.activate(browserTabViews.activeId || 'legacy')); }
 function createBwView(tabId) {
   const view = new WebContentsView({
-    webPreferences: { partition: BROWSER_PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
+    // backgroundThrottling:false 与学习台 / 阅读 PiP 视图对齐：
+    // 后台标签默认会被 Chromium 节流，视频解帧与合成被冻结，切回来只看到一片黑（声音还在）。
+    webPreferences: {
+      partition: BROWSER_PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
   });
   const wc = view.webContents;
   if (bwMutedTabs.has(tabId)) {
@@ -1948,6 +1965,32 @@ function createBwView(tabId) {
 }
 let bwHideDesired = false;
 let bwActiveSnapshotRevision = 0;
+// 统一的内置浏览器合成器刷新：黑屏的根因是 Chromium 合成器把「后台/被摘挂」的视图图层缓存成
+// 一张空表面，重新挂载或切换回来后没有失效帧，画面就一直黑（音频正常）。这里做两件事：
+// ① 关掉后台节流，保证视频解帧与合成管线不被冻结；
+// ② 一次 1px 的 bounds 抖动 —— 实测 Electron 33 只有真正变更过 bounds 才肯丢弃那张空表面缓存，
+//    单纯 invalidate() 不足以让它重画。抖动后立刻恢复原 bounds，肉眼看不出位移。
+// jitter=false 用于「尺寸还没定下来」的时机（导航前占位），避免与后续 setBounds 打架。
+function refreshBwViewPaint(view, { jitter = true } = {}) {
+  const wc = view?.webContents;
+  if (!wc || !isWcAlive(wc)) return false;
+  try {
+    if (typeof wc.setBackgroundThrottling === 'function') wc.setBackgroundThrottling(false);
+  } catch {}
+  if (jitter) {
+    try {
+      const cur = typeof view.getBounds === 'function' ? view.getBounds() : null;
+      if (cur && cur.width > 40 && cur.height > 30) {
+        view.setBounds({ x: cur.x, y: cur.y, width: cur.width + 1, height: cur.height });
+        view.setBounds(cur);
+      }
+    } catch {}
+  }
+  try {
+    if (typeof wc.invalidate === 'function') wc.invalidate();
+  } catch {}
+  return true;
+}
 function applyBwBounds(view, rect) {
   if (!view || !rect || !isMainWinAlive() || !isWcAlive(view.webContents)) return;
   if (!Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return;
@@ -2007,7 +2050,7 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
     }
     const wc = v.webContents;
     const activeTabId = browserTabViews.activeId;
-    restoreBwImportAutoMute(v, tabId || activeTabId);
+    void restoreBwImportAutoMute(v, tabId || activeTabId);
     const recoverUrl = !url && bwCrashedViews.has(v) ? (bwFailedUrls.get(v) || (isWcAlive(wc) ? wc.getURL() : '')) : '';
     const loadTarget = url || recoverUrl;
     if (loadTarget) {
@@ -2017,6 +2060,9 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
       const requestedUrl = String(loadTarget);
       bwPendingUrls.set(v, requestedUrl);
       bwFailedUrls.delete(v);
+      // 新导航也要先把节流关掉并请求一次失效帧，否则首次绘制可能落在被节流的后台管线里
+      try { if (typeof wc.setBackgroundThrottling === 'function') wc.setBackgroundThrottling(false); } catch {}
+      try { if (typeof wc.invalidate === 'function') wc.invalidate(); } catch {}
       wc.loadURL(requestedUrl).catch(e => {
         if (bwNavigationRevision.get(v) !== revision || !isWcAlive(wc)) return;
         if (e.code === 'ERR_ABORTED' || e.errno === -3) return;
@@ -2027,8 +2073,7 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
       });
     } else if (isWcAlive(wc)) {
       // 浮层关闭/切回重挂已有页面时主动请求合成器重绘，配合渲染层双帧桥接消除黑/白闪
-      try { if (typeof wc.setBackgroundThrottling === 'function') wc.setBackgroundThrottling(false); } catch {}
-      try { if (typeof wc.invalidate === 'function') wc.invalidate(); } catch {}
+      refreshBwViewPaint(v);
     }
     const currentUrl = isWcAlive(wc) ? wc.getURL() : '';
     sendBrowserState({
@@ -2054,12 +2099,28 @@ ipcMain.handle('browser:tab-select',(event,id)=>{
     sendBrowserState({ tabId: id, htmlFullscreen: false });
   }
   const selected = browserTabViews.select(id);
-  if (bwHideDesired || activeAppSpace === 'bookshelf') {
+  const detached = Boolean(bwHideDesired || activeAppSpace === 'bookshelf');
+  if (detached) {
     bwView = null;
     detachBrowserExceptMiniDock();
   } else {
     bwView = selected;
-    restoreBwImportAutoMute(selected, id);
+    void restoreBwImportAutoMute(selected, id);
+    // 切标签后必须确认真把视图挂回 contentView 并刷新合成器：
+    // browser-tab-views.select() 只负责「把旧视图从宿主摘掉」，不负责把新视图挂回去，
+    // 缺了这步就是「标签选中了、地址栏也对，但画面一片黑」。
+    // 顺序严格照 getOverlayChildViews 把浮层重新 add 一次，以维持浮层置顶。
+    if (selected && isWcAlive(selected.webContents) && isMainWinAlive()) {
+      const cv = mainWindow.contentView;
+      if (Array.isArray(cv?.children)) {
+        const overlays = getOverlayChildViews(cv).filter(c => c !== selected);
+        if (!cv.children.includes(selected)) {
+          try { cv.addChildView(selected); } catch {}
+        }
+        for (const ov of overlays) { try { cv.addChildView(ov); } catch {} }
+      }
+      refreshBwViewPaint(selected);
+    }
   }
   const wc = selected?.webContents;
   if(isWcAlive(wc)){
@@ -2072,9 +2133,11 @@ ipcMain.handle('browser:tab-select',(event,id)=>{
       canFwd:wc.navigationHistory.canGoForward(),
       audible:typeof wc.isCurrentlyAudible==='function'?!!wc.isCurrentlyAudible():false,
       muted:typeof wc.isAudioMuted==='function'?!!wc.isAudioMuted():bwMutedTabs.has(id),
+      // 渲染层据此同步 nativeMounted：被空间屏蔽/主动隐藏时视图并不在窗口上
+      detached,
     });
   }
-  return {ok:true};
+  return {ok:true, detached};
 });
 ipcMain.handle('browser:tab-mute', (event, tabId, muted) => {
   if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
@@ -2276,9 +2339,13 @@ function buildBrowserPauseMediaScript() {
         try {
           const bpx = document.querySelector('.bpx-player-container');
           if (bpx && !bpx.classList.contains('bpx-state-paused')) {
+            // ⚠ 必须确认「确实还有元素在播」才点兜底暂停键。
+            // 原来写成 stillPlaying || !els.length，在页面还没有 video（未加载完 / 待播占位）时也点一次
+            // .bpx-player-ctrl-play —— 那个键在暂停态是「播放」语义，直接把用户还没看的视频点成自动播放，
+            // 即「非预期自动播放」。
             const stillPlaying = els.some((el) => el && el.paused === false);
             const playBtn = bpx.querySelector('.bpx-player-ctrl-play');
-            if (playBtn && typeof playBtn.click === 'function' && (stillPlaying || !els.length)) {
+            if (stillPlaying && playBtn && typeof playBtn.click === 'function') {
               playBtn.click();
               if (!localPaused) localPaused = 1;
             }
@@ -2288,15 +2355,14 @@ function buildBrowserPauseMediaScript() {
       return localPaused;
     };
     count += pauseAll(true);
-    // 2.5s 防反弹锁：防止 B 站缓冲/续播定时器立刻重新 play()，用户交互或 2.5s 后自动解除
-    const deadline = Date.now() + 2500;
+    // 防反弹锁：防止 B 站缓冲/续播定时器立刻重新 play()。
+    // ⚠ 只允许「真实可信的用户交互」或显式 window.__kkDisarmPauseGuard() 解除，绝不按时长自动解除：
+    // 原来 2500ms 到点自动 disarm()，而 B 站缓冲/续播定时器经常在 2.5s 之后才触发 —— 锁刚撤，
+    // 页面就自己续播起来，表现就是「点导入到学习后过几秒又响了」。150/500ms 两次补停不足以覆盖。
     let active = true;
     const timers = [];
     const onPlayBounce = (ev) => {
-      if (!active || Date.now() > deadline) {
-        disarm();
-        return;
-      }
+      if (!active) return;
       const target = ev && ev.target;
       try {
         if (target && typeof target.pause === 'function') target.pause();
@@ -2305,7 +2371,12 @@ function buildBrowserPauseMediaScript() {
         if (window.player && typeof window.player.pause === 'function') window.player.pause();
       } catch {}
     };
-    const onUserInteract = () => disarm();
+    // ev.isTrusted === false 说明是页面脚本 dispatchEvent 伪造的交互，不能据此撤锁，
+    // 否则网页自己派发一次 pointerdown 就能把暂停守卫拆掉继续偷播。
+    const onUserInteract = (ev) => {
+      if (ev && ev.isTrusted === false) return;
+      disarm();
+    };
     const disarm = () => {
       if (!active) return;
       active = false;
@@ -2329,7 +2400,6 @@ function buildBrowserPauseMediaScript() {
     try { window.addEventListener('keydown', onUserInteract, { capture: true, passive: true }); } catch {}
     timers.push(setTimeout(() => { if (active) pauseAll(false); }, 150));
     timers.push(setTimeout(() => { if (active) pauseAll(false); }, 500));
-    timers.push(setTimeout(disarm, 2500));
     return count;
   })()`;
 }
@@ -2343,9 +2413,12 @@ async function pauseWebContentsMedia(wc, { armAutoMuteRecheck = true } = {}) {
   if (!isWcAlive(wc)) return 0;
   const pauseScript = buildBrowserPauseMediaScript();
   let pausedCount = 0;
-  // 第二重：主帧优先（userGesture=true），子帧并行加 200ms 超时隔离，绝不被跨域/广告 iframe 阻塞
+  // 第二重：主帧优先，子帧并行加 200ms 超时隔离，绝不被跨域/广告 iframe 阻塞。
+  // ⚠ 这里必须传 userGesture=false：electron 的 executeJavaScript 传 true 会给文档注入 Sticky
+  // User Activation，直接击穿本文件 L6 的 autoplay-policy=document-user-activation-required ——
+  // 页面一旦拿到常驻激活态，缓冲续播/广告预加载就能不经用户点击自行 play()，正是「切走还在响」的根源。
   try {
-    const mainCount = await execJsWithTimeout(wc, pauseScript, true, 300);
+    const mainCount = await execJsWithTimeout(wc, pauseScript, false, 300);
     if (Number.isFinite(Number(mainCount))) pausedCount += Number(mainCount);
   } catch {}
   try {
@@ -2355,7 +2428,7 @@ async function pauseWebContentsMedia(wc, { armAutoMuteRecheck = true } = {}) {
       : [];
     if (subFrames.length) {
       const results = await Promise.allSettled(
-        subFrames.map((frame) => execJsWithTimeout(frame, pauseScript, true, 200))
+        subFrames.map((frame) => execJsWithTimeout(frame, pauseScript, false, 200))
       );
       for (const r of results) {
         if (r.status === 'fulfilled' && Number.isFinite(Number(r.value))) {
@@ -2371,7 +2444,7 @@ async function pauseWebContentsMedia(wc, { armAutoMuteRecheck = true } = {}) {
     let audible = false;
     try { audible = typeof wc.isCurrentlyAudible === 'function' && !!wc.isCurrentlyAudible(); } catch {}
     if (!audible) return;
-    try { await execJsWithTimeout(wc, pauseScript, true, 220); } catch {}
+    try { await execJsWithTimeout(wc, pauseScript, false, 220); } catch {}
     if (!isWcAlive(wc) || activeAppSpace === 'browser') return;
     try {
       if (typeof wc.isCurrentlyAudible === 'function' && wc.isCurrentlyAudible()) {
@@ -2821,7 +2894,10 @@ function applyBiliCodecPreference(wc, { force = false } = {}) {
     biliCodecAppliedByWc.set(wc, { url });
     // 实测 Electron 33.4.11 原生支持 AVC/H.264 (videoCodec: 7) 与 AV1 (13)，
     // 不支持 HEVC/H.265 (videoCodec: 12 → 黑屏有声)。发现 12 或缺失时强制切回 7 (AVC)。
-    const p = wc.executeJavaScript(`((forceWrite) => {
+    // 软件渲染（--disable-gpu）下 AV1 解码同样常常出画面黑帧 / 只有声音：这台机器启动参数默认带
+    // disable-gpu，所以该模式下把 AV1 也一并降级为 H.264，宁可多占点码率也不能黑屏。
+    const isNoGpu = app.commandLine.hasSwitch('disable-gpu');
+    const p = wc.executeJavaScript(`((forceWrite, noGpu) => {
       try {
         if (!/bilibili\\.com$/i.test(location.hostname || '')) return false;
         let changed = false;
@@ -2829,7 +2905,7 @@ function applyBiliCodecPreference(wc, { force = false } = {}) {
         try { prof = JSON.parse(localStorage.getItem('bpx_player_profile') || '{}') || {}; } catch { prof = {}; }
         if (!prof.media || typeof prof.media !== 'object') prof.media = {};
         const cur = Number(prof.media.videoCodec);
-        if (forceWrite || !cur || cur === 12 || (cur !== 7 && cur !== 13)) {
+        if (forceWrite || !cur || cur === 12 || (cur === 13 && noGpu) || (cur !== 7 && cur !== 13)) {
           prof.media.videoCodec = 7;
           localStorage.setItem('bpx_player_profile', JSON.stringify(prof));
           changed = true;
@@ -2844,7 +2920,7 @@ function applyBiliCodecPreference(wc, { force = false } = {}) {
         return changed;
       } catch {}
       return false;
-    })(${JSON.stringify(!!force)})`, false);
+    })(${JSON.stringify(!!force)}, ${JSON.stringify(!!isNoGpu)})`, false);
     if (p && typeof p.catch === 'function') {
       p.catch(() => {
         const cur = biliCodecAppliedByWc.get(wc);
@@ -3525,7 +3601,18 @@ function mountReaderPipView(view, rect) {
     if (typeof view.webContents.setBackgroundThrottling === 'function') {
       view.webContents.setBackgroundThrottling(false);
     }
-    if (typeof view.webContents.setAudioMuted === 'function') {
+    // ⚠ 不能无条件 setAudioMuted(false)：
+    // ① 视图在 bwImportAutoMuted 里 —— 它正是因为「偷播」被兜底静音过，这里放开就是把偷播声音放出来；
+    // ② 所属标签在 bwMutedTabs 里 —— 那是用户手动点的静音，产品上必须尊重，不能被挂载动作覆盖。
+    // 只有两个条件都不成立（干净视图）才恢复非静音。
+    const autoMuted = bwImportAutoMuted.has(view.webContents);
+    // PiP 通常是独立视图，但同分区下也可能就是某个浏览器标签的实例：
+    // 按视图反查 bwMutedTabs，尊重用户在标签上手动点的静音。
+    let userMuted = false;
+    for (const mutedId of bwMutedTabs) {
+      if (browserTabViews.get(mutedId) === view) { userMuted = true; break; }
+    }
+    if (!autoMuted && !userMuted && typeof view.webContents.setAudioMuted === 'function') {
       view.webContents.setAudioMuted(false);
     }
   } catch {}
@@ -3834,7 +3921,7 @@ ipcMain.handle('study:popout-sync', (event, payload) => {
   if (!fromMain && !fromPopout) return { ok: false, error: '窗口不可用' };
   return studyPopout.sync(payload, { fromMain, fromPopout });
 });
-async function controlBiliPlayer(event, { seconds, pause, rate, volume, muted, targetUrl } = {}) {
+async function controlBiliPlayer(event, { seconds, pause, rate, volume, muted, targetUrl, userInitiated } = {}) {
   if (event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不可用' };
   const view = getAliveStudyBiliView();
   const wc = view?.webContents;
@@ -3865,6 +3952,9 @@ async function controlBiliPlayer(event, { seconds, pause, rate, volume, muted, t
     unmuteStudyViewIfHiddenMuted(view);
   }
   try {
+    // 只有「用户主动发起」的播放才带 userGesture=true。传 true 会向文档注入 Sticky User Activation，
+    // 页面据此可长期自行 play()；程序化或主进程自动恢复的播放（userInitiated:false）必须传 false，
+    // 否则等于替网页打开自动播放闸门，等于放任后台偷播。
     const res = await wc.executeJavaScript(`((sec, p, r, vol, mut) => {
       const v = document.querySelector(${JSON.stringify(BILI_MEDIA_SELECTOR)});
       if (!v) return { ok: false, error: '页面中未检测到播放器' };
@@ -3892,7 +3982,7 @@ async function controlBiliPlayer(event, { seconds, pause, rate, volume, muted, t
         volume: Number.isFinite(v.volume) ? Math.max(0, Math.min(1, v.volume)) : 1,
         muted: !!v.muted,
       };
-    })(${JSON.stringify(target)}, ${JSON.stringify(pauseArg)}, ${JSON.stringify(rateArg)}, ${JSON.stringify(volArg)}, ${JSON.stringify(mutedArg)})`, pauseArg === false);
+    })(${JSON.stringify(target)}, ${JSON.stringify(pauseArg)}, ${JSON.stringify(rateArg)}, ${JSON.stringify(volArg)}, ${JSON.stringify(mutedArg)})`, pauseArg === false && userInitiated !== false);
     if (res?.ok) wakeStudyMiniView(view);
     return res;
   } catch (e) {
