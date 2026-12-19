@@ -313,7 +313,7 @@ body.style-construct #set-box {
 /* ---------- 1.2 构成主义：基础表单控件、滑块、开关、印章（全档统一直角与单圈焦点） ---------- */
 body.style-construct :is(
   .m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter, .ai-input-box,
+  .browser-url, #commit-msg, #set-keys-filter, .ai-input-box,
   #set-box select, .m-body select
 ) {
   border-radius: 0;
@@ -335,7 +335,7 @@ body.style-construct .ai-input-box #ai-input {
 }
 body.style-construct :is(
   .m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
+  .browser-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
 ):focus,
 body.style-construct .ai-input-box:focus-within {
   border-color: var(--accent);
@@ -471,7 +471,7 @@ body.style-construct.style-level-l1 .empty-card::before {
 body.style-construct:is(.style-level-l2, .style-level-l3) :is(
   .m-input, .m-prompt-input, #ai-input-box, .ai-input-box,
   #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
+  .browser-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
 ) {
   border: var(--seam) solid var(--seam-color);
   border-left: 4px solid var(--construct-anchor);
@@ -481,14 +481,14 @@ body.style-construct:is(.style-level-l2, .style-level-l3) :is(
 body.style-construct.theme-light-family:is(.style-level-l2, .style-level-l3) :is(
   .m-input, .m-prompt-input, #ai-input-box, .ai-input-box,
   #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
+  .browser-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
 ) {
   border: 1px solid var(--seam-color);
   border-left: 3px solid var(--construct-anchor);
 }
 body.style-construct:is(.style-level-l2, .style-level-l3) :is(
   .m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
+  .browser-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
 ):focus,
 body.style-construct:is(.style-level-l2, .style-level-l3) :is(#ai-input-box, .ai-input-box):focus-within {
   border-color: var(--seam-color);
@@ -756,7 +756,7 @@ body.style-construct.style-level-l3 .toast {
 /* L3 左锚条聚焦闪标 */
 body.style-construct.style-level-l3 :is(
   .m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter
+  .browser-url, #commit-msg, #set-keys-filter
 ):focus,
 body.style-construct.style-level-l3 :is(#ai-input-box, .ai-input-box):focus-within,
 body.style-construct.style-level-l3 .fx-construct-anchor-flash {
@@ -810,7 +810,7 @@ body.style-pixel :is(
   .tb-btn, .vt-btn, .proj-btn, .tool-btn, .tab, .ctx-item, .sb-font-toggle,
   .m-btn, .m-ok, .m-cancel, .lp-foot-btn, .ig-btn, .fl-btn, .empty-cta, .empty-sec-btn,
   .m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter, #ai-input, .ai-input-box, .ai-input-bar,
+  .browser-url, #commit-msg, #set-keys-filter, #ai-input, .ai-input-box, .ai-input-bar,
   .ai-msg.ai-user .ai-md, .ai-tool, .ai-tool-body, #ai-send,
   .modal-panel, dialog#launch-dialog, dialog.ql-dialog, .encoding-dialog, .fl-box,
   #ctx-menu, #theme-menu, #space-switcher-menu, #tree-hide-menu,
@@ -880,7 +880,7 @@ body.style-pixel #set-box {
 /* 基础像素焦点与绝对扁平纯展示徽章（与 3D 按钮截然区分） */
 body.style-pixel :is(
   .m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
+  .browser-url, #commit-msg, #set-keys-filter, #set-box select, .m-body select
 ):focus,
 body.style-pixel .ai-input-box:focus-within {
   border-color: var(--accent);
@@ -980,7 +980,7 @@ body.style-pixel.style-level-l1 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, #ai
   transform: translateY(1px);
   box-shadow: none;
 }
-body.style-pixel.style-level-l1 :is(.m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"], #bw-url, #commit-msg, #set-keys-filter, .ai-input-box) {
+body.style-pixel.style-level-l1 :is(.m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"], .browser-url, #commit-msg, #set-keys-filter, .ai-input-box) {
   border: 1.5px solid var(--border);
   box-shadow: none;
 }
@@ -1059,7 +1059,7 @@ body.style-pixel:is(.style-level-l2, .style-level-l3) :is(.empty-sec-btn, .m-can
 /* 内凹像素输入框 */
 body.style-pixel:is(.style-level-l2, .style-level-l3) :is(
   .m-input, .m-prompt-input, #tree-search, .tree-search-wrap input[type="text"],
-  #bw-url, #commit-msg, #set-keys-filter, .ai-input-box, #set-box select, .m-body select
+  .browser-url, #commit-msg, #set-keys-filter, .ai-input-box, #set-box select, .m-body select
 ) {
   border: 2px solid var(--border);
   background: var(--bg-input);

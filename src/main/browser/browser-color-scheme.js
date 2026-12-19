@@ -9,6 +9,7 @@ function createService({nativeTheme,onError=()=>{}}){
   const contents=new Set();
   const views=new Map();
   const states=new WeakMap();
+  const unbinders=new Map();
   const getState=wc=>{
     let st=states.get(wc);
     if(!st){st={navId:0,lastAppliedNavId:-1,lastAppliedUrl:'',lastAppliedKey:''};states.set(wc,st);}
@@ -119,12 +120,45 @@ function createService({nativeTheme,onError=()=>{}}){
       wc.on('did-start-navigation',onStartNav);
       wc.on('did-navigate',onDidNavigate);
       wc.on('dom-ready',()=>update());
-      wc.on('did-finish-load',()=>update());
-      wc.once('destroyed',()=>{contents.delete(wc);views.delete(wc);states.delete(wc);});
+      // 跨进程导航 / 渲染进程替换后 Chromium 会把 Emulation 覆盖重置成浅色，而去重缓存仍以为「已应用」，
+      // 网页就会莫名其妙变白。加载完成时若 debugger 已脱落或深浅键不一致，强制补发一次。
+      const expectedKey=()=>mode+'|'+(isDark(mode)?'1':'0');
+      const onDidFinishLoad=()=>{
+        if(!isAttached(wc)||st.lastAppliedKey!==expectedKey())update({force:true});
+        else update();
+      };
+      wc.on('did-finish-load',onDidFinishLoad);
+      // debugger 断开（跨进程切换、目标重建）后自愈：清掉去重缓存，短防抖后重新下发用户选定的深浅模式。
+      // DevTools 抢占或目标已关闭时不重连，避免与 DevTools 互相抢占死循环。
+      let reattachTimer=null;
+      const clearReattach=()=>{if(reattachTimer){clearTimeout(reattachTimer);reattachTimer=null;}};
+      const onDetach=(_e,reason)=>{
+        st.lastAppliedKey='';
+        st.lastAppliedNavId=-1;
+        if(!isAlive(wc))return;
+        const r=String(reason||'');
+        if(r==='target closed'||r==='replaced_with_devtools')return;
+        clearReattach();
+        reattachTimer=setTimeout(()=>{
+          reattachTimer=null;
+          if(!isAlive(wc)||!contents.has(wc))return;
+          apply(wc,{force:true}).catch(()=>{});
+        },80);
+        if(typeof reattachTimer.unref==='function')reattachTimer.unref();
+      };
+      const dbg=debuggerOf(wc);
+      if(dbg&&typeof dbg.on==='function'){try{dbg.on('detach',onDetach);}catch{}}
+      const unbind=()=>{
+        clearReattach();
+        try{if(dbg&&typeof dbg.removeListener==='function')dbg.removeListener('detach',onDetach);}catch{}
+        try{if(typeof wc.removeListener==='function')wc.removeListener('did-finish-load',onDidFinishLoad);}catch{}
+      };
+      unbinders.set(wc,unbind);
+      wc.once('destroyed',()=>{unbind();unbinders.delete(wc);contents.delete(wc);views.delete(wc);states.delete(wc);});
       update({force:true});
     },
     set(value){mode=['dark','light','system'].includes(value)?value:'dark';return apply(null,{force:true});},
-    dispose(){nativeTheme.removeListener('updated',updated);contents.clear();views.clear();},
+    dispose(){nativeTheme.removeListener('updated',updated);for(const fn of unbinders.values()){try{fn();}catch{}}unbinders.clear();contents.clear();views.clear();},
   };
 }
 module.exports={createService,DARK_BG_HEX,LIGHT_BG_HEX,DARK_BG_RGBA};

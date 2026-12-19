@@ -539,6 +539,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     // 是进程级的 —— 网页里的 prefers-color-scheme 跟着变，本 IDE 自己的界面不受影响
     // （styles.css 里没有任何 prefers-color-scheme 规则，主题由 body.theme-* 显式决定）
     setColorScheme: (mode) => ipcRenderer.invoke('browser:color-scheme', mode),
+    popupFavFolder: (payload) => ipcRenderer.invoke('browser:popup-fav-folder', payload),
     // 主进程转发的 view 内导航快捷键命令（toggle/back/forward/reload/focus-url）
     onCmd: (cb) => ipcRenderer.on('browser:cmd', (_e, cmd) => cb(cmd)),
     onTranslate: (cb) => ipcRenderer.on('browser:translate', (_e, text) => cb(text)),

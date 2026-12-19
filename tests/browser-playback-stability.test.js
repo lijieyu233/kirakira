@@ -154,7 +154,11 @@ test('B7 refreshBwViewPaint 具备节流解除 / 1px 抖动 / invalidate，并�
   assert.ok(/refreshBwViewPaint\(bwView\)/.test(refreshMounted), 'restore/show 对 bwView 调用 refreshBwViewPaint');
 
   const viewOpen = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('browser:view-open'"), mainSrc.indexOf("ipcMain.handle('browser:tab-select'"));
-  assert.ok(/refreshBwViewPaint\(v\)/.test(viewOpen), 'view-open 重挂已有视图时调用 refreshBwViewPaint(v)');
+  // 发声中的页面（播放中的视频/音乐）不做 1px bounds 抖动：抖动会打扰解码与播放器布局，
+  // 只对静音页面重绘。新写法 refreshBwViewPaint(v, { jitter: !audible })，旧写法仍兼容。
+  assert.ok(/refreshBwViewPaint\(v(\)|,\s*\{\s*jitter:\s*!audible\s*\}\))/.test(viewOpen),
+    'view-open 重挂已有视图时调用 refreshBwViewPaint(v) 或带 jitter 语义的等价写法');
+  assert.ok(/isCurrentlyAudible/.test(viewOpen), 'view-open 必须先查 isCurrentlyAudible 再决定是否抖动');
   assert.ok(/setBackgroundThrottling\(false\)/.test(viewOpen) && /invalidate\(\)/.test(viewOpen), 'view-open 加载新 URL 时也重置节流并 invalidate');
 
   const tabSelect = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('browser:tab-select'"), mainSrc.indexOf("ipcMain.handle('browser:tab-mute'"));

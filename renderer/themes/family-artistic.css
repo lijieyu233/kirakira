@@ -78,14 +78,14 @@ body.style-impress :is(.set-stepper .st-val, .set-mono-plain) {
 }
 
 /* 亚麻凹槽输入与单圈彩色聚焦（#ai-input 与底栏轻量 select 交给 .ai-input-box 外壳承载） */
-body.style-impress :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter) {
+body.style-impress :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter) {
   border-radius: var(--st-radius-sm);
   border: 1px solid var(--border);
   transition:
     border-color calc(200ms * var(--motion-scale, 1)) var(--impress-ease),
     box-shadow calc(220ms * var(--motion-scale, 1)) var(--impress-ease);
 }
-body.style-impress :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter):focus-visible,
+body.style-impress :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter):focus-visible,
 body.style-impress .ai-input-box:focus-within {
   outline: none;
   border-color: var(--accent);
@@ -201,7 +201,7 @@ body.style-impress:is(.style-level-l2, .style-level-l3) :is(.empty-title, .m-hea
 }
 
 /* 凹槽亚麻输入框 + 外光渐变滑块 */
-body.style-impress:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter) {
+body.style-impress:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter) {
   box-shadow: inset 0 1px 3px rgba(var(--impress-shadow-rgb), 0.11);
 }
 body.style-impress:is(.style-level-l2, .style-level-l3) input[type="range"]::-webkit-slider-runnable-track {
@@ -382,13 +382,13 @@ body.style-pop .tab.active {
 }
 
 /* 平嵌粗墨输入框（无外部偏心硬影 + 单圈撞色焦点；#ai-input 与底栏轻量 select 交给 .ai-input-box 外壳承载） */
-body.style-pop :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter) {
+body.style-pop :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter) {
   border-radius: 2px;
   border: var(--st-border-w) solid var(--border);
   box-shadow: none;
   transition: border-color calc(120ms * var(--motion-scale, 1)) ease, box-shadow calc(120ms * var(--motion-scale, 1)) ease;
 }
-body.style-pop :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter):focus-visible,
+body.style-pop :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter):focus-visible,
 body.style-pop .ai-input-box:focus-within {
   outline: none;
   border-color: var(--accent);

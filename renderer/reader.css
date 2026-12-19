@@ -43,7 +43,7 @@
 .shelf-shell{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;width:100%}
 
 /* 极简单行头部：靠留白与发丝线分层，无厚边框 */
-.shelf-header{position:relative;display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;max-width:1360px;margin:0 auto;padding:18px 28px 12px;flex-shrink:0}
+.shelf-header{position:relative;display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;max-width:none;margin:0;padding:14px 20px 10px 24px;flex-shrink:0}
 .shelf-heading{display:flex;align-items:baseline;gap:10px;flex:1;flex-wrap:wrap;min-width:0}
 .shelf-heading h1{font-size:1.46em;line-height:1.25;color:var(--text-bright);font-weight:600;letter-spacing:-.01em;margin:0}
 .shelf-mode-pill{flex:none;display:inline-flex;align-items:center;height:1.82em;padding:0 8px;border-radius:999px;font-size:.85em;font-weight:500;line-height:1;background:var(--bg-panel);color:var(--text-dim);box-shadow:inset 0 0 0 1px var(--island-ring)}
@@ -94,7 +94,7 @@
 .shelf-pop-meta{font-size:.85em;color:var(--text-dim);padding-top:8px;border-top:1px solid var(--scroll-line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* 滚动主体（居中呼吸留白） */
-.shelf-body{flex:1;overflow:auto;min-height:0;width:100%;max-width:1360px;margin:0 auto;padding:6px 28px 56px;scrollbar-gutter:stable}
+.shelf-body{flex:1;overflow:auto;min-height:0;width:100%;max-width:none;margin:0;padding:6px 24px 56px;scrollbar-gutter:stable}
 .shelf-section-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .shelf-eyebrow{color:var(--text-dim);font-size:.88em;font-weight:600;letter-spacing:.03em}
 

@@ -3037,20 +3037,16 @@ const BrowserPanel = (() => {
     const i = DARK_ORDER.indexOf(darkMode);
     applyDarkMode(DARK_ORDER[(i + 1) % DARK_ORDER.length], true, { force: true });
   }
-  // 切换 IDE 主题时，仅在未手动固定网页深浅偏好且深浅模式确实改变时才下发 browser:color-scheme，
-  // 杜绝同为深色主题互切也重刷网页深色样式导致闪烁。
+  // 切 IDE 主题绝不改写网页深浅。
+  // 实测坑：旧实现在没有手动偏好时会跟着 IDE 深浅下发 browser:color-scheme，
+  // 于是用户切一下 IDE 皮肤，正在看/正在播的视频网页就被强制重排成另一套配色——
+  // 轻则闪一下，重则播放器重新初始化、进度回跳。
+  // 现在网页深浅只有工具栏三态按钮能改，这里保留方法签名（theme.js 还在调）但恒返回 false。
   function syncThemeColorScheme() {
-    let saved = null;
-    try { saved = localStorage.getItem(DARK_KEY); } catch {}
-    if (DARK_ORDER.includes(saved)) return false;
-    let ideDark = true;
-    try { ideDark = !(window.Theme && Theme.isLight && Theme.isLight()); } catch {}
-    const nextMode = ideDark ? 'dark' : 'light';
-    if (nextMode === darkMode && lastSentColorScheme === nextMode) return false;
-    applyDarkMode(nextMode, false);
-    return true;
+    return false;
   }
-  // 首次使用跟着 IDE 主题走（IDE 深色 → 网页也深色），之后听用户自己的
+  // 首次使用取一次 IDE 深浅当初始值，并立刻落盘成用户自己的偏好；
+  // 之后哪怕 IDE 主题怎么切都不再影响网页（见上面的 syncThemeColorScheme）。
   function initDarkMode() {
     let saved = null;
     try { saved = localStorage.getItem(DARK_KEY); } catch {}
@@ -3059,7 +3055,9 @@ const BrowserPanel = (() => {
     // （雾白/樱雾/纸墨）首次打开网页时会被当成深色底，白底网页反而更刺眼。
     let ideDark = true;
     try { ideDark = !(window.Theme && Theme.isLight && Theme.isLight()); } catch {}
-    applyDarkMode(ideDark ? 'dark' : 'light', false, { force: true });
+    // persist=true 把这第一次的值固化下来：不落盘的话下次启动仍是"无历史记录"，
+    // 又会被 IDE 主题重新带跑。
+    applyDarkMode(ideDark ? 'dark' : 'light', true, { force: true });
   }
 
   // ---------- 导航 ----------
@@ -4181,8 +4179,49 @@ const BrowserPanel = (() => {
     placeMenu(m, x, y);
   }
 
+  // 书签栏文件夹点击：优先走 Electron 原生菜单（主进程 popupMenu）。
+  // 实测坑：原来的 HTML 浮层是 #ctx-menu，正好命中 overlayOpen() 的几何交集判定，
+  // 于是 syncOverlay() 会把原生 WebContentsView 整个摘掉 —— 正在播放的网页视频当场
+  // 冻结/黑屏，关掉菜单再重新挂载又会重载页面。原生菜单画在窗口之上，全程不改
+  // overlayOpen() 状态、不调 viewHide()，视频零打扰。
+  function favBarFolderItems(name) {
+    return favs().filter((f) => f.folder === name).map((f) => ({ title: f.title || f.url, url: f.url }));
+  }
+  function applyFavFolderMenuResult(res) {
+    if (res?.action === 'open' && res.url) { go(res.url); return; }
+    if (res?.action === 'open-all' && Array.isArray(res.urls) && res.urls.length) {
+      // 每个 newTab 都会 presentTab() 重新挂载视图，一口气连开十几个会疯狂闪烁。
+      // 逐个错峰 80ms，且只让最后一个标签激活，其余在后台建好（focusPage:false）。
+      const urls = res.urls.slice(0, 40).map((u) => normalizeInput(u)).filter((u) => u && BrowserTabs.validURL(u));
+      urls.forEach((url, i) => {
+        setTimeout(() => {
+          if (i === urls.length - 1) newTab(url);
+          else newTab(url, '', null, null, { focusPage: false });
+        }, i * 80);
+      });
+      return;
+    }
+    if (res?.action === 'manage') setFavsPanelOpen(true);
+    // cancel / 其他返回：什么都不做
+  }
+  function openFavBarFolder(name, btn) {
+    const r = btn.getBoundingClientRect();
+    openFavBarFolderMenu(name, r.left, r.bottom + 2);
+  }
+
   function openFavBarFolderMenu(folderName, anchorX, anchorY) {
     const m = document.getElementById('ctx-menu');
+    // 原生菜单优先：HTML 浮层一旦显示就会命中 overlayOpen() 的几何交集，
+    // syncOverlay() 随即把原生 WebContentsView 摘掉，正在播放的网页视频当场冻结。
+    // 原生菜单画在窗口之上，全程不碰 overlayOpen()/viewHide()，视频零打扰。
+    const nativeB = B();
+    if (nativeB && typeof nativeB.popupFavFolder === 'function') {
+      m?.classList.add('hidden');
+      Promise.resolve(nativeB.popupFavFolder({ folderName, items: favBarFolderItems(folderName), x: Math.round(anchorX), y: Math.round(anchorY) }))
+        .then(applyFavFolderMenuResult)
+        .catch((error) => MI.toast('文件夹菜单打开失败：' + (error?.message || error), 'err'));
+      return;
+    }
     window.App?.resetCtxMenu?.('bw-fav-menu bw-favbar-menu');
     if (!window.App?.resetCtxMenu) m.className = 'bw-fav-menu bw-favbar-menu hidden';
     m.innerHTML = '';
@@ -4378,8 +4417,7 @@ const BrowserPanel = (() => {
       btn.append(ico, label);
       btn.onclick = (ev) => {
         ev.stopPropagation();
-        const r = btn.getBoundingClientRect();
-        openFavBarFolderMenu(name, r.left, r.bottom + 4);
+        openFavBarFolder(name, btn);
       };
       btn.oncontextmenu = (ev) => {
         ev.preventDefault();

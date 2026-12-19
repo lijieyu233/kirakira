@@ -2072,8 +2072,11 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
         sendBrowserState({ tabId: tabId || browserTabViews.activeId, err: String(e.code || e.message || e), failedUrl: requestedUrl, loading: false });
       });
     } else if (isWcAlive(wc)) {
-      // 浮层关闭/切回重挂已有页面时主动请求合成器重绘，配合渲染层双帧桥接消除黑/白闪
-      refreshBwViewPaint(v);
+      // 浮层关闭/切回重挂已有页面时主动请求合成器重绘，配合渲染层双帧桥接消除黑/白闪。
+      // 正在发声的页面（播放中的视频/音乐）不做 1px bounds 抖动，避免打扰解码与播放器布局。
+      let audible = false;
+      try { audible = typeof wc.isCurrentlyAudible === 'function' && !!wc.isCurrentlyAudible(); } catch {}
+      refreshBwViewPaint(v, { jitter: !audible });
     }
     const currentUrl = isWcAlive(wc) ? wc.getURL() : '';
     sendBrowserState({
@@ -2512,6 +2515,42 @@ ipcMain.handle('browser:color-scheme', async(e, mode) => {
     if(e.sender!==mainWindow?.webContents)throw Error('只能由 KiraKira 窗口设置网页深色');
     return await browserColorScheme.set(mode);
   } catch (e) { return { error: String(e.message || e) }; }
+});
+// 收藏栏文件夹用系统原生菜单弹出：原生菜单浮在 WebContentsView 之上，无需为 HTML 浮层摘除/截图网页，
+// 正在播放的视频不会被冻结或重挂。
+ipcMain.handle('browser:popup-fav-folder', async (event, payload) => {
+  if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return { action: 'cancel' };
+  const raw = Array.isArray(payload?.items) ? payload.items.slice(0, 80) : [];
+  const items = [];
+  for (const it of raw) {
+    const url = typeof it?.url === 'string' ? it.url : '';
+    if (!/^https?:\/\//i.test(url)) continue;
+    const title = String(it?.title || url).replace(/\s+/g, ' ').trim() || url;
+    items.push({ url, title: title.length > 48 ? title.slice(0, 47) + '…' : title });
+  }
+  const x = Number.isFinite(payload?.x) ? Math.max(0, Math.round(payload.x)) : undefined;
+  const y = Number.isFinite(payload?.y) ? Math.max(0, Math.round(payload.y)) : undefined;
+  return await new Promise((resolve) => {
+    let settled = false;
+    const done = (result) => { if (settled) return; settled = true; resolve(result); };
+    const template = [];
+    if (!items.length) {
+      template.push({ label: '（空文件夹）', enabled: false });
+    } else {
+      for (const it of items) template.push({ label: it.title.replace(/&/g, '&&'), toolTip: it.url, click: () => done({ action: 'open', url: it.url }) });
+      template.push({ type: 'separator' });
+      template.push({ label: '全部在新标签打开', click: () => done({ action: 'open-all', urls: items.map((it) => it.url) }) });
+    }
+    template.push({ type: 'separator' });
+    template.push({ label: '管理书签…', click: () => done({ action: 'manage' }) });
+    try {
+      const menu = Menu.buildFromTemplate(template);
+      // click 回调可能晚于菜单关闭回调触发，延后一拍再判定「取消」，避免吃掉真实点击。
+      menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
+    } catch (error) {
+      done({ action: 'cancel', error: String(error?.message || error) });
+    }
+  });
 });
 
 // 独立小窗网页预览（共享 BROWSER_PARTITION 会话与代理，不打断当前工作空间）

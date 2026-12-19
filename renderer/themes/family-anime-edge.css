@@ -97,7 +97,7 @@ body:is(.style-tactical, .style-arcana, .style-phantom)
     .m-input,
     .m-prompt-input,
     #tree-search,
-    #bw-url,
+    .browser-url,
     #set-keys-filter,
     #ai-input
   ) {
@@ -269,7 +269,7 @@ body.style-tactical
     select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
     .m-input,
     #tree-search,
-    #bw-url,
+    .browser-url,
     #set-keys-filter
   ) {
   border-radius: 2px;
@@ -284,7 +284,7 @@ body.style-tactical
     select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
     .m-input,
     #tree-search,
-    #bw-url,
+    .browser-url,
     #set-keys-filter
   ):focus-visible {
   outline: none;
@@ -518,7 +518,7 @@ body.style-arcana
     select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
     .m-input,
     #tree-search,
-    #bw-url,
+    .browser-url,
     #set-keys-filter
   ) {
   border-radius: 2px;
@@ -533,7 +533,7 @@ body.style-arcana
     select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
     .m-input,
     #tree-search,
-    #bw-url,
+    .browser-url,
     #set-keys-filter
   ):focus-visible {
   outline: none;
@@ -745,7 +745,7 @@ body.style-phantom
     select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
     .m-input,
     #tree-search,
-    #bw-url,
+    .browser-url,
     #set-keys-filter
   ) {
   border-radius: 2px;
@@ -760,7 +760,7 @@ body.style-phantom
     select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
     .m-input,
     #tree-search,
-    #bw-url,
+    .browser-url,
     #set-keys-filter
   ):focus-visible {
   outline: none;

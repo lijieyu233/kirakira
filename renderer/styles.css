@@ -8077,6 +8077,15 @@ body:is(.style-construct, .style-pixel) .browser-url { border-radius: var(--ui-r
   color: var(--text-bright); font-size: 12.5px; padding: 3px 4px;
 }
 #bw-url::placeholder { color: var(--text-dim); }
+/* 地址栏只有外层 .browser-url 一层框：主题家族给通用输入框加的边框/阴影/底色一律不得落到内层 input 上，
+   否则就是「框里套框」。外层 .browser-url 与 :focus-within 负责全部视觉。 */
+.browser-url #bw-url {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  border-radius: 0 !important;
+}
 .bw-fav-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 24px; height: 24px; padding: 0; border-radius: 999px;

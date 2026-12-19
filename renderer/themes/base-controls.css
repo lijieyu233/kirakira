@@ -179,7 +179,7 @@ body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom,
     select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
     .m-input,
     #tree-search,
-    #bw-url,
+    .browser-url,
     #set-keys-filter
   ) {
   border-radius: var(--st-radius-sm);
@@ -316,4 +316,13 @@ body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom,
   transform: none;
   opacity: 0.54;
   cursor: default;
+}
+
+/* ---------- 地址栏单层框守卫：外层 .browser-url 承载全部主题视觉，内层 #bw-url 永不再画第二层框 ---------- */
+.browser-url #bw-url {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  border-radius: 0 !important;
 }

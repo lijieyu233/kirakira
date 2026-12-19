@@ -643,7 +643,7 @@ async function testDom(name, fn, options) {
     trigger.click();
   });
 
-  await testDom('主题切换同一帧合并防连环闪：同色系互切不刷 color-scheme，浅深切换只下发一次，重叠关闭双帧后撤快照', async f => {
+  await testDom('主题切换同一帧合并防连环闪：切 IDE 主题绝不下发 color-scheme（网页深浅只由工具栏按钮掌控），重叠关闭双帧后撤快照', async f => {
     const { w, d, q, calls, setViewRect } = f;
     w.eval(fs.readFileSync(path.join(__dirname, '../renderer/theme.js'), 'utf8'));
     w.eval(fs.readFileSync(path.join(__dirname, '../renderer/motion.js'), 'utf8'));
@@ -703,14 +703,14 @@ async function testDom(name, fn, options) {
       await tick(); await new Promise(r => setTimeout(r, 40));
       assert(!viewEl.querySelector('.bw-overlay-snapshot'), 'viewOpen 落地后撤除桥接快照');
 
-      // 3. 切到浅色主题 sora-day（仅在深浅确实变化时下发 1 次 colorScheme）
+      // 3. 切到浅色主题 sora-day：网页深浅已与 IDE 主题彻底解耦，绝不下发 colorScheme。
+      //    浏览器网页深浅只由工具栏深浅按钮掌控（见 browser-isolation-renderer.test.js）。
       w.localStorage.removeItem('myide-browser-darkmode');
       calls.length = 0;
       trigger.click();
       await tick(); await tick();
       menu.querySelector('[data-theme="sora-day"]').click();
-      assert.equal(calls.filter(c => c.op === 'colorScheme').length, 1, '深色切浅色仅下发 1 次 color-scheme');
-      assert.equal(calls.filter(c => c.op === 'colorScheme')[0].mode, 'light');
+      assert.equal(calls.filter(c => c.op === 'colorScheme').length, 0, '深色切浅色绝不下发 color-scheme 干扰网页主题');
       await tick();
       resolveOpen();
       await tick(); await new Promise(r => setTimeout(r, 40));

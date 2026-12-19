@@ -231,7 +231,7 @@ body.style-atom:is(.style-level-l2, .style-level-l3) :is(.m-cancel, .empty-sec-b
 }
 
 /* 内凹仪表槽输入框与单圈焦点（#ai-input 与底栏轻量 select 交给 .ai-input-box 外壳承载） */
-body.style-atom:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter, .ai-input-box) {
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter, .ai-input-box) {
   border-radius: 8px;
   border: 1.5px solid var(--btn-border);
   box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.18);
@@ -240,7 +240,7 @@ body.style-atom:is(.style-level-l2, .style-level-l3) :is(input[type="text"], inp
 body.style-atom:is(.style-level-l2, .style-level-l3).theme-light-family :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .ai-input-box) {
   box-shadow: inset 0 1.5px 3px rgba(19, 49, 48, 0.1);
 }
-body.style-atom:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter):focus-visible,
+body.style-atom:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter):focus-visible,
 body.style-atom:is(.style-level-l2, .style-level-l3) .ai-input-box:focus-within {
   outline: none;
   border-color: var(--accent);
@@ -715,7 +715,7 @@ body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.m-cancel, .empty-sec-
 }
 
 /* 赛博斜角输入框与切角表单控件（#ai-input 与底栏轻量 select 交给 .ai-input-box 外壳承载） */
-body.style-cyber:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter) {
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter) {
   border-radius: 2px;
   border: 1px solid color-mix(in srgb, var(--cyber-edge, var(--border-mid)) 46%, var(--border));
   background-color: var(--bg-input);
@@ -728,7 +728,7 @@ body.style-cyber:is(.style-level-l2, .style-level-l3) :is(.m-input, .m-prompt-in
     linear-gradient(-135deg, color-mix(in srgb, var(--cyber-edge, var(--accent)) 45%, transparent) 0 5px, transparent 5px),
     linear-gradient(45deg, color-mix(in srgb, var(--cyber-edge, var(--accent)) 36%, transparent) 0 5px, transparent 5px);
 }
-body.style-cyber:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter):focus-visible {
+body.style-cyber:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, .browser-url, #set-keys-filter):focus-visible {
   outline: none;
   border-color: var(--cyber-edge, var(--accent));
   box-shadow: 0 0 0 1px var(--cyber-edge, var(--accent)), 0 0 10px var(--cyber-glow, rgba(0, 240, 255, 0.18));
