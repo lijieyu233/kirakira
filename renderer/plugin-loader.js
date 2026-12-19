@@ -1376,6 +1376,7 @@ MI.MermaidLayout = (() => {
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'loose',
+        suppressErrorRendering: true,
         theme: 'base',
         themeVariables,
       });
@@ -1407,6 +1408,24 @@ MI.MermaidLayout = (() => {
     }
   }
 
+  function cleanupMermaidTemp(id) {
+    if (typeof document === 'undefined') return;
+    const wrap = id ? document.getElementById('d' + id) : null;
+    if (wrap && wrap.parentNode === document.body) wrap.remove();
+    const el = id ? document.getElementById(id) : null;
+    if (el && el.parentNode === document.body) el.remove();
+    // 兜底清除任意直接挂在 body 下且含 Mermaid error 炸弹 SVG 的孤儿节点
+    if (document.body) {
+      for (const child of Array.from(document.body.children)) {
+        if (child.tagName === 'DIV' && /^dmmd-/.test(child.id || '') && child.querySelector('svg[aria-roledescription="error"], .error-icon')) {
+          child.remove();
+        } else if (child.tagName && child.tagName.toLowerCase() === 'svg' && child.getAttribute('aria-roledescription') === 'error') {
+          child.remove();
+        }
+      }
+    }
+  }
+
   async function render(code, modeId) {
     ensureMermaidThemeSync();
     if (window.VendorLoader) await VendorLoader.load('mermaid');
@@ -1421,7 +1440,12 @@ MI.MermaidLayout = (() => {
     if (svgCache.has(key)) return svgCache.get(key);
     const prepared = rewrite(code, mode);
     const id = 'mmd-' + Math.random().toString(36).slice(2);
-    const { svg } = await mermaid.render(id, prepared);
+    let svg;
+    try {
+      ({ svg } = await mermaid.render(id, prepared));
+    } finally {
+      cleanupMermaidTemp(id);
+    }
     if (svgCache.size > 120) svgCache.clear();
     svgCache.set(key, svg);
     return svg;

@@ -416,6 +416,57 @@ const SKIN_FIXTURES = [
     assert.ok(/\.mermaid-box\.mmd-layout-lr\s*>\s*svg/.test(css), 'styles.css 应继续兼容 .mmd-layout-lr');
   });
 
+  await test('错误抑制与临时节点清理：suppressErrorRendering 开启且报错不向 body 泄漏炸弹 SVG', async () => {
+    const { dom, w, d } = createEnv();
+    try {
+      const initCalls = [];
+      let lastId = '';
+      w.mermaid = {
+        initialize(cfg) { initCalls.push(cfg); },
+        async render(id) {
+          lastId = id;
+          const wrap = d.createElement('div');
+          wrap.id = 'd' + id;
+          const svg = d.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          svg.setAttribute('id', id);
+          svg.setAttribute('aria-roledescription', 'error');
+          const icon = d.createElementNS('http://www.w3.org/2000/svg', 'g');
+          icon.setAttribute('class', 'error-icon');
+          svg.appendChild(icon);
+          wrap.appendChild(svg);
+          d.body.appendChild(wrap);
+          throw new Error('Syntax error in text');
+        },
+      };
+
+      // 提前放置一个历史遗留的炸弹 SVG 节点验证兜底清理
+      const orphan = d.createElement('div');
+      orphan.id = 'dmmd-orphan123';
+      orphan.innerHTML = '<svg aria-roledescription="error"><g class="error-icon"></g></svg>';
+      d.body.appendChild(orphan);
+
+      let rejected = null;
+      try {
+        await w.MI.MermaidLayout.render('flowchart TD\n  A-->', 'auto');
+      } catch (e) {
+        rejected = e;
+      }
+
+      assert.ok(rejected && /Syntax error/.test(String(rejected.message || rejected)), 'render 仍应 reject 把错误交给卡片处理');
+      assert.equal(initCalls.at(-1)?.suppressErrorRendering, true, 'MI.MermaidLayout.ensureTheme 必须设置 suppressErrorRendering: true');
+      assert.equal(d.getElementById('d' + lastId), null, '不得残留 #d<id> 临时容器');
+      assert.equal(d.getElementById(lastId), null, '不得残留 #<id> 节点');
+      assert.equal(d.getElementById('dmmd-orphan123'), null, '应兜底清理遗留的炸弹 SVG 孤儿容器');
+      assert.equal(d.querySelector('svg[aria-roledescription="error"]'), null, 'document.body 不得残留 error SVG');
+
+      const mdEditorSrc = read('renderer/md-editor.js');
+      assert.match(mdEditorSrc, /suppressErrorRendering:\s*true/, 'md-editor.js 降级初始化也必须开启 suppressErrorRendering: true');
+      assert.match(mdEditorSrc, /getElementById\('d'\s*\+\s*id\)/, 'md-editor.js 降级渲染也必须清理临时节点');
+    } finally {
+      dom.window.close();
+    }
+  });
+
   console.log(`\nALL PASSED (${passed}/${passed})`);
 })().catch((e) => {
   console.error('FAIL:', e && e.stack ? e.stack : e);

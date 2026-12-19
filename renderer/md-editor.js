@@ -1605,6 +1605,7 @@ window.MdEditor = (() => {
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'loose',
+        suppressErrorRendering: true,
         theme: 'base',
         themeVariables: isLight
           ? { darkMode: false, background: '#f6f6f6', primaryColor: '#ffffff', primaryTextColor: '#111111', primaryBorderColor: '#9ca3af', lineColor: '#374151', textColor: '#111111', clusterBkg: '#eff0f2', clusterBorder: '#cbd5e1' }
@@ -1689,7 +1690,15 @@ window.MdEditor = (() => {
           if (!window.mermaid || !mermaid.render) throw new Error('mermaid 未加载');
           ensureMermaidTheme();
           const id = 'mmd-lp-' + Math.random().toString(36).slice(2);
-          const { svg } = await mermaid.render(id, this.code);
+          let svg;
+          try {
+            ({ svg } = await mermaid.render(id, this.code));
+          } finally {
+            const tempWrap = document.getElementById('d' + id);
+            if (tempWrap && tempWrap.parentNode === document.body) tempWrap.remove();
+            const tempEl = document.getElementById(id);
+            if (tempEl && tempEl.parentNode === document.body) tempEl.remove();
+          }
           mermaidCache.set(this.code, svg);
           if (wrap.isConnected) { mount('auto', svg); measureView(view); }
         } catch (e) {
