@@ -780,7 +780,7 @@ body.style-construct.style-level-l3 .fx-construct-pulse {
 
 /* ==========================================================================
    二、复古像素 (style-pixel：0px 整数网格 + 16-bit 硬件斜面 + steps 阶跃反馈)
-   色板：theme-pixel-parchment / theme-pixel-gameboy / theme-pixel-arcade
+   色板：theme-pixel-parchment / theme-pixel-arcade
    ========================================================================== */
 
 body.style-pixel {
@@ -798,11 +798,6 @@ body.style-pixel {
   --pixel-bevel-lo: #b8aa8d;
   --pixel-shadow: var(--border);
   --pixel-grid-tint: rgba(36, 30, 47, 0.055);
-}
-body.style-pixel.theme-pixel-gameboy {
-  --pixel-bevel-lo: #6c804c;
-  --pixel-shadow: #0f380f;
-  --pixel-grid-tint: rgba(15, 56, 15, 0.065);
 }
 body.style-pixel.theme-pixel-arcade {
   --pixel-bevel-lo: #101224;

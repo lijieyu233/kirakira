@@ -1,412 +1,17 @@
 /* ==========================================================================
    renderer/themes/family-artistic.css
    艺术表现家族全组件皮肤与 L1/L2/L3 浓度体系：
-   1. 软弹果冻 (style-jelly：晴空糖果 / 夜间葡萄)
-   2. 印象派 (style-impress：莫奈睡莲 / 日出印象 / 深色星夜)
-   3. 波普艺术 (style-pop：利希滕斯坦美漫 / 沃霍尔丝网 / 暗夜霓虹)
+   1. 印象派 (style-impress：莫奈睡莲 / 日出印象 / 深色星夜)
+   2. 波普艺术 (style-pop：利希滕斯坦美漫 / 沃霍尔丝网 / 暗夜霓虹)
    红线：
-   - 全部规则严格限定在 body.style-jelly / body.style-impress / body.style-pop 下；
+   - 全部规则严格限定在 body.style-impress / body.style-pop 下；
    - 保护自动隐藏顶栏/工具条（:not(.chrome-autohide-top)，不覆写 #tool-strip 定位）；
    - 正文纯净：绝不在 .cm-editor / .cm-content / .md-view 铺网点/噪点或修改排版几何；
    - 全部过渡/关键帧时长乘以 var(--motion-scale, 1)，完整服从动效总开关。
    ========================================================================== */
 
 /* ==========================================================================
-   1. 软弹果冻 (style-jelly：晴空糖果 / 夜间葡萄)
-   ========================================================================== */
-
-body.style-jelly {
-  --jelly-ease: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --jelly-ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
-  --island-radius: 16px;
-  --ui-radius: 12px;
-  --st-radius: 14px;
-  --st-radius-sm: 10px;
-  --st-radius-lg: 18px;
-  --st-border-w: 1.5px;
-  --st-switch-radius: 999px;
-  --st-badge-radius: 999px;
-  --st-slider-track: var(--ui-slider-track, #d8e6f8);
-  --st-focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent);
-}
-body.style-jelly.theme-jelly-dark {
-  --st-slider-track: var(--ui-slider-track, #37325b);
-}
-
-/* 活动栏、项目切换、编辑器折叠按钮高亮（含 #tool-strip-bottom 与 #btn-editor-collapse） */
-body.style-jelly :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active, #btn-editor-collapse:is([aria-expanded="false"], .active)) {
-  border-radius: 999px;
-  background: var(--bg-selected);
-  color: var(--accent);
-  box-shadow: 0 2px 7px color-mix(in srgb, var(--accent) 18%, transparent);
-  transition:
-    transform calc(200ms * var(--motion-scale, 1)) var(--jelly-ease),
-    background-color calc(160ms * var(--motion-scale, 1)) ease,
-    box-shadow calc(180ms * var(--motion-scale, 1)) ease;
-}
-body.style-jelly #tool-strip-bottom .tool-btn.active::before {
-  left: 8px;
-  right: 8px;
-}
-
-/* 设置页主按钮高度收敛 */
-body.style-jelly #set-box .tb-btn.primary:not(:disabled) {
-  height: 32px;
-  min-height: 32px;
-}
-
-/* 不可点击展示徽章严格保持扁平（能点的才凸起，纯展示必须扁平） */
-body.style-jelly :is(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge) {
-  border-radius: 999px;
-  border-bottom-width: 1px;
-  box-shadow: none;
-  transform: none;
-}
-
-/* 数字等宽防抖 */
-body.style-jelly :is(.set-stepper .st-val, .set-mono-plain) {
-  font-variant-numeric: tabular-nums;
-}
-
-/* 表单输入框单圈焦点（无双圈叠加；#ai-input 与底栏轻量 select 交给 .ai-input-box 外壳承载） */
-body.style-jelly :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter) {
-  border-radius: var(--st-radius-sm);
-  border: 1.5px solid var(--border);
-  transition:
-    border-color calc(160ms * var(--motion-scale, 1)) ease,
-    box-shadow calc(180ms * var(--motion-scale, 1)) var(--jelly-ease-soft);
-}
-body.style-jelly :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter):focus-visible,
-body.style-jelly .ai-input-box:focus-within {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: var(--st-focus-ring);
-}
-
-/* 果冻胶囊滑块基础：浅色淡蓝灰轨道 #d8e6f8，干净清透 */
-body.style-jelly input[type="range"] {
-  accent-color: var(--accent);
-}
-body.style-jelly input[type="range"]::-webkit-slider-runnable-track {
-  height: 7px;
-  border-radius: 999px;
-  background: var(--st-slider-track);
-  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--text) 10%, transparent);
-}
-body.style-jelly input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 16px;
-  height: 16px;
-  margin-top: -4.5px;
-  border-radius: 999px;
-  background: var(--accent);
-  border: 2px solid var(--on-accent, #ffffff);
-  box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 32%, transparent);
-  transition: transform calc(240ms * var(--motion-scale, 1)) var(--jelly-ease);
-}
-body.style-jelly input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
-  transform: scale(1.14);
-}
-body.style-jelly input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
-  transform: scale(1.22, 0.9);
-}
-
-/* 果冻气泡开关基础 */
-body.style-jelly :is(.set-sw-track, .bp-switch-track) {
-  border-radius: 999px;
-  background: var(--st-slider-track);
-  transition:
-    background-color calc(220ms * var(--motion-scale, 1)) var(--jelly-ease-soft),
-    box-shadow calc(220ms * var(--motion-scale, 1)) ease;
-}
-body.style-jelly :is(.set-sw-track, .bp-switch-track)::after {
-  border-radius: 999px;
-  transition:
-    transform calc(280ms * var(--motion-scale, 1)) var(--jelly-ease),
-    width calc(200ms * var(--motion-scale, 1)) var(--jelly-ease),
-    background-color calc(180ms * var(--motion-scale, 1)) ease;
-}
-body.style-jelly .set-sw input:checked + .set-sw-track {
-  background: var(--accent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent);
-}
-
-/* 标签页与列表行圆润触感 */
-body.style-jelly .tree-row {
-  border-radius: var(--st-radius-sm);
-}
-body.style-jelly .tab {
-  border-radius: var(--st-radius-sm) var(--st-radius-sm) 0 0;
-}
-body.style-jelly .tab.active {
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-
-/* ---------- 软弹果冻 L1 轻壳层（收敛圆角、去厚底边与重阴影，保留柔云护眼与 Q 弹曲线） ---------- */
-body.style-jelly.style-level-l1 {
-  --island-radius: 12px;
-  --ui-radius: 9px;
-  --st-radius: 10px;
-  --st-radius-sm: 8px;
-  --st-radius-lg: 12px;
-  --st-border-w: 1px;
-  --st-shadow-card: 0 4px 14px color-mix(in srgb, var(--accent) 6%, rgba(37, 47, 69, 0.08));
-  --st-shadow-btn: 0 1px 3px color-mix(in srgb, var(--accent) 16%, transparent);
-  --st-toast-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 8%, rgba(37, 47, 69, 0.14));
-}
-body.style-jelly.style-level-l1:not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
-  border: 1px solid var(--border);
-  box-shadow: none;
-}
-body.style-jelly.style-level-l1 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled) {
-  border-radius: 10px;
-  border: 1px solid var(--style-btn-lo, var(--accent));
-  border-bottom-width: 1px;
-  background: var(--accent);
-  color: var(--on-accent);
-  box-shadow: var(--st-shadow-btn);
-  transition:
-    transform calc(180ms * var(--motion-scale, 1)) var(--jelly-ease),
-    background-color calc(150ms * var(--motion-scale, 1)) ease,
-    box-shadow calc(150ms * var(--motion-scale, 1)) ease;
-}
-body.style-jelly.style-level-l1 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled) {
-  transform: translateY(1px) scale(0.98);
-}
-body.style-jelly.style-level-l1 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active, #btn-editor-collapse:is([aria-expanded="false"], .active)) {
-  border-radius: 10px;
-  box-shadow: none;
-}
-body.style-jelly.style-level-l1 :is(.modal-panel, .set-card, .empty-card, #theme-menu, #ctx-menu, #space-switcher-menu, .toast) {
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  box-shadow: var(--st-shadow-card);
-}
-body.style-jelly.style-level-l1 .ai-msg.ai-user .ai-md {
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
-}
-
-/* ---------- 软弹果冻 L2 平衡态（饱满大圆角 + 月牙顶高光 + 3px 加厚底边 Q 弹挤压拉伸） ---------- */
-body.style-jelly.style-level-l2 {
-  --island-radius: 16px;
-  --ui-radius: 12px;
-  --st-radius: 14px;
-  --st-radius-sm: 10px;
-  --st-radius-lg: 18px;
-  --st-border-w: 1.5px;
-  --st-shadow-card: 0 10px 28px color-mix(in srgb, var(--accent) 10%, rgba(69, 108, 178, 0.14));
-  --st-shadow-btn: inset 0 2px 0 rgba(255, 255, 255, 0.44), 0 3px 10px color-mix(in srgb, var(--accent) 26%, transparent);
-  --st-toast-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 12%, rgba(69, 108, 178, 0.18));
-}
-body.style-jelly.theme-jelly-dark.style-level-l2 {
-  --st-shadow-card: 0 12px 30px rgba(8, 6, 20, 0.42), 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
-  --st-toast-shadow: 0 12px 28px rgba(8, 6, 20, 0.48);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3):not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
-  border: 1.5px solid var(--border);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 8%, rgba(69, 108, 178, 0.10));
-}
-body.style-jelly.theme-jelly-dark:is(.style-level-l2, .style-level-l3):not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
-  box-shadow: 0 8px 22px rgba(8, 6, 20, 0.36);
-}
-
-/* 3D 软弹主按钮（月牙顶高光 + 3px 加厚底边 + 按压挤压拉伸回弹） */
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled) {
-  border-radius: 999px;
-  border: 0;
-  border-bottom: 3px solid var(--style-btn-lo, var(--accent));
-  background: var(--accent);
-  color: var(--on-accent);
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.44), 0 3px 10px color-mix(in srgb, var(--accent) 28%, transparent);
-  transition:
-    transform calc(260ms * var(--motion-scale, 1)) var(--jelly-ease),
-    border-bottom-width calc(140ms * var(--motion-scale, 1)) ease,
-    box-shadow calc(220ms * var(--motion-scale, 1)) var(--jelly-ease-soft),
-    filter calc(160ms * var(--motion-scale, 1)) ease;
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(.empty-cta, .m-ok):not(:disabled) {
-  border-radius: 14px;
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):hover:not(:disabled) {
-  transform: translateY(-1px) scale(1.015);
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.52), 0 5px 14px color-mix(in srgb, var(--accent) 34%, transparent);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled) {
-  transform: translateY(2px) scale(1.04, 0.94);
-  border-bottom-width: 1px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 1px 4px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-/* 次按钮与凹槽输入框 */
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(.m-cancel, .empty-sec-btn) {
-  border-radius: 14px;
-  border: 1.5px solid var(--border);
-  transition: transform calc(220ms * var(--motion-scale, 1)) var(--jelly-ease), background-color calc(150ms * var(--motion-scale, 1)) ease;
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(.m-cancel, .empty-sec-btn):active:not(:disabled) {
-  transform: scale(1.02, 0.96);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea:not(#ai-input), select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning), .m-input, .m-prompt-input, #tree-search, #bw-url, #set-keys-filter) {
-  box-shadow: inset 0 2px 4px color-mix(in srgb, var(--text) 7%, transparent);
-}
-
-/* 果冻气泡开关液滴拉伸形变 */
-body.style-jelly:is(.style-level-l2, .style-level-l3) .set-sw:active .set-sw-track::after {
-  width: 20px;
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) .set-sw:active input:checked + .set-sw-track::after {
-  transform: translateX(12px);
-}
-
-/* AI 对话气泡、输入盒、浮影弹窗、菜单、通知与治愈感欢迎空态 */
-body.style-jelly:is(.style-level-l2, .style-level-l3) .ai-msg.ai-user .ai-md {
-  border-radius: 16px 16px 4px 16px;
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-panel));
-  border: 1.5px solid color-mix(in srgb, var(--accent) 26%, var(--border));
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 10%, transparent);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) .ai-input-box {
-  border-radius: 16px;
-  border: 1.5px solid var(--border);
-  box-shadow: inset 0 2px 5px color-mix(in srgb, var(--text) 6%, transparent);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) .ai-tool-body {
-  border-radius: 14px;
-  border: 1.5px solid var(--border);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(.modal-panel, .set-card) {
-  border-radius: var(--st-radius-lg);
-  border: 1.5px solid var(--border);
-  box-shadow: var(--st-shadow-card);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) :is(#theme-menu, #ctx-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop) {
-  border-radius: 16px;
-  border: 1.5px solid var(--menu-border, var(--border));
-  box-shadow: var(--st-shadow-card);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) .toast {
-  border-radius: 14px;
-  border: 1.5px solid var(--border);
-  border-left: 4px solid var(--accent);
-  box-shadow: var(--st-toast-shadow);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) .toast.ok {
-  border-left-color: var(--green);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) .toast.err {
-  border-left-color: var(--red);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) .empty-card {
-  border-radius: 20px;
-  border: 1.5px solid var(--border);
-  box-shadow: var(--st-shadow-card), inset 0 2px 0 rgba(255, 255, 255, 0.45);
-}
-body.style-jelly:is(.style-level-l2, .style-level-l3) .empty-mark {
-  border-radius: 16px;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.42), 0 6px 18px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-/* ---------- 软弹果冻 L3 全幅沉浸（4px 饱满底边 + 柔和糖果微光晕 + 弹性入场 + 彩蛋样式） ---------- */
-body.style-jelly.style-level-l3 {
-  --island-radius: 18px;
-  --ui-radius: 14px;
-  --st-radius: 14px;
-  --st-radius-sm: 10px;
-  --st-radius-lg: 20px;
-  --st-shadow-card: 0 14px 36px color-mix(in srgb, var(--accent) 14%, rgba(69, 108, 178, 0.16));
-}
-body.style-jelly.theme-jelly-dark.style-level-l3 {
-  --st-shadow-card: 0 16px 38px rgba(8, 6, 20, 0.52), 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
-}
-body.style-jelly.style-level-l3 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):not(:disabled) {
-  border-bottom-width: 4px;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.5), 0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent);
-}
-body.style-jelly.style-level-l3 :is(.tb-btn.primary, .ig-btn.primary, .m-ok, .lp-foot-btn.primary, #ai-send, .empty-cta):active:not(:disabled) {
-  border-bottom-width: 1px;
-  transform: translateY(3px) scale(1.05, 0.93);
-}
-body.style-jelly.style-level-l3 #toolbar {
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--accent) 8%, transparent) 0%,
-    transparent 38%,
-    color-mix(in srgb, #38bdf8 9%, transparent) 72%,
-    color-mix(in srgb, var(--accent) 7%, transparent) 100%
-  );
-}
-body.style-jelly.style-level-l3 :is(.m-head, .set-head) {
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--accent) 8%, transparent) 0%,
-    color-mix(in srgb, #38bdf8 6%, transparent) 60%,
-    transparent 100%
-  );
-}
-body.style-jelly.style-level-l3 #empty-state::after {
-  background:
-    radial-gradient(ellipse 46% 36% at 38% 36%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%),
-    radial-gradient(ellipse 42% 34% at 66% 56%, color-mix(in srgb, #38bdf8 14%, transparent), transparent 74%);
-}
-body.style-jelly.style-level-l3 :is(.modal-panel, .empty-card) {
-  animation: jelly-card-in calc(360ms * var(--motion-scale, 1)) var(--jelly-ease) both;
-}
-
-@keyframes jelly-card-in {
-  0% {
-    opacity: 0;
-    transform: translateY(10px) scale(0.95);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-/* L3 专属彩蛋：糖果星粒微爆 + 按钮弹性挤压波 */
-body.style-jelly .jelly-fx-star {
-  position: fixed;
-  width: 7px;
-  height: 7px;
-  margin-left: -3.5px;
-  margin-top: -3.5px;
-  border-radius: 2px;
-  pointer-events: none;
-  will-change: transform, opacity;
-  box-shadow: 0 0 6px currentColor;
-  animation: jelly-star-burst calc(480ms * var(--motion-scale, 1)) cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-@keyframes jelly-star-burst {
-  0% {
-    opacity: 0.95;
-    transform: translate(0, 0) rotate(0deg) scale(0.5);
-  }
-  35% {
-    opacity: 1;
-    transform: translate(calc(var(--jx, 0px) * 0.65), calc(var(--jy, 0px) * 0.65)) rotate(calc(var(--jr, 45deg) * 0.6)) scale(1.15);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(var(--jx, 0px), var(--jy, 0px)) rotate(var(--jr, 90deg)) scale(0.2);
-  }
-}
-
-body.style-jelly .jelly-fx-boing {
-  animation: jelly-boing-wave calc(400ms * var(--motion-scale, 1)) var(--jelly-ease);
-}
-@keyframes jelly-boing-wave {
-  0% { transform: scale(1, 1); }
-  28% { transform: scale(1.06, 0.92); }
-  56% { transform: scale(0.96, 1.04); }
-  80% { transform: scale(1.02, 0.985); }
-  100% { transform: scale(1, 1); }
-}
-
-
-/* ==========================================================================
-   2. 印象派 (style-impress：莫奈睡莲 / 日出印象 / 深色星夜)
+   1. 印象派 (style-impress：莫奈睡莲 / 日出印象 / 深色星夜)
    ========================================================================== */
 
 body.style-impress {
@@ -429,11 +34,6 @@ body.style-impress {
 body.style-impress.theme-impress-sunrise {
   --impress-shadow-rgb: 73, 118, 148;
   --impress-glow-rgb: 212, 93, 50;
-}
-body.style-impress.theme-impress-starry {
-  --impress-shadow-rgb: 7, 13, 28;
-  --impress-glow-rgb: 230, 181, 69;
-  --st-slider-track: #263961;
 }
 
 /* 严格保护自动隐藏顶栏定位（tool-strip.test.js 强断言） */
@@ -563,21 +163,9 @@ body.style-impress.style-level-l2 {
     0 10px 26px rgba(var(--impress-shadow-rgb), 0.18),
     0 2px 8px rgba(var(--impress-glow-rgb), 0.10);
 }
-body.style-impress.theme-impress-starry:is(.style-level-l2, .style-level-l3) {
-  --st-shadow-card:
-    0 14px 34px rgba(7, 13, 28, 0.48),
-    0 0 18px rgba(230, 181, 69, 0.08);
-  --st-toast-shadow:
-    0 12px 30px rgba(7, 13, 28, 0.54),
-    0 0 14px rgba(98, 182, 203, 0.12);
-}
-
 body.style-impress:is(.style-level-l2, .style-level-l3):not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
   border: 1px solid var(--border);
   box-shadow: 0 6px 20px rgba(var(--impress-shadow-rgb), 0.09);
-}
-body.style-impress.theme-impress-starry:is(.style-level-l2, .style-level-l3):not(.editor-fullscreen):not(.browser-fullscreen) :is(#sidebar, #content, #ai-panel) {
-  box-shadow: 0 8px 24px rgba(7, 13, 28, 0.36);
 }
 
 /* 环境补色柔影落在弹层/卡片/菜单/通知 */
@@ -702,12 +290,6 @@ body.style-impress.style-level-l3 :is(.empty-card, .modal-panel) {
     calc(var(--impress-sx, 0px) * -0.6) 3px 14px rgba(var(--impress-glow-rgb), 0.12);
   transition: box-shadow calc(240ms * var(--motion-scale, 1)) var(--impress-ease);
 }
-body.style-impress.theme-impress-starry.style-level-l3 :is(.empty-card, .modal-panel) {
-  box-shadow:
-    var(--impress-sx, 0px) var(--impress-sy, 12px) 36px rgba(7, 13, 28, 0.56),
-    calc(var(--impress-sx, 0px) * -0.5) 2px 18px rgba(230, 181, 69, 0.12);
-}
-
 /* L3 专属彩蛋：油彩微光点击晕染 */
 body.style-impress .impress-fx-bloom {
   position: fixed;
@@ -743,7 +325,7 @@ body.style-impress .impress-fx-bloom {
 
 
 /* ==========================================================================
-   3. 波普艺术 (style-pop：利希滕斯坦美漫 / 沃霍尔丝网 / 暗夜霓虹)
+   2. 波普艺术 (style-pop：利希滕斯坦美漫 / 沃霍尔丝网 / 暗夜霓虹)
    ========================================================================== */
 
 body.style-pop {
@@ -1139,15 +721,9 @@ body.style-pop.theme-pop-noir .pop-fx-badge {
 }
 
 /* ==========================================================================
-   4. 动效降级保护（motion-reduced / motion-off / motion-resizing / prefers-reduced-motion）
+   3. 动效降级保护（motion-reduced / motion-off / motion-resizing / prefers-reduced-motion）
    ========================================================================== */
 body.style-impress.style-level-l3:is(.motion-reduced, .motion-off, .motion-resizing) #toolbar::before {
-  animation: none;
-}
-body.style-jelly.style-level-l3:is(.motion-reduced, .motion-off, .motion-resizing) :is(.modal-panel, .empty-card) {
-  animation: none;
-}
-body.style-jelly:is(.motion-reduced, .motion-off, .motion-resizing) :is(.jelly-fx-star, .jelly-fx-boing) {
   animation: none;
 }
 body.style-impress:is(.motion-reduced, .motion-off, .motion-resizing) .impress-fx-bloom {
@@ -1162,12 +738,6 @@ body.style-pop:is(.motion-reduced, .motion-off, .motion-resizing) .pop-fx-badge 
 
 @media (prefers-reduced-motion: reduce) {
   body.style-impress.style-level-l3 #toolbar::before {
-    animation: none;
-  }
-  body.style-jelly.style-level-l3 :is(.modal-panel, .empty-card) {
-    animation: none;
-  }
-  body.style-jelly :is(.jelly-fx-star, .jelly-fx-boing) {
     animation: none;
   }
   body.style-impress .impress-fx-bloom {

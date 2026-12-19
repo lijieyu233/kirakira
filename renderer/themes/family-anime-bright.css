@@ -1,0 +1,826 @@
+/* ==========================================================================
+   renderer/themes/family-anime-bright.css
+   晴空柔光家族全组件皮肤 + L1/L2/L3 三档浓度体系：
+   1. 晴空物语 (style-sora：theme-sora-day / theme-sora-dusk / theme-sora-night)
+   2. 千禧电子萌 (style-y2k：theme-y2k-miku / theme-y2k-sakura)
+   3. 和风纸墨 (style-washi：theme-washi-light / theme-washi-dark)
+
+   红线：
+   - 全部规则严格限定在 body.style-sora / body.style-y2k / body.style-washi 之下；
+   - L1 轻壳只留色板、圆角几何、顶/底栏细特征线、主按钮与激活锚点：
+     正文编辑区（.cm-editor / #viewer / #ai-msgs / 列表行）零网点、零纹理、零重影、零倾斜；
+   - 所有过渡/关键帧时长统一乘 var(--motion-scale, 1)，完整服从动效总开关；
+   - L3 的氛围装饰只在 overlay 层或 pointer-events:none 的伪元素上，绝不遮挡点击。
+   ========================================================================== */
+
+/* ==========================================================================
+   0. 三家族共用：L1 底座变量契约 + 三档浓度开关
+   ========================================================================== */
+
+body:is(.style-sora, .style-y2k, .style-washi) {
+  --anime-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --island-radius: 10px;
+  --ui-radius: 8px;
+  --st-radius: 8px;
+  --st-radius-sm: 6px;
+  --st-radius-lg: 12px;
+  --st-border-w: 1px;
+  --st-shadow-card: none;
+  --st-shadow-btn: none;
+  --st-focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent);
+  --st-slider-track: var(--ui-slider-track, color-mix(in srgb, var(--text) 16%, var(--bg-input)));
+  --st-slider-fill: var(--accent);
+  --st-switch-radius: 999px;
+  --st-badge-radius: var(--st-radius-sm);
+  --st-toast-shadow: 0 10px 26px color-mix(in srgb, var(--text) 18%, transparent);
+  /* 三档浓度：0 = 完全脱壳，1 = 满幅。由下方 .style-level-l* 覆盖。 */
+  --anime-fx: 0;
+  --anime-ambient: 0;
+  --anime-hover-lift: 0px;
+}
+
+body:is(.style-sora, .style-y2k, .style-washi).style-level-l1 {
+  --anime-fx: 0;
+  --anime-ambient: 0;
+  --anime-hover-lift: 0px;
+}
+body:is(.style-sora, .style-y2k, .style-washi).style-level-l2 {
+  --anime-fx: 0.38;
+  --anime-ambient: 0.4;
+  --anime-hover-lift: 1px;
+}
+body:is(.style-sora, .style-y2k, .style-washi).style-level-l3 {
+  --anime-fx: 1;
+  --anime-ambient: 1;
+  --anime-hover-lift: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   0.1 正文纯净区：三档一律清空纹理/重影/倾斜（可读性优先于风格表达）
+   -------------------------------------------------------------------------- */
+body:is(.style-sora, .style-y2k, .style-washi)
+  :is(.cm-editor, .cm-editor .cm-content, .cm-editor .cm-line, .cm-editor .cm-scroller, .cm-gutters) {
+  background-image: none !important;
+  text-shadow: none !important;
+  transform: none !important;
+  filter: none !important;
+  box-shadow: none !important;
+  letter-spacing: normal !important;
+}
+body:is(.style-sora, .style-y2k, .style-washi)
+  :is(#viewer, #viewer .md-view, #viewer .md-view *) {
+  background-image: none !important;
+  text-shadow: none !important;
+  transform: none !important;
+}
+body:is(.style-sora, .style-y2k, .style-washi)
+  :is(#ai-msgs, #ai-msgs .ai-msg, #ai-msgs .ai-msg .ai-md, #ai-msgs .ai-msg .ai-md *) {
+  background-image: none !important;
+  text-shadow: none !important;
+}
+/* 列表行：允许圆角与色板，禁止纹理与斜切（L3 的斜切只给主按钮/行动条） */
+body:is(.style-sora, .style-y2k, .style-washi) :is(.tree-row, .tab, .space-sw-item, .ctx-item) {
+  transform: none;
+  text-shadow: none;
+  background-image: none;
+}
+
+/* ==========================================================================
+   1. 晴空物语 (style-sora) —— 通透霜白微雾卡片 + 顶沿 1px 柔光高光线
+   ========================================================================== */
+
+body.style-sora {
+  --ui-radius: 9px;
+  --island-radius: 11px;
+  --st-radius: 9px;
+  --st-radius-sm: 7px;
+  --st-radius-lg: 12px;
+  --sora-top-hi: color-mix(in srgb, #ffffff 72%, transparent);
+  --sora-glow: color-mix(in srgb, var(--accent) 22%, transparent);
+  --sora-veil: color-mix(in srgb, var(--accent) 5%, transparent);
+  --st-shadow-card: 0 8px 22px color-mix(in srgb, var(--accent) 8%, transparent);
+  --st-shadow-btn: 0 4px 12px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+body.style-sora.theme-sora-night {
+  /* 深蓝星夜：柔光高光线改为浅冰蓝，避免纯白刺眼 */
+  --sora-top-hi: color-mix(in srgb, #bcd9ff 42%, transparent);
+  --sora-glow: color-mix(in srgb, #8fc7ff 26%, transparent);
+  --sora-veil: color-mix(in srgb, #8fc7ff 6%, transparent);
+  --st-shadow-card: 0 10px 26px rgba(4, 10, 24, 0.42);
+  --st-shadow-btn: 0 4px 14px color-mix(in srgb, #8fc7ff 22%, transparent);
+}
+
+/* 1.1 顶/底栏细特征线（L1 起即生效，是所有档位的风格锚点） */
+body.style-sora #toolbar:not(.chrome-autohide-top) {
+  border-bottom-color: color-mix(in srgb, var(--accent) 18%, var(--border));
+}
+body.style-sora #toolbar:not(.chrome-autohide-top)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--sora-glow) 22%, var(--sora-glow) 78%, transparent);
+  opacity: calc(0.5 + 0.5 * var(--anime-fx));
+}
+body.style-sora #statusbar {
+  border-top-color: color-mix(in srgb, var(--accent) 14%, var(--border));
+}
+
+/* 1.2 容器圆角几何语言 */
+body.style-sora :is(.modal-panel, dialog#launch-dialog, dialog.ql-dialog, .empty-card) {
+  border-radius: var(--st-radius-lg);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
+}
+body.style-sora :is(#ctx-menu, #theme-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop) {
+  border-radius: var(--st-radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--border));
+}
+body.style-sora :is(.toast) {
+  border-radius: var(--st-radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
+}
+
+/* 1.3 主按钮与激活标签：晴空缎带般轻盈微光（L1 只给缎带底与微光，不给抬升） */
+body.style-sora :is(
+  .tb-btn.primary,
+  .m-ok,
+  .empty-cta,
+  .ig-btn.primary,
+  .lp-foot-btn.primary,
+  #ai-send
+) {
+  border-radius: var(--st-radius-sm);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, #ffffff 30%, transparent) 0%,
+    transparent 58%
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent);
+  transition:
+    box-shadow calc(180ms * var(--motion-scale, 1)) var(--anime-ease),
+    transform calc(180ms * var(--motion-scale, 1)) var(--anime-ease),
+    background-color calc(160ms * var(--motion-scale, 1)) ease;
+}
+body.style-sora.style-level-l2 :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, #ai-send):not(:disabled),
+body.style-sora.style-level-l3 :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, #ai-send):not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 40%, transparent),
+    var(--st-shadow-btn);
+}
+body.style-sora.style-level-l2 :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, #ai-send):hover:not(:disabled),
+body.style-sora.style-level-l3 :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, #ai-send):hover:not(:disabled) {
+  transform: translateY(calc(-1px * var(--anime-hover-lift)));
+}
+
+/* 激活标签 / 侧栏选中锚点（三档统一：这是 L1 允许保留的锚点） */
+body.style-sora :is(
+  .proj-btn.active,
+  #tool-strip .tool-btn.active,
+  #tool-strip-bottom .tool-btn.active,
+  #tool-strip-right .tool-btn.active
+) {
+  border-radius: var(--st-radius-sm);
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+body.style-sora .tab.active {
+  color: var(--text-bright);
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+body.style-sora.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active),
+body.style-sora.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
+  box-shadow: inset 0 1px 0 var(--sora-top-hi), 0 2px 8px var(--sora-glow);
+}
+
+/* 1.4 L2：卡片微雾质感 + 克制悬停 */
+body.style-sora :is(.set-card, .ai-input-box, .empty-card) {
+  border-radius: var(--st-radius-lg);
+  transition: box-shadow calc(200ms * var(--motion-scale, 1)) var(--anime-ease);
+}
+body.style-sora.style-level-l2 :is(.set-card, .empty-card),
+body.style-sora.style-level-l3 :is(.set-card, .empty-card) {
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, #ffffff calc(26% * var(--anime-fx)), transparent) 0%,
+    transparent 42%
+  );
+  box-shadow: inset 0 1px 0 var(--sora-top-hi), var(--st-shadow-card);
+  border: 1px solid color-mix(in srgb, var(--accent) 15%, var(--border));
+}
+body.style-sora.style-level-l2 :is(.set-card, .empty-card):hover {
+  box-shadow: inset 0 1px 0 var(--sora-top-hi), 0 10px 26px var(--sora-glow);
+}
+
+/* 输入框焦点：单圈柔光，不叠双圈 */
+body.style-sora
+  :is(
+    input[type="text"],
+    input[type="search"],
+    input[type="number"],
+    input[type="password"],
+    textarea:not(#ai-input),
+    select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
+    .m-input,
+    #tree-search,
+    #bw-url,
+    #set-keys-filter
+  ) {
+  border-radius: var(--st-radius-sm);
+  transition:
+    border-color calc(160ms * var(--motion-scale, 1)) ease,
+    box-shadow calc(180ms * var(--motion-scale, 1)) var(--anime-ease);
+}
+body.style-sora
+  :is(
+    input[type="text"],
+    input[type="search"],
+    input[type="number"],
+    input[type="password"],
+    textarea:not(#ai-input),
+    select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
+    .m-input,
+    #tree-search,
+    #bw-url,
+    #set-keys-filter
+  ):focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--st-focus-ring);
+}
+
+/* 滚动条：晴空细滑轨（L2 起加柔光） */
+body.style-sora ::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+}
+body.style-sora.style-level-l2 ::-webkit-scrollbar-thumb,
+body.style-sora.style-level-l3 ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent) 38%, var(--bg-input));
+}
+body.style-sora ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 56%, var(--bg-input));
+}
+
+/* 1.5 L3：极轻量晴空氛围层（纯 overlay，永不接管点击） */
+body.style-sora.style-level-l3 #content::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 42% at 22% 0%, color-mix(in srgb, #bfe4ff 26%, transparent), transparent 72%),
+    radial-gradient(48% 38% at 82% 8%, color-mix(in srgb, #ffe6f0 18%, transparent), transparent 76%);
+  opacity: calc(0.55 * var(--anime-ambient));
+}
+body.style-sora.theme-sora-night.style-level-l3 #content::before {
+  background:
+    radial-gradient(60% 42% at 22% 0%, color-mix(in srgb, #4b7bd6 22%, transparent), transparent 72%),
+    radial-gradient(48% 38% at 82% 8%, color-mix(in srgb, #8f7bd6 14%, transparent), transparent 76%);
+}
+
+/* ThemeFx overlay 内部元素（由 fx-anime-bright.js 托管生成） */
+.theme-fx-sora .sora-fx-mote {
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.95) 0%, rgba(190, 226, 255, 0.55) 45%, transparent 72%);
+  animation: sora-mote-float calc(5200ms * var(--motion-scale, 1)) ease-in-out forwards;
+}
+body.theme-sora-night .theme-fx-sora .sora-fx-mote {
+  background: radial-gradient(circle, rgba(226, 240, 255, 0.9) 0%, rgba(140, 190, 255, 0.5) 48%, transparent 74%);
+}
+@keyframes sora-mote-float {
+  0% { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.7); }
+  24% { opacity: 0.85; }
+  100% { opacity: 0; transform: translate3d(0, -46px, 0) scale(1.05); }
+}
+
+/* ==========================================================================
+   2. 千禧电子萌 (style-y2k) —— 糖果圆角 + 水晶凝胶 + 镜面高光带 + LCD 状态栏
+   ========================================================================== */
+
+body.style-y2k {
+  --ui-radius: 11px;
+  --island-radius: 14px;
+  --st-radius: 12px;
+  --st-radius-sm: 10px;
+  --st-radius-lg: 14px;
+  --st-border-w: 1px;
+  --y2k-gel-hi: color-mix(in srgb, #ffffff 58%, transparent);
+  --y2k-gel-lo: color-mix(in srgb, var(--text) 22%, transparent);
+  --y2k-mirror: linear-gradient(
+    104deg,
+    transparent 0%,
+    color-mix(in srgb, #ffffff 42%, transparent) 38%,
+    color-mix(in srgb, #ffffff 62%, transparent) 48%,
+    transparent 62%
+  );
+  --st-shadow-btn: 0 3px 0 color-mix(in srgb, var(--accent) 46%, transparent);
+  --st-shadow-card: 0 10px 24px color-mix(in srgb, var(--text) 10%, transparent);
+  --st-badge-radius: 999px;
+}
+
+/* 2.1 顶/底栏：千禧窗口标题栏感的细特征线（L1 只要线，不要反光带） */
+body.style-y2k #toolbar:not(.chrome-autohide-top) {
+  border-bottom-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+}
+body.style-y2k #toolbar:not(.chrome-autohide-top)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  pointer-events: none;
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--accent) 42%, transparent) 18%,
+    color-mix(in srgb, var(--accent) 24%, transparent) 82%,
+    transparent
+  );
+  opacity: calc(0.45 + 0.55 * var(--anime-fx));
+}
+/* 状态栏：千禧 LCD 精致感（等宽数字 + 内凹细槽，L2 起才给凹槽底） */
+body.style-y2k #statusbar {
+  border-top-color: color-mix(in srgb, var(--accent) 20%, var(--border));
+  font-variant-numeric: tabular-nums;
+}
+body.style-y2k.style-level-l2 #statusbar,
+body.style-y2k.style-level-l3 #statusbar {
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--text) 8%, transparent) 0%,
+    transparent 100%
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 30%, transparent);
+}
+
+/* 2.2 糖果圆角几何 */
+body.style-y2k :is(.modal-panel, dialog#launch-dialog, dialog.ql-dialog, .empty-card) {
+  border-radius: var(--st-radius-lg);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+}
+body.style-y2k :is(#ctx-menu, #theme-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop) {
+  border-radius: var(--st-radius);
+}
+body.style-y2k :is(.toast, .empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge) {
+  border-radius: 999px;
+  /* 纯展示徽章保持扁平：能点才凸起 */
+  box-shadow: none;
+}
+
+/* 2.3 主按钮：水晶凝胶光泽 + 轻微 3D 压合手感 */
+body.style-y2k :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, #ai-send) {
+  border-radius: var(--st-radius-sm);
+  background-image: linear-gradient(
+    180deg,
+    var(--y2k-gel-hi) 0%,
+    transparent 52%,
+    color-mix(in srgb, var(--text) 12%, transparent) 100%
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 64%, transparent);
+  transition:
+    transform calc(110ms * var(--motion-scale, 1)) var(--anime-ease),
+    box-shadow calc(140ms * var(--motion-scale, 1)) ease,
+    background-color calc(140ms * var(--motion-scale, 1)) ease;
+}
+body.style-y2k.style-level-l2 :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, #ai-send):not(:disabled),
+body.style-y2k.style-level-l3 :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, #ai-send):not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 70%, transparent),
+    inset 0 -2px 0 color-mix(in srgb, var(--text) 14%, transparent),
+    var(--st-shadow-btn);
+}
+/* 压合：按下立刻下沉 1px 并切内凹阴影（三档都保留手感，L1 仅更克制） */
+body.style-y2k :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, #ai-send):active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 2px 4px color-mix(in srgb, var(--text) 26%, transparent);
+}
+
+/* 激活标题栏/标签的斜向镜面高光带（L2/L3 才渲染，L1 彻底脱壳） */
+body.style-y2k.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active),
+body.style-y2k.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--st-radius-sm);
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+body.style-y2k.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active)::before,
+body.style-y2k.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--y2k-mirror);
+  opacity: calc(0.55 * var(--anime-fx));
+}
+/* L1：激活锚点保持纯色反白，无镜面 */
+body.style-y2k.style-level-l1 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
+  border-radius: var(--st-radius-sm);
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+body.style-y2k .tab.active {
+  color: var(--text-bright);
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
+/* 2.4 L2：分组卡 / 设置卡 / 输入框焦点 的糖果材质 */
+body.style-y2k :is(.set-card, .ai-input-box, .empty-card) {
+  border-radius: var(--st-radius-lg);
+  transition: box-shadow calc(180ms * var(--motion-scale, 1)) var(--anime-ease);
+}
+body.style-y2k.style-level-l2 :is(.set-card, .empty-card),
+body.style-y2k.style-level-l3 :is(.set-card, .empty-card) {
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, #ffffff calc(30% * var(--anime-fx)), transparent) 0%,
+    transparent 46%
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 52%, transparent), var(--st-shadow-card);
+}
+body.style-y2k.style-level-l2 :is(.set-card, .empty-card):hover {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 60%, transparent), 0 12px 26px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+body.style-y2k
+  :is(
+    input[type="text"],
+    input[type="search"],
+    input[type="number"],
+    input[type="password"],
+    textarea:not(#ai-input),
+    select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
+    .m-input,
+    #tree-search,
+    #bw-url,
+    #set-keys-filter
+  ) {
+  border-radius: var(--st-radius-sm);
+}
+body.style-y2k
+  :is(
+    input[type="text"],
+    input[type="search"],
+    input[type="number"],
+    textarea:not(#ai-input),
+    select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
+    .m-input,
+    #tree-search,
+    #bw-url,
+    #set-keys-filter
+  ):focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--st-focus-ring);
+}
+/* 内凹凹槽底：仅 L2/L3 给，L1 保持净底 */
+body.style-y2k.style-level-l2 :is(input[type="text"], input[type="search"], textarea:not(#ai-input), .m-input, #tree-search),
+body.style-y2k.style-level-l3 :is(input[type="text"], input[type="search"], textarea:not(#ai-input), .m-input, #tree-search) {
+  box-shadow: inset 0 2px 3px color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+/* 分段控键 / 选中页签的糖果圆角收敛 */
+body.style-y2k :is(.set-seg, .set-style-level-seg, .mi-motion-seg, .bg-fit-opts) {
+  border-radius: var(--st-radius);
+}
+body.style-y2k :is(.set-seg-opt, .set-style-level-opt, .mi-motion-opt, .bg-fit-opt) {
+  border-radius: var(--st-radius-sm);
+}
+
+/* 滚动条：千禧糖果胶囊 */
+body.style-y2k ::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 34%, var(--bg-input));
+}
+body.style-y2k ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 52%, var(--bg-input));
+}
+
+/* 2.5 L3：窗口角极轻量千禧点阵 / 星闪氛围（overlay 内，pointer-events:none） */
+body.style-y2k.style-level-l3 #content::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--accent) 22%, transparent) 1px, transparent 0);
+  background-size: 22px 22px;
+  opacity: calc(0.16 * var(--anime-ambient));
+  /* 点阵只在四周淡出，正文中心几乎不可见 */
+  mask-image: radial-gradient(90% 70% at 50% 40%, transparent 38%, #000 100%);
+  -webkit-mask-image: radial-gradient(90% 70% at 50% 40%, transparent 38%, #000 100%);
+}
+.theme-fx-y2k .y2k-fx-sparkle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+  background: linear-gradient(135deg, #ffffff 0%, color-mix(in srgb, var(--accent, #0f9b90) 78%, #ffffff) 46%, transparent 100%);
+  clip-path: polygon(50% 0%, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0% 50%, 39% 39%);
+  animation: y2k-sparkle-pop calc(720ms * var(--motion-scale, 1)) ease-out forwards;
+}
+.theme-fx-y2k .y2k-fx-sheen {
+  position: absolute;
+  height: 18px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.52), transparent);
+  filter: blur(0.4px);
+  animation: y2k-sheen-sweep calc(520ms * var(--motion-scale, 1)) ease-out forwards;
+}
+@keyframes y2k-sparkle-pop {
+  0% { opacity: 0; transform: scale(0.4) rotate(0deg); }
+  38% { opacity: 0.92; }
+  100% { opacity: 0; transform: scale(1.15) rotate(45deg) translateY(-6px); }
+}
+@keyframes y2k-sheen-sweep {
+  0% { opacity: 0; transform: translateX(-28px); }
+  30% { opacity: 0.85; }
+  100% { opacity: 0; transform: translateX(28px); }
+}
+
+/* ==========================================================================
+   3. 和风纸墨 (style-washi) —— 宣纸/绀青墨夜阶梯 + 朱砂方印 + 暗金装裱边线
+   ========================================================================== */
+
+body.style-washi {
+  /* 克制圆角：2px–4px，纸墨语言是方寸而非糖果 */
+  --ui-radius: 4px;
+  --island-radius: 4px;
+  --st-radius: 4px;
+  --st-radius-sm: 3px;
+  --st-radius-lg: 4px;
+  --st-border-w: 1px;
+  --washi-gold: #b38e46;
+  --washi-gold-soft: color-mix(in srgb, #b38e46 42%, transparent);
+  --washi-seal: var(--accent);
+  --st-shadow-btn: none;
+  --st-shadow-card: none;
+}
+body.style-washi.theme-washi-dark {
+  --washi-gold: #d9b86c;
+  --washi-gold-soft: color-mix(in srgb, #d9b86c 38%, transparent);
+  --st-shadow-card: 0 14px 34px rgba(0, 0, 0, 0.5);
+}
+
+/* 3.1 顶/底栏暗金装裱细线（L1 起即存在的风格锚点） */
+body.style-washi #toolbar:not(.chrome-autohide-top) {
+  border-bottom-color: var(--washi-gold-soft);
+}
+body.style-washi #toolbar:not(.chrome-autohide-top)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--washi-gold) 12%,
+    var(--washi-gold) 88%,
+    transparent
+  );
+  opacity: calc(0.42 + 0.34 * var(--anime-fx));
+}
+body.style-washi #statusbar {
+  border-top-color: var(--washi-gold-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 3.2 容器：装裱方寸圆角 + 内缩双线（L2/L3） */
+body.style-washi :is(.modal-panel, dialog#launch-dialog, dialog.ql-dialog, .empty-card) {
+  border-radius: var(--st-radius);
+  border: 1px solid var(--washi-gold-soft);
+}
+body.style-washi.style-level-l2 :is(.modal-panel, .empty-card, .set-card),
+body.style-washi.style-level-l3 :is(.modal-panel, .empty-card, .set-card) {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--washi-gold) calc(16% * var(--anime-fx)), transparent),
+    var(--st-shadow-card);
+}
+body.style-washi :is(#ctx-menu, #theme-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop) {
+  border-radius: var(--st-radius);
+  border: 1px solid var(--washi-gold-soft);
+}
+body.style-washi :is(.toast, .empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge) {
+  border-radius: 2px;
+  border: 1px solid var(--washi-gold-soft);
+  box-shadow: none;
+}
+
+/* 3.3 主按钮：阳刻朱砂方印（内嵌细白方框） */
+body.style-washi :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, #ai-send) {
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 62%, transparent);
+  letter-spacing: 0.04em;
+  transition:
+    transform calc(140ms * var(--motion-scale, 1)) var(--anime-ease),
+    box-shadow calc(160ms * var(--motion-scale, 1)) ease;
+}
+body.style-washi.style-level-l2 :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, #ai-send):not(:disabled),
+body.style-washi.style-level-l3 :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, .lp-foot-btn.primary, #ai-send):not(:disabled) {
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, #ffffff 14%, transparent) 0%,
+    transparent 62%
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, #ffffff 68%, transparent),
+    inset 0 -2px 0 color-mix(in srgb, #000000 16%, transparent);
+}
+/* 落印手感：按下微缩（正文区不含按钮，安全） */
+body.style-washi :is(.tb-btn.primary, .m-ok, .empty-cta, .ig-btn.primary, #ai-send):active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* 3.4 激活角标：细金线 + 朱砂点睛（L1 允许保留的锚点） */
+body.style-washi :is(
+  .proj-btn.active,
+  #tool-strip .tool-btn.active,
+  #tool-strip-bottom .tool-btn.active,
+  #tool-strip-right .tool-btn.active
+) {
+  border-radius: 3px;
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+body.style-washi.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active),
+body.style-washi.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
+  box-shadow: inset 0 0 0 1px var(--washi-gold-soft), inset 3px 0 0 0 var(--accent);
+}
+body.style-washi .tab.active {
+  color: var(--text-bright);
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
+/* 3.5 L2：卷轴雅韵卡片 + 输入细框 */
+body.style-washi :is(.set-card, .ai-input-box, .empty-card) {
+  border-radius: var(--st-radius);
+  transition: box-shadow calc(200ms * var(--motion-scale, 1)) var(--anime-ease);
+}
+body.style-washi.style-level-l2 :is(.set-card, .empty-card),
+body.style-washi.style-level-l3 :is(.set-card, .empty-card) {
+  border: 1px solid var(--washi-gold-soft);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--washi-gold) calc(8% * var(--anime-fx)), transparent) 0%,
+    transparent 40%
+  );
+}
+body.style-washi.style-level-l2 :is(.set-card, .empty-card):hover {
+  box-shadow: inset 0 0 0 1px var(--washi-gold-soft);
+}
+
+body.style-washi
+  :is(
+    input[type="text"],
+    input[type="search"],
+    input[type="number"],
+    input[type="password"],
+    textarea:not(#ai-input),
+    select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
+    .m-input,
+    #tree-search,
+    #bw-url,
+    #set-keys-filter
+  ) {
+  border-radius: 3px;
+  border-color: var(--washi-gold-soft);
+}
+body.style-washi
+  :is(
+    input[type="text"],
+    input[type="search"],
+    input[type="number"],
+    textarea:not(#ai-input),
+    select:not(#ai-model):not(#ai-std-mode):not(#ai-dsh-reasoning),
+    .m-input,
+    #tree-search,
+    #bw-url,
+    #set-keys-filter
+  ):focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--st-focus-ring);
+}
+
+/* 衬线标题 / 等宽读数（三档统一：排版语言不随浓度抖动） */
+body.style-washi :is(.md-view h1, .md-view h2, .empty-card h1, .empty-card h2, .modal-panel h1, .modal-panel h2) {
+  font-family: "Songti SC", "Noto Serif SC", "Georgia", serif;
+  letter-spacing: 0.06em;
+}
+body.style-washi :is(.set-stepper .st-val, .set-mono-plain) {
+  font-variant-numeric: tabular-nums;
+}
+
+body.style-washi ::-webkit-scrollbar-thumb {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--washi-gold) 42%, var(--bg-input));
+}
+body.style-washi ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--washi-gold) 64%, var(--bg-input));
+}
+
+/* 3.6 L3：极淡宣纸纤维 + 金箔氛围（纸纹仅在外壳，绝不进正文） */
+body.style-washi.style-level-l3 #content::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(70% 50% at 18% 0%, color-mix(in srgb, var(--washi-gold) 12%, transparent), transparent 74%),
+    radial-gradient(58% 44% at 84% 96%, color-mix(in srgb, var(--washi-gold) 9%, transparent), transparent 76%);
+  opacity: calc(0.6 * var(--anime-ambient));
+}
+/* 角落装裱角标：纯伪元素、pointer-events:none */
+body.style-washi.style-level-l3 #sidebar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--washi-gold), transparent);
+  opacity: calc(0.5 * var(--anime-ambient));
+}
+.theme-fx-washi .washi-fx-petal,
+.theme-fx-washi .washi-fx-gold {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 40% 60% 55% 45%;
+  animation: washi-petal-drift calc(6400ms * var(--motion-scale, 1)) linear forwards;
+}
+.theme-fx-washi .washi-fx-petal {
+  width: 7px;
+  height: 5px;
+  background: color-mix(in srgb, #e8b7bd 62%, transparent);
+}
+.theme-fx-washi .washi-fx-gold {
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--washi-gold, #b38e46) 66%, transparent);
+}
+@keyframes washi-petal-drift {
+  0% { opacity: 0; transform: translate3d(0, -8px, 0) rotate(0deg); }
+  22% { opacity: 0.5; }
+  100% { opacity: 0; transform: translate3d(26px, 62px, 0) rotate(140deg); }
+}
+
+/* ==========================================================================
+   4. 降级兜底：切主题瞬间 / 动效关闭，全部动画与过渡立即归零
+   ========================================================================== */
+
+body:is(.style-sora, .style-y2k, .style-washi) :is(
+  .tb-btn,
+  .tb-btn.primary,
+  .m-ok,
+  .empty-cta,
+  .ig-btn,
+  .lp-foot-btn,
+  .set-card,
+  .empty-card,
+  .tree-row,
+  .tab,
+  .proj-btn
+) {
+  animation-duration: calc(1ms * var(--motion-scale, 1));
+}
+body.theme-switching :is(.style-sora, .style-y2k, .style-washi),
+body.theme-switching.style-sora,
+body.theme-switching.style-y2k,
+body.theme-switching.style-washi {
+  --anime-fx: 0;
+  --anime-ambient: 0;
+}
+body:is(.style-sora, .style-y2k, .style-washi).motion-off :is(*),
+body:is(.style-sora, .style-y2k, .style-washi).motion-reduced :is(*) {
+  animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  body:is(.style-sora, .style-y2k, .style-washi) {
+    --anime-fx: 0;
+    --anime-ambient: 0;
+  }
+  body:is(.style-sora, .style-y2k, .style-washi) *,
+  body:is(.style-sora, .style-y2k, .style-washi) *::before,
+  body:is(.style-sora, .style-y2k, .style-washi) *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

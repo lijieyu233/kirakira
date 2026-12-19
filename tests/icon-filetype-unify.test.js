@@ -188,8 +188,8 @@ async function test(name, fn) {
         darkLuminance.set(el.dataset.kind, relLuminance(rgb));
       }
 
-      // 浅色主题对比度校验（WorkBuddy 白底 / 浅面板底）
-      d.body.className = 'theme-workbuddy theme-light-family';
+      // 浅色主题对比度校验（晴空水蓝白底 / 浅面板底）
+      d.body.className = 'theme-sora-day theme-light-family';
       const whiteBg = [255, 255, 255];
       const lightPanelBg = [245, 245, 245];
       for (const el of els) {

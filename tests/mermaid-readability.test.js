@@ -282,8 +282,8 @@ const SKIN_FIXTURES = [
       assert.notEqual(svg2, svg1);
       assert.equal(initCalls.at(-1).theme, 'base');
 
-      // 3) 切换到浅色皮肤 workbuddy -> 再切到另一浅色皮肤 construct-red
-      w.Theme.set('workbuddy');
+      // 3) 切换到浅色皮肤 sora-day -> 再切到另一浅色皮肤 construct-red
+      w.Theme.set('sora-day');
       d.body.style.setProperty('--bg', '#ffffff');
       d.body.style.setProperty('--accent', '#18181b');
       assert.equal(w.MI.MermaidLayout.getCached(code, 'auto'), null);

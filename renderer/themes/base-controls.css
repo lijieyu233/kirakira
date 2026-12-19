@@ -1,7 +1,7 @@
 /* ==========================================================================
    renderer/themes/base-controls.css
-   7 大视觉风格全组件皮肤变量契约 + L1/L2/L3 浓度基础层 + 双入口切控 UI
-   注意：皮肤覆写严格限定于 7 大视觉风格家族，绝不影响 codex/antigravity/workbuddy。
+   12 大视觉风格全组件皮肤变量契约 + L1/L2/L3 浓度基础层 + 双入口切控 UI
+   注意：皮肤覆写严格限定于 12 大视觉风格家族，绝不影响内置默认主题 codex / antigravity。
    ========================================================================== */
 
 /* ---------- 1. 全局 --motion-scale 动效缩放变量联动 ---------- */
@@ -126,8 +126,8 @@ body.theme-light-family #set-box .set-style-level-opt.active {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
 }
 
-/* ---------- 4. 7 大视觉风格全组件皮肤变量契约（严格排除 3 套默认内置主题） ---------- */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber) {
+/* ---------- 4. 12 大视觉风格全组件皮肤变量契约（严格排除 3 套默认内置主题） ---------- */
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi) {
   --st-radius: var(--ui-radius, 6px);
   --st-radius-sm: max(0px, calc(var(--ui-radius, 6px) - 2px));
   --st-radius-lg: var(--island-radius, 10px);
@@ -144,32 +144,32 @@ body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop
   --st-ambient-opacity: 0;
 }
 
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber).style-level-l1 {
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi).style-level-l1 {
   --st-fx-opacity: 0;
   --st-ambient-opacity: 0;
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber).style-level-l2 {
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi).style-level-l2 {
   --st-fx-opacity: 0.35;
   --st-ambient-opacity: 0.45;
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber).style-level-l3 {
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi).style-level-l3 {
   --st-fx-opacity: 1;
   --st-ambient-opacity: 1;
 }
 
-/* ---------- 5. 7 大视觉风格全组件基础皮肤框架（低特异性 :where 便于家族文件覆写） ---------- */
+/* ---------- 5. 12 大视觉风格全组件基础皮肤框架（低特异性 :where 便于家族文件覆写） ---------- */
 /* 5.1 按钮体系 */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.tb-btn, .vt-btn, .m-btn, .m-ok, .m-cancel, .lp-foot-btn, .ig-btn, .fl-btn, .empty-cta, .empty-sec-btn) {
   border-radius: var(--st-radius);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.tb-btn.primary, .m-ok, .lp-foot-btn.primary, .ig-btn.primary, .empty-cta) {
   box-shadow: var(--st-shadow-btn);
 }
 
 /* 5.2 输入框、文本域、下拉选择框 */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(
     input[type="text"],
     input[type="search"],
@@ -185,7 +185,7 @@ body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop
   border-radius: var(--st-radius-sm);
   border-width: var(--st-border-w);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(
     input[type="text"],
     input[type="search"],
@@ -199,29 +199,29 @@ body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop
 }
 
 /* 5.3 Checkbox / Radio / Switch / Range Slider */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.set-sw-track, .bp-switch-track) {
   border-radius: var(--st-switch-radius);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.set-sw-track)::after,
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.bp-switch-track)::after {
   border-radius: var(--st-switch-radius);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(input[type="range"])::-webkit-slider-runnable-track {
   background: var(--st-slider-track);
   border-radius: var(--st-switch-radius);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(input[type="range"])::-webkit-slider-thumb {
   background: var(--st-slider-fill);
   border-radius: var(--st-switch-radius);
 }
 
 /* 5.4 弹窗与对话框 */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.modal-panel, dialog#launch-dialog, dialog.ql-dialog) {
   border-radius: var(--st-radius-lg);
   border-width: var(--st-border-w);
@@ -229,35 +229,35 @@ body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop
 }
 
 /* 5.5 右键菜单与下拉菜单 */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(#ctx-menu, #theme-menu, #space-switcher-menu, #tree-hide-menu, .ai-perm-pop, .ai-ctx-pop, .ai-engine-pop) {
   border-radius: var(--st-radius);
   border-width: var(--st-border-w);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.ctx-item, .space-sw-item) {
   border-radius: var(--st-radius-sm);
 }
 
 /* 5.6 通知 Toast 与徽章 */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.toast) {
   border-radius: var(--st-radius);
   box-shadow: var(--st-toast-shadow);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.empty-space-pill, .space-badge, .ai-std-ext-tag, .ai-model-picker-badge) {
   border-radius: var(--st-badge-radius);
 }
 
 /* 5.7 AI 工作台卡片 / 工具块 / 输入框（外壳由 .ai-input-box 承载，内嵌 #ai-input 与轻量下拉保持无框通透） */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.ai-msg.ai-user .ai-md, .ai-tool-body, .ai-input-box, .ai-max-rounds-bar) {
   border-radius: var(--st-radius);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   .ai-input-box #ai-input,
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   .ai-input-box #ai-input:is(:focus, :focus-visible) {
   border: 0;
   border-radius: 0;
@@ -265,7 +265,7 @@ body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop
   box-shadow: none;
   outline: none;
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   .ai-input-box .ai-compose-actions :is(#ai-model, #ai-std-mode, #ai-dsh-reasoning) {
   border: 0;
   background-color: transparent;
@@ -273,36 +273,36 @@ body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop
 }
 
 /* 5.8 设置页卡片与分段控件 */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.set-card) {
   border-radius: var(--st-radius-lg);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.set-seg, .set-style-level-seg, .mi-motion-seg, .bg-fit-opts) {
   border-radius: var(--st-radius);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.set-seg-opt, .set-style-level-opt, .mi-motion-opt, .bg-fit-opt) {
   border-radius: var(--st-radius-sm);
 }
 
 /* 5.9 欢迎空态卡片、侧栏列表与标签栏 */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.empty-card) {
   border-radius: var(--st-radius-lg);
   box-shadow: var(--st-shadow-card);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.tree-row) {
   border-radius: var(--st-radius-sm);
 }
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber)
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi)
   :where(.tab) {
   border-radius: var(--st-radius-sm) var(--st-radius-sm) 0 0;
 }
 
-/* ---------- 6. 设置页在 7 大视觉风格下的统一禁用态收敛 ---------- */
-body:is(.style-jelly, .style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber) #set-box .tb-btn.primary:disabled,
+/* ---------- 6. 设置页在 12 大视觉风格下的统一禁用态收敛 ---------- */
+body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom, .style-cyber, .style-tactical, .style-arcana, .style-sora, .style-phantom, .style-y2k, .style-washi) #set-box .tb-btn.primary:disabled,
 #set-box .tb-btn:disabled {
   background: var(--btn-bg);
   color: var(--text-dim);

@@ -62,7 +62,7 @@ function makeDom(html = '<!doctype html><html><head></head><body></body></html>'
       w.localStorage.setItem = (k, v) => { if (k === 'myide-custom-theme') lsSet++; return origLsSet(k, v); };
       w.Theme.set('codex');
       setCount = 0; removeCount = 0; lsSet = 0;
-      w.Theme.set('workbuddy');
+      w.Theme.set('tactical-light');
       w.Theme.set('antigravity');
       assert.equal(setCount, 0, '内置主题互切不应触发 body.style.setProperty');
       assert.equal(removeCount, 0, '内置主题互切不应触发 body.style.removeProperty');
@@ -97,15 +97,15 @@ function makeDom(html = '<!doctype html><html><head></head><body></body></html>'
       const list = d.getElementById('set-list');
       assert.ok(list, '设置页已打开');
       const cards = [...d.querySelectorAll('.theme-card')];
-      assert.equal(cards.length, 23, '应有 23 张主题卡片, got ' + cards.length);
+      assert.equal(cards.length, 29, '应有 29 张主题卡片, got ' + cards.length);
       const beforeRefs = cards.slice();
       const origGcs = w.getComputedStyle;
       let gcsCalls = 0;
       w.getComputedStyle = (...args) => { gcsCalls++; return origGcs(...args); };
-      const bgBtn = d.querySelector('.theme-opt[data-th="workbuddy"]');
+      const bgBtn = d.querySelector('.theme-opt[data-th="tactical-light"]');
       bgBtn.click();
       const afterCards = [...d.querySelectorAll('.theme-card')];
-      assert.equal(afterCards.length, 23);
+      assert.equal(afterCards.length, 29);
       afterCards.forEach((card, i) => assert.strictEqual(card, beforeRefs[i], '点击主题卡片后 DOM 引用必须原地复用'));
       assert.equal(bgBtn.classList.contains('sel'), true, '点击卡片应更新 .sel');
       assert.equal(bgBtn.getAttribute('aria-pressed'), 'true', '点击卡片应更新 aria-pressed');
@@ -144,7 +144,7 @@ function makeDom(html = '<!doctype html><html><head></head><body></body></html>'
       let rafCount = 0;
       const rafQueue = [];
       w.requestAnimationFrame = (fn) => { rafCount++; rafQueue.push(fn); return rafCount; };
-      w.Theme.set('workbuddy');
+      w.Theme.set('sora-day');
       assert.ok(rafCount >= 1, '调度应交给 requestAnimationFrame 而不是微任务');
       assert.equal(calls.length, 0, 'rAF 前不应同步重绘');
       await tick(20);
@@ -232,7 +232,7 @@ function makeDom(html = '<!doctype html><html><head></head><body></body></html>'
       const origSet = styleProto.setProperty;
       styleProto.setProperty = function (...args) { styleWrites++; return origSet.apply(this, args); };
       // 初始全屏状态不变，普通 body class 变化不应触发 applyPosition 重写位置样式
-      pd.body.classList.add('theme-workbuddy');
+      pd.body.classList.add('theme-phantom-dark');
       await tick(20);
       assert.equal(styleWrites, 0, '普通切主题（全屏状态不变）不应触发 pet 位置样式重写');
       // 全屏变化必须触发
@@ -270,8 +270,8 @@ function makeDom(html = '<!doctype html><html><head></head><body></body></html>'
       w.eval(read('renderer/motion.js'));
 
       d.documentElement.classList.add('software-render');
-      w.Theme.set('workbuddy');
-      assert.equal(w.Theme.current(), 'workbuddy');
+      w.Theme.set('tactical-light');
+      assert.equal(w.Theme.current(), 'tactical-light');
       assert.equal(vtCalls, 0, 'software-render 时应跳过 startViewTransition');
 
       d.documentElement.classList.remove('software-render');
@@ -310,14 +310,14 @@ function makeDom(html = '<!doctype html><html><head></head><body></body></html>'
       }
       w.Settings.open('theme');
       const list = d.getElementById('set-list');
-      const targetBtn = list.querySelector('.theme-opt[data-th="workbuddy"]');
-      assert.ok(targetBtn, '存在 workbuddy 主题卡片');
+      const targetBtn = list.querySelector('.theme-opt[data-th="sora-day"]');
+      assert.ok(targetBtn, '存在 sora-day 主题卡片');
       targetBtn.click();
-      // 同步帧：异步 startViewTransition 回调尚未执行，.sel 应已指向 workbuddy
-      assert.deepEqual([...list.querySelectorAll('.theme-opt.sel')].map((b) => b.dataset.th), ['workbuddy']);
+      // 同步帧：异步 startViewTransition 回调尚未执行，.sel 应已指向 sora-day
+      assert.deepEqual([...list.querySelectorAll('.theme-opt.sel')].map((b) => b.dataset.th), ['sora-day']);
       await tick(30);
-      assert.equal(w.Theme.current(), 'workbuddy');
-      assert.deepEqual([...list.querySelectorAll('.theme-opt.sel')].map((b) => b.dataset.th), ['workbuddy']);
+      assert.equal(w.Theme.current(), 'sora-day');
+      assert.deepEqual([...list.querySelectorAll('.theme-opt.sel')].map((b) => b.dataset.th), ['sora-day']);
       w.Modal.hide();
     } finally { dom.window.close(); }
   });

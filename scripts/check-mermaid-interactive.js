@@ -284,7 +284,7 @@ app.whenReady().then(async () => {
     // 7. 切到真实浅色主题重绘全屏并截图复查明暗双主题
     const prevTheme = await wc.executeJavaScript(`(() => {
       const cur = window.Theme?.get?.() || 'codex';
-      window.Theme?.set?.('workbuddy');
+      window.Theme?.set?.('impress-sunrise');
       return cur;
     })()`, true);
     await sleep(450);

@@ -703,19 +703,19 @@ async function testDom(name, fn, options) {
       await tick(); await new Promise(r => setTimeout(r, 40));
       assert(!viewEl.querySelector('.bw-overlay-snapshot'), 'viewOpen 落地后撤除桥接快照');
 
-      // 3. 切到浅色主题 jelly-light（仅在深浅确实变化时下发 1 次 colorScheme）
+      // 3. 切到浅色主题 sora-day（仅在深浅确实变化时下发 1 次 colorScheme）
       w.localStorage.removeItem('myide-browser-darkmode');
       calls.length = 0;
       trigger.click();
       await tick(); await tick();
-      menu.querySelector('[data-theme="jelly-light"]').click();
+      menu.querySelector('[data-theme="sora-day"]').click();
       assert.equal(calls.filter(c => c.op === 'colorScheme').length, 1, '深色切浅色仅下发 1 次 color-scheme');
       assert.equal(calls.filter(c => c.op === 'colorScheme')[0].mode, 'light');
       await tick();
       resolveOpen();
       await tick(); await new Promise(r => setTimeout(r, 40));
 
-      // 4. 同为浅色主题互切（jelly-light -> pop-warhol）：不再重复下发 color-scheme
+      // 4. 同为浅色主题互切（sora-day -> pop-warhol）：不再重复下发 color-scheme
       calls.length = 0;
       trigger.click();
       await tick(); await tick();

@@ -521,8 +521,8 @@ function createFixture({ saved = {}, reducedMedia = false, withViewTransition = 
       assert(html.indexOf(orderJs[i - 1]) < html.indexOf(orderJs[i]), `${orderJs[i]} 应在 ${orderJs[i - 1]} 之后引入`);
     }
     const stylesCss = read('renderer/styles.css');
-    const jellyLightBlock = (stylesCss.match(/body\.theme-jelly-light\s*\{[^}]*\}/) || [''])[0];
-    assert(jellyLightBlock.includes('--ui-slider-track: #d8e6f8'), 'jelly-light 应补齐 --ui-slider-track: #d8e6f8');
+    const soraDayBlock = (stylesCss.match(/body\.theme-sora-day\s*\{[^}]*\}/) || [''])[0];
+    assert(soraDayBlock.includes('--ui-slider-track: #d8e9fb'), 'sora-day 应补齐 --ui-slider-track: #d8e9fb');
     const baseCss = read('renderer/themes/base-controls.css');
     assert(!/body\[class\*=["']style-["']\]/.test(baseCss), '禁止宽泛匹配 body[class*="style-"] 以免误伤挂有 style-level-* 的默认内置主题');
   });
