@@ -1908,35 +1908,46 @@ MI.showTableFullscreen = function (tableEl, opts) {
     else cell.textContent = finalText;
   };
 
-  if (editable) {
-    clone.addEventListener('click', (e) => {
-      if (e.target.closest('.md-table-fs-input')) return;
-      const cell = e.target.closest('th,td');
-      if (!cell || cell.dataset.row == null || cell.dataset.col == null) return;
-      finishEdit(true);
-      const row = Number(cell.dataset.row), col = Number(cell.dataset.col);
-      const orig = String(opts.getCellText(row, col) ?? '');
-      const ta = document.createElement('textarea');
-      ta.className = 'md-table-fs-input';
-      ta.value = orig;
-      ta.setAttribute('aria-label', `表格第${row + 1}行第${col + 1}列`);
-      const autoSize = () => {
-        ta.style.height = 'auto';
-        ta.style.height = Math.max(44, ta.scrollHeight) + 'px';
-      };
-      ta.addEventListener('input', autoSize);
-      ta.addEventListener('keydown', (ke) => {
-        if (ke.key === 'Escape') { ke.preventDefault(); ke.stopPropagation(); finishEdit(false); }
-        else if (ke.key === 'Enter' && (ke.ctrlKey || ke.metaKey)) { ke.preventDefault(); finishEdit(true); }
-      });
-      ta.addEventListener('blur', () => finishEdit(true));
-      cell.classList.add('cm-md-cell-active');
-      cell.replaceChildren(ta);
-      activeEdit = { cell, ta, row, col, orig };
-      autoSize();
-      ta.focus();
+  clone.addEventListener('click', (e) => {
+    if (e.target.closest('.md-table-fs-input')) return;
+    const tlink = e.target.closest('.cm-md-tlink[data-href]');
+    if (tlink) {
+      const modOpen = !!(e.ctrlKey || e.metaKey);
+      const plainClick = e.button === 0 && !e.altKey && !e.shiftKey;
+      const openLink = (opts && typeof opts.onOpenLink === 'function') ? opts.onOpenLink : window.MdEditor?.__openLink;
+      if (tlink.dataset.href && openLink && (modOpen || plainClick)) {
+        e.preventDefault();
+        e.stopPropagation();
+        openLink(tlink.dataset.href);
+        return;
+      }
+    }
+    if (!editable) return;
+    const cell = e.target.closest('th,td');
+    if (!cell || cell.dataset.row == null || cell.dataset.col == null) return;
+    finishEdit(true);
+    const row = Number(cell.dataset.row), col = Number(cell.dataset.col);
+    const orig = String(opts.getCellText(row, col) ?? '');
+    const ta = document.createElement('textarea');
+    ta.className = 'md-table-fs-input';
+    ta.value = orig;
+    ta.setAttribute('aria-label', `表格第${row + 1}行第${col + 1}列`);
+    const autoSize = () => {
+      ta.style.height = 'auto';
+      ta.style.height = Math.max(44, ta.scrollHeight) + 'px';
+    };
+    ta.addEventListener('input', autoSize);
+    ta.addEventListener('keydown', (ke) => {
+      if (ke.key === 'Escape') { ke.preventDefault(); ke.stopPropagation(); finishEdit(false); }
+      else if (ke.key === 'Enter' && (ke.ctrlKey || ke.metaKey)) { ke.preventDefault(); finishEdit(true); }
     });
-  }
+    ta.addEventListener('blur', () => finishEdit(true));
+    cell.classList.add('cm-md-cell-active');
+    cell.replaceChildren(ta);
+    activeEdit = { cell, ta, row, col, orig };
+    autoSize();
+    ta.focus();
+  });
 
   copyBtn.onclick = async () => {
     finishEdit(true);

@@ -350,7 +350,8 @@ window.MdEditor = (() => {
       background: 'var(--btn-bg)', color: 'var(--code-text)', borderRadius: '3px',
       overflowWrap: 'break-word', wordBreak: 'normal',
     },
-    '.cm-md-tlink': { color: 'var(--accent)' },
+    '.cm-md-tlink': { color: 'var(--accent)', cursor: 'pointer' },
+    '.cm-md-tlink:hover': { textDecoration: 'underline' },
     '.cm-md-cell-editor': {
       display: 'block', width: '100%', minWidth: '3em', boxSizing: 'border-box',
       font: 'inherit', lineHeight: 'inherit', color: 'inherit', background: 'transparent',
@@ -885,7 +886,19 @@ window.MdEditor = (() => {
       if (s[j] === '(') pDepth++;
       else if (s[j] === ')') {
         pDepth--;
-        if (pDepth === 0) return { label: s.slice(start + 1, closeBracket), end: j + 1 };
+        if (pDepth === 0) {
+          const rawHref = s.slice(closeBracket + 2, j).trim();
+          let href = rawHref;
+          if (href.startsWith('<')) {
+            const gt = href.indexOf('>');
+            href = gt > 0 ? href.slice(1, gt).trim() : href.slice(1).trim();
+          } else {
+            const ws = href.search(/\s/);
+            if (ws >= 0) href = href.slice(0, ws);
+          }
+          href = href.replace(/\\([()\\])/g, '$1');
+          return { label: s.slice(start + 1, closeBracket), href, end: j + 1 };
+        }
       }
       j++;
     }
@@ -993,6 +1006,10 @@ window.MdEditor = (() => {
           flushPlain(i);
           const el = document.createElement('span');
           el.className = 'cm-md-tlink';
+          if (link.href) {
+            el.dataset.href = link.href;
+            el.title = link.href + '（点击打开，Alt+点击编辑）';
+          }
           el.appendChild(cellInline(link.label, depth + 1));
           frag.appendChild(el);
           i = link.end; plainStart = i;
@@ -1229,7 +1246,45 @@ window.MdEditor = (() => {
       head:decoded.map.mapPos(Math.max(0,Math.min(cell.text.length,selection.head-cell.from)))},
       extensions:[EditorView.lineWrapping,View.drawSelection(),keys,Md.markdown({base:Md.markdownLanguage}),Language.syntaxHighlighting(oneDarkHighlight),
         EditorView.contentAttributes.of({'aria-label':`表格第${row+1}行第${col+1}列`,'spellcheck':'false'}),
-        EditorView.domEventHandlers({paste(e){
+        EditorView.domEventHandlers({
+          mousedown(e, inner) {
+            if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return false;
+            const openLink = contextOf(view)?.openLink;
+            if (!openLink) return false;
+            const pos = inner.posAtCoords({ x: e.clientX, y: e.clientY });
+            if (pos == null) return false;
+            const tree = Language.syntaxTree(inner.state);
+            const resolve = (p, side) => {
+              const nd = tree.resolveInner(p, side);
+              for (let n = nd; n; n = n.parent) {
+                if (n.name === 'Link' || n.name === 'Autolink') return { node: nd, target: n };
+              }
+              return { node: nd, target: null };
+            };
+            let { node, target } = resolve(pos, -1);
+            if (!target) {
+              const right = resolve(pos, 1);
+              if (right.target) ({ node, target } = right);
+            }
+            let href = '';
+            if (target) {
+              const raw = inner.state.doc.sliceString(target.from, target.to);
+              if (target.name === 'Autolink') {
+                href = raw.replace(/^<|>$/g, '').trim();
+              } else if (!n_isWiki(raw)) {
+                href = findInlineLink(raw, 0)?.href || extractHref(raw) || '';
+              }
+            } else if (node && node.name === 'URL') {
+              const raw = inner.state.doc.sliceString(node.from, node.to);
+              if (/^https?:\/\//i.test(raw)) href = raw;
+            }
+            if (!href) return false;
+            e.preventDefault();
+            e.stopPropagation();
+            openLink(href);
+            return true;
+          },
+          paste(e){
           const text=e.clipboardData?.getData('text/plain');if(!text?.includes('\t'))return false;
           e.preventDefault();e.stopPropagation();const widget=wrap._tableWidget,
             matrix=tableCellRanges(widget.src,widget.from).map(r=>r.cells.map(c=>c.text)),aligns=parseTable(widget.src).aligns,
@@ -1480,6 +1535,7 @@ window.MdEditor = (() => {
             return tableCellCodec(raw, false).text;
           },
           renderCell: (text) => cellInline(text),
+          onOpenLink: (href) => contextOf(view)?.openLink?.(href),
           getTsv: () => {
             const cur = parseTable(wrap._tableWidget.src);
             return cur ? [cur.head, ...cur.rows].map((r) => r.join('\t')).join('\n') : '';
@@ -1543,6 +1599,19 @@ window.MdEditor = (() => {
           const cell = e.target && e.target.closest ? e.target.closest('th,td') : null;
           if (!cell) return; // 复制按钮等：走默认行为
           if (e.target.closest('.cm-md-cell-editor')) return;
+          const tlink = e.target && e.target.closest ? e.target.closest('.cm-md-tlink[data-href]') : null;
+          if (tlink) {
+            const href = tlink.dataset.href;
+            const openLink = contextOf(view)?.openLink;
+            const modOpen = !!(e.ctrlKey || e.metaKey);
+            const plainClick = e.button === 0 && !e.altKey && !e.shiftKey;
+            if (href && openLink && (modOpen || plainClick)) {
+              e.preventDefault();
+              e.stopPropagation();
+              openLink(href);
+              return;
+            }
+          }
           const widget = wrap._tableWidget;
           if (!widget.canEdit) return;
           const target = tableCellRanges(widget.src, widget.from)[Number(cell.dataset.row)]?.cells[Number(cell.dataset.col)];
