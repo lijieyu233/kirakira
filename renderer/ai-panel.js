@@ -6753,23 +6753,81 @@ const AiPanel = (() => {
     return true;
   }
 
+  const PASTE_IMG_RE = /^image\//i;
+  const PASTE_IMG_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i;
+  function isPastedImage(f) {
+    return !!f && (PASTE_IMG_RE.test(f.type || '') || PASTE_IMG_EXT_RE.test(f.name || ''));
+  }
+  // 同步提取图片 File（DataTransferItem 只在事件同步阶段有效，await 后 getAsFile() 会返回 null）。
+  // items 与 files 取图片数更多的一方；数量相同优先 items，且不做内容/名字去重（同内容两张截图都要保留）。
+  function collectPastedImages(dt) {
+    if (!dt) return [];
+    const fromItems = [];
+    try {
+      for (const it of [...(dt.items || [])]) {
+        if (it.kind !== 'file') continue;
+        const f = it.getAsFile();
+        if (isPastedImage(f)) fromItems.push(f);
+      }
+    } catch {}
+    const fromFiles = [];
+    try {
+      for (const f of [...(dt.files || [])]) if (isPastedImage(f)) fromFiles.push(f);
+    } catch {}
+    return fromItems.length >= fromFiles.length ? fromItems : fromFiles;
+  }
+
   function onPasteImage(e) {
     const dt = e.clipboardData;
-    if (!dt || (dt.types?.includes('text/html') && pasteChatMessage(e, dt)) || !dt.items) return;
-    const item = [...dt.items].find((it) => it.kind === 'file' && /^image\//.test(it.type || ''));
-    if (!item) return;
+    if (!dt) return;
+    if (dt.types?.includes('text/html') && pasteChatMessage(e, dt)) return;
+    const domFiles = collectPastedImages(dt);
+    const hasFilesType = !!(dt.types && [...dt.types].includes('Files'));
+    const plainText = typeof dt.getData === 'function' ? (dt.getData('text/plain') || '') : '';
+    if (!(domFiles.length > 0 || (hasFilesType && !plainText.trim()))) return;
     e.preventDefault();
-    const f = item.getAsFile();
-    if (!f) return;
-    if (f.size > 4 * 1024 * 1024) { MI.toast('图片超过 4MB，先压缩一下再贴（大图又贵又慢）', 'err'); return; }
-    const fr = new FileReader(),scope=inputViewKey();
-    fr.onload = () => {
-      if(scope!==inputViewKey())return;
-      pendingImages.push(String(fr.result || ''));
-      renderImages();
-    };
-    fr.onerror = () => MI.toast('读图片失败', 'err');
-    fr.readAsDataURL(f);
+    const scope = inputViewKey();
+    const isRealPaste = typeof Event !== 'undefined' && e instanceof Event;
+    (async () => {
+      let skipped = 0;
+      const urls = [];
+      let usedClipboard = false;
+      if (isRealPaste && typeof window.myIDE?.clip?.getFiles === 'function' && typeof window.myIDE?.fs?.readBuffer === 'function') {
+        let clipImgPaths = [];
+        try {
+          const res = await window.myIDE.clip.getFiles();
+          clipImgPaths = (Array.isArray(res) ? res : []).filter((p) => typeof p === 'string' && PASTE_IMG_EXT_RE.test(p));
+        } catch {}
+        if (clipImgPaths.length > domFiles.length) {
+          usedClipboard = true;
+          for (const p of clipImgPaths) {
+            try {
+              const rb = await window.myIDE.fs.readBuffer(p);
+              const buf = rb && rb.buffer;
+              if (!buf) continue;
+              const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+              if (bytes.byteLength > MAX_DROP_IMAGE) { skipped++; continue; }
+              urls.push(dataUrlFromBuffer(bytes, p));
+            } catch {}
+          }
+        }
+      }
+      if (!usedClipboard) {
+        for (const f of domFiles) {
+          if (!f) continue;
+          if (f.size > MAX_DROP_IMAGE) { skipped++; continue; }
+          const url = await readFileAsDataUrl(f);
+          if (url) urls.push(url);
+        }
+      }
+      if (scope !== inputViewKey()) return;
+      if (urls.length) {
+        pendingImages.push(...urls);
+        renderImages();
+        if (typeof saveAntigravityComposer === 'function' && getConfig().engine === 'antigravity') saveAntigravityComposer();
+      }
+      if (skipped > 0) MI.toast('有 ' + skipped + ' 张图片超过 4MB，已跳过（大图又贵又慢）', 'err');
+    })();
   }
 
   // 最小高度从主题样式读取，清空时才能回到当前布局的两行高度；内容最多长到 160px。

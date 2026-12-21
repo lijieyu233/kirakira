@@ -440,7 +440,7 @@ async function pinSelection(picked) {
       + (entry.pinned ? '<span class="clip-pin-badge">已固定</span>' : '')
       + '<span class="spacer"></span>'
       + '<span class="clip-state" id="clip-state"></span>'
-      + '<button class="vt-btn" data-clip-act="copy">复制</button>'
+      + '<button class="vt-btn" data-clip-act="copy"' + (selection.size > 1 ? ' title="复制选中的 ' + selection.size + ' 条"' : '') + '>复制</button>'
       + '<button class="vt-btn" data-clip-act="pin">' + (entry.pinned ? '取消固定' : '固定') + '</button>'
       + (entry.kind === 'text' ? '<button class="vt-btn" data-clip-act="save">保存修改</button>' : '')
       + '<button class="vt-btn clip-danger" data-clip-act="delete">删除</button>'
@@ -556,6 +556,8 @@ async function pinSelection(picked) {
   }
 
   async function act(name) {
+    // 多选时「复制」按钮/详情区操作必须复制整批，不能只拿 selectedId 那一条。
+    if (name === 'copy' && selection.size > 1) { await copySelection(); return; }
     const entry = entries.find(e => e.id === selectedId);
     if (!entry) return;
     if (name === 'copy') {
@@ -651,6 +653,13 @@ async function pinSelection(picked) {
         event.preventDefault();
         selection = new Set(visibleEntries().map(e => e.id));
         renderList();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && selection.size > 0) {
+        // 焦点在输入控件或已选文本时不抢系统复制；其余情况把当前多选整批复制。
+        const target = event.target;
+        const tag = target && target.tagName;
+        const editable = tag === 'INPUT' || tag === 'TEXTAREA' || (target && target.isContentEditable);
+        const textSel = window.getSelection?.()?.toString();
+        if (!editable && !textSel) { event.preventDefault(); void copySelection(); }
       } else if (event.key === 'Escape') {
         if (selection.size) { event.preventDefault(); selection.clear(); renderList(); }
       } else if (event.key === 'Delete' && selection.size) {

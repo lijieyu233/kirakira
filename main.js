@@ -6073,22 +6073,25 @@ ipcMain.handle('clip:pasteImageTo', (event, target) => {
 const ClipboardWin = require('./src/main/files/clipboard-win');
 let lastOwnCopy = null; // 本应用最近一次写入的文件列表（区分"应用内复制"与"外部复制"）
 let lastOwnMark = null; // 配套私有剪贴板标记（外部复制清空剪贴板后失效，防快路径误命中）
-ipcMain.handle('clip:copyFiles', (_e, paths, move) => {
+ipcMain.handle('clip:copyFiles', (_e, paths, move, opts) => {
   const arr = (Array.isArray(paths) ? paths : [paths]).filter(Boolean);
   if (!arr.length) return false;
   lastOwnCopy = arr.slice();
   lastOwnMark = String(Date.now());
+  const includeText = !(opts && opts.includeText === false);
   if (process.platform === 'win32') {
     const wroteNative = ClipboardWin.writeFileDropList(arr, {
       move: !!move,
       mark: lastOwnMark,
-      text: arr.join('\n'),
+      text: includeText ? arr.join('\n') : '',
+      includeText,
     });
     if (wroteNative) return true;
   }
-  try { clipboard.writeText(arr.join('\n')); } catch {}
+  // 非原生回退：同样尊重 includeText；只有单文件才写 FileNameW，避免外部程序只拿到第 1 个。
+  if (includeText) { try { clipboard.writeText(arr.join('\n')); } catch {} }
   try {
-    clipboard.writeBuffer('FileNameW', Buffer.from(arr.join('\0') + '\0', 'utf16le'));
+    if (arr.length === 1) clipboard.writeBuffer('FileNameW', Buffer.from(arr.join('\0') + '\0', 'utf16le'));
     clipboard.writeBuffer('MyIDE_CopyMark', Buffer.from(lastOwnMark, 'utf8'));
   } catch {}
   return true;
@@ -6131,6 +6134,11 @@ ipcMain.handle('clip:getFiles', async () => {
         if (list.length && JSON.stringify(list) === JSON.stringify(lastOwnCopy)) {
           return list.filter((s) => fs.existsSync(s));
         }
+      } else if (hasWindowsFileDrop()) {
+        // includeText:false 时不写 CF_UNICODETEXT，快路径拿不到文本 → 直接读本会话写入的 CF_HDROP，
+        // 仍只返回本机真实存在的文件，避免放行不存在的路径。
+        const list = ClipboardWin.readFileDropList().filter((s) => s && fs.existsSync(s));
+        if (list.length) return list;
       }
     } catch {}
   }

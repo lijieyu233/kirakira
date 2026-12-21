@@ -212,7 +212,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     copyImage: (id) => ipcRenderer.invoke('clipboard-history:copyImage', id),
     copyFiles: (paths, move) => ipcRenderer.invoke('clip:copyFiles', paths, move),
     // 一次复制多条（多图 / 图文混排）：先落成真实文件，再按 CF_HDROP 放一批路径
-    copyImageFiles: (paths) => ipcRenderer.invoke('clip:copyFiles', paths, false),
+    copyImageFiles: (paths) => ipcRenderer.invoke('clip:copyFiles', paths, false, { includeText: false }),
     getFiles: () => ipcRenderer.invoke('clip:getFiles'),
     readText: () => ipcRenderer.invoke('clip:readText'),
     // 剪贴板里的图片（截图工具贴图）：返回 PNG 字节，渲染层再包成 File 走既有贴图管线。

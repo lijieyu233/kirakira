@@ -2950,6 +2950,61 @@ window.MdEditor = (() => {
   // ---------- Live Preview 开关（Compartment） ----------
   const liveComp = new Compartment();
 
+  // 粘贴图片的辅助函数（放在 paste 处理器附近，保持真实源码可被提取测试）。
+  // 严格同步：DataTransferItem 只在 paste 事件同步阶段有效，await 之后再 getAsFile() 会返回 null。
+  const PASTE_IMAGE_RE = /^image\//i;
+  const PASTE_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i;
+  const PASTE_IMAGE_MIME = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+    webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', avif: 'image/avif', ico: 'image/x-icon',
+  };
+  function isPastedImageFile(f) {
+    if (!f) return false;
+    return PASTE_IMAGE_RE.test(f.type || '') || PASTE_IMAGE_EXT_RE.test(f.name || '');
+  }
+  function collectPastedImageFiles(dt) {
+    if (!dt) return [];
+    const fromItems = [];
+    try {
+      for (const it of [...(dt.items || [])]) {
+        if (it.kind !== 'file') continue;
+        const f = it.getAsFile();
+        if (isPastedImageFile(f)) fromItems.push(f);
+      }
+    } catch {}
+    const fromFiles = [];
+    try {
+      for (const f of [...(dt.files || [])]) if (isPastedImageFile(f)) fromFiles.push(f);
+    } catch {}
+    // 取图片数更多的一方；同数量优先 items（立即提取，且不按内容/名字去重，避免两张同内容截图被误删）。
+    return fromItems.length >= fromFiles.length ? fromItems : fromFiles;
+  }
+  async function resolvePastedImageFiles(domFiles) {
+    const files = Array.isArray(domFiles) ? domFiles.slice() : [];
+    let clipImgPaths = [];
+    try {
+      const res = await window.myIDE?.clip?.getFiles?.();
+      const list = Array.isArray(res) ? res : [];
+      clipImgPaths = list.filter((p) => typeof p === 'string' && PASTE_IMAGE_EXT_RE.test(p));
+    } catch {}
+    if (clipImgPaths.length > files.length && typeof window.myIDE?.fs?.readBuffer === 'function') {
+      const built = [];
+      for (const p of clipImgPaths) {
+        try {
+          const rb = await window.myIDE.fs.readBuffer(p);
+          const buf = rb && rb.buffer;
+          if (!buf) continue;
+          const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+          const base = String(p).replace(/\\/g, '/').split('/').pop() || 'pasted-image';
+          const ext = (PASTE_IMAGE_EXT_RE.exec(p) || ['', 'png'])[1].toLowerCase();
+          built.push(new File([bytes], base, { type: PASTE_IMAGE_MIME[ext] || 'image/png' }));
+        } catch {}
+      }
+      if (built.length > files.length) return built;
+    }
+    return files;
+  }
+
   function baseExtensions(opts) {
     const ext = [
       Commands.history(),
@@ -2969,10 +3024,13 @@ window.MdEditor = (() => {
       // MdEditor.__onPasteImage(file) 由 viewer.js 注入（返回相对路径或 null）
       EditorView.domEventHandlers({
         paste(e, view) {
-          const items = [...(e.clipboardData ? e.clipboardData.items : [])];
-          const imgs = items.filter((it) => it.kind === 'file' && /^image\//.test(it.type));
-          const pasteImage=contextOf(view).onPasteImage;
-          if (!imgs.length || typeof pasteImage !== 'function') {
+          const dt = e.clipboardData;
+          const pasteImage = contextOf(view).onPasteImage;
+          // 同步阶段就取出图片 File：DataTransferItem 在 await 之后会失效。
+          const domFiles = collectPastedImageFiles(dt);
+          const hasFilesType = !!(dt && dt.types && [...dt.types].includes('Files'));
+          const plainText = dt && typeof dt.getData === 'function' ? (dt.getData('text/plain') || '') : '';
+          if (!(typeof pasteImage === 'function' && (domFiles.length > 0 || (hasFilesType && !plainText.trim())))) {
             // 文本粘贴：粘的是「整行 Markdown 构造」（图片/标题/列表项）时，
             // 按整行插入，别接在光标所在的半截行后面（2026-10-29）。
             // 场景：用户 Ctrl+X 剪走一行图片（选区 = 行内文本，不含行尾换行），
@@ -2980,7 +3038,7 @@ window.MdEditor = (() => {
             // `![](b.png)![](a.png)` 一行。看着像「只贴上一张 / 图没了」。
             // 只处理「剪贴板是单行完整构造且当前是空行/行首」的情况，其余交给 CM6，
             // 避免影响正常的行内粘贴。
-            const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+            const text = plainText;
             if (!text || !/^!\[[^\]]*\]\([^)]*\)\s*$/.test(text.trim()) || text.includes('\n')) return false;
             const sel = view.state.selection.main;
             if (!sel.empty) return false;                 // 有选区：正常替换
@@ -3003,10 +3061,10 @@ window.MdEditor = (() => {
           }
           e.preventDefault();
           (async () => {
+            const files = await resolvePastedImageFiles(domFiles);
+            if (!files.length) return;
             const inserts = [];
-            for (const it of imgs) {
-              const f = it.getAsFile();
-              if (!f) continue;
+            for (const f of files) {
               try {
                 const rel = await pasteImage(f);
                 if (rel) inserts.push('![](' + rel + ')\n');

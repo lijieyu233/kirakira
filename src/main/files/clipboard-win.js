@@ -117,6 +117,7 @@ function writeFileDropList(paths, options = {}) {
   if (!list.length) return false;
   const move = !!options.move;
   const mark = options.mark != null ? String(options.mark) : '';
+  const includeText = options.includeText !== false;
   const text = options.text != null ? String(options.text) : list.join('\n');
 
   const dropBuf = buildDropFilesBuffer(list);
@@ -130,9 +131,12 @@ function writeFileDropList(paths, options = {}) {
       if (a.emptyClipboard() === 0) return false;
       const ok = allocAndSet(a, CF_HDROP, dropBuf);
       if (!ok) return false;
-      allocAndSet(a, CF_UNICODETEXT, textBuf);
-      const fmtFileNameW = a.registerFormat('FileNameW');
-      if (fmtFileNameW) allocAndSet(a, fmtFileNameW, fileNameWBuf);
+      if (includeText) allocAndSet(a, CF_UNICODETEXT, textBuf);
+      // 多文件不写单路径 FileNameW：它只能装一个路径，优先读它的外部程序/Web 组件会只拿到第 1 个文件。
+      if (list.length === 1) {
+        const fmtFileNameW = a.registerFormat('FileNameW');
+        if (fmtFileNameW) allocAndSet(a, fmtFileNameW, fileNameWBuf);
+      }
       const fmtDropEffect = a.registerFormat('Preferred DropEffect');
       if (fmtDropEffect) allocAndSet(a, fmtDropEffect, dropEffectBuf);
       if (markBuf) {
