@@ -22,7 +22,7 @@ const Outline = (() => {
   // PDF 阅读空间：缩略图观察器 / 视图偏好（auto → 有目录先目录，无目录直接页码网格）/ 当前渲染态
   let pdfThumbObserver = null;
   let pdfViewMode = 'auto';
-  let activePdfState = null; // { path, shell, totalPages, currentPage, hasToc, mode }
+  let activePdfState = null; // { path, shell, totalPages, currentPage, hasToc, mode, gotoPdf }
   const normPdfPath = (p) => String(p || '').replace(/\\/g, '/').toLowerCase();
   function findPdfShell(filePath) {
     const target = normPdfPath(filePath);
@@ -38,6 +38,7 @@ const Outline = (() => {
       try { pdfThumbObserver.disconnect?.(); } catch {}
       pdfThumbObserver = null;
     }
+    panel?.querySelector('#outline-pdf-seg')?.remove();
     activePdfState = null;
   }
   function countPdfToc(nodes) {
@@ -399,6 +400,31 @@ const Outline = (() => {
       });
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setFilter(''); el.focus(); return; }
+        if (activePdfState) {
+          if (e.key === 'Enter') {
+            e.preventDefault(); e.stopPropagation();
+            const q = filterText.trim();
+            if (/^\d+$/.test(q)) {
+              const n = parseInt(q, 10);
+              if (Number.isFinite(n)) activePdfState.gotoPdf(n - 1);
+              setFilter('');
+              return;
+            }
+            if (activePdfState.mode === 'toc') {
+              const firstRow = [...el.querySelectorAll('.pdf-outline-row[data-pdf-page]')].find((r) => !r.closest('.pdf-outline-node')?.classList.contains('ol-hidden'));
+              firstRow?.click();
+            } else {
+              const firstCard = el.querySelector('.ol-pdf-page-card:not(.ol-hidden)');
+              firstCard?.click();
+            }
+            return;
+          }
+          if (e.key === 'ArrowDown') {
+            e.preventDefault(); e.stopPropagation();
+            el.focus();
+            return;
+          }
+        }
         // ↓ / Enter 把操作交回树：过滤只是定位手段，跳转仍走大纲自己的键盘语义
         if (e.key === 'ArrowDown' || e.key === 'Enter') {
           e.preventDefault(); e.stopPropagation();
@@ -536,8 +562,7 @@ const Outline = (() => {
     const numeric = /^\d+$/.test(q);
     cards.forEach((c) => {
       const pageNo = String(Number(c.dataset.pdfPage) + 1);
-      const numText = String(c.querySelector('.ol-pdf-page-num')?.textContent || '').toLowerCase();
-      const hit = numeric ? pageNo === q : (pageNo.includes(q) || numText.includes(q));
+      const hit = numeric ? pageNo === q : (pageNo.includes(q) || ('第' + pageNo + '页').includes(q) || ('p' + pageNo).includes(q));
       c.classList.toggle('ol-hidden', !hit);
       c.classList.toggle('ol-filtered', !hit);
       if (hit) any = true;
@@ -556,12 +581,7 @@ const Outline = (() => {
     }
     const clamped = Math.max(0, activePdfState.totalPages > 0 ? Math.min(pageIndex, activePdfState.totalPages - 1) : pageIndex);
     activePdfState.currentPage = clamped;
-    const input = el.querySelector('.ol-pdf-input');
-    if (input && document.activeElement !== input) input.value = String(clamped + 1);
-    const prev = el.querySelector('[data-ol-pdf-prev]');
-    const next = el.querySelector('[data-ol-pdf-next]');
-    if (prev) prev.disabled = clamped <= 0;
-    if (next) next.disabled = !activePdfState.totalPages || clamped >= activePdfState.totalPages - 1;
+    setHeaderMeta(activePdfState.totalPages ? (clamped + 1) + ' / ' + activePdfState.totalPages : '', false);
     if (activePdfState.mode === 'pages') {
       let targetCard = null;
       el.querySelectorAll('.ol-pdf-page-card').forEach((card) => {
@@ -683,13 +703,13 @@ const Outline = (() => {
     headings = [];
     owner=tab?{documentId:tab.id,revision:tab.editRevision,path:tab.path}:null;
     const searchInputEl = panel && panel.querySelector('#outline-search');
-    if (searchInputEl) searchInputEl.placeholder = isPdf ? '过滤页码或目录…' : '过滤标题…';
+    if (searchInputEl) searchInputEl.placeholder = isPdf ? (pdfProbeTocLen > 0 ? '过滤目录或输入页码…' : '输入页码跳转…') : '过滤标题…';
     if(tab?.reader){owner=null;const title=document.querySelector('#panel-outline .panel-title');if(title?.firstChild?.nodeType===3)title.firstChild.textContent='阅读目录';setHeaderMeta('',false);document.querySelector('#outline-filter')?.setAttribute('hidden','');window.Reader?.renderOutline(el,tab);notifyStudyDocOutline({tab,headings:[],isMd:false,isJson:false,isDocx:false});return;}
     const readerTitle=document.querySelector('#panel-outline .panel-title');if(readerTitle?.firstChild?.nodeType===3)readerTitle.firstChild.textContent='大纲';
     loadCollapsed();
     const filter = mountFilter();
     const filterInput = filter?.querySelector('#outline-search');
-    if (filterInput) filterInput.placeholder = isPdf ? '过滤页码或目录…' : '过滤标题…';
+    if (filterInput) filterInput.placeholder = isPdf ? (pdfProbeTocLen > 0 ? '过滤目录或输入页码…' : '输入页码跳转…') : '过滤标题…';
     if (isPdf) {
       selIdx = -1; selKey = '';
       const shell = pdfProbeShell, api = pdfProbeApi;
@@ -705,7 +725,8 @@ const Outline = (() => {
         return;
       }
       const mode = toc.length ? (pdfViewMode === 'pages' ? 'pages' : 'toc') : 'pages';
-      setHeaderMeta(totalPages ? totalPages + ' 页' : '', false);
+      if (filterInput) filterInput.placeholder = toc.length ? '过滤目录或输入页码…' : '输入页码跳转…';
+      setHeaderMeta(totalPages ? (currentPage + 1) + ' / ' + totalPages : '', false);
       filter?.removeAttribute('hidden');
       const gotoPdf = (idx) => {
         const target = totalPages > 0 ? Math.max(0, Math.min(idx, totalPages - 1)) : Math.max(0, idx);
@@ -713,41 +734,26 @@ const Outline = (() => {
         else window.Reader?.gotoPdfPage?.(tab.path, target);
         followPdfPage(tab.path, target, totalPages);
       };
+      if (toc.length > 0) {
+        const titleEl = panel?.querySelector('.panel-title');
+        if (titleEl) {
+          const seg = document.createElement('div');
+          seg.id = 'outline-pdf-seg';
+          seg.className = 'ol-pdf-seg';
+          seg.setAttribute('role', 'group');
+          seg.setAttribute('aria-label', 'PDF 大纲视图');
+          for (const [m, lbl] of [['toc', '目录'], ['pages', '页面']]) {
+            const mb = document.createElement('button');
+            mb.type = 'button'; mb.className = 'ol-pdf-seg-btn' + (mode === m ? ' active' : '');
+            mb.dataset.olPdfMode = m; mb.textContent = lbl; mb.setAttribute('aria-pressed', String(mode === m));
+            mb.onclick = (ev) => { ev.stopPropagation(); if (pdfViewMode === m || (pdfViewMode === 'auto' && mode === m)) return; pdfViewMode = m; renderedSig = null; void refresh(tab); };
+            seg.appendChild(mb);
+          }
+          titleEl.appendChild(seg);
+        }
+      }
       const wrap = document.createElement('div');
       wrap.className = 'ol-pdf-wrap';
-      const nav = document.createElement('div');
-      nav.className = 'ol-pdf-nav';
-      const mkNavBtn = (text, label, attr, onClick, disabled) => {
-        const b = document.createElement('button');
-        b.type = 'button'; b.className = 'vt-btn ol-pdf-nav-btn'; b.textContent = text;
-        b.title = label; b.setAttribute('aria-label', label); b.setAttribute(attr, '');
-        b.disabled = !!disabled; b.onclick = (ev) => { ev.stopPropagation(); onClick(); };
-        return b;
-      };
-      const prevBtn = mkNavBtn('‹', '上一页', 'data-ol-pdf-prev', () => gotoPdf((activePdfState?.currentPage ?? currentPage) - 1), currentPage <= 0);
-      const pageInput = document.createElement('input');
-      pageInput.type = 'number'; pageInput.className = 'ol-pdf-input'; pageInput.min = '1'; pageInput.max = String(totalPages || 1);
-      pageInput.value = String(currentPage + 1); pageInput.setAttribute('aria-label', '跳转到指定页');
-      const commitPage = () => { const n = parseInt(pageInput.value, 10); if (Number.isFinite(n)) gotoPdf(n - 1); else pageInput.value = String((activePdfState?.currentPage ?? currentPage) + 1); };
-      pageInput.onchange = commitPage;
-      pageInput.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); commitPage(); } };
-      const totalLbl = document.createElement('span');
-      totalLbl.className = 'ol-pdf-total'; totalLbl.textContent = totalPages ? '/ ' + totalPages : '';
-      const nextBtn = mkNavBtn('›', '下一页', 'data-ol-pdf-next', () => gotoPdf((activePdfState?.currentPage ?? currentPage) + 1), !totalPages || currentPage >= totalPages - 1);
-      nav.append(prevBtn, pageInput, totalLbl, nextBtn);
-      if (toc.length > 0) {
-        const seg = document.createElement('div');
-        seg.className = 'ol-pdf-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'PDF 大纲视图');
-        for (const [m, lbl] of [['toc', '目录'], ['pages', '页面']]) {
-          const mb = document.createElement('button');
-          mb.type = 'button'; mb.className = 'ol-pdf-seg-btn' + (mode === m ? ' active' : '');
-          mb.dataset.olPdfMode = m; mb.textContent = lbl; mb.setAttribute('aria-pressed', String(mode === m));
-          mb.onclick = (ev) => { ev.stopPropagation(); if (pdfViewMode === m || (pdfViewMode === 'auto' && mode === m)) return; pdfViewMode = m; renderedSig = null; void refresh(tab); };
-          seg.appendChild(mb);
-        }
-        nav.appendChild(seg);
-      }
-      wrap.appendChild(nav);
       if (mode === 'toc') {
         const tree = document.createElement('div');
         tree.className = 'pdf-outline-tree';
@@ -792,7 +798,8 @@ const Outline = (() => {
           card.className = 'ol-pdf-page-card' + (i === currentPage ? ' active' : '');
           card.dataset.pdfPage = String(i);
           if (i === currentPage) card.setAttribute('aria-current', 'page');
-          card.innerHTML = '<span class="ol-pdf-thumb"><canvas class="ol-pdf-thumb-canvas" width="112" height="150"></canvas><span class="ol-pdf-thumb-num">' + (i + 1) + '</span></span><span class="ol-pdf-page-num">第 ' + (i + 1) + ' 页</span>';
+          card.setAttribute('aria-label', '第 ' + (i + 1) + ' 页');
+          card.innerHTML = '<span class="ol-pdf-thumb"><canvas class="ol-pdf-thumb-canvas" width="180" height="254"></canvas><span class="ol-pdf-thumb-num">' + (i + 1) + '</span></span><span class="ol-pdf-page-num">' + (i + 1) + '</span>';
           card.onclick = () => gotoPdf(i);
           grid.appendChild(card); cards.push(card);
         }
@@ -803,8 +810,15 @@ const Outline = (() => {
             card.dataset.thumbLoaded = '1';
             const canvas = card.querySelector('.ol-pdf-thumb-canvas');
             const thumb = card.querySelector('.ol-pdf-thumb');
-            Promise.resolve(api.renderPageThumbnail(Number(card.dataset.pdfPage), canvas, 112)).then((ok) => {
-              if (ok && thumb && card.isConnected) thumb.classList.add('has-thumb');
+            Promise.resolve(api.renderPageThumbnail(Number(card.dataset.pdfPage), canvas, 180)).then((ok) => {
+              if (ok && thumb && card.isConnected) {
+                if (canvas.width > 0 && canvas.height > 0) {
+                  thumb.style.aspectRatio = canvas.width + ' / ' + canvas.height;
+                }
+                canvas.style.width = '';
+                canvas.style.height = '';
+                thumb.classList.add('has-thumb');
+              }
             }).catch(() => {});
           };
           if (typeof IntersectionObserver === 'function') {
@@ -819,7 +833,7 @@ const Outline = (() => {
       }
       el.appendChild(wrap);
       renderedListEl = wrap;
-      activePdfState = { path: tab.path, shell, totalPages, currentPage, hasToc: toc.length > 0, mode };
+      activePdfState = { path: tab.path, shell, totalPages, currentPage, hasToc: toc.length > 0, mode, gotoPdf };
       applyPdfFilter();
       notifyStudyDocOutline({ tab, headings: [], isMd: false, isJson: false, isDocx: false });
       return;

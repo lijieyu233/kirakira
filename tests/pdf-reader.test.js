@@ -440,6 +440,8 @@ async function runTest(name, fn, mountOptions) {
     assert(/\.pdf-reader-shell\.is-bar-pinned \.pdf-scroll\s*\{[^}]*padding-top:\s*52px/.test(pdfCss), '固定顶栏时为阅读区预留 52px 顶部内边距');
     assert(/\.pdf-reader-shell\.is-quick-preview \.pdf-scrubber-bar \.rp-scrubber-eta/.test(pdfCss), '快览态隐藏剩余时长');
     assert(/\.pdf-view-pop \.pdf-ai-pop\s*\{[^}]*right:\s*calc\(100% \+ 6px\)/.test(pdfCss), '视图弹层内 AI 子菜单向左展开避免裁切');
+    assert(!pdfCss.includes('.ol-pdf-nav'), 'pdf-reader.css 已移除多余 .ol-pdf-nav 翻页栏样式');
+    assert(/\.ol-pdf-page-card\s*\{[^}]*border:\s*0/.test(pdfCss), 'pdf-reader.css 的 .ol-pdf-page-card 无外框');
     assert(/const isPdfTab = !tab\.reader && \/\\\.pdf\$\/i\.test\(String\(tab\.name \|\| tab\.path \|\| ''\)\)/.test(viewerJs), 'viewer.js 识别 PDF 标签');
     assert(viewerJs.includes('if (!remoteInfo) return;'), '本地 PDF 隐藏面包屑栏，远程 PDF 保留返回远程入口');
     const keepIdx = viewerJs.indexOf("keep.textContent='保留标签'");
@@ -452,12 +454,18 @@ async function runTest(name, fn, mountOptions) {
   }
 
   {
-    const mkOutlineEnv = (pdfPath, total, toc) => {
+    const mkOutlineEnv = (pdfPath, total, toc, renderThumb) => {
       const dom = new JSDOM('<!doctype html><html><body><div id="panel-outline"><div class="panel-title">大纲</div><div id="outline"></div></div><div id="viewer"></div></body></html>', { url: 'https://myide.test', runScripts: 'outside-only' });
       const w = dom.window, d = w.document, jumped = [];
       let curPage = 0;
       const shell = d.createElement('div'); shell.className = 'pdf-reader-shell'; shell.dataset.pdfPath = pdfPath;
-      shell.__pdfApi = { getTotalPages: () => total, getCurrentPage: () => curPage, getOutline: () => toc, gotoPage: (i) => { curPage = i; jumped.push(i); }, renderPageThumbnail: async () => false };
+      shell.__pdfApi = {
+        getTotalPages: () => total,
+        getCurrentPage: () => curPage,
+        getOutline: () => toc,
+        gotoPage: (i) => { curPage = i; jumped.push(i); },
+        renderPageThumbnail: renderThumb || (async () => false),
+      };
       d.getElementById('viewer').appendChild(shell);
       const tab = { id: 't-pdf', name: 'demo.pdf', path: pdfPath, editRevision: 1 };
       w.Viewer = { activeTab: tab }; w.Modal = { stack: [] }; w.MI = { toast() {}, copyText() {} };
@@ -465,44 +473,71 @@ async function runTest(name, fn, mountOptions) {
       return { w, d, tab, jumped, close: () => w.close() };
     };
 
-    // 1. 无 bookId、无原生目录的普通 PDF：显示页码网格 + 快捷翻页 + 跟随 + 过滤
-    const e1 = mkOutlineEnv('D:/docs/plain.pdf', 3, []);
+    // 1. 无 bookId、无原生目录的普通 PDF：无翻页栏、无外框、纯数字页码、缩略图去固定像素内联样式、跟随与搜索回车直跳
+    const e1 = mkOutlineEnv('D:/docs/plain.pdf', 3, [], async (_idx, canvas) => {
+      canvas.width = 180;
+      canvas.height = 254;
+      canvas.style.width = '112px';
+      canvas.style.height = '158px';
+      return true;
+    });
     try {
       await e1.w.Outline.refresh(e1.tab);
+      await tick(20);
+      assert.equal(e1.d.querySelector('.ol-pdf-nav'), null, '不渲染多余的 .ol-pdf-nav 翻页栏');
+      assert.equal(e1.d.querySelector('#outline-pdf-seg'), null, '无原生目录时不渲染 #outline-pdf-seg');
+      assert.equal(e1.d.querySelector('#outline-count').textContent, '1 / 3', '顶部徽章初始显示 1 / 3');
       const cards = e1.d.querySelectorAll('.ol-pdf-page-card');
       assert.equal(cards.length, 3, '普通 PDF 应渲染 3 张页码卡');
-      assert(e1.d.querySelector('.ol-pdf-total').textContent.includes('3'), '显示总页数');
+      [...cards].forEach((c, idx) => {
+        assert.equal(c.querySelector('.ol-pdf-page-num').textContent, String(idx + 1), '页码精简为纯数字');
+        assert.equal(c.getAttribute('aria-label'), '第 ' + (idx + 1) + ' 页', '保留无障碍页码标签');
+      });
+      const firstCanvas = cards[0].querySelector('.ol-pdf-thumb-canvas');
+      const firstThumb = cards[0].querySelector('.ol-pdf-thumb');
+      assert.equal(firstCanvas.style.width, '', '清除缩略图 canvas 固定内联宽度');
+      assert.equal(firstCanvas.style.height, '', '清除缩略图 canvas 固定内联高度');
+      assert.equal(firstThumb.style.aspectRatio, '180 / 254', '缩略图容器按实际比例匹配');
+      assert(firstThumb.classList.contains('has-thumb'), '缩略图加载后加 has-thumb');
       cards[1].click();
       assert.equal(e1.jumped.at(-1), 1, '点击第 2 页卡片跳转 index=1');
       assert(cards[1].classList.contains('active'), '第 2 页高亮');
-      e1.d.querySelector('[data-ol-pdf-next]').click();
-      assert.equal(e1.jumped.at(-1), 2, '点击下一页跳转 index=2');
-      const inp = e1.d.querySelector('.ol-pdf-input');
-      inp.value = '1'; inp.dispatchEvent(new e1.w.Event('change'));
-      assert.equal(e1.jumped.at(-1), 0, '输入页码 1 跳转 index=0');
+      assert.equal(e1.d.querySelector('#outline-count').textContent, '2 / 3', '点击后顶部徽章更新为 2 / 3');
       e1.w.Outline.followPdfPage('D:/docs/plain.pdf', 2, 3);
-      assert(cards[2].classList.contains('active') && inp.value === '3', 'followPdfPage 同步高亮与页码');
+      assert(cards[2].classList.contains('active') && e1.d.querySelector('#outline-count').textContent === '3 / 3', 'followPdfPage 同步高亮与顶部徽章');
       const search = e1.d.querySelector('#outline-search');
       search.value = '2'; search.dispatchEvent(new e1.w.Event('input'));
       const vis = [...cards].filter((c) => !c.classList.contains('ol-hidden'));
-      assert.equal(vis.length, 1 && Number(vis[0].dataset.pdfPage) === 1 ? 1 : -1, '输入 2 仅保留第 2 页');
+      assert.equal(vis.length === 1 && Number(vis[0].dataset.pdfPage) === 1, true, '输入 2 仅保留第 2 页');
+      search.value = '1'; search.dispatchEvent(new e1.w.Event('input'));
+      search.dispatchEvent(new e1.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      assert.equal(e1.jumped.at(-1), 0, '输入页码 1 回车跳回 index=0');
+      assert.equal(search.value, '', '回车直跳后清空搜索框');
+      assert.equal(e1.d.querySelector('#outline-count').textContent, '1 / 3', '回车直跳后顶部徽章更新为 1 / 3');
     } finally { e1.close(); }
-    passed++; console.log('PASS 大纲 PDF 换页：无目录普通 PDF 页码网格、翻页、输入直跳、跟随与过滤');
+    passed++; console.log('PASS 大纲 PDF 简化：无翻页栏、纯数字页码、缩略图铺满、跟随与搜索回车直跳');
 
-    // 2. 自带原生目录的 PDF：默认目录视图 + 切换页面网格
+    // 2. 自带原生目录的 PDF：#outline-pdf-seg 挂在标题栏内、默认目录视图、切换页面网格、切走后清理
     const e2 = mkOutlineEnv('D:/docs/toc.pdf', 3, [{ title: '第一章', pageIndex: 0, items: [{ title: '1.1 小节', pageIndex: 2 }] }]);
     try {
       await e2.w.Outline.refresh(e2.tab);
+      const seg = e2.d.querySelector('#panel-outline .panel-title #outline-pdf-seg');
+      assert(seg, '#outline-pdf-seg 挂在 #panel-outline .panel-title 内');
       const rows = e2.d.querySelectorAll('.pdf-outline-row');
       assert.equal(rows.length, 2, '有目录 PDF 默认显示目录视图');
       rows[1].click();
       assert.equal(e2.jumped.at(-1), 2, '点击目录项跳转对应页');
       e2.d.querySelector('[data-ol-pdf-mode="pages"]').click();
+      await tick(10);
       assert.equal(e2.d.querySelectorAll('.ol-pdf-page-card').length, 3, '切换到页面视图后显示 3 张卡片');
       e2.d.querySelectorAll('.ol-pdf-page-card')[0].click();
       assert.equal(e2.jumped.at(-1), 0, '切换页面视图后仍可点击换页');
+      const mdTab = { id: 't-md', name: 'note.md', path: 'D:/docs/note.md', content: '# 标题', editRevision: 1 };
+      e2.w.Viewer.activeTab = mdTab;
+      await e2.w.Outline.refresh(mdTab);
+      assert.equal(e2.d.querySelector('#outline-pdf-seg'), null, '切到普通 Markdown tab 后清理 #outline-pdf-seg');
     } finally { e2.close(); }
-    passed++; console.log('PASS 大纲 PDF 换页：有目录 PDF 默认目录跳转与「目录/页面」切换');
+    passed++; console.log('PASS 大纲 PDF 简化：有目录 PDF 标题栏切换与切走清理');
   }
 
   console.log('PDF 阅读器 ' + passed + ' 通过 / 0 失败');
