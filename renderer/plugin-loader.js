@@ -2098,12 +2098,29 @@ MI.attachMermaidFullscreen = function (container, svg, opts) {
   container.appendChild(hint);
   if (!container.__mmdClickBound) {
     container.__mmdClickBound = true;
+    let downPt = null;
+    container.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) { downPt = null; return; }
+      downPt = { x: e.clientX, y: e.clientY };
+    });
     container.addEventListener('click', (e) => {
       if (e.target && e.target.closest && e.target.closest('.mmd-actions')) return;
-      if (container.clientWidth > 0 && e.offsetX > container.clientWidth) return;
-      if (container.clientHeight > 0 && e.offsetY > container.clientHeight) return;
+      if (downPt) {
+        const moved = Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y);
+        downPt = null;
+        if (moved > 5) return;
+      }
+      // 仅按 container 自身可视区判断滚动条区域（e.offsetX/Y 是相对宽图 SVG 的坐标，滚动后会误超 clientWidth）
+      const rect = typeof container.getBoundingClientRect === 'function' ? container.getBoundingClientRect() : null;
+      if (rect && rect.width > 0 && container.clientWidth > 0 && (e.clientX - rect.left) > container.clientWidth) return;
+      if (rect && rect.height > 0 && container.clientHeight > 0 && (e.clientY - rect.top) > container.clientHeight) return;
+      // 仅当选区落在当前 Mermaid 卡片内部时才避让文字选择；文档其它段落残留选区不得阻断点击放大
       const sel = window.getSelection && window.getSelection();
-      if (sel && sel.type === 'Range' && String(sel).trim()) return;
+      if (sel && sel.type === 'Range' && String(sel).trim()) {
+        const inContainer = (sel.anchorNode && container.contains(sel.anchorNode))
+          || (sel.focusNode && container.contains(sel.focusNode));
+        if (inContainer) return;
+      }
       e.preventDefault();
       e.stopPropagation();
       container.__mmdOpenFs?.();

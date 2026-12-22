@@ -359,5 +359,81 @@ ok('jsdom 全屏交互：清选中后快速再次点击 stage 不误退全屏，
   assert.equal(doc.querySelector('.svg-fullscreen'), null, '收尾 Escape 立即关闭全屏');
 });
 
+ok('attachMermaidFullscreen：外部选区与宽图偏移不阻断点击放大，滚动条与图内选区正常避让', () => {
+  const doc = dom.window.document;
+  doc.body.innerHTML = '';
+  const code = 'flowchart LR\n  A[甲] --> B[乙]';
+  const makeCard = () => {
+    const outerText = doc.createElement('p');
+    outerText.textContent = '正文被选中';
+    doc.body.appendChild(outerText);
+    const card = doc.createElement('div');
+    card.className = 'cm-md-mermaid-card';
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 1200 300');
+    const txt = doc.createElementNS('http://www.w3.org/2000/svg', 'text');
+    txt.textContent = '节点文字';
+    svg.appendChild(txt);
+    card.appendChild(svg);
+    doc.body.appendChild(card);
+    Object.defineProperty(card, 'clientWidth', { value: 600, configurable: true });
+    Object.defineProperty(card, 'clientHeight', { value: 300, configurable: true });
+    card.getBoundingClientRect = () => ({ left: 100, top: 100, right: 712, bottom: 412, width: 612, height: 312 });
+    MI.attachMermaidFullscreen(card, svg, { code });
+    return { outerText, card, svg, txt };
+  };
+  const closeFs = () => {
+    const fs = doc.querySelector('.svg-fullscreen');
+    if (fs) dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  };
+  const origGetSel = dom.window.getSelection;
+  try {
+    // 1. 文档外部正文存在残留选区 → 点击卡片仍正常打开全屏
+    const s1 = makeCard();
+    dom.window.getSelection = () => ({
+      type: 'Range',
+      anchorNode: s1.outerText.firstChild,
+      focusNode: s1.outerText.firstChild,
+      toString: () => '正文被选中',
+    });
+    s1.svg.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 200 }));
+    s1.svg.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 200 }));
+    assert.ok(doc.querySelector('.svg-fullscreen'), '外部正文残留选区时点击 Mermaid 应正常打开全屏');
+    closeFs();
+
+    // 2. 宽图场景：视口内点击但 SVG offsetX > container.clientWidth → 正常打开全屏
+    dom.window.getSelection = () => ({ type: 'None', toString: () => '' });
+    const s2 = makeCard();
+    const wideEv = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 450, clientY: 200 });
+    Object.defineProperty(wideEv, 'offsetX', { value: 950 });
+    Object.defineProperty(wideEv, 'offsetY', { value: 100 });
+    s2.svg.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 450, clientY: 200 }));
+    s2.svg.dispatchEvent(wideEv);
+    assert.ok(doc.querySelector('.svg-fullscreen'), '宽图向右滚动导致 offsetX 超 clientWidth 时应正常打开全屏');
+    closeFs();
+
+    // 3. 点击容器底部横向滚动条轨道（clientY - rect.top = 306 > clientHeight = 300）→ 忽略
+    const s3 = makeCard();
+    s3.card.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 406 }));
+    s3.card.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 406 }));
+    assert.equal(doc.querySelector('.svg-fullscreen'), null, '点击横向滚动条轨道不应误打开全屏');
+
+    // 4. 选区位于当前 Mermaid 卡片内部 → 避让文字选择，不误打开全屏
+    const s4 = makeCard();
+    dom.window.getSelection = () => ({
+      type: 'Range',
+      anchorNode: s4.txt.firstChild,
+      focusNode: s4.txt.firstChild,
+      toString: () => '节点文字',
+    });
+    s4.svg.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 200 }));
+    s4.svg.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 300, clientY: 200 }));
+    assert.equal(doc.querySelector('.svg-fullscreen'), null, '卡片内部存在文字选区时不应误打开全屏');
+  } finally {
+    dom.window.getSelection = origGetSel;
+    closeFs();
+  }
+});
+
 console.log(`结果：${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
