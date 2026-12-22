@@ -57,7 +57,8 @@
 .pdf-reader-shell.is-bar-pinned .pdf-reader-bar,
 .pdf-reader-shell.is-chrome-peek .pdf-reader-bar,
 .pdf-reader-bar:hover,
-.pdf-reader-bar:focus-within {
+.pdf-reader-bar:has(:focus-visible),
+.pdf-reader-bar:has(input:focus) {
   transform: translateX(-50%) translateY(0);
   opacity: 1;
   pointer-events: auto;

@@ -465,9 +465,12 @@ window.PdfReader = (() => {
     let scrollSyncTimer = null;
     let relayoutTimer = null;
     let barHideTimer = null;
+    let bottomHideTimer = null;
     let lastScrollTop = 0;
     let barHovered = false;
+    let scrubberHovered = false;
     let scrubberDragging = false;
+    let programmaticScrollUntil = 0;
     let pendingSelection = null; // { pageIndex, text, rects, areaImage }
 
     // ---------- 1. 顶部工具栏 ----------
@@ -750,29 +753,94 @@ window.PdfReader = (() => {
     hotTop.className = 'rp-focus-hotspot-top';
     const hotBottom = document.createElement('div');
     hotBottom.className = 'rp-focus-hotspot-bottom';
-    const canAutoHideBar = () => !prefs.pinBar && !barHovered && !viewDetails.open && !aiDetails.open && searchBar.hidden && !bar.contains(document.activeElement);
-    const showFloatingBar = (autoHideMs = 2000) => {
+    const isBarInputFocused = () => {
+      const ae = document.activeElement;
+      if (!ae || !bar.contains(ae)) return false;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return true;
+      try { return ae.matches(':focus-visible'); } catch { return false; }
+    };
+    const canAutoHideBar = () => !prefs.pinBar && !barHovered && !viewDetails.open && !aiDetails.open && searchBar.hidden && !isBarInputFocused();
+    const showFloatingBar = (autoHideMs = 1500) => {
       clearTimeout(barHideTimer);
       shell.classList.add('is-bar-visible');
       if (autoHideMs > 0) {
         barHideTimer = setTimeout(() => {
-          if (canAutoHideBar()) shell.classList.remove('is-bar-visible');
+          if (canAutoHideBar()) {
+            shell.classList.remove('is-bar-visible');
+            shell.classList.remove('is-chrome-peek');
+          }
         }, autoHideMs);
         barHideTimer?.unref?.();
       }
     };
-    const hideFloatingBarNow = () => {
+    const hideFloatingBarNow = ({ forceBlur = false } = {}) => {
       clearTimeout(barHideTimer);
       barHideTimer = null;
-      if (canAutoHideBar()) shell.classList.remove('is-bar-visible');
+      if (forceBlur) {
+        const ae = document.activeElement;
+        if (ae && bar.contains(ae) && !(ae === searchInput && !searchBar.hidden)) {
+          try { ae.blur?.(); } catch {}
+        }
+      }
+      if (canAutoHideBar()) {
+        shell.classList.remove('is-bar-visible');
+        shell.classList.remove('is-chrome-peek');
+      }
     };
+    bar.addEventListener('click', (e) => {
+      if (e.detail > 0) {
+        const btn = e.target?.closest?.('button');
+        if (btn) btn.blur();
+      }
+    });
+    scrubberBar.addEventListener('click', (e) => {
+      if (e.detail > 0) {
+        const btn = e.target?.closest?.('button');
+        if (btn) btn.blur();
+      }
+    });
     hotTop.addEventListener('pointerenter', () => { shell.classList.add('is-chrome-peek'); showFloatingBar(0); });
+    hotTop.addEventListener('pointerleave', () => { if (!barHovered) showFloatingBar(550); });
     bar.addEventListener('pointerenter', () => { barHovered = true; showFloatingBar(0); });
-    bar.addEventListener('pointerleave', () => { barHovered = false; shell.classList.remove('is-chrome-peek'); showFloatingBar(900); });
-    hotBottom.addEventListener('pointerenter', () => shell.classList.add('is-chrome-peek-bottom'));
-    scrubberBar.addEventListener('pointerleave', () => { if (!scrubberDragging) shell.classList.remove('is-chrome-peek-bottom'); });
-    viewDetails.addEventListener('toggle', () => { if (viewDetails.open) showFloatingBar(0); else showFloatingBar(1200); });
-    aiDetails.addEventListener('toggle', () => { if (aiDetails.open) showFloatingBar(0); else showFloatingBar(1200); });
+    bar.addEventListener('pointerleave', () => { barHovered = false; shell.classList.remove('is-chrome-peek'); showFloatingBar(500); });
+    hotBottom.addEventListener('pointerenter', () => { clearTimeout(bottomHideTimer); shell.classList.add('is-chrome-peek-bottom'); });
+    hotBottom.addEventListener('pointerleave', () => {
+      clearTimeout(bottomHideTimer);
+      bottomHideTimer = setTimeout(() => {
+        if (!scrubberHovered && !scrubberDragging) shell.classList.remove('is-chrome-peek-bottom');
+      }, 500);
+      bottomHideTimer?.unref?.();
+    });
+    scrubberBar.addEventListener('pointerenter', () => { scrubberHovered = true; clearTimeout(bottomHideTimer); });
+    scrubberBar.addEventListener('pointerleave', () => {
+      scrubberHovered = false;
+      clearTimeout(bottomHideTimer);
+      if (!scrubberDragging) shell.classList.remove('is-chrome-peek-bottom');
+    });
+    viewDetails.addEventListener('toggle', () => {
+      if (viewDetails.open) showFloatingBar(0);
+      else {
+        if (!barHovered) shell.classList.remove('is-chrome-peek');
+        showFloatingBar(600);
+      }
+    });
+    aiDetails.addEventListener('toggle', () => {
+      if (aiDetails.open) showFloatingBar(0);
+      else {
+        if (!barHovered) shell.classList.remove('is-chrome-peek');
+        showFloatingBar(600);
+      }
+    });
+    shell.addEventListener('pointerleave', () => {
+      barHovered = false;
+      scrubberHovered = false;
+      clearTimeout(bottomHideTimer);
+      if (!scrubberDragging) shell.classList.remove('is-chrome-peek-bottom');
+      if (canAutoHideBar()) {
+        shell.classList.remove('is-chrome-peek');
+        showFloatingBar(450);
+      }
+    });
 
     const bilingualDrawer = document.createElement('aside');
     bilingualDrawer.className = 'pdf-bilingual-drawer';
@@ -1506,6 +1574,7 @@ window.PdfReader = (() => {
       syncToolbar();
       const slot = slotEls[target];
       if (slot) {
+        programmaticScrollUntil = Date.now() + 250;
         if (!prefs.paginated) slot.scrollIntoView?.({ block: 'start' });
         else scrollEl.scrollTop = 0;
         void renderPage(target);
@@ -2165,7 +2234,10 @@ window.PdfReader = (() => {
     // ---------- 事件绑定 ----------
     prevBtn.onclick = () => gotoPage(currentIndex - (prefs.spread ? 2 : 1));
     nextBtn.onclick = () => gotoPage(currentIndex + (prefs.spread ? 2 : 1));
-    pageInput.onchange = () => gotoPage((parseInt(pageInput.value, 10) || 1) - 1);
+    pageInput.onchange = () => { gotoPage((parseInt(pageInput.value, 10) || 1) - 1); pageInput.blur(); };
+    pageInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { gotoPage((parseInt(pageInput.value, 10) || 1) - 1); pageInput.blur(); }
+    });
 
     scrubberRange.addEventListener('input', () => {
       if (!totalPages) return;
@@ -2324,6 +2396,13 @@ window.PdfReader = (() => {
       if (await persistPdfNotes([note, ...bookNotes])) ta.value = '';
     };
 
+    // 点击正文立即收起浮栏与未钉住的底边进度条
+    scrollEl.addEventListener('pointerdown', () => {
+      barHovered = false;
+      hideFloatingBarNow({ forceBlur: true });
+      if (!scrubberDragging) shell.classList.remove('is-chrome-peek-bottom');
+    });
+
     // 真实滚动监听：自动更新当前页码与阅读进度
     scrollEl.addEventListener('scroll', () => {
       hideSelPop();
@@ -2331,8 +2410,8 @@ window.PdfReader = (() => {
       const st = scrollEl.scrollTop;
       const delta = st - lastScrollTop;
       lastScrollTop = st;
-      if (delta > 12 && st > 24) hideFloatingBarNow();
-      else if (delta < -36 || (st <= 4 && delta < 0)) showFloatingBar(1800);
+      if (delta > 12 && st > 24) hideFloatingBarNow({ forceBlur: true });
+      else if (Date.now() >= programmaticScrollUntil && (delta < -36 || (st <= 4 && delta < 0))) showFloatingBar(1400);
       clearTimeout(scrollSyncTimer);
       scrollSyncTimer = setTimeout(() => {
         const vis = detectVisiblePage();
@@ -2478,6 +2557,7 @@ window.PdfReader = (() => {
       clearTimeout(relayoutTimer);
       clearTimeout(searchDebounce);
       clearTimeout(barHideTimer);
+      clearTimeout(bottomHideTimer);
       observer?.disconnect();
       ro?.disconnect();
       renderedPages.forEach((entry) => { try { entry.task?.cancel?.(); } catch {} });
@@ -2500,7 +2580,7 @@ window.PdfReader = (() => {
 
     // ---------- 异步初始化 PDF.js ----------
     syncToolbar();
-    showFloatingBar(2200);
+    showFloatingBar(1600);
     (async () => {
       try {
         pdfjsLib = window.pdfjsLib || await window.VendorLoader.load('pdfjs');

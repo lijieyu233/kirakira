@@ -375,6 +375,45 @@ async function runTest(name, fn, mountOptions) {
     assert.equal(pinBtn.getAttribute('aria-label'), '固定工具栏');
   });
 
+  await runTest('悬浮栏不残留：热点离开自动收回、聚焦按钮下滚收起、点击正文收起、底边热点离开收回', async ({ w, shell }) => {
+    const bar = shell.querySelector('.pdf-reader-bar');
+    const scrollEl = shell.querySelector('.pdf-scroll');
+    const hotTop = shell.querySelector('.rp-focus-hotspot-top');
+    const hotBottom = shell.querySelector('.rp-focus-hotspot-bottom');
+    const zoomInBtn = bar.querySelector('[aria-label="放大"]') || [...bar.querySelectorAll('.pdf-btn')].find((b) => b.textContent.trim() === '+');
+    assert(hotTop && hotBottom && zoomInBtn, '热点与缩放按钮存在');
+
+    // 1. 擦过顶边热点未进 bar：自动清除 is-chrome-peek 与 is-bar-visible
+    hotTop.dispatchEvent(new w.Event('pointerenter'));
+    assert(shell.classList.contains('is-chrome-peek') && shell.classList.contains('is-bar-visible'), '进入顶边热点显现');
+    hotTop.dispatchEvent(new w.Event('pointerleave'));
+    await tick(620);
+    assert(!shell.classList.contains('is-chrome-peek'), '离开顶边热点后清除 is-chrome-peek');
+    assert(!shell.classList.contains('is-bar-visible'), '离开顶边热点后清除 is-bar-visible');
+
+    // 2. 聚焦栏内按钮后向下滚动：立即收起并失焦
+    hotTop.dispatchEvent(new w.Event('pointerenter'));
+    zoomInBtn.focus();
+    scrollEl.scrollTop = 160;
+    scrollEl.dispatchEvent(new w.Event('scroll'));
+    assert(!shell.classList.contains('is-bar-visible'), '聚焦按钮后下滚仍清除 is-bar-visible');
+    assert(!shell.classList.contains('is-chrome-peek'), '聚焦按钮后下滚仍清除 is-chrome-peek');
+    assert.notEqual(w.document.activeElement, zoomInBtn, '下滚时主动 blur 栏内按钮');
+
+    // 3. 触发顶边热点后点击正文：立即收起
+    hotTop.dispatchEvent(new w.Event('pointerenter'));
+    assert(shell.classList.contains('is-bar-visible'), '再次进入顶边热点显现');
+    scrollEl.dispatchEvent(new w.Event('pointerdown'));
+    assert(!shell.classList.contains('is-bar-visible') && !shell.classList.contains('is-chrome-peek'), '点击正文立即收起浮栏');
+
+    // 4. 擦过底边热点未进 scrubberBar：自动清除 is-chrome-peek-bottom
+    hotBottom.dispatchEvent(new w.Event('pointerenter'));
+    assert(shell.classList.contains('is-chrome-peek-bottom'), '进入底边热点显现');
+    hotBottom.dispatchEvent(new w.Event('pointerleave'));
+    await tick(580);
+    assert(!shell.classList.contains('is-chrome-peek-bottom'), '离开底边热点后清除 is-chrome-peek-bottom');
+  });
+
   await runTest('Plan C：快览态批注/双语/AI 伴读收进视图弹层且仍可用；精读态顶栏直出全部入口', async ({ w, shell }) => {
     assert(shell.classList.contains('is-quick-preview'), 'quickPreview:true 时 shell 带 is-quick-preview');
     assert.equal(shell.__pdfApi.isQuickPreview(), true, '__pdfApi.isQuickPreview 返回 true');
@@ -436,6 +475,8 @@ async function runTest(name, fn, mountOptions) {
     const plusCss = readRenderer('reader-plus.css');
     const viewerJs = readRenderer('viewer.js');
     assert(/\.pdf-reader-bar\s*\{[^}]*position:\s*absolute/.test(pdfCss), 'pdf-reader.css 的 .pdf-reader-bar 使用 position: absolute');
+    assert(!pdfCss.includes('.pdf-reader-bar:focus-within'), 'pdf-reader.css 不再使用 .pdf-reader-bar:focus-within 锁死按钮点击');
+    assert(pdfCss.includes('.pdf-reader-bar:has(:focus-visible)') && pdfCss.includes('.pdf-reader-bar:has(input:focus)'), 'pdf-reader.css 改为 :has(:focus-visible) 与 :has(input:focus) 保活');
     assert(/\.pdf-reader-shell \.pdf-scrubber-bar\s*\{[^}]*position:\s*absolute/.test(plusCss), 'reader-plus.css 的 .pdf-reader-shell .pdf-scrubber-bar 使用 position: absolute');
     assert(/\.pdf-reader-shell\.is-bar-pinned \.pdf-scroll\s*\{[^}]*padding-top:\s*52px/.test(pdfCss), '固定顶栏时为阅读区预留 52px 顶部内边距');
     assert(/\.pdf-reader-shell\.is-quick-preview \.pdf-scrubber-bar \.rp-scrubber-eta/.test(pdfCss), '快览态隐藏剩余时长');
