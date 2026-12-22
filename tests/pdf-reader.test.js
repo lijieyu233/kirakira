@@ -9,7 +9,7 @@ const readRenderer = (f) => fs.readFileSync(path.join(__dirname, '../renderer', 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 let passed = 0;
 
-function createPdfFixture() {
+function createPdfFixture(mountOptions = {}) {
   const dom = new JSDOM('<!doctype html><html><body class="theme-codex"><div id="host"></div><div id="outline"></div></body></html>', {
     url: 'https://pdfreader.test/',
     runScripts: 'outside-only',
@@ -124,13 +124,13 @@ function createPdfFixture() {
   };
 
   w.eval(readRenderer('pdf-reader.js'));
-  const shell = w.PdfReader.mount({ path: 'D:\\books\\transformer.pdf', buffer: Buffer.from('%PDF-1.7\n') });
+  const shell = w.PdfReader.mount({ path: 'D:\\books\\transformer.pdf', buffer: Buffer.from('%PDF-1.7\n'), ...mountOptions });
   d.getElementById('host').appendChild(shell);
   return { w, d, shell, savedNotes, progressCalls, outlineCalls, aiCalls, close: () => { shell.previewDispose?.(); w.close(); } };
 }
 
-async function runTest(name, fn) {
-  const f = createPdfFixture();
+async function runTest(name, fn, mountOptions) {
+  const f = createPdfFixture(mountOptions);
   try {
     await fn(f);
     passed++;
@@ -328,6 +328,127 @@ async function runTest(name, fn) {
     dom.window.close();
     passed++;
     console.log('PASS 大体积 PDF（89.8MB）自动走 fs:readRange 按需分片加载且不触发 50MB 上限');
+  }
+
+  await runTest('Plan B：顶栏默认浮出、下滚自动隐藏、上滚恢复；图钉固定切换；底边热点呼出悬浮进度条', async ({ w, shell }) => {
+    const bar = shell.querySelector('.pdf-reader-bar');
+    const scrollEl = shell.querySelector('.pdf-scroll');
+    const pinBtn = shell.querySelector('[data-pdf-pin-bar]');
+    const hotBottom = shell.querySelector('.rp-focus-hotspot-bottom');
+    const scrubberBar = shell.querySelector('.pdf-scrubber-bar');
+    assert(bar && scrollEl && pinBtn && hotBottom && scrubberBar, '顶栏/滚动区/图钉/底边热点/进度条均存在');
+
+    assert(shell.classList.contains('is-bar-visible'), '挂载后顶栏默认浮出（is-bar-visible）');
+    assert(!shell.classList.contains('is-bar-pinned'), '默认未固定');
+
+    // 向下滚动：浮层自动隐藏
+    scrollEl.scrollTop = 120;
+    scrollEl.dispatchEvent(new w.Event('scroll'));
+    await tick(10);
+    assert(!shell.classList.contains('is-bar-visible'), '向下滚动后移除 is-bar-visible');
+    assert.equal(pinBtn.getAttribute('aria-pressed'), 'false', '未固定时 aria-pressed=false');
+
+    // 向上回滚：浮层恢复
+    scrollEl.scrollTop = 20;
+    scrollEl.dispatchEvent(new w.Event('scroll'));
+    await tick(10);
+    assert(shell.classList.contains('is-bar-visible'), '向上滚动后恢复 is-bar-visible');
+
+    // 图钉固定切换
+    pinBtn.click();
+    assert(shell.classList.contains('is-bar-pinned'), '点击图钉后固定顶部工具栏');
+    assert.equal(pinBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(pinBtn.title, '取消固定顶部工具栏');
+    pinBtn.click();
+    assert(!shell.classList.contains('is-bar-pinned'), '再次点击取消固定');
+    assert.equal(pinBtn.title, '固定顶部工具栏');
+
+    // 底边热点呼出悬浮进度条，离开进度条后收回
+    assert(!shell.classList.contains('is-chrome-peek-bottom'), '默认不显示底边呼出态');
+    hotBottom.dispatchEvent(new w.Event('pointerenter'));
+    assert(shell.classList.contains('is-chrome-peek-bottom'), '悬停底边热点加 is-chrome-peek-bottom');
+    scrubberBar.dispatchEvent(new w.Event('pointerleave'));
+    assert(!shell.classList.contains('is-chrome-peek-bottom'), '离开进度条移除 is-chrome-peek-bottom');
+
+    // 图钉按钮的线性 SVG 图标与无障碍标签
+    assert(pinBtn.querySelector('svg.ic'), '图钉按钮含内联 SVG 图标');
+    assert.equal(pinBtn.getAttribute('aria-label'), '固定工具栏');
+  });
+
+  await runTest('Plan C：快览态批注/双语/AI 伴读收进视图弹层且仍可用；精读态顶栏直出全部入口', async ({ w, shell }) => {
+    assert(shell.classList.contains('is-quick-preview'), 'quickPreview:true 时 shell 带 is-quick-preview');
+    assert.equal(shell.__pdfApi.isQuickPreview(), true, '__pdfApi.isQuickPreview 返回 true');
+    const bar = shell.querySelector('.pdf-reader-bar');
+    const viewPop = shell.querySelector('.pdf-view-pop');
+    assert(viewPop, '视图弹层存在');
+    const directButtons = [...bar.querySelectorAll('.pdf-btn, summary')].filter((b) => !viewPop.contains(b));
+    const directTexts = directButtons.map((b) => b.textContent.trim());
+    assert(directTexts.includes('搜索'), '快览态顶栏直出区保留搜索');
+    assert(directTexts.includes('视图 ▾'), '快览态顶栏直出区保留视图 ▾');
+    assert(directButtons.some((b) => b.matches('[data-pdf-pin-bar]')), '快览态顶栏直出区保留固定按钮');
+    assert(!directTexts.includes('批注'), '快览态顶栏直出区不含批注');
+    assert(!directTexts.includes('双语'), '快览态顶栏直出区不含双语');
+    assert(!directTexts.includes('✦ AI 伴读 ▾'), '快览态顶栏直出区不含 AI 伴读');
+    const popTexts = [...viewPop.querySelectorAll('.pdf-btn, summary')].map((b) => b.textContent.trim());
+    assert(popTexts.includes('批注') && popTexts.includes('双语') && popTexts.includes('✦ AI 伴读 ▾'), '三项低频入口均收进 .pdf-view-pop');
+    assert(viewPop.querySelector('.pdf-view-sep'), '视图弹层含分隔线 .pdf-view-sep');
+
+    // 点击弹层里的批注仍能打开笔记抽屉
+    const noteBtn = [...viewPop.querySelectorAll('.pdf-btn')].find((b) => b.textContent.trim() === '批注');
+    const noteDrawer = shell.querySelector('.pdf-note-drawer');
+    assert(noteDrawer.hidden, '初始笔记抽屉关闭');
+    noteBtn.click();
+    assert(!noteDrawer.hidden, '点击视图弹层里的批注打开笔记抽屉');
+    noteBtn.click();
+    assert(noteDrawer.hidden, '再次点击关闭笔记抽屉');
+
+    // 顶栏紧凑化：上一页/下一页为单字符箭头且带 aria-label，总页数显示为 / N
+    const prevBtn = bar.querySelector('[aria-label="上一页"]');
+    const nextBtn = bar.querySelector('[aria-label="下一页"]');
+    assert(prevBtn && prevBtn.textContent === '‹', '上一页按钮文本为 ‹');
+    assert(nextBtn && nextBtn.textContent === '›', '下一页按钮文本为 ›');
+    assert(prevBtn.title === '上一页 (← / PageUp)' && nextBtn.title === '下一页 (→ / PageDown)', '保留原有 title 快捷键提示');
+    await tick(40);
+    assert.equal(bar.querySelector('.pdf-page-total').textContent, '/ 3', '总页数显示为 / 3');
+
+    // 精读态（默认）顶栏直出全部入口
+    const full = createPdfFixture();
+    try {
+      assert(!full.shell.classList.contains('is-quick-preview'), '默认精读态不带 is-quick-preview');
+      assert.equal(full.shell.__pdfApi.isQuickPreview(), false, '__pdfApi.isQuickPreview 返回 false');
+      const fullBar = full.shell.querySelector('.pdf-reader-bar');
+      const fullPop = full.shell.querySelector('.pdf-view-pop');
+      const fullDirect = [...fullBar.querySelectorAll('.pdf-btn, summary')].filter((b) => !fullPop.contains(b));
+      const fullTexts = fullDirect.map((b) => b.textContent.trim());
+      for (const label of ['搜索', '批注', '双语', '视图 ▾', '✦ AI 伴读 ▾']) {
+        assert(fullTexts.includes(label), '精读态顶栏直出区保留 ' + label);
+      }
+      assert(fullDirect.some((b) => b.matches('[data-pdf-pin-bar]')), '精读态顶栏直出区保留固定按钮');
+      assert(!fullPop.querySelector('.pdf-view-sep'), '精读态不插入快览态分隔线');
+    } finally {
+      full.close();
+    }
+  }, { quickPreview: true });
+
+  {
+    // 契约检查：顶栏与进度条均为绝对定位悬浮胶囊；PDF 标签隐藏面包屑但保留「保留标签」
+    const pdfCss = readRenderer('pdf-reader.css');
+    const plusCss = readRenderer('reader-plus.css');
+    const viewerJs = readRenderer('viewer.js');
+    assert(/\.pdf-reader-bar\s*\{[^}]*position:\s*absolute/.test(pdfCss), 'pdf-reader.css 的 .pdf-reader-bar 使用 position: absolute');
+    assert(/\.pdf-reader-shell \.pdf-scrubber-bar\s*\{[^}]*position:\s*absolute/.test(plusCss), 'reader-plus.css 的 .pdf-reader-shell .pdf-scrubber-bar 使用 position: absolute');
+    assert(/\.pdf-reader-shell\.is-bar-pinned \.pdf-scroll\s*\{[^}]*padding-top:\s*52px/.test(pdfCss), '固定顶栏时为阅读区预留 52px 顶部内边距');
+    assert(/\.pdf-reader-shell\.is-quick-preview \.pdf-scrubber-bar \.rp-scrubber-eta/.test(pdfCss), '快览态隐藏剩余时长');
+    assert(/\.pdf-view-pop \.pdf-ai-pop\s*\{[^}]*right:\s*calc\(100% \+ 6px\)/.test(pdfCss), '视图弹层内 AI 子菜单向左展开避免裁切');
+    assert(/const isPdfTab = !tab\.reader && \/\\\.pdf\$\/i\.test\(String\(tab\.name \|\| tab\.path \|\| ''\)\)/.test(viewerJs), 'viewer.js 识别 PDF 标签');
+    assert(viewerJs.includes('if (!remoteInfo) return;'), '本地 PDF 隐藏面包屑栏，远程 PDF 保留返回远程入口');
+    const keepIdx = viewerJs.indexOf("keep.textContent='保留标签'");
+    const breadcrumbIdx = viewerJs.indexOf("const filePath = document.createElement('div');");
+    assert(keepIdx > 0 && breadcrumbIdx > 0 && keepIdx < breadcrumbIdx, '「保留标签」按钮前移到面包屑之前');
+    assert(viewerJs.includes("recover.textContent = tab.saveErrorCode === 'VERSION_CONFLICT' ? '保存冲突' : '保存失败'"), '保存冲突/保存失败按钮保留');
+    assert((viewerJs.match(/keep\.textContent='保留标签'/g) || []).length === 1, '保留标签按钮只添加一次');
+    passed++;
+    console.log('PASS 契约检查：顶栏/进度条悬浮定位、PDF 隐藏面包屑且保留「保留标签」');
   }
 
   console.log('PDF 阅读器 ' + passed + ' 通过 / 0 失败');

@@ -49,10 +49,9 @@
   position: relative;
 }
 .pdf-reader-shell [hidden]{ display: none !important; }
-.pdf-reader-shell.is-embedded .pdf-reader-bar{ padding: 4px 8px; gap: 4px; }
+.pdf-reader-shell.is-embedded .pdf-reader-bar{ padding: 2px 6px; gap: 4px; }
 .pdf-reader-shell.is-embedded .pdf-bar-spacer{ display: none; }
-.reader-view.is-focus .reader-toolbar,
-.pdf-reader-shell.is-focus .pdf-reader-bar{
+.reader-view.is-focus .reader-toolbar{
   position: absolute;
   top: 0;
   left: 0;
@@ -66,16 +65,12 @@
 }
 .reader-view.is-focus.is-chrome-peek .reader-toolbar,
 .reader-view.is-focus .reader-toolbar:hover,
-.reader-view.is-focus .reader-toolbar:focus-within,
-.pdf-reader-shell.is-focus.is-chrome-peek .pdf-reader-bar,
-.pdf-reader-shell.is-focus .pdf-reader-bar:hover,
-.pdf-reader-shell.is-focus .pdf-reader-bar:focus-within{
+.reader-view.is-focus .reader-toolbar:focus-within{
   transform: translateY(0);
   opacity: 1;
   pointer-events: auto;
 }
-.reader-view.is-focus .reader-footer,
-.pdf-reader-shell.is-focus .pdf-scrubber-bar{
+.reader-view.is-focus .reader-footer{
   position: absolute;
   bottom: 0;
   left: 0;
@@ -87,10 +82,47 @@
   transition: transform .18s ease, opacity .18s ease;
 }
 .reader-view.is-focus.is-chrome-peek-bottom .reader-footer,
-.reader-view.is-focus .reader-footer:hover,
-.pdf-reader-shell.is-focus.is-chrome-peek-bottom .pdf-scrubber-bar,
-.pdf-reader-shell.is-focus .pdf-scrubber-bar:hover{
+.reader-view.is-focus .reader-footer:hover{
   transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+/* PDF 专注模式：顶栏/底栏沿用居中悬浮胶囊坐标，不能再用 left:0;right:0 拉宽；即使曾固定过也默认隐藏，悬停顶边呼出 */
+.pdf-reader-shell.is-focus .pdf-reader-bar{
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  right: auto;
+  z-index: 25;
+  transform: translateX(-50%) translateY(-10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform .18s ease, opacity .18s ease;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .28);
+}
+.pdf-reader-shell.is-focus.is-chrome-peek .pdf-reader-bar,
+.pdf-reader-shell.is-focus .pdf-reader-bar:hover,
+.pdf-reader-shell.is-focus .pdf-reader-bar:focus-within{
+  transform: translateX(-50%) translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+.pdf-reader-shell.is-focus .pdf-scrubber-bar{
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  right: auto;
+  z-index: 25;
+  transform: translateX(-50%) translateY(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform .18s ease, opacity .18s ease;
+}
+.pdf-reader-shell.is-focus.is-chrome-peek-bottom .pdf-scrubber-bar,
+.pdf-reader-shell.is-focus.is-scrubber-dragging .pdf-scrubber-bar,
+.pdf-reader-shell.is-focus .pdf-scrubber-bar:hover,
+.pdf-reader-shell.is-focus .pdf-scrubber-bar:focus-within{
+  transform: translateX(-50%) translateY(0);
   opacity: 1;
   pointer-events: auto;
 }
@@ -111,6 +143,8 @@
 .pdf-reader-shell.is-focus .rp-focus-hotspot-bottom{
   display: block;
 }
+.pdf-reader-shell .rp-focus-hotspot-top{ display: block; height: 26px; }
+.pdf-reader-shell .rp-focus-hotspot-bottom{ display: block; height: 22px; }
 
 /* ---------- 5. 底部阅读进度滑块 + 百分比 + 剩余时长 ---------- */
 .reader-footer-scrubber,
@@ -133,6 +167,33 @@
   background: transparent;
   min-width: 140px;
 }
+/* PDF 进度条：脱离 flex 流悬浮在画布底边，不再占一截纵向高度；EPUB/TXT 的 .reader-footer-scrubber 保持原样 */
+.pdf-reader-shell .pdf-scrubber-bar{
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%) translateY(10px);
+  z-index: 25;
+  width: min(520px, calc(100% - 32px));
+  padding: 5px 12px;
+  border: 1px solid var(--menu-border, var(--border-mid));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .28);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform .18s ease, opacity .18s ease;
+}
+.pdf-reader-shell.is-chrome-peek-bottom .pdf-scrubber-bar,
+.pdf-reader-shell.is-scrubber-dragging .pdf-scrubber-bar,
+.pdf-reader-shell .pdf-scrubber-bar:hover,
+.pdf-reader-shell .pdf-scrubber-bar:focus-within{
+  transform: translateX(-50%) translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+.pdf-reader-shell .rp-scrubber-tip{ bottom: 48px; }
 .rp-scrubber-range{
   flex: 1;
   min-width: 80px;

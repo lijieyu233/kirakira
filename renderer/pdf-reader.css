@@ -28,17 +28,52 @@
 
 /* ---------- 顶部单行克制工具栏 ---------- */
 .pdf-reader-bar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-10px);
+  z-index: 26;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-height: 36px;
-  padding: 5px 10px;
-  background: var(--bg-panel);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
+  flex-wrap: nowrap;
+  gap: 4px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  min-height: 32px;
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--menu-border, var(--border-mid));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
   font-size: 12px;
   user-select: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform .18s ease, opacity .18s ease;
+}
+
+.pdf-reader-shell.is-bar-visible .pdf-reader-bar,
+.pdf-reader-shell.is-bar-pinned .pdf-reader-bar,
+.pdf-reader-shell.is-chrome-peek .pdf-reader-bar,
+.pdf-reader-bar:hover,
+.pdf-reader-bar:focus-within {
+  transform: translateX(-50%) translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pdf-reader-shell .pdf-bar-spacer {
+  display: none;
+}
+
+.pdf-reader-shell.is-embedded .pdf-reader-bar {
+  top: 6px;
+  padding: 2px 6px;
+}
+
+.pdf-reader-shell.is-bar-pinned .pdf-scroll {
+  padding-top: 52px;
 }
 
 .pdf-bar-group {
@@ -61,8 +96,8 @@
 }
 
 .pdf-page-input {
-  width: 48px;
-  height: 24px;
+  width: 38px;
+  height: 22px;
   padding: 0 5px;
   border: 1px solid var(--border-mid, var(--border));
   border-radius: 5px;
@@ -125,6 +160,17 @@
   color: var(--text-bright);
 }
 
+.pdf-pin-btn svg.ic {
+  width: 12px;
+  height: 12px;
+}
+
+.pdf-view-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 3px 4px;
+}
+
 .pdf-ai-menu {
   position: relative;
 }
@@ -174,8 +220,8 @@
 /* ---------- 悬浮全文搜索条（Ctrl+F） ---------- */
 .pdf-search-bar {
   position: absolute;
-  top: 44px;
-  right: 18px;
+  top: 48px;
+  right: 16px;
   z-index: 32;
   display: flex;
   align-items: center;
@@ -231,7 +277,7 @@
   min-height: 0;
   overflow: auto;
   background: var(--pdf-stage-bg);
-  padding: 18px 20px 44px;
+  padding: 14px 20px 32px;
   outline: none;
 }
 
@@ -657,4 +703,24 @@
   margin-left: 12px;
   padding-left: 6px;
   border-left: 1px solid var(--border);
+}
+
+/* 快览态：底部悬浮进度条不显示剩余时长与听书按钮，给滑块留空间 */
+.pdf-reader-shell.is-quick-preview .pdf-scrubber-bar .rp-scrubber-eta,
+.pdf-reader-shell.is-quick-preview .pdf-scrubber-bar .pdf-foot-tts {
+  display: none;
+}
+
+/* 快览态「视图」弹层内收纳批注/双语/AI 伴读：AI 菜单宽度铺满弹层，避免窄弹层里溢出裁切 */
+.pdf-view-pop .pdf-ai-menu {
+  width: 100%;
+}
+.pdf-view-pop .pdf-ai-menu > summary {
+  width: 100%;
+  box-sizing: border-box;
+  justify-content: space-between;
+}
+.pdf-view-pop .pdf-ai-pop {
+  right: calc(100% + 6px);
+  top: 0;
 }

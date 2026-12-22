@@ -10,6 +10,7 @@ window.PdfReader = (() => {
     paginated: false,
     autoCrop: false,
     focusMode: false,
+    pinBar: false,
     theme: 'auto', // 'auto' | 'paper' | 'dark' | 'light' | 'green' | 'eink'
   };
 
@@ -409,10 +410,12 @@ window.PdfReader = (() => {
     return layoutRes;
   }
 
-  function mount({ path, buffer, embedded = false }) {
+  function mount({ path, buffer, embedded = false, quickPreview: quickPreviewOpt = false }) {
     const prefs = loadPrefs();
+    const quickPreview = !embedded && !!quickPreviewOpt;
     const shell = document.createElement('div');
     shell.className = 'pdf-reader-shell' + (embedded ? ' is-embedded' : '');
+    shell.classList.toggle('is-quick-preview', quickPreview);
     shell.dataset.pdfPath = path;
     shell.dataset.pdfTheme = resolveTheme(prefs.theme);
 
@@ -461,6 +464,10 @@ window.PdfReader = (() => {
     let observer = null;
     let scrollSyncTimer = null;
     let relayoutTimer = null;
+    let barHideTimer = null;
+    let lastScrollTop = 0;
+    let barHovered = false;
+    let scrubberDragging = false;
     let pendingSelection = null; // { pageIndex, text, rects, areaImage }
 
     // ---------- 1. 顶部工具栏 ----------
@@ -483,7 +490,8 @@ window.PdfReader = (() => {
       backShelfBtn.onclick = () => window.ReadingSpace.showShelf();
       navGroup.append(backShelfBtn);
     }
-    const prevBtn = mkBtn('上一页', '上一页 (← / PageUp)');
+    const prevBtn = mkBtn('‹', '上一页 (← / PageUp)');
+    prevBtn.setAttribute('aria-label', '上一页');
     const pageInput = document.createElement('input');
     pageInput.type = 'number';
     pageInput.min = '1';
@@ -491,7 +499,8 @@ window.PdfReader = (() => {
     pageInput.setAttribute('aria-label', 'PDF 当前页码');
     const totalSpan = document.createElement('span');
     totalSpan.className = 'pdf-page-total';
-    const nextBtn = mkBtn('下一页', '下一页 (→ / PageDown)');
+    const nextBtn = mkBtn('›', '下一页 (→ / PageDown)');
+    nextBtn.setAttribute('aria-label', '下一页');
     navGroup.append(prevBtn, pageInput, totalSpan, nextBtn);
 
     const sep1 = document.createElement('span'); sep1.className = 'pdf-bar-sep';
@@ -505,6 +514,7 @@ window.PdfReader = (() => {
     const fitWidthBtn = mkBtn('适宽', '适合容器宽度');
     const fitPageBtn = mkBtn('整页', '适合整页高度');
     zoomGroup.append(zoomOutBtn, zoomVal, zoomInBtn, fitWidthBtn);
+    const sep2 = document.createElement('span'); sep2.className = 'pdf-bar-sep';
 
     const viewGroup = document.createElement('div');
     viewGroup.className = 'pdf-bar-group';
@@ -527,6 +537,10 @@ window.PdfReader = (() => {
     const focusBtn = mkBtn('专注', '沉浸专注模式（Alt+F，自动隐藏顶栏与底栏，悬停边缘呼出）');
     const markBtn = mkBtn('书签', '为当前页添加书签');
     const noteBtn = mkBtn('批注', '打开高亮与图文笔记抽屉');
+    const pinBarBtn = mkBtn('', '固定顶部工具栏', 'pdf-btn pdf-pin-btn');
+    pinBarBtn.dataset.pdfPinBar = '1';
+    pinBarBtn.setAttribute('aria-label', '固定工具栏');
+    pinBarBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 1.5l5 5-1.6 1.1-2.2-.4-2.7 2.7.4 2.2L7.3 13.7 5 11.4 2 14.4l-.4-.4 3-3-2.3-2.3 1.6-1.1 2.2.4 2.7-2.7-.4-2.2z"/></svg>';
 
     const viewDetails = document.createElement('details');
     viewDetails.className = 'pdf-view-menu';
@@ -597,6 +611,12 @@ window.PdfReader = (() => {
     if (window.ReaderPromptsUI?.subscribe) promptUnsub = window.ReaderPromptsUI.subscribe(() => refreshPdfAiPop());
     aiDetails.addEventListener('toggle', () => { if (aiDetails.open) refreshPdfAiPop(); });
     aiDetails.append(aiSummary, aiPop);
+    if (quickPreview) {
+      // 快览态把低频入口收进「视图」弹层，保留所有原有事件引用，避免顶栏在窄栏里折行占阅读空间
+      const viewSep = document.createElement('div');
+      viewSep.className = 'pdf-view-sep';
+      viewPop.append(viewSep, noteBtn, bilingualBtn, aiDetails);
+    }
     if (embedded) {
       boxBtn.hidden = true;
       ttsBtn.hidden = true;
@@ -609,9 +629,13 @@ window.PdfReader = (() => {
       spreadBtn.hidden = true;
       fitPageBtn.hidden = true;
     }
-    toolGroup.append(searchBtn, noteBtn, bilingualBtn, viewDetails, aiDetails);
+    if (quickPreview) {
+      toolGroup.append(searchBtn, viewDetails, pinBarBtn);
+    } else {
+      toolGroup.append(searchBtn, noteBtn, bilingualBtn, viewDetails, aiDetails, pinBarBtn);
+    }
 
-    bar.append(navGroup, sep1, zoomGroup, spacer, toolGroup);
+    bar.append(navGroup, sep1, zoomGroup, sep2, spacer, toolGroup);
 
     // ---------- 2. 悬浮全文搜索栏 ----------
     const searchBar = document.createElement('div');
@@ -680,9 +704,10 @@ window.PdfReader = (() => {
     scrubberRange.className = 'rp-scrubber-range';
     scrubberRange.setAttribute('aria-label', 'PDF 阅读进度滑块');
     const scrubberEta = document.createElement('span');
-    scrubberEta.className = 'rp-scrubber-meta';
+    scrubberEta.className = 'rp-scrubber-meta rp-scrubber-eta';
     const footTtsBtn = embedded ? null : mkBtn('', '听书朗读当前 PDF', 'reader-foot-icon');
     if (footTtsBtn) {
+      footTtsBtn.classList.add('pdf-foot-tts');
       footTtsBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 9v3a1.5 1.5 0 0 0 1.5 1.5h.5V8.5H4.5A1.5 1.5 0 0 0 3 9zm10 0v3a1.5 1.5 0 0 1-1.5 1.5H11V8.5h.5A1.5 1.5 0 0 1 13 9zM3 9V8a5 5 0 0 1 10 0v1"/></svg>';
       footTtsBtn.onclick = () => void togglePdfTts();
     }
@@ -725,10 +750,29 @@ window.PdfReader = (() => {
     hotTop.className = 'rp-focus-hotspot-top';
     const hotBottom = document.createElement('div');
     hotBottom.className = 'rp-focus-hotspot-bottom';
-    hotTop.addEventListener('pointerenter', () => shell.classList.add('is-chrome-peek'));
-    bar.addEventListener('pointerleave', () => shell.classList.remove('is-chrome-peek'));
+    const canAutoHideBar = () => !prefs.pinBar && !barHovered && !viewDetails.open && !aiDetails.open && searchBar.hidden && !bar.contains(document.activeElement);
+    const showFloatingBar = (autoHideMs = 2000) => {
+      clearTimeout(barHideTimer);
+      shell.classList.add('is-bar-visible');
+      if (autoHideMs > 0) {
+        barHideTimer = setTimeout(() => {
+          if (canAutoHideBar()) shell.classList.remove('is-bar-visible');
+        }, autoHideMs);
+        barHideTimer?.unref?.();
+      }
+    };
+    const hideFloatingBarNow = () => {
+      clearTimeout(barHideTimer);
+      barHideTimer = null;
+      if (canAutoHideBar()) shell.classList.remove('is-bar-visible');
+    };
+    hotTop.addEventListener('pointerenter', () => { shell.classList.add('is-chrome-peek'); showFloatingBar(0); });
+    bar.addEventListener('pointerenter', () => { barHovered = true; showFloatingBar(0); });
+    bar.addEventListener('pointerleave', () => { barHovered = false; shell.classList.remove('is-chrome-peek'); showFloatingBar(900); });
     hotBottom.addEventListener('pointerenter', () => shell.classList.add('is-chrome-peek-bottom'));
-    scrubberBar.addEventListener('pointerleave', () => shell.classList.remove('is-chrome-peek-bottom'));
+    scrubberBar.addEventListener('pointerleave', () => { if (!scrubberDragging) shell.classList.remove('is-chrome-peek-bottom'); });
+    viewDetails.addEventListener('toggle', () => { if (viewDetails.open) showFloatingBar(0); else showFloatingBar(1200); });
+    aiDetails.addEventListener('toggle', () => { if (aiDetails.open) showFloatingBar(0); else showFloatingBar(1200); });
 
     const bilingualDrawer = document.createElement('aside');
     bilingualDrawer.className = 'pdf-bilingual-drawer';
@@ -921,7 +965,7 @@ window.PdfReader = (() => {
       if (currentIndex < 0) currentIndex = 0;
       pageInput.value = String(currentIndex + 1);
       if (totalPages > 0) pageInput.max = String(totalPages);
-      totalSpan.textContent = totalPages ? `/ ${totalPages} 页` : '页';
+      totalSpan.textContent = totalPages ? '/ ' + totalPages : '';
       prevBtn.disabled = currentIndex <= 0;
       nextBtn.disabled = !totalPages || currentIndex >= totalPages - 1;
       zoomVal.textContent = Math.round(currentScale * 100) + '%';
@@ -936,6 +980,9 @@ window.PdfReader = (() => {
       ttsBtn.textContent = pdfTts.active ? (pdfTts.paused ? '继续听' : '暂停听') : '听书';
       shell.classList.toggle('is-box-mode', boxMode);
       shell.classList.toggle('is-focus', !!prefs.focusMode);
+      shell.classList.toggle('is-bar-pinned', !!prefs.pinBar && !prefs.focusMode);
+      pinBarBtn.setAttribute('aria-pressed', String(!!prefs.pinBar));
+      pinBarBtn.title = prefs.pinBar ? '取消固定顶部工具栏' : '固定顶部工具栏';
       const themeNames = { auto: '跟随', paper: '纸感', dark: '深色', light: '原白', green: '护眼绿', eink: '墨水屏' };
       themeBtn.textContent = '主题:' + (themeNames[prefs.theme] || '跟随');
       shell.dataset.pdfTheme = resolveTheme(prefs.theme);
@@ -2128,8 +2175,20 @@ window.PdfReader = (() => {
     });
     scrubberRange.addEventListener('change', () => {
       scrubberTip.hidden = true;
+      scrubberDragging = false;
+      shell.classList.remove('is-scrubber-dragging');
       gotoPage(Number(scrubberRange.value) || 0);
     });
+    scrubberRange.addEventListener('pointerdown', () => {
+      scrubberDragging = true;
+      shell.classList.add('is-scrubber-dragging');
+    });
+    const endScrubberDrag = () => {
+      scrubberDragging = false;
+      shell.classList.remove('is-scrubber-dragging');
+    };
+    scrubberRange.addEventListener('pointerup', endScrubberDrag);
+    scrubberRange.addEventListener('blur', endScrubberDrag);
 
     zoomOutBtn.onclick = () => {
       prefs.fitMode = 'custom';
@@ -2185,6 +2244,11 @@ window.PdfReader = (() => {
       savePrefs(prefs);
       syncToolbar();
     };
+    pinBarBtn.onclick = () => {
+      prefs.pinBar = !prefs.pinBar;
+      savePrefs(prefs);
+      syncToolbar();
+    };
     boxBtn.onclick = () => {
       boxMode = !boxMode;
       hideSelPop();
@@ -2200,12 +2264,13 @@ window.PdfReader = (() => {
     };
     searchBtn.onclick = () => {
       searchBar.hidden = !searchBar.hidden;
-      if (!searchBar.hidden) { searchInput.focus(); searchInput.select(); }
+      if (!searchBar.hidden) { showFloatingBar(0); searchInput.focus(); searchInput.select(); }
     };
     searchClose.onclick = () => {
       searchBar.hidden = true;
       searchInput.value = '';
       void runSearch('');
+      showFloatingBar(1200);
     };
     let searchDebounce = null;
     searchInput.addEventListener('input', () => {
@@ -2262,6 +2327,11 @@ window.PdfReader = (() => {
     scrollEl.addEventListener('scroll', () => {
       hideSelPop();
       if (prefs.paginated) return;
+      const st = scrollEl.scrollTop;
+      const delta = st - lastScrollTop;
+      lastScrollTop = st;
+      if (delta > 12 && st > 24) hideFloatingBarNow();
+      else if (delta < -36 || (st <= 4 && delta < 0)) showFloatingBar(1800);
       clearTimeout(scrollSyncTimer);
       scrollSyncTimer = setTimeout(() => {
         const vis = detectVisiblePage();
@@ -2342,6 +2412,7 @@ window.PdfReader = (() => {
         e.preventDefault();
         e.stopPropagation();
         searchBar.hidden = false;
+        showFloatingBar(0);
         searchInput.focus();
         searchInput.select();
       } else if (e.altKey && e.key.toLowerCase() === 'f') {
@@ -2381,6 +2452,8 @@ window.PdfReader = (() => {
       setFocusMode: (v) => { prefs.focusMode = !!v; savePrefs(prefs); syncToolbar(); },
       setAutoCrop: (v) => { prefs.autoCrop = !!v; savePrefs(prefs); relayoutAll(); },
       setTheme: (th) => { prefs.theme = th; savePrefs(prefs); syncToolbar(); },
+      setPinBar: (v) => { prefs.pinBar = !!v; savePrefs(prefs); syncToolbar(); },
+      isQuickPreview: () => quickPreview,
       toggleParallel: (p) => parallel?.toggle(p),
       toggleTts: () => togglePdfTts(),
       renderPageThumbnail,
@@ -2402,6 +2475,7 @@ window.PdfReader = (() => {
       clearTimeout(scrollSyncTimer);
       clearTimeout(relayoutTimer);
       clearTimeout(searchDebounce);
+      clearTimeout(barHideTimer);
       observer?.disconnect();
       ro?.disconnect();
       renderedPages.forEach((entry) => { try { entry.task?.cancel?.(); } catch {} });
@@ -2424,6 +2498,7 @@ window.PdfReader = (() => {
 
     // ---------- 异步初始化 PDF.js ----------
     syncToolbar();
+    showFloatingBar(2200);
     (async () => {
       try {
         pdfjsLib = window.pdfjsLib || await window.VendorLoader.load('pdfjs');

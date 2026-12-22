@@ -1634,6 +1634,35 @@ const Viewer = (() => {
     const tab = currentTab();
     if (!tab || tab.dir) return;
     if (tab.lockedBook) return;
+    if(tab.retention==='preview'){const keep=document.createElement('button');keep.className='tb-btn';keep.textContent='保留标签';keep.dataset.shortcutAction='keep-tab';keep.onclick=()=>Shortcuts.execute('keep-tab',Shortcuts.context(tab));tabActions.appendChild(keep);}
+    if (tab.saveError) {
+      const recover = document.createElement('button'); recover.className = 'tb-btn save-recovery-button';
+      recover.textContent = tab.saveErrorCode === 'VERSION_CONFLICT' ? '保存冲突' : '保存失败';
+      recover.title = '查看磁盘版本、另存副本或明确覆盖'; recover.onclick = () => showSaveRecovery(tab);
+      tabActions.appendChild(recover);
+    }
+    const isPdfTab = !tab.reader && /\.pdf$/i.test(String(tab.name || tab.path || ''));
+    if (isPdfTab) {
+      // PDF 隐藏面包屑栏释放纵向阅读空间（.file-actions:empty 自动 display:none）；远程 PDF 保留返回远程入口
+      const { remoteInfo } = buildFileBreadcrumb(tab.path, tab.name);
+      if (!remoteInfo) return;
+      const serverName = window.RemotePanel?.getSessionName?.(remoteInfo.sid) || 'SSH';
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'vt-btn remote-back-btn';
+      backBtn.dataset.editorShortcut = 'back-to-remote';
+      backBtn.title = '返回远程服务器（' + serverName + '）';
+      backBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3.5L6 8l4.5 4.5"/></svg>';
+      const srv = document.createElement('span');
+      srv.className = 'remote-back-srv';
+      srv.textContent = serverName;
+      const lbl = document.createElement('span');
+      lbl.textContent = '返回远程';
+      backBtn.append(srv, lbl);
+      backBtn.onclick = (e) => { e.stopPropagation(); window.App?.setTool?.('remote'); };
+      fileActions.prepend(backBtn);
+      return;
+    }
     const filePath = document.createElement('div');
     filePath.className = 'file-actions-path';
     filePath.title = tab.path;
@@ -1745,13 +1774,6 @@ const Viewer = (() => {
     }
     const acts = document.createElement('div');
     acts.className = 'ed-actions';
-    if(tab.retention==='preview'){const keep=document.createElement('button');keep.className='tb-btn';keep.textContent='保留标签';keep.dataset.shortcutAction='keep-tab';keep.onclick=()=>Shortcuts.execute('keep-tab',Shortcuts.context(tab));tabActions.appendChild(keep);}
-    if (tab.saveError) {
-      const recover = document.createElement('button'); recover.className = 'tb-btn save-recovery-button';
-      recover.textContent = tab.saveErrorCode === 'VERSION_CONFLICT' ? '保存冲突' : '保存失败';
-      recover.title = '查看磁盘版本、另存副本或明确覆盖'; recover.onclick = () => showSaveRecovery(tab);
-      tabActions.appendChild(recover);
-    }
 
     if(tab.reader){
       const label=document.createElement('span');label.className='reader-tab-label';label.textContent='只读阅读';acts.append(label);

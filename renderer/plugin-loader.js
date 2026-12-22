@@ -2752,7 +2752,7 @@ function countPdfPagesFromBuffer(buffer) {
 
 MI.registerRenderer(['pdf'], ({ path, buffer }) => {
   if (window.PdfReader?.mount) {
-    return window.PdfReader.mount({ path, buffer });
+    return window.PdfReader.mount({ path, buffer, quickPreview: !window.ReadingSpace?.isActive?.() });
   }
   const shell = document.createElement('div');
   shell.className = 'pdf-reader-shell';
