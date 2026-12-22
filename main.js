@@ -2242,8 +2242,8 @@ ipcMain.handle('browser:view-hide', async (event, options) => {
   }
   const view = bwView || browserTabViews.active;
   let image = null, timer;
-  // 收紧单次抓拍超时到 100ms，绝不阻塞菜单弹出；超时直接摘除原生视图让位
-  const CAPTURE_TIMEOUT_MS = 100;
+  // 收紧单次抓拍超时到 80ms，绝不阻塞菜单弹出；超时直接摘除原生视图让位
+  const CAPTURE_TIMEOUT_MS = 80;
   bwActiveSnapshotRevision = revision;
   if (view && isWcAlive(view.webContents)) {
     try {
@@ -2253,7 +2253,14 @@ ipcMain.handle('browser:view-hide', async (event, options) => {
         return shot && !shot.isEmpty() ? shot : null;
       };
       const shot = await Promise.race([captureOnce(), new Promise(resolve => { timer = setTimeout(() => resolve(null), CAPTURE_TIMEOUT_MS); })]);
-      if (shot && !shot.isEmpty()) image = shot.toDataURL();
+      if (shot && !shot.isEmpty()) {
+        try {
+          const jpg = typeof shot.toJPEG === 'function' ? shot.toJPEG(85) : null;
+          image = (jpg && jpg.length) ? ('data:image/jpeg;base64,' + jpg.toString('base64')) : shot.toDataURL();
+        } catch {
+          image = shot.toDataURL();
+        }
+      }
     } catch {} finally {
       clearTimeout(timer);
       if (bwActiveSnapshotRevision === revision) bwActiveSnapshotRevision = 0;

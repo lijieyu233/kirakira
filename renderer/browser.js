@@ -2118,19 +2118,75 @@ const BrowserPanel = (() => {
   let overlayHideInFlight = false;
   let overlayRevision=0,overlayImage=null;
   function clearOverlayImage(){overlayRevision++;overlayImage?.remove();overlayImage=null;}
+  // 原子显现闸门：浮层与原生 WebContentsView 重叠时，先 opacity:0 持有（pointer-events:none），
+  // 等主进程确认摘除原生视图后再一次性释放，避免「先被浏览器切半遮挡再弹出」。
+  const heldOverlayEls = new Set();
+  let holdReleaseTimer = null;
+  let holdBlockedRevision = -1; // 本次摘除已失败/兜底超时：同一浮层周期内不再重挂，避免 MutationObserver 自激循环
+  const HOLD_EXCLUDE_IDS = new Set(['toolbar', 'tool-strip']);
+  const HOLD_EXCLUDE_CLASSES = ['resize-drag-overlay', 'study-center-drag-overlay', 'editor-pane-drag-overlay'];
+  const isHoldableOverlay = (el) => !!el && !HOLD_EXCLUDE_IDS.has(el.id) && !HOLD_EXCLUDE_CLASSES.some(c => el.classList?.contains(c));
+  function collectOverlappingOverlays() {
+    const out = new Set();
+    for (const sel of OVERLAY_SELECTORS) {
+      try {
+        for (const el of document.querySelectorAll(sel)) {
+          if (isOverlayEffectivelyHidden(el)) continue;
+          if (!overlapsBrowserView(el)) continue;
+          out.add(el);
+        }
+      } catch {}
+    }
+    try {
+      if (dshPopoverOpen()) {
+        const pop = document.getElementById('ai-dsh-popover');
+        if (pop) out.add(pop);
+      }
+    } catch {}
+    return [...out];
+  }
+  function releaseHeldOverlays() {
+    if (holdReleaseTimer) { clearTimeout(holdReleaseTimer); holdReleaseTimer = null; }
+    for (const el of heldOverlayEls) {
+      if (el.classList?.contains('bw-overlay-awaiting-detach')) el.classList.remove('bw-overlay-awaiting-detach');
+    }
+    heldOverlayEls.clear();
+  }
+  // 摘除失败/兜底超时释放：记录本次浮层周期已放弃持有，防止类名移除触发 MutationObserver 后再次挂上形成死循环。
+  function abandonHeldOverlays() {
+    releaseHeldOverlays();
+    if (!nativeDetachedConfirmed && visible && overlayOpen()) holdBlockedRevision = overlayRevision;
+  }
+  function holdOverlappingOverlays() {
+    if (nativeDetachedConfirmed || holdBlockedRevision === overlayRevision) return;
+    for (const el of collectOverlappingOverlays()) {
+      if (!isHoldableOverlay(el)) continue;
+      // 仅在类不存在时添加：classList.add 对已存在的类仍会写属性，触发 overlayMo → syncOverlay 自激循环。
+      if (!el.classList.contains('bw-overlay-awaiting-detach')) el.classList.add('bw-overlay-awaiting-detach');
+      heldOverlayEls.add(el);
+    }
+    if (heldOverlayEls.size > 0 && !holdReleaseTimer) {
+      holdReleaseTimer = setTimeout(() => { holdReleaseTimer = null; abandonHeldOverlays(); }, 220);
+      holdReleaseTimer.unref?.();
+    }
+  }
   function forceDetachNativeView(focus = false) {
     const b = B();
     cancelCollapseHide(); // 显式摘除优先于塌陷防抖
     nativeMounted = false;
     lastSentBounds = null;
-    if (!b) { nativeDetachedConfirmed = true; return; }
+    if (!b) { nativeDetachedConfirmed = true; releaseHeldOverlays(); return; }
     overlayHideInFlight = true;
     const opts = focus ? { snapshot: false, focus: true } : { snapshot: false };
-    Promise.resolve(b.viewHide(opts)).then(() => {
+    let req;
+    try { req = Promise.resolve(b.viewHide(opts)); } catch (err) { req = Promise.reject(err); }
+    req.then(() => {
       overlayHideInFlight = false;
       if (!nativeMounted) nativeDetachedConfirmed = true;
+      releaseHeldOverlays();
     }).catch(() => {
       overlayHideInFlight = false;
+      abandonHeldOverlays();
     });
   }
   function waitSnapshotPainted(img) {
@@ -2138,7 +2194,7 @@ const BrowserPanel = (() => {
     const decoded = typeof img?.decode === 'function'
       ? Promise.race([
           img.decode().catch(() => {}),
-          new Promise(resolve => setTimeout(resolve, 60)),
+          new Promise(resolve => setTimeout(resolve, 40)),
         ])
       : Promise.resolve();
     return decoded.then(() => new Promise(resolve => {
@@ -2155,11 +2211,13 @@ const BrowserPanel = (() => {
     if (editorCollapsed()) {
       clearOverlayImage();
       overlayHid = false;
+      releaseHeldOverlays();
       forceDetachNativeView();
     } else if (overlayOpen()) {
       syncOverlay();
     } else {
       overlayHid = false;
+      releaseHeldOverlays();
       const tab = tabStore?.active;
       mountView(tab && !mountedTabs.has(tab.id) ? tab.url : null, false);
     }
@@ -2167,9 +2225,15 @@ const BrowserPanel = (() => {
 
   function syncOverlay() {
     if (uiBatchDepth > 0) { uiBatchSyncOverlay = true; return; }
-    if (!visible || !hasPage || editorCollapsed() || activeLoadError()) return;
-    const b = B(); if (!b) return;
+    if (!visible || !hasPage || editorCollapsed() || activeLoadError()) {
+      if (heldOverlayEls.size > 0) releaseHeldOverlays();
+      holdBlockedRevision = -1;
+      return;
+    }
+    const b = B(); if (!b) { if (heldOverlayEls.size > 0) releaseHeldOverlays(); return; }
     if (overlayOpen()) {
+      // 原生视图尚未确认摘除：立即同步隐藏所有与网页重叠的浮层，直到主进程确认后再原子显现
+      if (!nativeDetachedConfirmed) holdOverlappingOverlays();
       // 立即作废一切在途的 mountView 异步回调，防止旧 viewOpen 后发先至重新盖住弹窗/菜单
       mountSeq++;
       const immediateKind = visualizationOpen() ? 'visualization' : (dragOverlayOpen() ? 'drag' : null);
@@ -2187,26 +2251,36 @@ const BrowserPanel = (() => {
         lastSentBounds = null;
         overlayHideInFlight = true;
         const revision = ++overlayRevision;
+        holdBlockedRevision = -1; // 新一次摘除周期：允许重新持有重叠浮层
         const wantFocus = !themePickerOpen() && !proxySettingsOpen() && !biliPurifyOpen() && (!ddEl || ddEl.classList.contains('hidden'));
+        const callViewHide = (opts) => {
+          try { return Promise.resolve(b.viewHide(opts)); }
+          catch (err) { return Promise.reject(err); }
+        };
         const sendStage2Hide = () => {
-          if (!visible || !overlayOpen() || nativeDetachedConfirmed) return;
+          if (!visible || !overlayOpen() || nativeDetachedConfirmed) { releaseHeldOverlays(); return; }
           overlayHideInFlight = true;
-          Promise.resolve(b.viewHide({ snapshot: false, focus: wantFocus })).then(() => {
+          callViewHide({ snapshot: false, focus: wantFocus }).then(() => {
             overlayHideInFlight = false;
             if (!nativeMounted) nativeDetachedConfirmed = true;
+            releaseHeldOverlays();
           }).catch(() => {
             overlayHideInFlight = false;
+            abandonHeldOverlays();
           });
         };
-        Promise.resolve(b.viewHide({ snapshot: true, deferDetach: true, focus: wantFocus })).then(async result => {
+        callViewHide({ snapshot: true, deferDetach: true, focus: wantFocus }).then(async result => {
           overlayHideInFlight = false;
           if (result?.detached !== false) {
             if (!nativeMounted) nativeDetachedConfirmed = true;
+            releaseHeldOverlays();
           }
           if (revision !== overlayRevision || !visible || !overlayHid || !overlayOpen()) {
             // 即使期间 revision 变更，只要此刻浮层仍开着且主进程尚未摘除视图，必须补发二阶段摘除
             if (result?.detached === false && visible && overlayOpen() && !nativeDetachedConfirmed) {
               sendStage2Hide();
+            } else {
+              releaseHeldOverlays();
             }
             return;
           }
@@ -2222,7 +2296,7 @@ const BrowserPanel = (() => {
             if (result.detached === false) {
               // 等快照解码绘制到背景层后再摘除 WebContentsView，彻底消除露底黑闪
               await waitSnapshotPainted(img);
-              if (!visible || !overlayOpen() || nativeDetachedConfirmed) return;
+              if (!visible || !overlayOpen() || nativeDetachedConfirmed) { releaseHeldOverlays(); return; }
               sendStage2Hide();
             }
           } else if (result?.detached === false) {
@@ -2232,6 +2306,8 @@ const BrowserPanel = (() => {
           overlayHideInFlight = false;
           if (visible && overlayOpen() && !nativeDetachedConfirmed) {
             sendStage2Hide();
+          } else {
+            abandonHeldOverlays();
           }
         });
       } else if (!nativeDetachedConfirmed && !overlayHideInFlight) {
@@ -2239,6 +2315,8 @@ const BrowserPanel = (() => {
         forceDetachNativeView();
       }
     } else if (overlayHid) {
+      releaseHeldOverlays();
+      holdBlockedRevision = -1;
       overlayHid = false;
       overlayRevision++; // 作废未落地的旧隐藏截图回调，但保留当前已贴上的快照直到原生视图重新挂回，消除空底闪烁
       if (shouldMountNativeView()) {
@@ -2246,6 +2324,9 @@ const BrowserPanel = (() => {
       } else {
         clearOverlayImage();
       }
+    } else if (heldOverlayEls.size > 0) {
+      // 快速开闭浮层等场景：无 overlayHid 可清，也需释放残留的隐藏态
+      releaseHeldOverlays();
     }
   }
 
@@ -3190,6 +3271,7 @@ const BrowserPanel = (() => {
     // 否则用户切去写代码会发现侧栏不见了、还以为是自己误触。
     if(immersive)setImmersive(false);
     overlayHid = false; // 面板隐藏本身就摘了 view，状态复位
+    releaseHeldOverlays();
     cancelCollapseHide();
     nativeMounted = false;
     nativeDetachedConfirmed = true;
@@ -5023,9 +5105,9 @@ const BrowserPanel = (() => {
     observeOverlayAttr(document.getElementById('ctx-menu'), ['class', 'hidden', 'style']);
     observeOverlayAttr(document.getElementById('ctx-submenu'), ['class', 'hidden', 'style']);
     observeOverlayAttr(ddEl, ['class', 'hidden']);
-    observeOverlayAttr(document.getElementById('bw-proxy-settings'), ['hidden', 'class']);
-    observeOverlayAttr(document.getElementById('bw-downloads-panel'), ['hidden', 'class']);
-    observeOverlayAttr(document.getElementById('bw-bili-purify-panel'), ['hidden', 'class']);
+    observeOverlayAttr(document.getElementById('bw-proxy-settings'), ['hidden', 'class', 'style']);
+    observeOverlayAttr(document.getElementById('bw-downloads-panel'), ['hidden', 'class', 'style']);
+    observeOverlayAttr(document.getElementById('bw-bili-purify-panel'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('theme-menu'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('space-switcher-menu'), ['hidden', 'class', 'style']);
     const swOverlay = document.getElementById('space-switcher-overlay');

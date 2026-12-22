@@ -783,6 +783,148 @@ async function testDom(name, fn, options) {
     assert.equal(calls.filter(c => c.op === 'open').length, 1, '点击重试触发 viewOpen 恢复网页');
   });
 
+  const waitUntil = async (cond, ms = 1200) => {
+    const t0 = Date.now();
+    while (!cond() && Date.now() - t0 < ms) await new Promise(r => setTimeout(r, 10));
+  };
+
+  await testDom('两阶段 deferDetach：打开瞬间挂 bw-overlay-awaiting-detach，阶段2返回前保持、返回后立即释放且快照仍在背景层', async f => {
+    const { w, d, q, setViewRect } = f;
+    w.BrowserPanel.show();
+    w.BrowserPanel.go('https://overlay-gate.test');
+    await tick();
+    setViewRect({ x: 240, y: 72, left: 240, top: 72, right: 1200, bottom: 820, width: 960, height: 748 });
+    const viewEl = q('#browser-view');
+    const panel = q('#bw-downloads-panel');
+    assert(panel, '#bw-downloads-panel 应存在');
+    Object.defineProperty(panel, 'getBoundingClientRect', {
+      value: () => ({ left: 600, top: 100, right: 900, bottom: 500, width: 300, height: 400 }),
+      configurable: true,
+    });
+    const hideCalls = [];
+    let resolveStage1, resolveStage2;
+    const origHide = w.myIDE.browser.viewHide;
+    w.myIDE.browser.viewHide = (opts) => {
+      hideCalls.push(opts);
+      if (opts?.snapshot && opts?.deferDetach) return new Promise(r => { resolveStage1 = r; });
+      if (opts?.snapshot === false) return new Promise(r => { resolveStage2 = r; });
+      return Promise.resolve({ ok: true, image: null, detached: true });
+    };
+    try {
+      panel.hidden = false;
+      await tick();
+      assert.equal(hideCalls.length, 1, '打开时只发一阶段快照 viewHide');
+      assert(panel.classList.contains('bw-overlay-awaiting-detach'), '阶段1未 resolve 前浮层已同步挂起');
+      resolveStage1({ ok: true, image: 'data:image/png;base64,iVBORw0KGgo=', detached: false });
+      await waitUntil(() => hideCalls.length >= 2);
+      assert.equal(hideCalls.length, 2, '快照绘制后发出二阶段摘除');
+      assert.equal(hideCalls[1].snapshot, false, '阶段2为无快照摘除');
+      assert(panel.classList.contains('bw-overlay-awaiting-detach'), '阶段2 viewHide 返回前浮层保持隐藏');
+      assert(viewEl.querySelector('.bw-overlay-snapshot'), '快照已贴入背景层');
+      resolveStage2({ ok: true, image: null, detached: true });
+      await tick(); await tick();
+      assert(!panel.classList.contains('bw-overlay-awaiting-detach'), '阶段2返回后立即移除 awaiting 类');
+      assert(viewEl.querySelector('.bw-overlay-snapshot'), '浮层仍开着时快照保留在背景层');
+    } finally {
+      w.myIDE.browser.viewHide = origHide;
+      panel.hidden = true;
+    }
+  });
+
+  await testDom('原生视图已确认摘除后再打开第二个重叠浮层（#ctx-menu）不挂 bw-overlay-awaiting-detach', async f => {
+    const { w, d, q, setViewRect } = f;
+    w.BrowserPanel.show();
+    w.BrowserPanel.go('https://overlay-gate-second.test');
+    await tick();
+    setViewRect({ x: 240, y: 72, left: 240, top: 72, right: 1200, bottom: 820, width: 960, height: 748 });
+    const panel = q('#bw-downloads-panel');
+    Object.defineProperty(panel, 'getBoundingClientRect', {
+      value: () => ({ left: 600, top: 100, right: 900, bottom: 500, width: 300, height: 400 }),
+      configurable: true,
+    });
+    const ctx = q('#ctx-menu');
+    assert(ctx, '#ctx-menu 应存在');
+    Object.defineProperty(ctx, 'getBoundingClientRect', {
+      value: () => ({ left: 500, top: 150, right: 700, bottom: 350, width: 200, height: 200 }),
+      configurable: true,
+    });
+    const hideCalls = [];
+    const origHide = w.myIDE.browser.viewHide;
+    w.myIDE.browser.viewHide = async (opts) => {
+      hideCalls.push(opts);
+      if (opts?.snapshot && opts?.deferDetach) return { ok: true, image: 'data:image/png;base64,iVBORw0KGgo=', detached: false };
+      return { ok: true, image: null, detached: true };
+    };
+    try {
+      panel.hidden = false;
+      await waitUntil(() => hideCalls.length >= 2);
+      await tick(); await tick();
+      assert(!panel.classList.contains('bw-overlay-awaiting-detach'), '首个浮层在确认摘除后已释放');
+      const before = hideCalls.length;
+      ctx.classList.remove('hidden');
+      await tick();
+      assert(!ctx.classList.contains('bw-overlay-awaiting-detach'), '已确认摘除后再开的第二个重叠浮层不挂 awaiting 类');
+      assert.equal(hideCalls.length, before, '已摘除时不再重复发 viewHide');
+    } finally {
+      w.myIDE.browser.viewHide = origHide;
+      ctx.classList.add('hidden');
+      panel.hidden = true;
+    }
+  });
+
+  await testDom('非重叠局部浮层打开时既不触发 viewHide 也不挂 bw-overlay-awaiting-detach', async f => {
+    const { w, d, q, calls, setViewRect } = f;
+    w.BrowserPanel.show();
+    w.BrowserPanel.go('https://overlay-gate-nonoverlap.test');
+    await tick();
+    setViewRect({ x: 240, y: 72, left: 240, top: 72, right: 1200, bottom: 820, width: 960, height: 748 });
+    let menu = q('#theme-menu');
+    if (!menu) {
+      menu = d.createElement('div');
+      menu.id = 'theme-menu';
+      menu.hidden = true;
+      d.body.append(menu);
+    }
+    Object.defineProperty(menu, 'getBoundingClientRect', {
+      value: () => ({ left: 1250, top: 42, right: 1480, bottom: 400, width: 230, height: 358 }),
+      configurable: true,
+    });
+    calls.length = 0;
+    menu.hidden = false;
+    await tick(); await tick();
+    assert.equal(calls.filter(c => c.op === 'hide').length, 0, '非重叠局部浮层不触发 viewHide');
+    assert(!menu.classList.contains('bw-overlay-awaiting-detach'), '非重叠局部浮层不挂 awaiting 类');
+    menu.hidden = true;
+    await tick();
+  });
+
+  await testDom('viewHide 抛错/拒绝时浮层不会永久卡在 bw-overlay-awaiting-detach', async f => {
+    const { w, d, q, setViewRect } = f;
+    w.BrowserPanel.show();
+    w.BrowserPanel.go('https://overlay-gate-reject.test');
+    await tick();
+    setViewRect({ x: 240, y: 72, left: 240, top: 72, right: 1200, bottom: 820, width: 960, height: 748 });
+    const panel = q('#bw-downloads-panel');
+    Object.defineProperty(panel, 'getBoundingClientRect', {
+      value: () => ({ left: 600, top: 100, right: 900, bottom: 500, width: 300, height: 400 }),
+      configurable: true,
+    });
+    const origHide = w.myIDE.browser.viewHide;
+    w.myIDE.browser.viewHide = () => new Promise((_, reject) => { setTimeout(() => reject(new Error('boom')), 15); });
+    try {
+      panel.hidden = false;
+      await tick();
+      assert(panel.classList.contains('bw-overlay-awaiting-detach'), '打开时先挂起等待摘除确认');
+      await new Promise(r => setTimeout(r, 80));
+      assert(!panel.classList.contains('bw-overlay-awaiting-detach'), 'viewHide 拒绝后已释放，不会永久卡住');
+      await new Promise(r => setTimeout(r, 40));
+      assert(!panel.classList.contains('bw-overlay-awaiting-detach'), '释放后不会因 MutationObserver 再次挂上');
+    } finally {
+      w.myIDE.browser.viewHide = origHide;
+      panel.hidden = true;
+    }
+  });
+
   console.log('浏览器遮挡与新标签页 DOM ' + passed + ' 通过 / 0 失败');
 })().catch(error => {
   console.error(error.stack || error);
