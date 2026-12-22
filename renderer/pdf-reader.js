@@ -1513,6 +1513,7 @@ window.PdfReader = (() => {
       }
       if (!embedded) {
         window.Reader?.syncPdfProgress?.(path, currentIndex, totalPages || null);
+        window.Outline?.followPdfPage?.(path, currentIndex, totalPages || 0);
         window.ReadingSpace?.notifyLocationChanged?.({
           bookPath: path,
           bookTitle: path.split(/[\\/]/).pop().replace(/\.pdf$/i, ''),
@@ -2340,6 +2341,7 @@ window.PdfReader = (() => {
           syncToolbar();
           if (!embedded) {
             window.Reader?.syncPdfProgress?.(path, currentIndex, totalPages || null);
+            window.Outline?.followPdfPage?.(path, currentIndex, totalPages || 0);
             window.ReadingSpace?.notifyLocationChanged?.({
               bookPath: path,
               bookTitle: path.split(/[\\/]/).pop().replace(/\.pdf$/i, ''),
@@ -2606,6 +2608,7 @@ window.PdfReader = (() => {
             }
           } catch {}
           window.Reader?.syncPdfProgress?.(path, currentIndex, totalPages);
+          window.Outline?.refreshPdf?.(path);
         }
         if (currentIndex > 0 && slotEls[currentIndex]) {
           slotEls[currentIndex].scrollIntoView?.({ block: 'start' });

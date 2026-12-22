@@ -451,6 +451,60 @@ async function runTest(name, fn, mountOptions) {
     console.log('PASS 契约检查：顶栏/进度条悬浮定位、PDF 隐藏面包屑且保留「保留标签」');
   }
 
+  {
+    const mkOutlineEnv = (pdfPath, total, toc) => {
+      const dom = new JSDOM('<!doctype html><html><body><div id="panel-outline"><div class="panel-title">大纲</div><div id="outline"></div></div><div id="viewer"></div></body></html>', { url: 'https://myide.test', runScripts: 'outside-only' });
+      const w = dom.window, d = w.document, jumped = [];
+      let curPage = 0;
+      const shell = d.createElement('div'); shell.className = 'pdf-reader-shell'; shell.dataset.pdfPath = pdfPath;
+      shell.__pdfApi = { getTotalPages: () => total, getCurrentPage: () => curPage, getOutline: () => toc, gotoPage: (i) => { curPage = i; jumped.push(i); }, renderPageThumbnail: async () => false };
+      d.getElementById('viewer').appendChild(shell);
+      const tab = { id: 't-pdf', name: 'demo.pdf', path: pdfPath, editRevision: 1 };
+      w.Viewer = { activeTab: tab }; w.Modal = { stack: [] }; w.MI = { toast() {}, copyText() {} };
+      w.eval(readRenderer('outline.js'));
+      return { w, d, tab, jumped, close: () => w.close() };
+    };
+
+    // 1. 无 bookId、无原生目录的普通 PDF：显示页码网格 + 快捷翻页 + 跟随 + 过滤
+    const e1 = mkOutlineEnv('D:/docs/plain.pdf', 3, []);
+    try {
+      await e1.w.Outline.refresh(e1.tab);
+      const cards = e1.d.querySelectorAll('.ol-pdf-page-card');
+      assert.equal(cards.length, 3, '普通 PDF 应渲染 3 张页码卡');
+      assert(e1.d.querySelector('.ol-pdf-total').textContent.includes('3'), '显示总页数');
+      cards[1].click();
+      assert.equal(e1.jumped.at(-1), 1, '点击第 2 页卡片跳转 index=1');
+      assert(cards[1].classList.contains('active'), '第 2 页高亮');
+      e1.d.querySelector('[data-ol-pdf-next]').click();
+      assert.equal(e1.jumped.at(-1), 2, '点击下一页跳转 index=2');
+      const inp = e1.d.querySelector('.ol-pdf-input');
+      inp.value = '1'; inp.dispatchEvent(new e1.w.Event('change'));
+      assert.equal(e1.jumped.at(-1), 0, '输入页码 1 跳转 index=0');
+      e1.w.Outline.followPdfPage('D:/docs/plain.pdf', 2, 3);
+      assert(cards[2].classList.contains('active') && inp.value === '3', 'followPdfPage 同步高亮与页码');
+      const search = e1.d.querySelector('#outline-search');
+      search.value = '2'; search.dispatchEvent(new e1.w.Event('input'));
+      const vis = [...cards].filter((c) => !c.classList.contains('ol-hidden'));
+      assert.equal(vis.length, 1 && Number(vis[0].dataset.pdfPage) === 1 ? 1 : -1, '输入 2 仅保留第 2 页');
+    } finally { e1.close(); }
+    passed++; console.log('PASS 大纲 PDF 换页：无目录普通 PDF 页码网格、翻页、输入直跳、跟随与过滤');
+
+    // 2. 自带原生目录的 PDF：默认目录视图 + 切换页面网格
+    const e2 = mkOutlineEnv('D:/docs/toc.pdf', 3, [{ title: '第一章', pageIndex: 0, items: [{ title: '1.1 小节', pageIndex: 2 }] }]);
+    try {
+      await e2.w.Outline.refresh(e2.tab);
+      const rows = e2.d.querySelectorAll('.pdf-outline-row');
+      assert.equal(rows.length, 2, '有目录 PDF 默认显示目录视图');
+      rows[1].click();
+      assert.equal(e2.jumped.at(-1), 2, '点击目录项跳转对应页');
+      e2.d.querySelector('[data-ol-pdf-mode="pages"]').click();
+      assert.equal(e2.d.querySelectorAll('.ol-pdf-page-card').length, 3, '切换到页面视图后显示 3 张卡片');
+      e2.d.querySelectorAll('.ol-pdf-page-card')[0].click();
+      assert.equal(e2.jumped.at(-1), 0, '切换页面视图后仍可点击换页');
+    } finally { e2.close(); }
+    passed++; console.log('PASS 大纲 PDF 换页：有目录 PDF 默认目录跳转与「目录/页面」切换');
+  }
+
   console.log('PDF 阅读器 ' + passed + ' 通过 / 0 失败');
 })().catch((err) => {
   console.error(err);
