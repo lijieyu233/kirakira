@@ -547,11 +547,21 @@ img.zoomable:hover { opacity: .88; }
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-hover circle,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-hover ellipse,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-hover path,
+.lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-hover line,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="cluster"].mmd-ix-hover > rect {
   stroke: ${ixSel} !important; stroke-width: 2.2px !important;
 }
-.lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="edge"].mmd-ix-hover {
+.lightbox .lb-svg-card svg.mmd-ix-ready path[data-mmd-ix-kind="edge"].mmd-ix-hover,
+.lightbox .lb-svg-card svg.mmd-ix-ready line[data-mmd-ix-kind="edge"].mmd-ix-hover {
   stroke: ${ixSel} !important; stroke-width: 2.8px !important;
+}
+.lightbox .lb-svg-card svg.mmd-ix-ready text.messageText.mmd-ix-hover,
+.lightbox .lb-svg-card svg.mmd-ix-ready text.er.relationshipLabel.mmd-ix-hover {
+  fill: ${ixSel} !important; stroke: none !important; font-weight: 600;
+}
+.lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-hover span,
+.lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-hover p {
+  color: ${ixSel} !important; fill: ${ixSel} !important;
 }
 .lightbox .lb-svg-card svg.mmd-ix-ready .mmd-ix-dim {
   opacity: .14 !important; transition: opacity .16s ease;
@@ -564,6 +574,7 @@ img.zoomable:hover { opacity: .88; }
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-selected circle,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-selected ellipse,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-selected path,
+.lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-selected line,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="cluster"].mmd-ix-selected > rect,
 .lightbox .lb-svg-card svg.mmd-ix-ready rect.actor.mmd-ix-selected,
 .lightbox .lb-svg-card svg.mmd-ix-ready .mmd-ix-selected > rect.actor {
@@ -575,6 +586,7 @@ img.zoomable:hover { opacity: .88; }
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-up circle,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-up ellipse,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-up path,
+.lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-up line,
 .lightbox .lb-svg-card svg.mmd-ix-ready rect.actor.mmd-ix-up,
 .lightbox .lb-svg-card svg.mmd-ix-ready .mmd-ix-up > rect.actor {
   stroke: ${ixUp} !important; stroke-width: 2.4px !important;
@@ -585,6 +597,7 @@ img.zoomable:hover { opacity: .88; }
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-down circle,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-down ellipse,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-down path,
+.lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-down line,
 .lightbox .lb-svg-card svg.mmd-ix-ready rect.actor.mmd-ix-down,
 .lightbox .lb-svg-card svg.mmd-ix-ready .mmd-ix-down > rect.actor {
   stroke: ${ixDown} !important; stroke-width: 2.4px !important;
@@ -595,6 +608,7 @@ img.zoomable:hover { opacity: .88; }
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-both circle,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-both ellipse,
 .lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-both path,
+.lightbox .lb-svg-card svg.mmd-ix-ready [data-mmd-ix-kind="node"].mmd-ix-both line,
 .lightbox .lb-svg-card svg.mmd-ix-ready rect.actor.mmd-ix-both,
 .lightbox .lb-svg-card svg.mmd-ix-ready .mmd-ix-both > rect.actor {
   stroke: ${ixBoth} !important; stroke-width: 2.4px !important;
@@ -608,9 +622,11 @@ img.zoomable:hover { opacity: .88; }
 .lightbox .lb-svg-card svg.mmd-ix-ready line[data-mmd-ix-kind="edge"].mmd-ix-down { stroke: ${ixDown} !important; stroke-width: 2.5px !important; }
 .lightbox .lb-svg-card svg.mmd-ix-ready path[data-mmd-ix-kind="edge"].mmd-ix-both,
 .lightbox .lb-svg-card svg.mmd-ix-ready line[data-mmd-ix-kind="edge"].mmd-ix-both { stroke: ${ixBoth} !important; stroke-width: 2.5px !important; }
+.lightbox .lb-svg-card svg.mmd-ix-ready line.actor-line.mmd-ix-hover { stroke: ${ixSel} !important; stroke-width: 1.6px !important; }
 .lightbox .lb-svg-card svg.mmd-ix-ready line.actor-line.mmd-ix-selected { stroke: ${ixSel} !important; stroke-width: 1.8px !important; }
 .lightbox .lb-svg-card svg.mmd-ix-ready line.actor-line.mmd-ix-up { stroke: ${ixUp} !important; stroke-width: 1.6px !important; }
 .lightbox .lb-svg-card svg.mmd-ix-ready line.actor-line.mmd-ix-down { stroke: ${ixDown} !important; stroke-width: 1.6px !important; }
+.lightbox .lb-svg-card svg.mmd-ix-ready line.actor-line.mmd-ix-both { stroke: ${ixBoth} !important; stroke-width: 1.6px !important; }
 .lightbox .lb-svg-card svg.mmd-ix-ready .mmd-ix-flow {
   stroke-dasharray: 8 5 !important;
   animation: mmd-ix-flow .95s linear infinite;
@@ -625,15 +641,20 @@ img.zoomable:hover { opacity: .88; }
 .lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-selected .labelBkg { background: ${mixColors(ixSel, t.bg, 0.16)} !important; border-radius: 4px; }
 .lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-up span,
 .lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-up p,
-.lightbox .lb-svg-card svg.mmd-ix-ready text.messageText.mmd-ix-up { color: ${ixUp} !important; fill: ${ixUp} !important; font-weight: 600; }
+.lightbox .lb-svg-card svg.mmd-ix-ready text.messageText.mmd-ix-up,
+.lightbox .lb-svg-card svg.mmd-ix-ready text.er.relationshipLabel.mmd-ix-up { color: ${ixUp} !important; fill: ${ixUp} !important; stroke: none !important; font-weight: 600; }
 .lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-down span,
 .lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-down p,
-.lightbox .lb-svg-card svg.mmd-ix-ready text.messageText.mmd-ix-down { color: ${ixDown} !important; fill: ${ixDown} !important; font-weight: 600; }
+.lightbox .lb-svg-card svg.mmd-ix-ready text.messageText.mmd-ix-down,
+.lightbox .lb-svg-card svg.mmd-ix-ready text.er.relationshipLabel.mmd-ix-down { color: ${ixDown} !important; fill: ${ixDown} !important; stroke: none !important; font-weight: 600; }
 .lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-both span,
-.lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-both p { color: ${ixBoth} !important; fill: ${ixBoth} !important; font-weight: 600; }
+.lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-both p,
+.lightbox .lb-svg-card svg.mmd-ix-ready text.messageText.mmd-ix-both,
+.lightbox .lb-svg-card svg.mmd-ix-ready text.er.relationshipLabel.mmd-ix-both { color: ${ixBoth} !important; fill: ${ixBoth} !important; stroke: none !important; font-weight: 600; }
 .lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-selected span,
 .lightbox .lb-svg-card svg.mmd-ix-ready .edgeLabel.mmd-ix-selected p,
-.lightbox .lb-svg-card svg.mmd-ix-ready text.messageText.mmd-ix-selected { color: ${ixSel} !important; fill: ${ixSel} !important; font-weight: 600; }
+.lightbox .lb-svg-card svg.mmd-ix-ready text.messageText.mmd-ix-selected,
+.lightbox .lb-svg-card svg.mmd-ix-ready text.er.relationshipLabel.mmd-ix-selected { color: ${ixSel} !important; fill: ${ixSel} !important; stroke: none !important; font-weight: 600; }
 
 .lightbox .mmd-inspector[hidden],
 .lightbox .mmd-minimap-wrap[hidden],

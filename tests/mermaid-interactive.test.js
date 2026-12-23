@@ -435,5 +435,162 @@ ok('attachMermaidFullscreen：外部选区与宽图偏移不阻断点击放大�
   }
 });
 
+ok('时序图支持人形 actor / participant / database 全类型提取与点击高亮', () => {
+  const doc = dom.window.document;
+  doc.body.innerHTML = '';
+  const code = `sequenceDiagram
+  actor U as 家长/学生
+  participant App as mh_mobile_app
+  database DB as 数据库
+  U->>App: 扫描二维码
+  App->>DB: 保存设备`;
+
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 600 400');
+  svg.innerHTML = `
+    <g>
+      <line class="actor-line" name="U" data-id="U" x1="75" y1="65" x2="75" y2="320"/>
+      <g class="actor-man actor-top" name="U" data-et="participant" data-type="actor" data-id="U">
+        <circle cx="75" cy="15" r="15"/>
+        <line x1="75" y1="30" x2="75" y2="50"/>
+        <text class="actor actor-man" x="75" y="60">家长/学生</text>
+      </g>
+      <g class="actor-man actor-bottom" name="U">
+        <circle cx="75" cy="340" r="15"/>
+        <text class="actor actor-man" x="75" y="375">家长/学生</text>
+      </g>
+    </g>
+    <g>
+      <line class="actor-line" name="App" data-id="App" x1="275" y1="65" x2="275" y2="320"/>
+      <g data-et="participant" data-type="participant" data-id="App">
+        <rect class="actor actor-top" name="App" x="200" y="0" width="150" height="65"/>
+        <text class="actor actor-box" x="275" y="35">mh_mobile_app</text>
+      </g>
+      <g>
+        <rect class="actor actor-bottom" name="App" x="200" y="320" width="150" height="65"/>
+        <text class="actor actor-box" x="275" y="355">mh_mobile_app</text>
+      </g>
+    </g>
+    <g>
+      <line class="actor-line" name="DB" data-id="DB" x1="475" y1="65" x2="475" y2="320"/>
+      <g data-et="participant" data-type="database" data-id="DB">
+        <g class="actor actor-top"><path d="M 450 10 L 500 10 L 500 50 L 450 50 Z"/></g>
+        <text class="actor actor-box" x="475" y="60">数据库</text>
+      </g>
+      <g>
+        <g class="actor actor-bottom"><path d="M 450 330 L 500 330 L 500 370 L 450 370 Z"/></g>
+        <text class="actor actor-box" x="475" y="380">数据库</text>
+      </g>
+    </g>
+    <text class="messageText" x="175" y="130">扫描二维码</text>
+    <line class="messageLine0" x1="75" y1="140" x2="275" y2="140"/>
+    <text class="messageText" x="375" y="210">保存设备</text>
+    <line class="messageLine0" x1="275" y1="220" x2="475" y2="220"/>
+  `;
+  const box = doc.createElement('div');
+  const stage = doc.createElement('div');
+  const card = doc.createElement('div');
+  card.appendChild(svg);
+  stage.appendChild(card);
+  box.appendChild(stage);
+  doc.body.appendChild(box);
+
+  // 为 jsdom 提供简易 getBBox
+  const origGetBBox = dom.window.SVGElement.prototype.getBBox;
+  dom.window.SVGElement.prototype.getBBox = function () {
+    const tag = this.tagName?.toLowerCase();
+    if (tag === 'line') {
+      const x1 = parseFloat(this.getAttribute('x1')) || 0;
+      const y1 = parseFloat(this.getAttribute('y1')) || 0;
+      const x2 = parseFloat(this.getAttribute('x2')) || x1;
+      const y2 = parseFloat(this.getAttribute('y2')) || y1;
+      return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
+    }
+    if (tag === 'text') {
+      const x = parseFloat(this.getAttribute('x')) || 0;
+      const y = parseFloat(this.getAttribute('y')) || 0;
+      return { x: x - 30, y: y - 10, width: 60, height: 16 };
+    }
+    if (tag === 'rect') {
+      return {
+        x: parseFloat(this.getAttribute('x')) || 0,
+        y: parseFloat(this.getAttribute('y')) || 0,
+        width: parseFloat(this.getAttribute('width')) || 100,
+        height: parseFloat(this.getAttribute('height')) || 40,
+      };
+    }
+    if (tag === 'circle') {
+      const cx = parseFloat(this.getAttribute('cx')) || 0;
+      const cy = parseFloat(this.getAttribute('cy')) || 0;
+      const r = parseFloat(this.getAttribute('r')) || 15;
+      return { x: cx - r, y: cy - r, width: r * 2, height: r * 2 };
+    }
+    return { x: 450, y: 10, width: 50, height: 40 };
+  };
+
+  try {
+    const extracted = Ix.extractGraphFromSvg(svg, code, null);
+    assert.equal(extracted.nodes.size, 3, '应提取全部 3 个参与者（actor / participant / database）');
+    assert.ok(extracted.nodes.has('U') && extracted.nodes.has('App') && extracted.nodes.has('DB'));
+    assert.equal(extracted.edges.length, 2, '应提取全部 2 条消息（含左侧 actor->participant）');
+    const actorManTop = svg.querySelector('g.actor-man.actor-top');
+    assert.equal(actorManTop.dataset.mmdIxKind, 'node');
+    assert.equal(actorManTop.dataset.mmdIxId, 'U');
+    const leftTxt = svg.querySelectorAll('text.messageText')[0];
+    const rightTxt = svg.querySelectorAll('text.messageText')[1];
+    assert.equal(leftTxt.dataset.mmdIxKind, 'edge');
+    assert.equal(rightTxt.dataset.mmdIxKind, 'edge');
+
+    const ctrl = Ix.attach({ box, stage, card, bar: doc.createElement('div'), zoomer: null, svg, code, palette: null });
+    assert.ok(ctrl);
+    // 点击人形 actor 顶部圆圈 → 选中 U
+    actorManTop.querySelector('circle').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    assert.ok(actorManTop.classList.contains('mmd-ix-selected'), '点击人形 actor 应高亮选中');
+    assert.ok(leftTxt.classList.contains('mmd-ix-down'), '关联的左侧消息文字应高亮为下游');
+
+    // 点击左侧消息文字 → 选中该消息
+    leftTxt.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    assert.ok(leftTxt.classList.contains('mmd-ix-selected'), '点击左侧消息文字应高亮选中');
+    // 悬停右侧消息文字 → 挂 .mmd-ix-hover
+    rightTxt.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }));
+    assert.ok(rightTxt.classList.contains('mmd-ix-hover'), '悬停右侧消息文字应挂 .mmd-ix-hover');
+    ctrl.destroy?.();
+  } finally {
+    if (origGetBBox) dom.window.SVGElement.prototype.getBBox = origGetBBox;
+    else delete dom.window.SVGElement.prototype.getBBox;
+  }
+});
+
+ok('CSS 回归：边 hover 选择器限定 path/line，messageText 悬停与选中显式 stroke: none !important', () => {
+  for (const rel of ['renderer/styles.css', 'renderer/md-export.js']) {
+    const css = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.equal(
+      /svg\.mmd-ix-ready\s+\[data-mmd-ix-kind="edge"\]\.mmd-ix-hover\b/.test(css),
+      false,
+      `${rel} 不应再出现未限定标签的 [data-mmd-ix-kind="edge"].mmd-ix-hover`
+    );
+    assert.match(
+      css,
+      /path\[data-mmd-ix-kind="edge"\]\.mmd-ix-hover,\s*[\r\n\s\S]{0,120}line\[data-mmd-ix-kind="edge"\]\.mmd-ix-hover/,
+      `${rel} 应限定 hover 描边仅作用于 path/line`
+    );
+    assert.match(
+      css,
+      /text\.messageText\.mmd-ix-hover[\s\S]{0,220}stroke:\s*none\s*!important/,
+      `${rel} 应显式设置 text.messageText.mmd-ix-hover stroke: none !important`
+    );
+    assert.match(
+      css,
+      /text\.messageText\.mmd-ix-selected[\s\S]{0,220}stroke:\s*none\s*!important/,
+      `${rel} 应显式设置 text.messageText.mmd-ix-selected stroke: none !important`
+    );
+    assert.match(
+      css,
+      /text\.messageText\.mmd-ix-both[\s\S]{0,220}stroke:\s*none\s*!important/,
+      `${rel} 应补齐 text.messageText.mmd-ix-both stroke: none !important`
+    );
+  }
+});
+
 console.log(`结果：${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

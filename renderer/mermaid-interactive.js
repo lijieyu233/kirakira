@@ -579,47 +579,116 @@ function initMermaidInteractive() {
     const adjOut = new Map();
     const adjIn = new Map();
 
-    // 1. 收集参与者（顶/底框、文字与垂直生命线）
-    const actorBoxes = [...svg.querySelectorAll('rect.actor, g.actor-top rect, g.actor-bottom rect')];
-    const actorGroups = new Map(); // name -> { els: [], boxEls: [], xCenters: [] }
-    for (const rect of actorBoxes) {
-      const name = rect.getAttribute('name') || rect.closest('g')?.getAttribute('name') || '';
-      const box = safeSvgBBox(rect, svg);
-      // 优先取同容器内的 text
-      const parentG = rect.parentElement;
-      const textEl = parentG?.querySelector?.('text.actor, text');
+    // 1. 收集参与者（顶/底框、人形 actor-man、database/entity/queue 等容器、文字与垂直生命线）
+    const rawActors = [...svg.querySelectorAll(
+      'g[data-et="participant"], g.actor-man, g.actor.actor-top, g.actor.actor-bottom, rect.actor'
+    )];
+    const actorGroups = new Map(); // key -> { id, label, els: [], bbox, xCenters: [], lineX: null }
+    const seenWraps = [];
+    const isCovered = (el) => seenWraps.some((w) => w === el || w.contains(el));
+
+    for (const cand of rawActors) {
+      if (isCovered(cand)) continue;
+      let wrapEl = cand;
+      const tag = cand.tagName?.toLowerCase();
+      const parentG = cand.parentElement;
+      if (tag === 'rect') {
+        if (parentG && parentG.tagName?.toLowerCase() === 'g') {
+          const rects = [...parentG.querySelectorAll('rect.actor')];
+          const names = new Set(rects.map((r) => r.getAttribute('name') || '').filter(Boolean));
+          if (rects.length === 1 || names.size <= 1) wrapEl = parentG;
+        }
+      } else if (tag === 'g' && !cand.hasAttribute('data-et') && !cand.classList.contains('actor-man')) {
+        // database 等底图标：外层 <g> 同时包着图形子 <g class="actor actor-bottom"> 与同级 <text class="actor">
+        if (
+          !cand.querySelector('text') &&
+          parentG &&
+          parentG.tagName?.toLowerCase() === 'g' &&
+          parentG.querySelector('text.actor, text') &&
+          parentG.querySelectorAll('g.actor.actor-top, g.actor.actor-bottom').length === 1
+        ) {
+          wrapEl = parentG;
+        }
+      }
+      if (isCovered(wrapEl)) continue;
+      seenWraps.push(wrapEl);
+
+      const shapeEl = wrapEl.querySelector?.('rect.actor, circle') || cand;
+      const box = safeSvgBBox(wrapEl, svg);
+      const shapeBox = shapeEl !== wrapEl ? safeSvgBBox(shapeEl, svg) : box;
+      const xCenter = shapeBox.width ? shapeBox.cx : box.cx;
+
+      const name =
+        wrapEl.getAttribute('data-id') ||
+        wrapEl.getAttribute('name') ||
+        cand.getAttribute('data-id') ||
+        cand.getAttribute('name') ||
+        wrapEl.querySelector?.('[data-id]')?.getAttribute('data-id') ||
+        wrapEl.querySelector?.('[name]')?.getAttribute('name') ||
+        '';
+      const textEl = wrapEl.querySelector?.('text.actor, text') || parentG?.querySelector?.('text.actor');
       const label = cleanText(textEl?.textContent) || name;
-      const key = name || label || `actor_${actorGroups.size}`;
+      let key = name;
+      if (!key) {
+        // 底部 database/control/entity/queue 等可能缺失 data-id/name，按同 x 坐标或同标签归并到顶部参与者
+        let matchedKey = null;
+        let bestDist = 28;
+        for (const [gid, g] of actorGroups) {
+          if (label && g.label === label) {
+            const avgX = g.xCenters.reduce((a, b) => a + b, 0) / Math.max(1, g.xCenters.length);
+            const d = Number.isFinite(xCenter) ? Math.abs(avgX - xCenter) : 0;
+            if (d < bestDist || !Number.isFinite(xCenter)) {
+              bestDist = d;
+              matchedKey = gid;
+            }
+          }
+        }
+        if (!matchedKey && Number.isFinite(xCenter)) {
+          for (const [gid, g] of actorGroups) {
+            const avgX = g.xCenters.reduce((a, b) => a + b, 0) / Math.max(1, g.xCenters.length);
+            const d = Math.abs(avgX - xCenter);
+            if (d < bestDist) {
+              bestDist = d;
+              matchedKey = gid;
+            }
+          }
+        }
+        key = matchedKey || label || `actor_${actorGroups.size}`;
+      }
       if (!actorGroups.has(key)) {
-        actorGroups.set(key, { id: key, label: label || key, els: [], bbox: box, xCenters: [] });
+        actorGroups.set(key, { id: key, label: label || key, els: [], bbox: box, xCenters: [], lineX: null });
       }
       const entry = actorGroups.get(key);
-      const wrapEl = parentG && parentG.tagName?.toLowerCase() === 'g' && parentG.querySelectorAll('rect.actor').length === 1 ? parentG : rect;
       entry.els.push(wrapEl);
-      if (textEl && !wrapEl.contains(textEl)) entry.els.push(textEl);
-      entry.xCenters.push(box.cx);
-      // 更新代表 bbox 为顶部参与者框
-      if (box.y < entry.bbox.y || !entry.bbox.width) entry.bbox = box;
+      if (textEl && !wrapEl.contains(textEl) && !entry.els.includes(textEl)) entry.els.push(textEl);
+      if (Number.isFinite(xCenter)) entry.xCenters.push(xCenter);
+      if (box.width && (!entry.bbox.width || box.y < entry.bbox.y)) entry.bbox = box;
     }
 
-    // 兜底：部分版本 text.actor 不在同一个 g 内
+    // 关联垂直生命线，并用生命线精确 x1 校准参与者横坐标
     for (const line of svg.querySelectorAll('line.actor-line')) {
-      const name = line.getAttribute('name') || '';
-      const lx = parseFloat(line.getAttribute('x1')) || safeSvgBBox(line, svg).cx;
+      const name = line.getAttribute('data-id') || line.getAttribute('name') || '';
+      const x1Attr = parseFloat(line.getAttribute('x1'));
+      const lx = Number.isFinite(x1Attr) ? x1Attr : safeSvgBBox(line, svg).cx;
       let target = name && actorGroups.get(name);
       if (!target) {
-        let bestDist = 18;
+        let bestDist = 28;
         for (const g of actorGroups.values()) {
           const avgX = g.xCenters.reduce((a, b) => a + b, 0) / Math.max(1, g.xCenters.length);
           const d = Math.abs(avgX - lx);
           if (d < bestDist) { bestDist = d; target = g; }
         }
       }
-      if (target) target.els.push(line);
+      if (target) {
+        target.els.push(line);
+        if (Number.isFinite(x1Attr)) target.lineX = x1Attr;
+      }
     }
 
     for (const [id, info] of actorGroups) {
-      const avgX = info.xCenters.reduce((a, b) => a + b, 0) / Math.max(1, info.xCenters.length);
+      const avgX = Number.isFinite(info.lineX)
+        ? info.lineX
+        : info.xCenters.reduce((a, b) => a + b, 0) / Math.max(1, info.xCenters.length);
       nodes.set(id, {
         id,
         label: info.label,
