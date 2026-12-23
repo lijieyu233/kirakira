@@ -72,17 +72,17 @@ function createService({ createView, getWindow }) {
     // 且 activeId 绝不指向一个 views 里已不存在的 id。
     // 注意不能在这里 ensure()：标签页还没打开时 select 不该顺手造出一个空白视图
     // （tests/browser-tabs.test.js 明确断言 select('blank') 不新增视图）。
-    select(id) {
+    select(id, { keepOldAttached = false } = {}) {
       const cur = this.active;
       const next = get(id);
-      if (cur && cur !== next) detach(cur);
+      if (cur && cur !== next && !keepOldAttached) detach(cur);
       activeId = next ? id : null;
       return next;
     },
-    activate(id) {
+    activate(id, { keepOldAttached = false } = {}) {
       const cur = this.active;
       const next = ensure(id);
-      if (cur && cur !== next) detach(cur);
+      if (cur && cur !== next && !keepOldAttached) detach(cur);
       activeId = id;
       return next;
     },

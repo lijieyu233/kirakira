@@ -57,7 +57,7 @@ const BrowserPanel = (() => {
   const DARK_META = {
     dark: { icon: IC_MOON, tip: '网页深色：开（跟 IDE 一样深）' },
     light: { icon: IC_SUN, tip: '网页深色：关（网页保持浅色）' },
-    system: { icon: IC_SYSTEM, tip: '网页深色：跟随系统' },
+    system: { icon: IC_SYSTEM, tip: '网页深色：跟随外观（支持深色的站点自动暗色，不强制反色）' },
   };
   let darkMode = 'dark';
   let darkBtnEl = null;
@@ -1954,7 +1954,14 @@ const BrowserPanel = (() => {
           return;
         }
         syncBounds();
-        dropBridgeSnapshot();
+        if (isJsdom) {
+          dropBridgeSnapshot();
+        } else {
+          // 已在 2 帧 rAF 之后：原生视图首帧尚未合成前先保留快照，避免露底闪黑；稍后再确认无浮层遮挡才撤掉
+          setTimeout(() => {
+            if (seq === mountSeq && !overlayHid && !overlayOpen()) dropBridgeSnapshot();
+          }, 50);
+        }
         if (focusOnLoad && shouldMountNativeView() && tabStore?.active.id === tabId) b.viewNav('focus');
       };
       if (isJsdom) requestAnimationFrame(finishRestore);
@@ -1995,9 +2002,6 @@ const BrowserPanel = (() => {
     '#ctx-menu:not(.hidden)',
     '#ctx-submenu:not(.hidden)',
     '#bw-dd:not(.hidden)',
-    '#bw-proxy-settings:not([hidden])',
-    '#bw-downloads-panel:not([hidden])',
-    '#bw-bili-purify-panel:not([hidden])',
     '#theme-menu:not([hidden])',
     '#space-switcher-menu:not([hidden])',
     '#space-switcher-overlay:not(.hidden)',
@@ -2035,9 +2039,6 @@ const BrowserPanel = (() => {
     '#ctx-menu:not(.hidden)',
     '#ctx-submenu:not(.hidden)',
     '#bw-dd:not(.hidden)',
-    '#bw-proxy-settings:not([hidden])',
-    '#bw-downloads-panel:not([hidden])',
-    '#bw-bili-purify-panel:not([hidden])',
     '#theme-menu:not([hidden])',
     '#space-switcher-menu:not([hidden])',
     '#toolbar-more-pop:not([hidden]):not(.hidden)',
@@ -2627,9 +2628,9 @@ const BrowserPanel = (() => {
     proxyForm.hidden = true;
     proxyButton.setAttribute('aria-expanded', 'false');
     if (restoreFocus) proxyButton.focus({ preventScroll: true });
-    syncOverlay();
+    syncDrawerBounds();
   }
-  // 下载弹层与代理设置/净化/地址栏下拉互斥：都绝对定位在工具栏右下方，同屏会互相盖住
+  // 右侧推挤停靠面板（下载 / 代理设置 / B 站净化 / 收藏夹）互斥：同屏只保留一个
   const closeDownloadsPanel = (restoreFocus) => {
     try { window.BrowserDownloads?.close?.(restoreFocus); } catch {}
   };
@@ -2660,11 +2661,12 @@ const BrowserPanel = (() => {
         bypass.value = result.config.bypass;
         refresh();
         closeDd();
+        setFavsPanelOpen(false, { sync: false });
         closeBiliPurifyPanel();
         closeDownloadsPanel();
         proxyForm.hidden = false;
         proxyButton.setAttribute('aria-expanded', 'true');
-        syncOverlay();
+        syncDrawerBounds();
         mode.focus({ preventScroll: true });
         if (result.warning) MI.toast(result.warning, 'err');
       } catch (error) { MI.toast(error.message, 'err'); }
@@ -2743,7 +2745,7 @@ const BrowserPanel = (() => {
     biliPurifyBtn?.classList.remove('active');
     biliPurifyBtn?.setAttribute('aria-expanded', 'false');
     if (restoreFocus) biliPurifyBtn?.focus({ preventScroll: true });
-    syncOverlay();
+    syncDrawerBounds();
   }
 
   function renderBiliPurifyButton() {
@@ -3038,12 +3040,13 @@ const BrowserPanel = (() => {
       const prevKey = biliPurifyConfigKey(biliPurifyConfig);
       hydrateForm();
       closeDd();
+      setFavsPanelOpen(false, { sync: false });
       closeProxySettings();
       closeDownloadsPanel();
       biliPurifyForm.hidden = false;
       biliPurifyBtn.classList.add('active');
       biliPurifyBtn.setAttribute('aria-expanded', 'true');
-      syncOverlay();
+      syncDrawerBounds();
 
       Promise.resolve(B()?.getBiliPurify?.()).then((res) => {
         if (res && res.ok === false) {
@@ -3110,7 +3113,7 @@ const BrowserPanel = (() => {
     const b = B();
     if (b && b.setColorScheme && (force || lastSentColorScheme !== darkMode)) {
       lastSentColorScheme = darkMode;
-      Promise.resolve(b.setColorScheme(darkMode)).then(result=>{if(result?.error)MI.toast('网页深色未生效：'+result.error,'err');}).catch(error=>MI.toast('网页深色未生效：'+error.message,'err'));
+      Promise.resolve(b.setColorScheme(darkMode, { hostDark: !(window.Theme?.isLight?.()) })).then(result=>{if(result?.error)MI.toast('网页深色未生效：'+result.error,'err');}).catch(error=>MI.toast('网页深色未生效：'+error.message,'err'));
     }
     renderDarkBtn();
   }
@@ -3122,8 +3125,13 @@ const BrowserPanel = (() => {
   // 实测坑：旧实现在没有手动偏好时会跟着 IDE 深浅下发 browser:color-scheme，
   // 于是用户切一下 IDE 皮肤，正在看/正在播的视频网页就被强制重排成另一套配色——
   // 轻则闪一下，重则播放器重新初始化、进度回跳。
-  // 现在网页深浅只有工具栏三态按钮能改，这里保留方法签名（theme.js 还在调）但恒返回 false。
-  function syncThemeColorScheme() {
+  // 现在网页深浅只有工具栏三态按钮能改；但「跟随系统」模式下 IDE 外观深浅变化时，
+  // 轻量把 hostDark 同步给主进程（不改 darkMode 偏好），其余模式恒返回 false。
+  function syncThemeColorScheme({ prevLight, nextLight } = {}) {
+    if (darkMode === 'system' && typeof nextLight === 'boolean' && prevLight !== nextLight) {
+      B()?.setColorScheme?.('system', { hostDark: !nextLight });
+      return true;
+    }
     return false;
   }
   // 首次使用取一次 IDE 深浅当初始值，并立刻落盘成用户自己的偏好；
@@ -4512,8 +4520,19 @@ const BrowserPanel = (() => {
     else updateFavBarOverflow();
   }
 
+  // 右侧推挤式停靠面板（收藏夹/下载/B站净化/代理设置）开合后同步原生视图边界：
+  // 只推挤重算 bounds，不触发 syncOverlay()/viewHide()，正在播放的视频零打扰。
+  function syncDrawerBounds() {
+    if (!visible) return;
+    syncBounds();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => { syncBounds(); updateFavBarOverflow(); });
+    }
+  }
+
   function setFavsPanelOpen(open, { sync = true } = {}) {
     const next = !!open;
+    if (next) { closeProxySettings(); closeBiliPurifyPanel(); closeDownloadsPanel(); }
     const changed = favsPanelOpen !== next;
     favsPanelOpen = next;
     if (favsPanelEl) favsPanelEl.classList.toggle('hidden', !next);
@@ -4786,8 +4805,8 @@ const BrowserPanel = (() => {
     initProxySettings();
     initBiliPurifySettings();
     window.BrowserDownloads?.init?.({
-      onBeforeOpen: () => { closeProxySettings(); closeBiliPurifyPanel?.(); closeDd(); },
-      onVisibilityChange: () => syncOverlay(),
+      onBeforeOpen: () => { setFavsPanelOpen(false, { sync: false }); closeProxySettings(); closeBiliPurifyPanel?.(); closeDd(); },
+      onVisibilityChange: () => syncDrawerBounds(),
     });
     devTabStore = BrowserTabs.create(localStorage);
     // 开发空间浏览器标签：全局独立（@global），切项目不清空；同时接管旧版按项目记录（adoptLegacySession）。
@@ -5105,9 +5124,6 @@ const BrowserPanel = (() => {
     observeOverlayAttr(document.getElementById('ctx-menu'), ['class', 'hidden', 'style']);
     observeOverlayAttr(document.getElementById('ctx-submenu'), ['class', 'hidden', 'style']);
     observeOverlayAttr(ddEl, ['class', 'hidden']);
-    observeOverlayAttr(document.getElementById('bw-proxy-settings'), ['hidden', 'class', 'style']);
-    observeOverlayAttr(document.getElementById('bw-downloads-panel'), ['hidden', 'class', 'style']);
-    observeOverlayAttr(document.getElementById('bw-bili-purify-panel'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('theme-menu'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('space-switcher-menu'), ['hidden', 'class', 'style']);
     const swOverlay = document.getElementById('space-switcher-overlay');

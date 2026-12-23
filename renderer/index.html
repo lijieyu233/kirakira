@@ -411,6 +411,89 @@
           <button id="bw-close" class="vt-btn" title="关闭内置浏览器" aria-label="关闭内置浏览器"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
         </div>
         <div id="bw-dd" class="bw-dd hidden"></div>
+      </div>
+      <div id="bw-htabs" class="bw-htabs hidden" aria-label="顶部标签栏">
+        <button id="bw-htabs-layout-btn" type="button" class="vt-btn bw-layout-btn" title="切换为侧边垂直标签页 (Ctrl+Shift+,)" aria-label="切换为侧边垂直标签页" aria-pressed="true"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M5.6 2.6v10.8"/></svg></button>
+        <span class="bw-toolbar-sep" aria-hidden="true"></span>
+        <div id="bw-htabs-list" class="bw-htabs-list" role="tablist" aria-orientation="horizontal" aria-label="已打开标签"></div>
+        <button id="bw-htabs-new" type="button" class="vt-btn bw-htabs-new" title="新标签页 (Ctrl+T)" aria-label="新标签页"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+      </div>
+      <div id="bw-favbar" class="bw-favbar" role="toolbar" aria-label="收藏夹栏">
+        <div id="bw-favbar-items" class="bw-favbar-items"></div>
+        <button id="bw-favbar-overflow" type="button" class="vt-btn bw-favbar-overflow hidden" title="更多收藏" aria-label="更多收藏" aria-haspopup="menu"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5L8 8l-3.5 3.5M8.5 4.5L12 8l-3.5 3.5"/></svg></button>
+      </div>
+      <div id="bw-save-status" role="status" hidden></div>
+      <div class="browser-prog"><div id="bw-prog"></div></div>
+      <div class="browser-body">
+        <!-- 垂直标签栏：默认收起为 ~40px 极窄图标条，点击展开为 ~236px 完整标签组与收藏面板 -->
+        <aside id="bw-vtabs" class="bw-vtabs" data-expanded="false" aria-label="垂直标签栏">
+          <div class="bw-vtabs-head">
+            <button id="bw-vtabs-toggle" type="button" class="vt-btn bw-vtabs-toggle" aria-expanded="false" aria-controls="bw-vtabs-drawer" title="展开标签页与收藏" aria-label="展开标签页与收藏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M5.6 2.6v10.8M8.4 6.2L10.4 8 8.4 9.8"/></svg></button>
+            <div class="bw-sidebar-switch" role="tablist" aria-label="垂直标签栏视图">
+              <button id="bw-side-groups" role="tab" aria-selected="true">标签页</button><button id="bw-side-favorites" role="tab" aria-selected="false">收藏</button>
+            </div>
+            <span class="bw-vtabs-head-actions">
+              <button id="bw-vtabs-layout-btn" type="button" class="bw-sb-act bw-vtabs-layout-btn" title="切换为顶部水平标签页 (Ctrl+Shift+,)" aria-label="切换为顶部水平标签页"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M2 6h12"/></svg></button>
+              <button id="bw-sb-add-folder" type="button" class="bw-sb-act hidden" title="新建收藏文件夹" aria-label="新建收藏文件夹"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+            </span>
+          </div>
+          <div id="bw-vtabs-rail" class="bw-vtabs-rail">
+            <div id="bw-rail-tabs" class="bw-rail-tabs" role="tablist" aria-orientation="vertical" aria-label="已打开标签"></div>
+          </div>
+          <div id="bw-vtabs-drawer" class="bw-vtabs-drawer hidden">
+            <div id="bw-groups-list"></div>
+            <div id="bw-sb-list" class="hidden"></div>
+          </div>
+          <div class="bw-vtabs-foot">
+            <button id="bw-tab-new" type="button" class="vt-btn bw-vtabs-new" title="新标签页 (Ctrl+T)" aria-label="新标签页"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span class="bw-vtabs-new-label">新建标签页</span></button>
+            <button id="bw-rail-favs" type="button" class="vt-btn bw-vtabs-favs" title="收藏" aria-label="收藏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.85 3.75 4.14.6-3 2.92.71 4.13L8 11.45 4.3 13.4l.71-4.13-3-2.92 4.14-.6z"/></svg></button>
+          </div>
+        </aside>
+        <div class="browser-main">
+          <div id="browser-view" class="hidden"></div>
+          <div id="browser-error" class="hidden">
+            <div class="be-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 1.8 13.4h12.4z"/><path d="M8 6.4v3.4"/><circle class="fill" cx="8" cy="11.6" r=".7"/></svg></div>
+            <div class="be-title" id="bw-err-msg">页面加载失败</div>
+            <div class="be-sub">检查网址或网络连接后重试</div>
+            <button id="bw-err-retry" class="tb-btn big"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/></svg>重试</button>
+          </div>
+          <div id="browser-empty">
+            <div class="be-container">
+              <div class="be-hero">
+                <form id="be-search-form" class="be-search-bar" role="search">
+                  <span class="be-search-ic" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4l3.2 3.2"/></svg></span>
+                  <input id="be-search-input" type="text" placeholder="搜索网页或输入网址…" spellcheck="false" autocomplete="off" aria-label="搜索网页或输入网址">
+                  <button type="submit" class="be-search-go" title="前往" aria-label="前往"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/></svg></button>
+                </form>
+              </div>
+              <div class="be-group">
+                <div class="be-section">快捷访问</div>
+                <div class="be-chips" id="be-favs"></div>
+              </div>
+              <div class="be-group">
+                <div class="be-section">最近访问</div>
+                <div class="be-list" id="be-history"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside id="bw-favs-panel" class="bw-favs-panel hidden" aria-label="收藏夹">
+          <div class="bw-favs-panel-head">
+            <span class="bw-favs-panel-title">收藏夹</span>
+            <div class="bw-favs-panel-actions">
+              <button id="bw-favs-add-cur" type="button" class="vt-btn" title="添加当前页到收藏夹" aria-label="添加当前页到收藏夹"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.2l1.5 3 3.3.48-2.4 2.34.56 3.3L7 9.75 4.04 11.32l.56-3.3L2.2 5.68l3.3-.48z"/><path d="M12.5 10.4v3.4M10.8 12.1h3.4"/></svg></button>
+              <button id="bw-favs-new-folder" type="button" class="vt-btn" title="新建收藏文件夹" aria-label="新建收藏文件夹"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.2h4l1.2 1.4h6.8v6.2a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M8 7.4v3.4M6.3 9.1h3.4"/></svg></button>
+              <button id="bw-favs-bar-menu" type="button" class="vt-btn" title="收藏夹栏显示设置 (Ctrl+Shift+B)" aria-label="收藏夹栏显示设置" aria-haspopup="menu"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M2 6h12"/></svg></button>
+              <button id="bw-favs-close" type="button" class="vt-btn" title="关闭收藏夹面板 (Ctrl+Shift+O)" aria-label="关闭收藏夹面板"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
+            </div>
+          </div>
+          <div class="bw-favs-panel-search">
+            <span class="bw-favs-search-ic" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2l3.3 3.3"/></svg></span>
+            <input id="bw-favs-search" type="text" placeholder="搜索收藏夹…" aria-label="搜索收藏夹" spellcheck="false" autocomplete="off">
+            <button id="bw-favs-search-clear" type="button" class="bw-favs-search-clear hidden" title="清空搜索" aria-label="清空搜索"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
+          </div>
+          <div id="bw-favs-tree" class="bw-favs-tree"></div>
+        </aside>
         <form id="bw-proxy-settings" class="bw-proxy-settings" role="dialog" aria-labelledby="bw-proxy-title" hidden>
           <div class="bw-proxy-title" id="bw-proxy-title">浏览器代理</div>
           <label class="bw-proxy-field">代理模式
@@ -444,6 +527,7 @@
             <span class="dl-head-spacer"></span>
             <button id="bw-dl-clear-done" type="button" class="dl-icon-btn" title="清空已完成" aria-label="清空已完成"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 4.2h10.8M6 4.2V2.8h4v1.4M4 4.2l.7 9h6.6l.7-9M6.5 6.8v4.2M9.5 6.8v4.2"/></svg></button>
             <button id="bw-dl-toggle-settings" type="button" class="dl-icon-btn" title="保存设置" aria-label="保存设置" aria-expanded="false" aria-controls="bw-dl-settings"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="1.9"/><path d="M6.66 3.86L6.76 2.18L9.24 2.18L9.34 3.86L10.91 4.77L12.42 4.02L13.66 6.16L12.25 7.1L12.25 8.9L13.66 9.84L12.42 11.98L10.91 11.23L9.34 12.14L9.24 13.82L6.76 13.82L6.66 12.14L5.09 11.23L3.58 11.98L2.34 9.84L3.75 8.9L3.75 7.1L2.34 6.16L3.58 4.02L5.09 4.77Z"/></svg></button>
+            <button id="bw-dl-close" type="button" class="dl-icon-btn" title="关闭下载面板" aria-label="关闭下载面板"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
           </div>
           <div id="bw-dl-settings" class="dl-settings" hidden>
             <div class="dl-set-row">
@@ -546,89 +630,6 @@
             </div>
           </div>
         </form>
-      </div>
-      <div id="bw-htabs" class="bw-htabs hidden" aria-label="顶部标签栏">
-        <button id="bw-htabs-layout-btn" type="button" class="vt-btn bw-layout-btn" title="切换为侧边垂直标签页 (Ctrl+Shift+,)" aria-label="切换为侧边垂直标签页" aria-pressed="true"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M5.6 2.6v10.8"/></svg></button>
-        <span class="bw-toolbar-sep" aria-hidden="true"></span>
-        <div id="bw-htabs-list" class="bw-htabs-list" role="tablist" aria-orientation="horizontal" aria-label="已打开标签"></div>
-        <button id="bw-htabs-new" type="button" class="vt-btn bw-htabs-new" title="新标签页 (Ctrl+T)" aria-label="新标签页"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
-      </div>
-      <div id="bw-favbar" class="bw-favbar" role="toolbar" aria-label="收藏夹栏">
-        <div id="bw-favbar-items" class="bw-favbar-items"></div>
-        <button id="bw-favbar-overflow" type="button" class="vt-btn bw-favbar-overflow hidden" title="更多收藏" aria-label="更多收藏" aria-haspopup="menu"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5L8 8l-3.5 3.5M8.5 4.5L12 8l-3.5 3.5"/></svg></button>
-      </div>
-      <div id="bw-save-status" role="status" hidden></div>
-      <div class="browser-prog"><div id="bw-prog"></div></div>
-      <div class="browser-body">
-        <!-- 垂直标签栏：默认收起为 ~40px 极窄图标条，点击展开为 ~236px 完整标签组与收藏面板 -->
-        <aside id="bw-vtabs" class="bw-vtabs" data-expanded="false" aria-label="垂直标签栏">
-          <div class="bw-vtabs-head">
-            <button id="bw-vtabs-toggle" type="button" class="vt-btn bw-vtabs-toggle" aria-expanded="false" aria-controls="bw-vtabs-drawer" title="展开标签页与收藏" aria-label="展开标签页与收藏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M5.6 2.6v10.8M8.4 6.2L10.4 8 8.4 9.8"/></svg></button>
-            <div class="bw-sidebar-switch" role="tablist" aria-label="垂直标签栏视图">
-              <button id="bw-side-groups" role="tab" aria-selected="true">标签页</button><button id="bw-side-favorites" role="tab" aria-selected="false">收藏</button>
-            </div>
-            <span class="bw-vtabs-head-actions">
-              <button id="bw-vtabs-layout-btn" type="button" class="bw-sb-act bw-vtabs-layout-btn" title="切换为顶部水平标签页 (Ctrl+Shift+,)" aria-label="切换为顶部水平标签页"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M2 6h12"/></svg></button>
-              <button id="bw-sb-add-folder" type="button" class="bw-sb-act hidden" title="新建收藏文件夹" aria-label="新建收藏文件夹"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
-            </span>
-          </div>
-          <div id="bw-vtabs-rail" class="bw-vtabs-rail">
-            <div id="bw-rail-tabs" class="bw-rail-tabs" role="tablist" aria-orientation="vertical" aria-label="已打开标签"></div>
-          </div>
-          <div id="bw-vtabs-drawer" class="bw-vtabs-drawer hidden">
-            <div id="bw-groups-list"></div>
-            <div id="bw-sb-list" class="hidden"></div>
-          </div>
-          <div class="bw-vtabs-foot">
-            <button id="bw-tab-new" type="button" class="vt-btn bw-vtabs-new" title="新标签页 (Ctrl+T)" aria-label="新标签页"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span class="bw-vtabs-new-label">新建标签页</span></button>
-            <button id="bw-rail-favs" type="button" class="vt-btn bw-vtabs-favs" title="收藏" aria-label="收藏"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.85 3.75 4.14.6-3 2.92.71 4.13L8 11.45 4.3 13.4l.71-4.13-3-2.92 4.14-.6z"/></svg></button>
-          </div>
-        </aside>
-        <div class="browser-main">
-          <div id="browser-view" class="hidden"></div>
-          <div id="browser-error" class="hidden">
-            <div class="be-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 1.8 13.4h12.4z"/><path d="M8 6.4v3.4"/><circle class="fill" cx="8" cy="11.6" r=".7"/></svg></div>
-            <div class="be-title" id="bw-err-msg">页面加载失败</div>
-            <div class="be-sub">检查网址或网络连接后重试</div>
-            <button id="bw-err-retry" class="tb-btn big"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/></svg>重试</button>
-          </div>
-          <div id="browser-empty">
-            <div class="be-container">
-              <div class="be-hero">
-                <form id="be-search-form" class="be-search-bar" role="search">
-                  <span class="be-search-ic" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4l3.2 3.2"/></svg></span>
-                  <input id="be-search-input" type="text" placeholder="搜索网页或输入网址…" spellcheck="false" autocomplete="off" aria-label="搜索网页或输入网址">
-                  <button type="submit" class="be-search-go" title="前往" aria-label="前往"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/></svg></button>
-                </form>
-              </div>
-              <div class="be-group">
-                <div class="be-section">快捷访问</div>
-                <div class="be-chips" id="be-favs"></div>
-              </div>
-              <div class="be-group">
-                <div class="be-section">最近访问</div>
-                <div class="be-list" id="be-history"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <aside id="bw-favs-panel" class="bw-favs-panel hidden" aria-label="收藏夹">
-          <div class="bw-favs-panel-head">
-            <span class="bw-favs-panel-title">收藏夹</span>
-            <div class="bw-favs-panel-actions">
-              <button id="bw-favs-add-cur" type="button" class="vt-btn" title="添加当前页到收藏夹" aria-label="添加当前页到收藏夹"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.2l1.5 3 3.3.48-2.4 2.34.56 3.3L7 9.75 4.04 11.32l.56-3.3L2.2 5.68l3.3-.48z"/><path d="M12.5 10.4v3.4M10.8 12.1h3.4"/></svg></button>
-              <button id="bw-favs-new-folder" type="button" class="vt-btn" title="新建收藏文件夹" aria-label="新建收藏文件夹"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.2h4l1.2 1.4h6.8v6.2a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/><path d="M8 7.4v3.4M6.3 9.1h3.4"/></svg></button>
-              <button id="bw-favs-bar-menu" type="button" class="vt-btn" title="收藏夹栏显示设置 (Ctrl+Shift+B)" aria-label="收藏夹栏显示设置" aria-haspopup="menu"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M2 6h12"/></svg></button>
-              <button id="bw-favs-close" type="button" class="vt-btn" title="关闭收藏夹面板 (Ctrl+Shift+O)" aria-label="关闭收藏夹面板"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
-            </div>
-          </div>
-          <div class="bw-favs-panel-search">
-            <span class="bw-favs-search-ic" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2l3.3 3.3"/></svg></span>
-            <input id="bw-favs-search" type="text" placeholder="搜索收藏夹…" aria-label="搜索收藏夹" spellcheck="false" autocomplete="off">
-            <button id="bw-favs-search-clear" type="button" class="bw-favs-search-clear hidden" title="清空搜索" aria-label="清空搜索"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
-          </div>
-          <div id="bw-favs-tree" class="bw-favs-tree"></div>
-        </aside>
       </div>
     </div>
     <!-- 数据库工具：数据表格 + SQL（右侧主区；连接与表列表在左侧 #panel-db）-->

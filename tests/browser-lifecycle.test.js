@@ -720,14 +720,14 @@ async function test(name, fn) {
     const css = read('renderer/styles.css');
     assert(/body\.browser-fullscreen\s+#bw-htabs\s*\{\s*display:\s*none\s*!important;?\s*\}/.test(css), 'styles.css 中 body.browser-fullscreen #bw-htabs 必须使用 !important 覆盖水平标签模式');
     assert(css.includes('body.browser-fullscreen #browser-panel > :is(.browser-toolbar, .browser-prog, #bw-save-status, #bw-htabs, #bw-favbar)'), 'styles.css 全屏隐藏规则覆盖 toolbar/htabs/favbar');
-    assert(css.includes('body.browser-fullscreen #browser-panel :is(#bw-vtabs, #bw-favs-panel)'), 'styles.css 全屏隐藏规则覆盖 vtabs 与右侧 favs-panel');
+    assert(css.includes('body.browser-fullscreen #browser-panel :is(#bw-vtabs, #bw-favs-panel, #bw-downloads-panel, #bw-bili-purify-panel, #bw-proxy-settings)'), 'styles.css 全屏隐藏规则覆盖 vtabs 与全部右侧停靠面板');
 
     const mainSrc = read('main.js');
     assert(mainSrc.includes("wc.on('enter-html-full-screen'"), 'main.js 监听 enter-html-full-screen');
     assert(mainSrc.includes("wc.on('leave-html-full-screen'"), 'main.js 监听 leave-html-full-screen');
     assert(mainSrc.includes('htmlFullscreen: true') && mainSrc.includes('htmlFullscreen: false'), 'main.js 回推 htmlFullscreen 状态');
     assert(mainSrc.includes('applyFullContentBounds('), 'main.js 在 HTML5 全屏下撑满 contentView');
-    assert(mainSrc.includes('const CAPTURE_TIMEOUT_MS = 100;'), 'main.js browser:view-hide 抓拍超时收紧至 100ms');
+    assert(mainSrc.includes('const CAPTURE_TIMEOUT_MS = 220;'), 'main.js browser:view-hide 抓拍超时放宽至 220ms（配合帧缓存兜底防黑屏）');
     assert(mainSrc.includes('bwDeferDetachTimer'), 'main.js 具备 deferDetach 120ms 硬兜底定时器');
 
     const dom = new JSDOM(read('renderer/index.html'), {

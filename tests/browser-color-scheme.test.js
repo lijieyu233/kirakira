@@ -53,6 +53,25 @@ const assert=require('assert/strict'),{EventEmitter}=require('events'),{createSe
  await service2.set('light');
  assert.equal(cmds2.length,9,'主题切换立即重新下发 1 轮 CDP 命令');
  service2.dispose();
+ // hostDark：深色 IDE + Windows 浅色系统时，system 档保持深色加载底色与 prefers-color-scheme: dark，但不再强制网页反色
+ const theme3=new EventEmitter();theme3.shouldUseDarkColors=false;
+ const service3=createService({nativeTheme:theme3,onError:e=>errors.push(e)});
+ const wc3=new EventEmitter(),cmds3=[],bgs3=[];let att3=false;
+ wc3.isDestroyed=()=>false;wc3.getURL=()=> 'https://example.com/';
+ wc3.debugger={isAttached:()=>att3,attach:()=>{att3=true;},sendCommand:async(name,args)=>cmds3.push({name,args})};
+ service3.bind(wc3,{setBackgroundColor:c=>bgs3.push(c)});
+ await service3.set('system',{hostDark:true});
+ assert.equal(bgs3.at(-1),DARK_BG_HEX,'深色 IDE + 浅色系统下 system 档保持深色加载底色');
+ assert.equal(service3.getSurfaceBg(),DARK_BG_HEX);
+ assert.deepEqual(cmds3.at(-3),{name:'Emulation.setDefaultBackgroundColorOverride',args:{color:DARK_BG_RGBA}});
+ assert.equal(cmds3.at(-2).args.features[0].value,'dark','深色 IDE 下 system 档保持 prefers-color-scheme: dark');
+ assert.equal(cmds3.at(-1).args.enabled,false,'浅色系统下 system 档不强制网页反色');
+ await service3.setHostDark(false);
+ assert.equal(bgs3.at(-1),LIGHT_BG_HEX,'setHostDark(false) 在 system 档立即切回浅底色');
+ assert.equal(service3.getSurfaceBg(),LIGHT_BG_HEX);
+ assert.equal(cmds3.at(-2).args.features[0].value,'','setHostDark(false) 后 system 档不再声明深色偏好');
+ assert.deepEqual(cmds3.at(-3),{name:'Emulation.setDefaultBackgroundColorOverride',args:{}});
+ service3.dispose();
  service.dispose();assert.equal(theme.listenerCount('updated'),0);
  console.log('网页深色：三态、独立视图、防白屏底色、跨源导航、同导航去重、快速切换和错误反馈通过');
 })().catch(e=>{console.error(e);process.exitCode=1;});

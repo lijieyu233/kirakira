@@ -795,8 +795,8 @@ async function testDom(name, fn, options) {
     await tick();
     setViewRect({ x: 240, y: 72, left: 240, top: 72, right: 1200, bottom: 820, width: 960, height: 748 });
     const viewEl = q('#browser-view');
-    const panel = q('#bw-downloads-panel');
-    assert(panel, '#bw-downloads-panel 应存在');
+    const panel = q('#bw-dd');
+    assert(panel, '#bw-dd 应存在');
     Object.defineProperty(panel, 'getBoundingClientRect', {
       value: () => ({ left: 600, top: 100, right: 900, bottom: 500, width: 300, height: 400 }),
       configurable: true,
@@ -811,7 +811,7 @@ async function testDom(name, fn, options) {
       return Promise.resolve({ ok: true, image: null, detached: true });
     };
     try {
-      panel.hidden = false;
+      panel.classList.remove('hidden');
       await tick();
       assert.equal(hideCalls.length, 1, '打开时只发一阶段快照 viewHide');
       assert(panel.classList.contains('bw-overlay-awaiting-detach'), '阶段1未 resolve 前浮层已同步挂起');
@@ -827,7 +827,7 @@ async function testDom(name, fn, options) {
       assert(viewEl.querySelector('.bw-overlay-snapshot'), '浮层仍开着时快照保留在背景层');
     } finally {
       w.myIDE.browser.viewHide = origHide;
-      panel.hidden = true;
+      panel.classList.add('hidden');
     }
   });
 
@@ -837,7 +837,7 @@ async function testDom(name, fn, options) {
     w.BrowserPanel.go('https://overlay-gate-second.test');
     await tick();
     setViewRect({ x: 240, y: 72, left: 240, top: 72, right: 1200, bottom: 820, width: 960, height: 748 });
-    const panel = q('#bw-downloads-panel');
+    const panel = q('#bw-dd');
     Object.defineProperty(panel, 'getBoundingClientRect', {
       value: () => ({ left: 600, top: 100, right: 900, bottom: 500, width: 300, height: 400 }),
       configurable: true,
@@ -856,7 +856,7 @@ async function testDom(name, fn, options) {
       return { ok: true, image: null, detached: true };
     };
     try {
-      panel.hidden = false;
+      panel.classList.remove('hidden');
       await waitUntil(() => hideCalls.length >= 2);
       await tick(); await tick();
       assert(!panel.classList.contains('bw-overlay-awaiting-detach'), '首个浮层在确认摘除后已释放');
@@ -868,7 +868,7 @@ async function testDom(name, fn, options) {
     } finally {
       w.myIDE.browser.viewHide = origHide;
       ctx.classList.add('hidden');
-      panel.hidden = true;
+      panel.classList.add('hidden');
     }
   });
 
@@ -904,7 +904,7 @@ async function testDom(name, fn, options) {
     w.BrowserPanel.go('https://overlay-gate-reject.test');
     await tick();
     setViewRect({ x: 240, y: 72, left: 240, top: 72, right: 1200, bottom: 820, width: 960, height: 748 });
-    const panel = q('#bw-downloads-panel');
+    const panel = q('#bw-dd');
     Object.defineProperty(panel, 'getBoundingClientRect', {
       value: () => ({ left: 600, top: 100, right: 900, bottom: 500, width: 300, height: 400 }),
       configurable: true,
@@ -912,7 +912,7 @@ async function testDom(name, fn, options) {
     const origHide = w.myIDE.browser.viewHide;
     w.myIDE.browser.viewHide = () => new Promise((_, reject) => { setTimeout(() => reject(new Error('boom')), 15); });
     try {
-      panel.hidden = false;
+      panel.classList.remove('hidden');
       await tick();
       assert(panel.classList.contains('bw-overlay-awaiting-detach'), '打开时先挂起等待摘除确认');
       await new Promise(r => setTimeout(r, 80));
@@ -921,7 +921,27 @@ async function testDom(name, fn, options) {
       assert(!panel.classList.contains('bw-overlay-awaiting-detach'), '释放后不会因 MutationObserver 再次挂上');
     } finally {
       w.myIDE.browser.viewHide = origHide;
-      panel.hidden = true;
+      panel.classList.add('hidden');
+    }
+  });
+
+  await testDom('三大右侧停靠面板（下载 / B站净化 / 代理设置）打开零 viewHide 且只同步 viewBounds', async f => {
+    const { w, q, calls, setViewRect } = f;
+    w.BrowserPanel.show();
+    w.BrowserPanel.go('https://docked-panels.test');
+    await tick();
+    setViewRect({ x: 240, y: 72, left: 240, top: 72, right: 1200, bottom: 820, width: 960, height: 748 });
+    for (const sel of ['#bw-downloads-panel', '#bw-bili-purify-panel', '#bw-proxy-settings']) {
+      const el = q(sel);
+      assert(el, sel + ' 应存在');
+      assert(el.closest('.browser-body'), sel + ' 应停靠在 .browser-body 内');
+      calls.length = 0;
+      el.hidden = false;
+      await tick();
+      assert.equal(calls.filter(c => c.op === 'hide').length, 0, sel + ' 停靠面板不得触发 viewHide');
+      assert(!el.classList.contains('bw-overlay-awaiting-detach'), sel + ' 不应挂 awaiting 类');
+      el.hidden = true;
+      await tick();
     }
   });
 

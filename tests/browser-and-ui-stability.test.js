@@ -227,10 +227,19 @@ function sliceFunction(src, decl) {
   throw new Error('函数体未闭合：' + decl);
 }
 
-test('U10 syncThemeColorScheme 恒返回 false（切 IDE 皮肤绝不改写网页深浅）', () => {
-  const fn = sliceFunction(browserSrc, 'function syncThemeColorScheme()');
-  const body = fn.slice(fn.indexOf('{') + 1, fn.lastIndexOf('}'));
-  assert.ok(/return false/.test(body), '函数体必须直接 return false');
+test('U10 syncThemeColorScheme 仅在 system 模式下同步 hostDark，不改写 darkMode 偏好', () => {
+  const start = browserSrc.indexOf('function syncThemeColorScheme({ prevLight, nextLight } = {})');
+  assert.ok(start >= 0, '应存在 syncThemeColorScheme({ prevLight, nextLight } = {})');
+  const bodyOpen = browserSrc.indexOf('{', browserSrc.indexOf(')', start));
+  let depth = 0, bodyEnd = -1;
+  for (let i = bodyOpen; i < browserSrc.length; i++) {
+    if (browserSrc[i] === '{') depth++;
+    else if (browserSrc[i] === '}') { depth--; if (depth === 0) { bodyEnd = i; break; } }
+  }
+  const body = browserSrc.slice(bodyOpen + 1, bodyEnd);
+  assert.ok(/darkMode === 'system'/.test(body), '仅在 system 模式下响应 IDE 明暗切换');
+  assert.ok(/setColorScheme\?\.\('system',\s*\{\s*hostDark:\s*!nextLight\s*\}\)/.test(body), '仅轻量同步 hostDark');
+  assert.ok(/return false/.test(body), '非 system 模式或未跨极性时返回 false');
   assert.ok(!/applyDarkMode/.test(body), '切主题不得再调用 applyDarkMode');
   assert.ok(!/localStorage/.test(body), '切主题不得再读深浅偏好去改写网页');
 });

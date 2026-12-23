@@ -1731,6 +1731,18 @@ ipcMain.handle('browser:open-default', async (e, fallbackUrl)=>{
   }catch(error){return {ok:false,error:error.message};}
 });
 function ensureBwView() { return bwView || (bwView = browserTabViews.activate(browserTabViews.activeId || 'legacy')); }
+const bwLastSnapshotCache = new WeakMap();
+function safeSnapshotOrigin(u) {
+  try { return new URL(u).origin; } catch { return ''; }
+}
+function bwShotToDataUrl(shot) {
+  try {
+    const jpg = typeof shot.toJPEG === 'function' ? shot.toJPEG(85) : null;
+    return (jpg && jpg.length) ? ('data:image/jpeg;base64,' + jpg.toString('base64')) : shot.toDataURL();
+  } catch {
+    try { return shot.toDataURL(); } catch { return null; }
+  }
+}
 function createBwView(tabId) {
   const view = new WebContentsView({
     // backgroundThrottling:false 与学习台 / 阅读 PiP 视图对齐：
@@ -1743,11 +1755,40 @@ function createBwView(tabId) {
       backgroundThrottling: false,
     },
   });
+  try { view.setBackgroundColor?.(browserColorScheme.getSurfaceBg?.() || '#121316'); } catch {}
   const wc = view.webContents;
   if (bwMutedTabs.has(tabId)) {
     try { if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(true); } catch {}
   }
   browserColorScheme.bind(wc, view);
+  // 跨源主帧导航开始时丢弃旧帧缓存，避免把上一站点的画面回退到新站点上。
+  wc.on('did-start-navigation', (_e, navUrl, isInPlace, isMainFrame) => {
+    try {
+      if (isInPlace || isMainFrame === false) return;
+      const nextOrigin = safeSnapshotOrigin(navUrl);
+      if (!nextOrigin) return;
+      const cached = bwLastSnapshotCache.get(view);
+      if (nextOrigin !== safeSnapshotOrigin(wc.getURL()) || (cached && cached.origin && cached.origin !== nextOrigin)) {
+        bwLastSnapshotCache.delete(view);
+      }
+    } catch {}
+  });
+  // 轻量预热：加载完成后延迟一帧抓取并缓存画面，抓拍超时时回退使用，失败静默忽略。
+  wc.on('did-finish-load', () => {
+    const timer = setTimeout(async () => {
+      try {
+        if (bwView !== view || bwHideDesired || bwActiveSnapshotRevision || !isWcAlive(wc)) return;
+        const origin = safeSnapshotOrigin(wc.getURL());
+        const shot = await wc.capturePage(undefined, { stayHidden: true, stayAwake: true });
+        if (!shot || shot.isEmpty() || !isWcAlive(wc)) return;
+        if (bwView !== view || bwHideDesired || bwActiveSnapshotRevision) return;
+        if (safeSnapshotOrigin(wc.getURL()) !== origin) return;
+        const image = bwShotToDataUrl(shot);
+        if (image) bwLastSnapshotCache.set(view, { image, origin, at: Date.now() });
+      } catch {}
+    }, 180);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
   browserInteractions.bind(wc);
   browserNetwork.bind(wc);
   biliPurify.bind(wc, { tabId });
@@ -2022,19 +2063,22 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
     }
     bwVisibilityRevision++;
     bwHideDesired = false;
-    const v = tabId ? browserTabViews.activate(tabId) : ensureBwView();
+    const v = tabId
+      ? browserTabViews.activate(tabId, { keepOldAttached: true })
+      : (bwView || browserTabViews.activate(browserTabViews.activeId || 'legacy', { keepOldAttached: true }));
     const cv = mainWindow.contentView;
-    if (Array.isArray(cv.children)) {
-      for (const child of [...cv.children]) {
-        if (child !== v && browserTabViews.owns(child)) {
-          try { cv.removeChildView(child); } catch {}
-        }
-      }
-    }
     bwView = v;
     // 挂载前先写入当前占位矩形，防止复用视图携上次全屏或旧尺寸 bounds 闪现遮挡宿主 UI
-    if (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && Number.isFinite(bounds.width) && Number.isFinite(bounds.height) && bounds.width > 0 && bounds.height > 0) {
+    const validBounds = bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && Number.isFinite(bounds.width) && Number.isFinite(bounds.height) && bounds.width > 0 && bounds.height > 0;
+    if (validBounds) {
       applyBwBounds(v, bounds);
+    } else if (Array.isArray(cv.children)) {
+      // 未给 bounds 时沿用仍在窗口上的旧浏览器视图尺寸，避免新视图先以默认尺寸挂上一帧造成跳闪
+      try {
+        const prev = cv.children.find(child => child !== v && browserTabViews.owns(child) && isWcAlive(child?.webContents));
+        const prevBounds = prev && typeof prev.getBounds === 'function' ? prev.getBounds() : null;
+        if (prevBounds && prevBounds.width > 0 && prevBounds.height > 0 && typeof v.setBounds === 'function') v.setBounds(prevBounds);
+      } catch {}
     }
     const children = Array.isArray(cv.children) ? cv.children : [];
     const alreadyAttached = children.includes(v);
@@ -2046,6 +2090,14 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
       const vIdx = children.indexOf(v);
       if (overlays.some(ov => children.indexOf(ov) < vIdx)) {
         for (const ov of overlays) { try { cv.addChildView(ov); } catch {} }
+      }
+    }
+    // 先挂新视图并保持浮层置顶，再摘除旧浏览器视图，消除切标签瞬间的空白/黑闪
+    if (Array.isArray(cv.children)) {
+      for (const child of [...cv.children]) {
+        if (child !== v && browserTabViews.owns(child)) {
+          try { cv.removeChildView(child); } catch {}
+        }
       }
     }
     const wc = v.webContents;
@@ -2101,9 +2153,9 @@ ipcMain.handle('browser:tab-select',(event,id)=>{
     bwHtmlFullscreen = false;
     sendBrowserState({ tabId: id, htmlFullscreen: false });
   }
-  const selected = browserTabViews.select(id);
+  const selected = browserTabViews.select(id, { keepOldAttached: true });
   const detached = Boolean(bwHideDesired || activeAppSpace === 'bookshelf');
-  if (detached) {
+  if (detached || !selected) {
     bwView = null;
     detachBrowserExceptMiniDock();
   } else {
@@ -2116,11 +2168,26 @@ ipcMain.handle('browser:tab-select',(event,id)=>{
     if (selected && isWcAlive(selected.webContents) && isMainWinAlive()) {
       const cv = mainWindow.contentView;
       if (Array.isArray(cv?.children)) {
+        // 先把旧浏览器视图的 bounds 同步给新视图，避免切标签时尺寸不一致造成跳闪
+        try {
+          const oldView = cv.children.find(child => child !== selected && browserTabViews.owns(child));
+          const oldBounds = oldView && typeof oldView.getBounds === 'function' ? oldView.getBounds() : null;
+          const selBounds = typeof selected.getBounds === 'function' ? selected.getBounds() : null;
+          const selValid = selBounds && Number.isFinite(selBounds.width) && Number.isFinite(selBounds.height) && selBounds.width > 0 && selBounds.height > 0;
+          const different = !selValid || !oldBounds || oldBounds.x !== selBounds.x || oldBounds.y !== selBounds.y || oldBounds.width !== selBounds.width || oldBounds.height !== selBounds.height;
+          if (oldBounds && oldBounds.width > 0 && oldBounds.height > 0 && different && typeof selected.setBounds === 'function') selected.setBounds(oldBounds);
+        } catch {}
         const overlays = getOverlayChildViews(cv).filter(c => c !== selected);
         if (!cv.children.includes(selected)) {
           try { cv.addChildView(selected); } catch {}
         }
         for (const ov of overlays) { try { cv.addChildView(ov); } catch {} }
+        // 新视图与浮层就位后再摘旧视图，消除切标签黑闪
+        for (const child of [...cv.children]) {
+          if (child !== selected && browserTabViews.owns(child)) {
+            try { cv.removeChildView(child); } catch {}
+          }
+        }
       }
       refreshBwViewPaint(selected);
     }
@@ -2242,8 +2309,8 @@ ipcMain.handle('browser:view-hide', async (event, options) => {
   }
   const view = bwView || browserTabViews.active;
   let image = null, timer;
-  // 收紧单次抓拍超时到 80ms，绝不阻塞菜单弹出；超时直接摘除原生视图让位
-  const CAPTURE_TIMEOUT_MS = 80;
+  // 单次抓拍给 220ms 预算（仍不阻塞菜单弹出），超时/空图时回退到同源且 120s 内的最近一帧，避免露出死黑底
+  const CAPTURE_TIMEOUT_MS = 220;
   bwActiveSnapshotRevision = revision;
   if (view && isWcAlive(view.webContents)) {
     try {
@@ -2260,6 +2327,7 @@ ipcMain.handle('browser:view-hide', async (event, options) => {
         } catch {
           image = shot.toDataURL();
         }
+        if (image) bwLastSnapshotCache.set(view, { image, origin: safeSnapshotOrigin(view.webContents.getURL()), at: Date.now() });
       }
     } catch {} finally {
       clearTimeout(timer);
@@ -2267,6 +2335,18 @@ ipcMain.handle('browser:view-hide', async (event, options) => {
     }
   } else if (bwActiveSnapshotRevision === revision) {
     bwActiveSnapshotRevision = 0;
+  }
+  if (!image && view) {
+    try {
+      const wcNow = view.webContents;
+      if (isWcAlive(wcNow)) {
+        const cached = bwLastSnapshotCache.get(view);
+        const origin = safeSnapshotOrigin(wcNow.getURL());
+        if (cached && cached.image && (Date.now() - cached.at) <= 120000 && cached.origin && cached.origin === origin) {
+          image = cached.image;
+        }
+      }
+    } catch {}
   }
   if (!bwHideDesired) return { ok: false, stale: true };
   if (revision !== bwVisibilityRevision) return { ok: false, stale: true, image: null };
@@ -2517,10 +2597,10 @@ ipcMain.handle('browser:pause-media', async (event, payload) => {
   return { ok: true, pausedCount, targetsCount: targets.size };
 });
 // 同时设置网站原生偏好与网页专属强制深色，写死白底的站点也能响应。
-ipcMain.handle('browser:color-scheme', async(e, mode) => {
+ipcMain.handle('browser:color-scheme', async(e, mode, opts) => {
   try {
     if(e.sender!==mainWindow?.webContents)throw Error('只能由 KiraKira 窗口设置网页深色');
-    return await browserColorScheme.set(mode);
+    return await browserColorScheme.set(mode, opts);
   } catch (e) { return { error: String(e.message || e) }; }
 });
 // 收藏栏文件夹用系统原生菜单弹出：原生菜单浮在 WebContentsView 之上，无需为 HTML 浮层摘除/截图网页，

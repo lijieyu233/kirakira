@@ -5,7 +5,7 @@ const LIGHT_BG_HEX = '#ffffff';
 const DARK_BG_RGBA = { r: 18, g: 19, b: 22, a: 1 };
 
 function createService({nativeTheme,onError=()=>{}}){
-  let mode='dark',queue=Promise.resolve();
+  let mode='dark',hostDark=null,queue=Promise.resolve();
   const contents=new Set();
   const views=new Map();
   const states=new WeakMap();
@@ -19,7 +19,9 @@ function createService({nativeTheme,onError=()=>{}}){
     if(typeof explicitUrl==='string'&&explicitUrl)return explicitUrl;
     try{return typeof wc?.getURL==='function'?String(wc.getURL()||''):'';}catch{return '';}
   };
-  const isDark=(source=mode)=>source==='dark'||(source==='system'&&!!nativeTheme.shouldUseDarkColors);
+  const isSurfaceDark=(source=mode)=>source==='dark'?true:source==='light'?false:(hostDark!==null?(hostDark||!!nativeTheme.shouldUseDarkColors):!!nativeTheme.shouldUseDarkColors);
+  const isAutoDark=(source=mode)=>source==='dark'?true:source==='light'?false:!!nativeTheme.shouldUseDarkColors;
+  const mediaColorScheme=(source=mode)=>source==='dark'?'dark':source==='light'?'light':(hostDark===true?'dark':'');
   const isAlive = wc => {
     try { return !!(wc && !wc.isDestroyed()); } catch { return false; }
   };
@@ -33,8 +35,8 @@ function createService({nativeTheme,onError=()=>{}}){
     if (!dbg || typeof dbg.isAttached !== 'function') return false;
     try { return !!dbg.isAttached(); } catch { return false; }
   };
-  const syncSurface=(target,dark)=>{
-    const bg=dark?DARK_BG_HEX:LIGHT_BG_HEX;
+  const syncSurface=(target,surfaceDark)=>{
+    const bg=surfaceDark?DARK_BG_HEX:LIGHT_BG_HEX;
     const targets=target?[target]:[...contents];
     for(const wc of targets){
       if(!isAlive(wc))continue;
@@ -45,10 +47,11 @@ function createService({nativeTheme,onError=()=>{}}){
     }
   };
   const apply=(target,{force=false,url=''}={})=>{
-    syncSurface(target,isDark());
+    syncSurface(target,isSurfaceDark());
     const next=queue.catch(()=>{}).then(async()=>{
-      const source=mode,dark=isDark(source),key=source+'|'+(dark?'1':'0');
-      syncSurface(target,dark);
+      const source=mode,surfaceDark=isSurfaceDark(source),autoDark=isAutoDark(source),mediaVal=mediaColorScheme(source);
+      const key=source+'|'+(surfaceDark?'1':'0')+'|'+(autoDark?'1':'0')+'|'+mediaVal;
+      syncSurface(target,surfaceDark);
       const targets=target?[target]:[...contents];let applied=0;
       // 单个 target 的 CDP 失败不能中断其余 target 的暗色覆盖（否则一个崩掉的标签会让整窗不变暗、
       // 甚至因为异常穿到导航事件回调里打断首帧）。先记下首个错误，全部处理完再抛，语义与原来一致。
@@ -79,9 +82,9 @@ function createService({nativeTheme,onError=()=>{}}){
           }
           if(!isAlive(wc))continue;
           await Promise.all([
-            dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',dark?{color:DARK_BG_RGBA}:{}),
-            dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:source==='system'?'':source}]}),
-            dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:!!dark}),
+            dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',surfaceDark?{color:DARK_BG_RGBA}:{}),
+            dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:mediaVal}]}),
+            dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:!!autoDark}),
           ]);
           st.lastAppliedNavId=st.navId;
           st.lastAppliedUrl=curUrl;
@@ -95,7 +98,7 @@ function createService({nativeTheme,onError=()=>{}}){
         }
       }
       if(firstError)throw firstError;
-      return {ok:true,source,dark:!!dark,...(!applied?{pending:true}:{})};
+      return {ok:true,source,dark:!!surfaceDark,...(!applied?{pending:true}:{})};
     });queue=next;return next;
   };
   const refresh=()=>{apply(null,{force:true}).catch(onError);};
@@ -105,12 +108,13 @@ function createService({nativeTheme,onError=()=>{}}){
       contents.add(wc);
       if(view)views.set(wc,view);
       const st=getState(wc);
-      syncSurface(wc,isDark());
+      syncSurface(wc,isSurfaceDark());
       const update=(opts)=>apply(wc,opts).catch(onError);
       const onStartNav=(_e,navUrl,isInPlace,isMainFrame)=>{
         if(!isInPlace&&isMainFrame!==false){
           st.navId++;
           st.lastAppliedNavId=-1;
+          syncSurface(wc,isSurfaceDark());
           update({force:true,url:typeof navUrl==='string'?navUrl:''});
         }
       };
@@ -122,7 +126,7 @@ function createService({nativeTheme,onError=()=>{}}){
       wc.on('dom-ready',()=>update());
       // 跨进程导航 / 渲染进程替换后 Chromium 会把 Emulation 覆盖重置成浅色，而去重缓存仍以为「已应用」，
       // 网页就会莫名其妙变白。加载完成时若 debugger 已脱落或深浅键不一致，强制补发一次。
-      const expectedKey=()=>mode+'|'+(isDark(mode)?'1':'0');
+      const expectedKey=()=>mode+'|'+(isSurfaceDark(mode)?'1':'0')+'|'+(isAutoDark(mode)?'1':'0')+'|'+mediaColorScheme(mode);
       const onDidFinishLoad=()=>{
         if(!isAttached(wc)||st.lastAppliedKey!==expectedKey())update({force:true});
         else update();
@@ -157,7 +161,17 @@ function createService({nativeTheme,onError=()=>{}}){
       wc.once('destroyed',()=>{unbind();unbinders.delete(wc);contents.delete(wc);views.delete(wc);states.delete(wc);});
       update({force:true});
     },
-    set(value){mode=['dark','light','system'].includes(value)?value:'dark';return apply(null,{force:true});},
+    set(value,opts){
+      mode=['dark','light','system'].includes(value)?value:'dark';
+      if(opts&&typeof opts.hostDark==='boolean')hostDark=opts.hostDark;
+      return apply(null,{force:true});
+    },
+    setHostDark(value){
+      hostDark=Boolean(value);
+      if(mode==='system')return apply(null,{force:true});
+      return Promise.resolve({ok:true,source:mode,hostDark});
+    },
+    getSurfaceBg(){return isSurfaceDark()?DARK_BG_HEX:LIGHT_BG_HEX;},
     dispose(){nativeTheme.removeListener('updated',updated);for(const fn of unbinders.values()){try{fn();}catch{}}unbinders.clear();contents.clear();views.clear();},
   };
 }

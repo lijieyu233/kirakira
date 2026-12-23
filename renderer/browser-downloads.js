@@ -115,6 +115,7 @@
       filterActive: document.getElementById('bw-dl-filter-active'),
       clearDone: document.getElementById('bw-dl-clear-done'),
       toggleSettings: document.getElementById('bw-dl-toggle-settings'),
+      close: document.getElementById('bw-dl-close'),
       settings: document.getElementById('bw-dl-settings'),
       dirPath: document.getElementById('bw-dl-dir-path'),
       pickDir: document.getElementById('bw-dl-pick-dir'),
@@ -620,6 +621,7 @@
     if (els.filterActive) els.filterActive.onclick = () => setFilter('active');
     if (els.clearDone) els.clearDone.onclick = () => { void control(null, 'clear-done'); };
     if (els.toggleSettings) els.toggleSettings.onclick = () => toggleSettings();
+    if (els.close) els.close.onclick = () => close(true);
     if (els.pickDir) els.pickDir.onclick = () => { void pickDir(); };
     if (els.askCheck) els.askCheck.onchange = () => { void saveSettings({ askEveryTime: !!els.askCheck.checked }); };
     if (els.openFolder) els.openFolder.onclick = () => { void openFolder(); };

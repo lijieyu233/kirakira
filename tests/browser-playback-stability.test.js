@@ -175,7 +175,7 @@ test('B8 browser-tab-views.select 不残留死视图，browser-color-scheme 的 
   const tabViewsSrc = read('src/main/browser/browser-tab-views.js');
   assert.ok(/const next = get\(id\)/.test(tabViewsSrc), 'select 先判定目标是否存活并清理死条目');
   assert.ok(/activeId = next \? id : null/.test(tabViewsSrc), 'activeId 绝不指向已不存在的 id');
-  assert.ok(/if \(cur && cur !== next\) detach\(cur\)/.test(tabViewsSrc), '只有目标可信才摘旧视图');
+  assert.ok(/if \(cur && cur !== next && !keepOldAttached\) detach\(cur\)/.test(tabViewsSrc), '只有目标可信且非 keepOldAttached 时才提前摘旧视图');
 
   const schemeSrc = read('src/main/browser/browser-color-scheme.js');
   assert.ok(/const debuggerOf/.test(schemeSrc), '提供 debugger 安全取值');

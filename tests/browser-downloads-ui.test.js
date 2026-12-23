@@ -358,11 +358,17 @@ async function testDom(name, fn, options) {
 
   assertOk('browser.js 浮层选择器与互斥接入断言', () => {
     const js = fs.readFileSync(path.join(__dirname, '../renderer/browser.js'), 'utf8');
-    // 放在 OVERLAY_SELECTORS 与 GEOM_OVERLAY_SELECTORS 中的下载面板
+    // 右侧推挤式停靠面板：不摘除原生 WebContentsView，绝不进入 OVERLAY_SELECTORS / GEOM_OVERLAY_SELECTORS
     const overlayBlock = js.slice(js.indexOf('const OVERLAY_SELECTORS = ['), js.indexOf('function isOverlayEffectivelyHidden'));
     const matches = overlayBlock.match(/'#bw-downloads-panel:not\(\[hidden\]\)'/g) || [];
-    assert.equal(matches.length, 2, 'OVERLAY_SELECTORS 与 GEOM_OVERLAY_SELECTORS 都应包含下载面板选择器');
-    assert.match(js, /observeOverlayAttr\(document\.getElementById\('bw-downloads-panel'\), \['hidden', 'class'\]\)/);
+    assert.equal(matches.length, 0, 'OVERLAY_SELECTORS 与 GEOM_OVERLAY_SELECTORS 都不应包含下载面板选择器');
+    for (const sel of ['#bw-proxy-settings', '#bw-bili-purify-panel', '#bw-downloads-panel']) {
+      assert.ok(!overlayBlock.includes(sel), sel + ' 不应出现在浮层摘除选择器中');
+      assert.ok(!js.includes(`observeOverlayAttr(document.getElementById('${sel.slice(1)}')`), sel + ' 不应再被 observeOverlayAttr 监听');
+    }
+    assert.match(js, /function syncDrawerBounds\(\) \{/);
+    assert.match(js, /onVisibilityChange: \(\) => syncDrawerBounds\(\),/);
+    assert.match(js, /onBeforeOpen: \(\) => \{ setFavsPanelOpen\(false, \{ sync: false \}\);/);
     assert.match(js, /window\.BrowserDownloads\?\.init\?\.\(\{/);
     assert.match(js, /closeDownloadsPanel\(\)/);
     // 互斥点：代理设置打开、净化面板打开、地址栏下拉渲染
@@ -375,6 +381,10 @@ async function testDom(name, fn, options) {
     const html = fs.readFileSync(path.join(__dirname, '../renderer/index.html'), 'utf8');
     assert.match(html, /id="bw-favs-btn"[\s\S]*?id="bw-downloads-btn"[\s\S]*?id="bw-bili-purify"/);
     assert.match(html, /id="bw-downloads-panel"[\s\S]*?hidden/);
+    const bodyStart = html.indexOf('<div class="browser-body">');
+    const dlIdx = html.indexOf('id="bw-downloads-panel"');
+    assert.ok(bodyStart > 0 && dlIdx > bodyStart, '#bw-downloads-panel 必须位于 .browser-body 内（右侧推挤停靠）');
+    assert.match(html, /id="bw-dl-close"[^>]*title="关闭下载面板"/);
     const dlScript = html.indexOf('src="browser-downloads.js"');
     const browserScript = html.indexOf('src="browser.js"');
     assert.ok(dlScript > 0 && browserScript > dlScript, 'browser-downloads.js 必须在 browser.js 之前加载');

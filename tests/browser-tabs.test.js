@@ -115,4 +115,23 @@ test('原生视图销毁竞态：窗口已销毁访问 contentView 抛错或 web
   assert.doesNotThrow(() => service.dispose());
   assert.equal(service.active, null);
 });
+test('keepOldAttached 切标签不提前摘旧视图，由调用方先挂新再摘旧消除黑闪', () => {
+  const removed = [], service = createService({
+    getWindow: () => ({ contentView: { removeChildView: v => removed.push(v.id) } }),
+    createView: id => ({ id, webContents: { isDestroyed: () => false, close() {} } }),
+  });
+  service.activate('a');
+  const b = service.activate('b', { keepOldAttached: true });
+  assert.equal(b.id, 'b');
+  assert.deepEqual(removed, [], 'activate(keepOldAttached) 不提前调用 removeChildView');
+  const c = service.activate('c', { keepOldAttached: true });
+  assert.equal(c.id, 'c');
+  assert.deepEqual(removed, [], '多次 keepOldAttached 切换都不提前摘旧视图');
+  service.select('a', { keepOldAttached: true });
+  assert.equal(service.activeId, 'a');
+  assert.deepEqual(removed, [], 'select(keepOldAttached) 不提前调用 removeChildView');
+  service.select('b');
+  assert.deepEqual(removed, ['a'], '默认 keepOldAttached=false 仍保持原行为');
+  service.dispose();
+});
 console.log('浏览器标签模型 ' + passed + ' 通过 / 0 失败');

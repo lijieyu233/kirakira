@@ -7155,11 +7155,14 @@ body.browser-fullscreen #main { padding: 0; }
 body.browser-fullscreen #content { z-index: 80; border-radius: 0; box-shadow: none; }
 body.browser-fullscreen #browser-panel { position: fixed; inset: 0; }
 body.browser-fullscreen #browser-panel > :is(.browser-toolbar, .browser-prog, #bw-save-status, #bw-htabs, #bw-favbar),
-body.browser-fullscreen #browser-panel :is(#bw-vtabs, #bw-favs-panel) { display: none !important; }
+body.browser-fullscreen #browser-panel :is(#bw-vtabs, #bw-favs-panel, #bw-downloads-panel, #bw-bili-purify-panel, #bw-proxy-settings) { display: none !important; }
 body.browser-fullscreen #bw-vtabs { display: none; }
 body.browser-fullscreen #bw-htabs { display: none !important; }
 body.browser-fullscreen #bw-favbar,
-body.browser-fullscreen #bw-favs-panel { display: none !important; }
+body.browser-fullscreen #bw-favs-panel,
+body.browser-fullscreen #bw-downloads-panel,
+body.browser-fullscreen #bw-bili-purify-panel,
+body.browser-fullscreen #bw-proxy-settings { display: none !important; }
 body.browser-fullscreen #toolbar, body.browser-fullscreen #statusbar,
 body.browser-fullscreen #tool-strip, body.browser-fullscreen #tool-strip-bottom, body.browser-fullscreen #sidebar,
 body.browser-fullscreen #ai-panel, body.browser-fullscreen #pet { visibility: hidden; }
@@ -8187,7 +8190,7 @@ body:is(.style-construct, .style-pixel) .browser-url { border-radius: var(--ui-r
 /* 加载进度条 */
 .browser-prog { height: 2px; flex-shrink: 0; background: transparent; }
 #bw-prog { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
-#browser-view { flex: 1; min-height: 0; position: relative; overflow: hidden; } /* 占位区：rect 上报主进程 setBounds（网页由 WebContentsView 原生层渲染） */
+#browser-view { flex: 1; min-height: 0; position: relative; overflow: hidden; background: var(--bg); } /* 占位区：rect 上报主进程 setBounds（网页由 WebContentsView 原生层渲染） */
 .bw-overlay-snapshot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
 /* 浮层与原生 WebContentsView 重叠时，等主进程确认摘除原生视图后再原子显现，避免「先被浏览器切半遮挡再弹出」 */
 .bw-overlay-awaiting-detach {
@@ -8197,11 +8200,12 @@ body:is(.style-construct, .style-pixel) .browser-url { border-radius: var(--ui-r
   transition: none !important;
 }
 .bw-proxy-settings {
-  position: absolute; top: calc(100% + 4px); right: 8px; z-index: 51;
-  width: min(310px, calc(100% - 16px)); box-sizing: border-box;
-  padding: 12px; border: 1px solid var(--menu-border); border-radius: 8px;
+  width: 312px; flex: 0 0 312px;
+  min-height: 0; display: flex; flex-direction: column; box-sizing: border-box;
   background: var(--bg-panel); color: var(--text);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); font-size: 12px;
+  border: 0; border-left: 1px solid var(--border-pane); border-radius: 0; box-shadow: none;
+  overflow: auto;
+  padding: 12px; font-size: 12px;
 }
 .bw-proxy-settings[hidden], .bw-proxy-settings fieldset[hidden] { display: none; }
 .bw-proxy-title { font-weight: 600; color: var(--text-bright); margin-bottom: 10px; }
@@ -8242,12 +8246,11 @@ body:is(.style-construct, .style-pixel) .browser-url { border-radius: var(--ui-r
   100% { box-shadow: 0 0 0 7px transparent; }
 }
 .bw-dl-panel {
-  position: absolute; top: calc(100% + 4px); right: 8px; z-index: 51;
-  width: min(388px, calc(100% - 16px)); max-height: min(500px, calc(100vh - 110px));
-  box-sizing: border-box; display: flex; flex-direction: column;
-  border: 1px solid var(--menu-border); border-radius: 8px;
+  width: 340px; flex: 0 0 340px;
+  min-height: 0; display: flex; flex-direction: column; box-sizing: border-box;
   background: var(--bg-panel); color: var(--text);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38); font-size: 12px;
+  border: 0; border-left: 1px solid var(--border-pane); border-radius: 0; box-shadow: none;
+  overflow: hidden; font-size: 12px;
 }
 .bw-dl-panel[hidden], .dl-settings[hidden] { display: none; }
 .dl-head {
