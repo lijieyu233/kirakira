@@ -2184,7 +2184,7 @@ const AiPanel = (() => {
     const key = page.id + ':' + page.projectContext + ':' + workspaceRoot() + (currentSpaceMode() === 'bookshelf' ? ':' + currentReaderBookId() : '');
     if (key === pageKey) return;
     pageKey = key; pageEpoch++;
-    if((isCodex()||currentSpaceMode()==='bookshelf'||(conversationRoot===null&&loadedSessionKey!==null))&&loadedSessionKey!==sessKey()){onProjectChange();return;}
+    if((isCodex()||currentSpaceMode()==='bookshelf'||(typeof loadedSessionKey==='string'&&loadedSessionKey.includes(':reader:'))||(conversationRoot===null&&loadedSessionKey!==null))&&loadedSessionKey!==sessKey()){onProjectChange();return;}
     const isPanelHidden = panelVisibilityKnown && (panelHidden || !!(panel && panel.classList.contains('hidden')));
     if (isPanelHidden && currentSpaceMode() === 'dev' && !editorChanged && loadedSessionKey === sessKey()) {
       pendingPageSync = true;
@@ -5259,7 +5259,7 @@ const AiPanel = (() => {
     if(dshScopeMismatch()){
       dshOptionsTicket++;dshOptionsState='error';refreshModelSel();setBusyUI(busy);
       const info=document.getElementById('ai-dsh-info');if(info){info.textContent=dshScopeError();info.title='当前历史保持只读，回到原页面可继续；这里不会自动创建替代会话';}
-      syncConnectionStatusUI('warn');
+      syncConnectionStatusUI('warn', '请点击右上角「+」新建会话');
       return;
     }
     // 断开的 follow 可能已永久失效；只在用户明确重连时换订阅，普通界面刷新不循环重启。

@@ -836,6 +836,7 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
     assert.notEqual(keyBookA, keyBookB);
 
     curSpace = 'dev';
+    aw.AiPanel.onPageChange?.();
     const keyDev = aw.AiPanel.getSessionKey();
     assert(!keyDev.includes(':reader:'));
     assert.equal(aw.AiPanel.isDshScopeMismatch(), false);

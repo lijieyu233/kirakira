@@ -995,7 +995,7 @@ const App = (() => {
       return page;
     }
     const book=window.Viewer?.activeTab;
-    if(!independent&&book?.reader&&(!book.lockedBook||spaceMode==='bookshelf')){
+    if(!independent&&spaceMode==='bookshelf'&&book?.reader){
       const readerPage={id:'reader',name:'阅读器',tool:activeTool||'project',toolName:'阅读目录',projectContext:false,reader:{title:book.readerInfo?.title||book.name,kind:book.readerInfo?.kind||null}};
       if(spaceMode==='bookshelf'){readerPage.spaceMode='bookshelf';readerPage.bookshelfActive=true;}
       return readerPage;

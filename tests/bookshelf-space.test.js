@@ -257,6 +257,17 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     await tick(35);
     assert(aiEditorProjectChanges.some(c => c === null || c?.followEditor !== true), '离开阅读空间返回开发应恢复开发锚点会话（不传 followEditor: true）');
     assert.equal(w.App.getSpaceMode(), 'dev');
+    // 返回开发空间后，即使残留 reader 标签也不得把开发页误判为阅读页
+    const origActiveTabDesc = Object.getOwnPropertyDescriptor(w.Viewer, 'activeTab');
+    const origActiveTabVal = w.Viewer.activeTab;
+    w.Viewer.activeTab = { reader: true };
+    try {
+      assert.equal(w.App.getPageContext().id, 'project');
+      assert.equal(w.App.getPageContext().projectContext, true);
+    } finally {
+      if (origActiveTabDesc) Object.defineProperty(w.Viewer, 'activeTab', origActiveTabDesc);
+      else w.Viewer.activeTab = origActiveTabVal;
+    }
     assert.equal(d.body.dataset.appSpace, undefined);
     assert.equal(d.getElementById('space-mode-badge').hidden, true);
     assert.equal(d.getElementById('btn-leave-study').hidden, true);
