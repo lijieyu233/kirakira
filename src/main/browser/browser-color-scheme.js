@@ -28,12 +28,16 @@ function createService({nativeTheme,onError=()=>{}}){
   const unbinders=new Map();
   const getState=wc=>{
     let st=states.get(wc);
-    if(!st){st={navId:0,preCommitNavId:-1,committedNavId:-1,lastAppliedUrl:'',lastAppliedKey:'',attachedBySelf:false,detachingSelf:false,appliedCdp:false,queue:Promise.resolve()};states.set(wc,st);}
+    if(!st){st={navId:0,preCommitNavId:-1,committedNavId:-1,lastAppliedUrl:'',lastAppliedKey:'',attachedBySelf:false,detachingSelf:false,appliedCdp:false,pageEnabled:false,queue:Promise.resolve()};states.set(wc,st);}
     return st;
   };
   const currentUrlOf=(wc,explicitUrl)=>{
     if(typeof explicitUrl==='string'&&explicitUrl)return explicitUrl;
     try{return typeof wc?.getURL==='function'?String(wc.getURL()||''):'';}catch{return '';}
+  };
+  const originOf=(rawUrl)=>{
+    if(!rawUrl||typeof rawUrl!=='string')return '';
+    try{return new URL(rawUrl).origin;}catch{return '';}
   };
   const isSurfaceDark=(source=mode)=>source==='dark'?true:source==='light'?false:(hostDark!==null?(hostDark||!!nativeTheme.shouldUseDarkColors):!!nativeTheme.shouldUseDarkColors);
   const isAutoDark=(source=mode)=>source==='dark'?true:source==='light'?false:!!nativeTheme.shouldUseDarkColors;
@@ -77,6 +81,7 @@ function createService({nativeTheme,onError=()=>{}}){
       st.detachingSelf=true;
       st.attachedBySelf=false;
       st.appliedCdp=false;
+      st.pageEnabled=false;
       st.preCommitNavId=-1;
       st.committedNavId=-1;
       st.lastAppliedKey='';
@@ -152,6 +157,12 @@ function createService({nativeTheme,onError=()=>{}}){
           }
         }
         if(!isAlive(wc))return 0;
+        // 仅在需要强制暗色的非豁免页非阻塞开启 Page.enable，用于捕获跨源 iframe OOPIF 切换
+        // （Page.frameDetached reason=swap）。不 await 阻塞 Emulation.* 首帧，也不影响浅色/免 CDP 页。
+        if(!st.pageEnabled&&typeof dbg.on==='function'){
+          st.pageEnabled=true;
+          Promise.resolve(dbg.sendCommand('Page.enable',{})).catch(()=>{st.pageEnabled=false;});
+        }
         await Promise.all([
           dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',surfaceDark?{color:DARK_BG_RGBA}:{}),
           dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:mediaVal}]}),
@@ -219,6 +230,7 @@ function createService({nativeTheme,onError=()=>{}}){
         }
       };
       const onDidNavigate=(_e,navUrl)=>{
+        st.pageEnabled=false;
         syncSurface(wc,isSurfaceDark());
         const nextUrl=typeof navUrl==='string'?navUrl:'';
         if(!needsCdp(wc,nextUrl,isAutoDark())){
@@ -252,6 +264,7 @@ function createService({nativeTheme,onError=()=>{}}){
       const onDetach=(_e,reason)=>{
         st.attachedBySelf=false;
         st.appliedCdp=false;
+        st.pageEnabled=false;
         if(st.detachingSelf||!needsCdp(wc,'',isAutoDark()))return;
         st.preCommitNavId=-1;
         st.committedNavId=-1;
@@ -267,16 +280,71 @@ function createService({nativeTheme,onError=()=>{}}){
         },80);
         if(typeof reattachTimer.unref==='function')reattachTimer.unref();
       };
+      // Chromium 130 在跨源 iframe 发生 OOPIF 进程切换（Page.frameDetached reason='swap'）时，
+      // 会把 WebPreferences(force_dark_mode_enabled=false) 同步回主帧渲染进程，静默冲掉已生效的
+      // Emulation.setAutoDarkModeOverride，导致 B 站等含跨源 iframe 的页面突然翻白。
+      // 关键：此处绝不进入 st.queue 排队等微任务（哪怕晚 10~30ms 也会漏出 1~3 帧白屏），
+      // 而是同步直调 dbg.sendCommand 抢在下一帧合成前把深色覆盖打回去。
+      const fireSwapDarkSync=()=>{
+        if(!isAlive(wc)||!needsCdp(wc,'',isAutoDark()))return;
+        const dbgNow=debuggerOf(wc);
+        if(!dbgNow||typeof dbgNow.sendCommand!=='function')return;
+        const source=mode,surfaceDark=isSurfaceDark(source),autoDark=isAutoDark(source),mediaVal=mediaColorScheme(source);
+        const key=source+'|'+(surfaceDark?'1':'0')+'|'+(autoDark?'1':'0')+'|'+mediaVal;
+        if(!isAttached(wc)){
+          try{dbgNow.attach('1.3');st.attachedBySelf=true;st.pageEnabled=false;}catch{st.lastAppliedKey='';st.committedNavId=-1;return;}
+        }
+        if(!st.pageEnabled&&typeof dbgNow.on==='function'){
+          st.pageEnabled=true;
+          Promise.resolve(dbgNow.sendCommand('Page.enable',{})).catch(()=>{st.pageEnabled=false;});
+        }
+        try{
+          // swap 瞬间优先直发 AutoDarkModeOverride 与默认深色底，不再重发 setEmulatedMedia，
+          // 避免触发整页媒体查询重算额外拖出 1 帧白屏。
+          Promise.resolve(dbgNow.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:!!autoDark})).catch(()=>{});
+          Promise.resolve(dbgNow.sendCommand('Emulation.setDefaultBackgroundColorOverride',surfaceDark?{color:DARK_BG_RGBA}:{})).catch(()=>{});
+          st.appliedCdp=true;
+          st.lastAppliedKey=key;
+          st.committedNavId=st.navId;
+        }catch{
+          st.lastAppliedKey='';
+          st.committedNavId=-1;
+        }
+      };
+      const onDebuggerMessage=(_e,method,params)=>{
+        if(method!=='Page.frameDetached'||params?.reason!=='swap')return;
+        fireSwapDarkSync();
+      };
+      // 跨源子帧 did-frame-navigate 到 Page.frameDetached(swap) 之间存在 ~380-480ms 的窗口，
+      // 在两端同时同步补发轻量 AutoDarkModeOverride + 默认深色底，封死 B 站等站点的 OOPIF 切换白窗。
+      const onSubframeNavigate=(_e,subUrl,_code,_status,isMainFrame)=>{
+        if(isMainFrame!==false)return;
+        const subOrigin=originOf(subUrl),mainOrigin=originOf(currentUrlOf(wc));
+        if(!subOrigin||!mainOrigin||subOrigin===mainOrigin)return;
+        fireSwapDarkSync();
+      };
+      wc.on('did-frame-navigate',onSubframeNavigate);
       const dbg=debuggerOf(wc);
-      if(dbg&&typeof dbg.on==='function'){try{dbg.on('detach',onDetach);}catch{}}
+      if(dbg&&typeof dbg.on==='function'){
+        try{
+          dbg.on('detach',onDetach);
+          dbg.on('message',onDebuggerMessage);
+        }catch{}
+      }
       const unbind=()=>{
         clearReattach();
-        try{if(dbg&&typeof dbg.removeListener==='function')dbg.removeListener('detach',onDetach);}catch{}
+        try{
+          if(dbg&&typeof dbg.removeListener==='function'){
+            dbg.removeListener('detach',onDetach);
+            dbg.removeListener('message',onDebuggerMessage);
+          }
+        }catch{}
         try{
           if(typeof wc.removeListener==='function'){
             wc.removeListener('did-start-navigation',onStartNav);
             wc.removeListener('did-redirect-navigation',onRedirectNav);
             wc.removeListener('did-navigate',onDidNavigate);
+            wc.removeListener('did-frame-navigate',onSubframeNavigate);
             wc.removeListener('dom-ready',onDomReady);
             wc.removeListener('did-finish-load',onDidFinishLoad);
           }

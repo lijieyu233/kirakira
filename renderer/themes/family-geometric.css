@@ -181,7 +181,7 @@ body.style-construct #tool-strip-bottom .tool-btn.active::before {
 }
 
 /* 面板头、标签栏、分段切换、树行与状态栏 */
-body.style-construct :is(#sidebar #tree-head, #sidebar .panel-title, #sidebar .git-head, #sidebar #db-side-bar, #sidebar #outline-filter, #tabbar, .ai-panel-header) {
+body.style-construct :is(#sidebar #tree-head, #sidebar > [id^="panel-"] > .panel-title, #sidebar .git-head, #sidebar #db-side-bar, #sidebar #outline-filter, #tabbar, .ai-panel-header) {
   background: var(--bg-tabbar);
   border-bottom: var(--seam) solid var(--seam-color);
   border-radius: 0;
@@ -696,7 +696,7 @@ body.style-construct.style-level-l3 :is(#empty-state, .set-side) {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
 }
 /* 工业标尺刻度线：侧栏工具条外缘 / 侧栏面板头 / 设置页头 / 欢迎空态底边 */
-body.style-construct.style-level-l3 :is(#sidebar #tree-head, #sidebar .panel-title, .set-page-head) {
+body.style-construct.style-level-l3 :is(#sidebar #tree-head, #sidebar > [id^="panel-"] > .panel-title, #sidebar .git-head, .set-page-head) {
   background-image:
     repeating-linear-gradient(
       90deg,
@@ -1209,7 +1209,7 @@ body.style-pixel.style-level-l3:not(.editor-fullscreen):not(.browser-fullscreen)
     inset -2px -2px 0 var(--pixel-bevel-lo);
 }
 /* 像素网格微底纹（仅限外壳标题、设置侧栏与欢迎空态，绝不压 .cm-editor / .md-view） */
-body.style-pixel.style-level-l3 :is(#sidebar #tree-head, #sidebar .panel-title, #sidebar .git-head, .ai-panel-header, .set-page-head, .set-side) {
+body.style-pixel.style-level-l3 :is(#sidebar #tree-head, #sidebar > [id^="panel-"] > .panel-title, #sidebar .git-head, .ai-panel-header, .set-page-head, .set-side) {
   background-image:
     linear-gradient(90deg, var(--pixel-grid-tint) 1px, transparent 1px),
     linear-gradient(var(--pixel-grid-tint) 1px, transparent 1px);

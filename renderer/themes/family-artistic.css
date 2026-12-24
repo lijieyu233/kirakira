@@ -419,7 +419,7 @@ body.style-pop.style-level-l1:not(.editor-fullscreen):not(.browser-fullscreen) :
   border-radius: 2px;
   box-shadow: none;
 }
-body.style-pop.style-level-l1 :is(#sidebar #tree-head, #sidebar .panel-title, #tabbar, .ai-panel-header) {
+body.style-pop.style-level-l1 :is(#sidebar #tree-head, #sidebar > [id^="panel-"] > .panel-title, #sidebar .git-head, #tabbar, .ai-panel-header) {
   border-bottom: 1.5px solid var(--border);
 }
 body.style-pop.style-level-l1 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active, #btn-editor-collapse:is([aria-expanded="false"], .active)) {
@@ -463,7 +463,7 @@ body.style-pop:is(.style-level-l2, .style-level-l3):not(.editor-fullscreen):not(
   border-radius: 2px;
   box-shadow: none;
 }
-body.style-pop:is(.style-level-l2, .style-level-l3) :is(#sidebar #tree-head, #sidebar .panel-title, #tabbar, .ai-panel-header) {
+body.style-pop:is(.style-level-l2, .style-level-l3) :is(#sidebar #tree-head, #sidebar > [id^="panel-"] > .panel-title, #sidebar .git-head, #tabbar, .ai-panel-header) {
   border-bottom: 2px solid var(--border);
 }
 

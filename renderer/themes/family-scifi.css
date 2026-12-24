@@ -527,7 +527,7 @@ body.style-cyber :is(#statusbar, #sb-font-val, #sb-tf-val, .set-stepper .st-val,
 }
 
 /* 面板头分隔线 */
-body.style-cyber :is(#sidebar #tree-head, #sidebar .panel-title, #tabbar, .ai-panel-header) {
+body.style-cyber :is(#sidebar #tree-head, #sidebar > [id^="panel-"] > .panel-title, #sidebar .git-head, #tabbar, .ai-panel-header) {
   border-bottom: 1px solid var(--border);
 }
 
@@ -861,7 +861,7 @@ body.style-cyber:is(.style-level-l2, .style-level-l3) .empty-mark {
 }
 
 /* ---------- 2.3 赛博朋克 L3 全幅沉浸（四角 L 型瞄准角标 + 极轻外底扫描线 opacity: 0.05 + 霓虹心跳脉冲 + 专属微动效） ---------- */
-body.style-cyber.style-level-l3 :is(.modal-panel, #sidebar > [id^="panel-"]:not(.hidden) > .panel-title, #sidebar > [id^="panel-"]:not(.hidden) .git-head > .panel-title) {
+body.style-cyber.style-level-l3 :is(.modal-panel, #sidebar > [id^="panel-"]:not(.hidden) > .panel-title, #sidebar > [id^="panel-"]:not(.hidden) > .git-head) {
   position: relative;
 }
 
@@ -897,7 +897,7 @@ body.style-cyber.style-level-l3 :is(.empty-card, .modal-panel)::after {
 }
 
 /* 活动侧栏面板头与 AI 面板头紧凑四角 L 型瞄准角标 */
-body.style-cyber.style-level-l3 :is(#sidebar > [id^="panel-"]:not(.hidden) > .panel-title, #sidebar > [id^="panel-"]:not(.hidden) .git-head > .panel-title, .ai-panel-header)::after {
+body.style-cyber.style-level-l3 :is(#sidebar > [id^="panel-"]:not(.hidden) > .panel-title, #sidebar > [id^="panel-"]:not(.hidden) > .git-head, .ai-panel-header)::after {
   content: '';
   position: absolute;
   inset: 2px;
