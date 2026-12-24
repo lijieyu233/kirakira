@@ -474,6 +474,150 @@ async function test(name, fn) {
     assert.deepEqual(apiCalls.readBuffer, [remoteMp4]);
   });
 
+  await test('删除当前预览中的 .mp4：perform 前已释放 <video> 句柄，成功后关闭标签且不调 readFile', async (f) => {
+    const { w, files, bridge, mediaOps, addBinaryFile, browse } = f;
+    const clip = P + '/clip.mp4';
+    addBinaryFile(clip, { size: 20 * 1024 * 1024, mtimeMs: 9001 });
+    assert((await browse(clip)).ok);
+    const vEl = w.document.querySelector('#viewer video');
+    assert.ok(vEl);
+
+    let readClip = false;
+    const originalReadFile = bridge.readFile;
+    bridge.readFile = async function (...args) {
+      if (args[0] === clip) readClip = true;
+      return originalReadFile.apply(this, args);
+    };
+
+    mediaOps.length = 0;
+    await w.Viewer.withCopyChange([], [clip], async () => {
+      assert.equal(vEl.getAttribute('src'), null);
+      assert.equal(w.document.querySelector('#viewer video'), null);
+      assert(mediaOps.some(op => op.type === 'pause' && op.tag === 'video'));
+      assert(mediaOps.some(op => op.type === 'load' && op.tag === 'video' && op.src === null));
+      files.delete(clip);
+      return { ok: true, changedPaths: [clip] };
+    }, '删除');
+
+    assert(!w.Viewer.openTabs.some(t => t.path === clip));
+    assert.equal(readClip, false);
+  });
+
+  await test('删除包含当前预览 .mp4 的父目录：perform 前释放 <video> 句柄并关闭标签', async (f) => {
+    const { w, files, addBinaryFile, browse } = f;
+    const dir = P + '/media-dir';
+    const clip = dir + '/video.mp4';
+    addBinaryFile(clip, { size: 18 * 1024 * 1024, mtimeMs: 9002 });
+    assert((await browse(clip)).ok);
+    const vEl = w.document.querySelector('#viewer video');
+    assert.ok(vEl);
+
+    await w.Viewer.withCopyChange([], [dir], async () => {
+      assert.equal(vEl.getAttribute('src'), null);
+      assert.equal(w.document.querySelector('#viewer video'), null);
+      files.delete(clip);
+      return { ok: true, changedPaths: [dir] };
+    }, '删除');
+
+    assert(!w.Viewer.openTabs.some(t => t.path === clip));
+  });
+
+  await test('删除失败时自动恢复预览画面，不留空白页', async (f) => {
+    const { w, addBinaryFile, browse } = f;
+    const clip = P + '/keep.mp4';
+    addBinaryFile(clip, { size: 22 * 1024 * 1024, mtimeMs: 9003 });
+    assert((await browse(clip)).ok);
+    const vEl = w.document.querySelector('#viewer video');
+    assert.ok(vEl);
+
+    await w.Viewer.withCopyChange([], [clip], async () => {
+      assert.equal(vEl.getAttribute('src'), null);
+      return { ok: false, error: 'EBUSY', errorCode: 'EBUSY', changedPaths: [] };
+    }, '删除');
+
+    assert(w.Viewer.openTabs.some(t => t.path === clip));
+    assert.equal(w.document.querySelector('#viewer video')?.getAttribute('src'), w.MI.toLocalFileUrl(clip));
+  });
+
+  await test('预览仍在 .preview-staging 加载途中即按删除：立即取消、清除 staging <video> src 且不重开标签', async (f) => {
+    const { w, files, mediaOps, addBinaryFile, browse } = f;
+    const clip = P + '/pending.mp4';
+    addBinaryFile(clip, { size: 25 * 1024 * 1024, mtimeMs: 9004 });
+
+    const originalLoad = w.HTMLMediaElement.prototype.load;
+    w.HTMLMediaElement.prototype.load = function () {
+      const src = this.getAttribute('src');
+      const tag = this.tagName.toLowerCase();
+      mediaOps.push({ type: 'load', tag, src });
+      if (src && src.includes('pending.mp4')) {
+        const el = this;
+        setTimeout(() => {
+          el.dispatchEvent(new w.Event('loadedmetadata'));
+        }, 80);
+        return;
+      }
+      return originalLoad.call(this);
+    };
+
+    const browsePromise = browse(clip);
+    try {
+      let stagingVideo = null;
+      for (let i = 0; i < 20 && !stagingVideo; i++) {
+        await tick(5);
+        stagingVideo = w.document.querySelector('.preview-staging video');
+      }
+      assert.ok(stagingVideo);
+
+      await w.Viewer.withCopyChange([], [clip], async () => {
+        assert.equal(stagingVideo.getAttribute('src'), null);
+        assert.equal(w.document.querySelector('.preview-staging'), null);
+        files.delete(clip);
+        return { ok: true, changedPaths: [clip] };
+      }, '删除');
+
+      await browsePromise;
+    } finally {
+      w.HTMLMediaElement.prototype.load = originalLoad;
+    }
+
+    assert(!w.Viewer.openTabs.some(t => t.path === clip));
+  });
+
+  await test('重命名/移动正在预览的 .mp4 与 pauseMediaForPaths', async (f) => {
+    const { w, files, mediaOps, addBinaryFile, browse } = f;
+    const clip = P + '/old.mp4';
+    const renamedClip = P + '/new.mp4';
+    addBinaryFile(clip, { size: 19 * 1024 * 1024, mtimeMs: 9005 });
+    assert((await browse(clip)).ok);
+    let vEl = w.document.querySelector('#viewer video');
+    assert.ok(vEl);
+
+    mediaOps.length = 0;
+    w.Viewer.pauseMediaForPaths([clip]);
+    assert(mediaOps.some(op => op.type === 'pause' && op.tag === 'video'));
+    assert.equal(vEl.getAttribute('src'), w.MI.toLocalFileUrl(clip));
+
+    await w.Viewer.withPathChange(clip, renamedClip, async () => {
+      assert.equal(vEl.getAttribute('src'), null);
+      return { ok: false, error: 'EACCES' };
+    });
+    assert.equal(w.Viewer.activeTab.path, clip);
+    assert(w.Viewer.openTabs.some(t => t.path === clip));
+    assert.equal(w.document.querySelector('#viewer video')?.getAttribute('src'), w.MI.toLocalFileUrl(clip));
+
+    vEl = w.document.querySelector('#viewer video');
+    assert.ok(vEl);
+    await w.Viewer.withPathChange(clip, renamedClip, async () => {
+      assert.equal(vEl.getAttribute('src'), null);
+      const entry = files.get(clip);
+      files.delete(clip);
+      files.set(renamedClip, entry);
+      return { ok: true, path: renamedClip, newPath: renamedClip, target: renamedClip, documents: [] };
+    });
+    assert.equal(w.Viewer.activeTab.path, renamedClip);
+    assert.equal(w.document.querySelector('#viewer video')?.getAttribute('src'), w.MI.toLocalFileUrl(renamedClip));
+  });
+
   console.log(`大体积媒体与路径预览：${passed} 通过 / 0 失败`);
 })().catch((e) => {
   console.error(e);

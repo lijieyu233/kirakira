@@ -798,6 +798,17 @@ const Viewer = (() => {
     }
   }
 
+  function disposePreviewNode(node) {
+    if (!node) return;
+    const list = [];
+    if (node.matches?.('video,audio')) list.push(node);
+    if (node.querySelectorAll) for (const m of node.querySelectorAll('video,audio')) list.push(m);
+    for (const media of list) {
+      try { media.pause(); if (media.hasAttribute('src') || media.src) { media.removeAttribute('src'); media.load(); } } catch {}
+    }
+    try { node.previewDispose?.(); } catch {}
+  }
+
   function openPreviewFile(path,options){
     const request={path,keep:false,sequence:++previewSequence},root=App.root,source=currentTab();
     const snapshot=source&&{id:source.id,path:source.path,generation:source.pathGeneration||0,revision:source.editRevision,content:source.content,mode:source.mode};
@@ -807,8 +818,23 @@ const Viewer = (() => {
     const baseName=path.split(/[\\/]/).pop()||path;
     const note=message=>{if(previewSequence===request.sequence&&DocumentPaths.key(App.root)===DocumentPaths.key(root)){previewFeedback=message;renderTabActions();}};
     const fail=error=>{note({text:'预览未打开：'+error+'（'+baseName+'）',title:'预览未打开：'+path+'；'+error+'。原标签已保留，可重试'});return {ok:false,error};};
-    const disposePreviewNode=node=>{if(!node)return;for(const media of node.querySelectorAll('video,audio')){try{media.pause();if(media.hasAttribute('src')||media.src){media.removeAttribute('src');media.load();}}catch{}}try{node.previewDispose?.();}catch{}};
-    let stage=null,prepared=null;
+    let stage=null,prepared=null,abortReady=null;
+    request.cancel = () => {
+      if (request.settled) return false;
+      if (previewSequence === request.sequence) previewSequence++;
+      let had = false;
+      if (prepared) { had = true; disposePreviewNode(prepared); prepared = null; }
+      if (stage) {
+        had = true;
+        for (const m of stage.querySelectorAll('video,audio')) {
+          try { m.pause(); if (m.hasAttribute('src') || m.src) { m.removeAttribute('src'); m.load(); } } catch {}
+        }
+        try { stage.remove(); } catch {}
+        stage = null;
+      }
+      try { abortReady?.(); } catch {}
+      return had;
+    };
     request.promise=(async()=>{
       try{
         note('正在读取预览：'+path+'；原标签保持可用');
@@ -873,7 +899,7 @@ const Viewer = (() => {
             target.addEventListener(media?'loadedmetadata':'load',done,{once:true});target.addEventListener('error',bad,{once:true});
             if(img?.complete&&img.naturalWidth===0||media?.error)return bad();if(media){media.preload='metadata';media.load();}
           });
-          if(ready){let timer;const result=await Promise.race([ready,new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,error:'预览加载超时'}),30000);})]);clearTimeout(timer);if(!stable())return {stale:true};if(!result?.ok)return fail(result?.error||'预览解析失败');}
+          if(ready){let timer;const result=await Promise.race([ready,new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,error:'预览加载超时'}),30000);abortReady=()=>{clearTimeout(timer);resolve({ok:false,error:'已取消'});};})]);abortReady=null;clearTimeout(timer);if(!stable())return {stale:true};if(!result?.ok)return fail(result?.error||'预览解析失败');}
           candidate.diskVersion=observed.version||observedStat;candidate.preparedPreview=prepared;
         }else if(!sameFileVersion(candidate.diskVersion,observed.version))return fail('读取期间文件已变化');
         if(observedStat){
@@ -1368,6 +1394,7 @@ const Viewer = (() => {
     empty.classList.toggle('visible', tabs.length === 0 && !window.App?.root && currentWorkspaceKey === 'dev');
   }
   function releaseBookShells(tab) {
+    if (tab.preparedPreview) { disposePreviewNode(tab.preparedPreview); tab.preparedPreview = null; }
     if (tab.reader || tab.readerInfo) window.Reader?.release?.(tab);
     window.DirGrid?.release?.(tab);
     try { (tab.pdfShell?.__realPdfDispose || tab.pdfShell?.__pdfDispose || tab.pdfShell?.previewDispose)?.(); } catch {}
@@ -3771,34 +3798,120 @@ const Viewer = (() => {
     if (at && DocumentPaths.contains(newPath,at.path)) renderView();
     for(const group of paneLayout?.groups||[]){const tab=tabs.find(t=>t.id===group.tabId);if(group!==activePane&&tab&&DocumentPaths.contains(newPath,tab.path))renderVisibleTab(tab);}
   }
+  function isBinaryPreviewTab(tab) {
+    return !!tab && (tab.binary || tab.htmlDiskPreview || tab.reader || tab.readingPdf || tab.readingDocx || IMG_EXTS.has(extOf(tab.name)) || MEDIA_EXTS.has(extOf(tab.name)) || OFFICE_EXTS.has(extOf(tab.name)) || OFFICE_OLD_EXTS.has(extOf(tab.name)));
+  }
+  function pathMatchesRanges(targetPath, ranges) {
+    return !!targetPath && Array.isArray(ranges) && ranges.some(range => range && (DocumentPaths.contains(range, targetPath) || DocumentPaths.contains(targetPath, range)));
+  }
+  function pauseMediaForPaths(ranges) {
+    const list = (Array.isArray(ranges) ? ranges : [ranges]).filter(Boolean);
+    if (!list.length) return;
+    const cur = currentTab();
+    if (cur && pathMatchesRanges(cur.path, list)) {
+      for (const m of viewer.querySelectorAll('video,audio')) { try { m.pause(); } catch {} }
+    }
+    for (const group of paneLayout?.groups || []) {
+      const tab = tabs.find(t => t.id === group.tabId);
+      if (tab && pathMatchesRanges(tab.path, list)) {
+        for (const m of group.view?.querySelectorAll?.('video,audio') || []) { try { m.pause(); } catch {} }
+      }
+    }
+    window.StudyPanel?.pauseLocalMediaForPaths?.(list);
+  }
+  async function releaseMediaHandles(ranges) {
+    const list = (Array.isArray(ranges) ? ranges : [ranges]).filter(Boolean);
+    if (!list.length) return { releasedTabs: new Set(), releasedCount: 0 };
+    const releasedTabs = new Set();
+    const handled = new Set();
+    let releasedCount = 0;
+    if (pendingPreview && !pendingPreview.settled && pathMatchesRanges(pendingPreview.path, list)) {
+      if (pendingPreview.cancel?.()) releasedCount++;
+    }
+    for (const el of document.querySelectorAll('.preview-staging')) {
+      for (const m of el.querySelectorAll('video,audio')) {
+        try { m.pause(); if (m.hasAttribute('src') || m.src) { m.removeAttribute('src'); m.load(); } } catch {}
+      }
+      if (!pendingPreview || pendingPreview.settled || pathMatchesRanges(pendingPreview.path, list)) { el.remove(); releasedCount++; }
+    }
+    const panes = paneLayout?.visible ? paneLayout.groups : [{ view: viewer, tabId: activeTabId, isMain: true }];
+    for (const pane of panes) {
+      const tab = tabs.find(t => t.id === pane.tabId);
+      if (!(tab && pathMatchesRanges(tab.path, list))) continue;
+      const hasMediaEl = !!pane.view?.querySelector?.('video,audio');
+      if (isBinaryPreviewTab(tab) || hasMediaEl) {
+        if (tab.preparedPreview) { disposePreviewNode(tab.preparedPreview); tab.preparedPreview = null; releasedCount++; }
+        if (pane.view?.children?.length) {
+          for (const child of [...pane.view.children]) disposePreviewNode(child);
+          pane.view.replaceChildren(); releasedCount++; releasedTabs.add(tab);
+        }
+        if (tab.pdfShell || tab.docxShell || tab.reader || tab.readerInfo) { releaseBookShells(tab); releasedCount++; }
+        handled.add(tab);
+      }
+    }
+    for (const tab of tabs) {
+      if (handled.has(tab) || !pathMatchesRanges(tab.path, list)) continue;
+      let n = 0;
+      if (tab.preparedPreview) { disposePreviewNode(tab.preparedPreview); tab.preparedPreview = null; n++; }
+      if (tab.pdfShell || tab.docxShell || tab.reader || tab.readerInfo) { releaseBookShells(tab); n++; }
+      releasedCount += n;
+    }
+    for (const ws of tabWorkspaces.values()) {
+      for (const tab of ws?.tabs || []) {
+        if (handled.has(tab) || !pathMatchesRanges(tab.path, list)) continue;
+        let n = 0;
+        if (tab.preparedPreview) { disposePreviewNode(tab.preparedPreview); tab.preparedPreview = null; n++; }
+        if (tab.pdfShell || tab.docxShell || tab.reader || tab.readerInfo) { releaseBookShells(tab); n++; }
+        releasedCount += n;
+      }
+    }
+    if (window.StudyPanel?.releaseLocalMediaForPaths?.(list)) releasedCount++;
+    if (window.DirGrid?.releaseMediaForPaths?.(list)) releasedCount++;
+    if (releasedCount > 0 && !(typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent))) await new Promise(r => setTimeout(r, 120));
+    return { releasedTabs, releasedCount };
+  }
+  function restoreReleasedTabs(releasedTabs) {
+    if (!releasedTabs) return;
+    for (const tab of releasedTabs) {
+      if (!tabs.includes(tab)) continue;
+      if (tab === currentTab()) renderView();
+      else renderVisibleTab(tab);
+    }
+  }
   async function withPathChange(oldPath, targetRange, perform) {
     const ranges=[oldPath,targetRange].filter(Boolean);
     if([...pathChanges].some(change=>change.ranges.some(a=>ranges.some(b=>DocumentPaths.contains(a,b)||DocumentPaths.contains(b,a)))))
       return {error:'相关路径已有迁移操作，请等待完成',errorCode:'PATH_BUSY'};
     const change={ranges};pathChanges.add(change);
+    let released={releasedTabs:new Set(),releasedCount:0};
     try {
       const affected=tabs.filter(t=>DocumentPaths.contains(oldPath,t.path));
       const pending=[...saveQueues].filter(([p])=>DocumentPaths.contains(oldPath,p)).map(([,tail])=>tail);
       await Promise.all([...pending,...affected.map(t=>t.loadPromise).filter(Boolean)]);
       const documents=affected.filter(t=>tabs.includes(t)&&t.content!=null&&canChooseEncoding(t)&&!t.binary).map(t=>({path:t.path,version:t.diskVersion}));
       if(documents.some(doc=>!doc.version))return {error:'打开文档缺少可靠磁盘基线，请先处理保存恢复',errorCode:'VERSION_REQUIRED'};
+      released=await releaseMediaHandles([oldPath,targetRange].filter(Boolean));
       const result=await perform(documents,tabs.filter(t=>!DocumentPaths.contains(oldPath,t.path)).map(t=>t.path));
+      if(!result?.ok||result.noop)restoreReleasedTabs(released.releasedTabs);
       if(result?.ok&&!result.noop)renamed(oldPath,result.newPath||result.path||result.target,result.documents||[]);
       return result;
-    } catch(e) {return {error:String(e.message||e),errorCode:e.code||'MOVE_FAILED'};}
+    } catch(e) {restoreReleasedTabs(released.releasedTabs);return {error:String(e.message||e),errorCode:e.code||'MOVE_FAILED'};}
     finally {pathChanges.delete(change);}
   }
   async function withCreatedPathRemoval(path, perform) {
     if ([...pathChanges].some(change=>change.ranges.some(range=>DocumentPaths.contains(range,path)||DocumentPaths.contains(path,range))))
       return {error:'相关路径已有操作，请等待完成',errorCode:'PATH_BUSY'};
     const change={ranges:[path]};pathChanges.add(change);
+    let released={releasedTabs:new Set(),releasedCount:0};
     try {
       const affected=tabs.filter(t=>DocumentPaths.contains(path,t.path));
       const pending=[...saveQueues].filter(([p])=>DocumentPaths.contains(path,p)).map(([,tail])=>tail);
       await Promise.all([...pending,...affected.map(t=>t.loadPromise).filter(Boolean)]);
       if(affected.some(t=>tabs.includes(t)&&(t.dirty||t.formatBusy)))return {error:'新建项有未保存的输入，请先保存或另存；未撤销',errorCode:'DIRTY_DOCUMENT'};
       const revisions=new Map(affected.map(t=>[t,t.editRevision]));
+      released=await releaseMediaHandles([path]);
       const result=await perform();
+      if(!result?.ok)restoreReleasedTabs(released.releasedTabs);
       if(result?.ok) {
         for(const t of affected) {
           if(!tabs.includes(t))continue;
@@ -3814,7 +3927,7 @@ const Viewer = (() => {
         renderTabs();
       }
       return result;
-    } catch(e) {return {error:String(e.message||e),errorCode:e.code||'REMOVE_FAILED'};}
+    } catch(e) {restoreReleasedTabs(released.releasedTabs);return {error:String(e.message||e),errorCode:e.code||'REMOVE_FAILED'};}
     finally {pathChanges.delete(change);}
   }
 
@@ -3824,10 +3937,12 @@ const Viewer = (() => {
     if([...pathChanges].some(change=>change.ranges.some(a=>ranges.some(b=>DocumentPaths.contains(a,b)||DocumentPaths.contains(b,a)))))
       return {error:'相关路径已有操作，请等待完成',errorCode:'PATH_BUSY'};
     const change={ranges};pathChanges.add(change);
+    let released={releasedTabs:new Set(),releasedCount:0};
     try {
       const affected=tabs.filter(t=>contains(t.path));
       await Promise.all([...saveQueues].filter(([p])=>contains(p)).map(([,tail])=>tail).concat(affected.map(t=>t.loadPromise).filter(Boolean)));
       if(affected.some(t=>tabs.includes(t)&&t.formatBusy))return {error:'相关文档正在切换编码，请完成后重试',errorCode:'PATH_BUSY'};
+      if(writeRanges.length>0)released=await releaseMediaHandles(writeRanges);
       const revisions=new Map(affected.map(t=>[t,t.editRevision]));
       const result=await perform(affected.filter(t=>tabs.includes(t)&&t.dirty).map(t=>({path:t.path,target:contains(t.path,writeRanges)})));
       const changed=result?.changedPaths||[];
@@ -3839,6 +3954,17 @@ const Viewer = (() => {
       };
       for(const t of affected.filter(t=>tabs.includes(t)&&contains(t.path,changed))) {
         t.pathGeneration=(t.pathGeneration||0)+1;
+        if(isBinaryPreviewTab(t)) {
+          if(action==='删除'&&result?.ok&&!result.partial){doClose(tabs.indexOf(t));released.releasedTabs.delete(t);continue;}
+          const originalPath=t.path,generation=t.pathGeneration;
+          let check=null;
+          try{check=window.myIDE.fs.fileSize?await window.myIDE.fs.fileSize(originalPath):(window.myIDE.fs.fileVersion?await window.myIDE.fs.fileVersion(originalPath):await window.myIDE.fs.readFile(originalPath));}catch(e){check={ok:false,error:String(e.message||e)};}
+          if(!tabs.includes(t)||t.path!==originalPath||t.pathGeneration!==generation){released.releasedTabs.delete(t);continue;}
+          const gone=check?.errorCode==='ENOENT'||check?.absent||check?.version?.absent||(check?.ok===false&&/ENOENT/i.test(check?.error||''));
+          if(gone)doClose(tabs.indexOf(t));
+          else if(t===currentTab())renderView();else renderVisibleTab(t);
+          released.releasedTabs.delete(t);continue;
+        }
         // 磁盘发布改变了版本身份；重新绑定当前编辑器，保留dirty输入仍能继续编辑。
         if(t===currentTab())renderView();
         rebindShieldPanes(t);
@@ -3868,8 +3994,9 @@ const Viewer = (() => {
         syncPaneDocument(t);
         rebindShieldPanes(t,recoveredShieldError);
       }
+      restoreReleasedTabs(released.releasedTabs);
       renderTabs();return result;
-    }catch(e){return {error:String(e.message||e),errorCode:e.code||'COPY_FAILED'};}
+    }catch(e){restoreReleasedTabs(released.releasedTabs);return {error:String(e.message||e),errorCode:e.code||'COPY_FAILED'};}
     finally{pathChanges.delete(change);}
   }
 
@@ -4189,6 +4316,7 @@ const Viewer = (() => {
     getPaneCount: () => paneLayout?.visible ? paneLayout.groups.length : 1,
     splitEditor, moveTabToPane, collapsePanes, paneState, restorePanes, focusPaneByIndex, leaveReader, openFile, openDir, syncTabMeta, navigateTo, closeTab, closeAll, activate, addLazyTab, batchTabs, saveTab, saveAllDirty, openFind, recentFiles, revealLine, navigateToHit, captureLocation, restoreLocation, focusTab, focusEditor, reopenClosed, setPinned, closeUnpinned, closeOthers, keepTab, previewEnabled, setPreviewEnabled,
     zoomFont, applyFontSize, syncFontLabel, toggleMdMode, markdownInsertState, insertMarkdown, moveMarkdownLines, refreshSelectionStatus, renamed, withPathChange, withCreatedPathRemoval, withCopyChange, toggleBlame, showEncoding, saveWithEncoding, reopenWithEncoding, showSaveRecovery, saveCopy,
+    releaseMediaHandles, pauseMediaForPaths,
     get cm() { return cmApi; },
     renderActive: () => renderView(),
     syncEmptyState,

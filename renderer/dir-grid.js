@@ -209,6 +209,8 @@ const DirGrid = (() => {
   // ---------- 2. 视频抽帧 & Windows 原生应用图标 ----------
   let sharedVideo = null;
   let sharedCanvas = null;
+  let sharedVideoPath = '';
+  let sharedVideoAbort = null;
   function captureVideoFrame(filePath) {
     return new Promise((resolve) => {
       if (typeof document === 'undefined') { resolve({ url: '', dur: '' }); return; }
@@ -232,6 +234,8 @@ const DirGrid = (() => {
           clearTimeout(timer);
           v.onloadedmetadata = null; v.onseeked = null; v.onerror = null;
           try { v.pause(); v.removeAttribute('src'); v.load(); } catch {}
+          sharedVideoPath = '';
+          sharedVideoAbort = null;
           resolve(res);
         };
         const timer = setTimeout(() => done({ url: '', dur: '' }), 4000);
@@ -254,9 +258,23 @@ const DirGrid = (() => {
           };
           try { v.currentTime = seekTo; } catch { done({ url: '', dur }); }
         };
+        sharedVideoPath = filePath;
+        sharedVideoAbort = () => done({ url: '', dur: '' });
         v.src = toFileUrl(filePath);
       } catch { resolve({ url: '', dur: '' }); }
     });
+  }
+
+  function releaseMediaForPaths(ranges) {
+    if (!sharedVideo || !(sharedVideo.getAttribute('src') || sharedVideo.src)) return false;
+    const list = Array.isArray(ranges) ? ranges.filter(Boolean) : [];
+    const hit = !list.length || !sharedVideoPath || list.some((r) => (window.DocumentPaths ? DocumentPaths.contains(r, sharedVideoPath) : r === sharedVideoPath));
+    if (!hit) return false;
+    try { sharedVideoAbort?.(); } catch {}
+    try { sharedVideo.pause(); sharedVideo.removeAttribute('src'); sharedVideo.load(); } catch {}
+    sharedVideoPath = '';
+    sharedVideoAbort = null;
+    return true;
   }
 
   function applyVideoThumb(thumbEl, data) {
@@ -1111,6 +1129,6 @@ const DirGrid = (() => {
     void navigateDir(tab, ctx, nextDir);
   }
 
-  return { mount, release, refreshVisible, highlightPath, navigateTo, formatDuration, formatSize };
+  return { mount, release, refreshVisible, highlightPath, navigateTo, formatDuration, formatSize, releaseMediaForPaths };
 })();
 window.DirGrid = DirGrid;

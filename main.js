@@ -5912,6 +5912,21 @@ ipcMain.handle('fs:deletePrepare',(e,project,sources)=>pathResult(()=>copySerial
 ipcMain.handle('fs:deleteCommit',(e,project,id)=>pathResult(()=>copyChange(e.sender,'删除','commitDelete',project,id)));
 ipcMain.handle('fs:deleteUndo',(e,project,id)=>pathResult(()=>copyChange(e.sender,'恢复','undoDelete',project,id)));
 ipcMain.handle('fs:trashPlan',(e,project,sources)=>pathResult(()=>PathJobs.withRanges([project,...sources],()=>copyRun(e.sender,'','trashPlan',project,sources))));
+async function trashItemWithRetry(targetPath) {
+  const delays = [80, 180, 350];
+  let lastError = null;
+  for (let i = 0; i <= delays.length; i++) {
+    try {
+      await shell.trashItem(targetPath);
+      return;
+    } catch (err) {
+      lastError = err;
+      if (!fs.existsSync(targetPath)) return;
+      if (i < delays.length) await new Promise((r) => setTimeout(r, delays[i]));
+    }
+  }
+  throw lastError;
+}
 ipcMain.handle('fs:trashCommit',(e,project,plan)=>pathResult(()=>PathJobs.withRanges([project,...(plan?.targets||[])],async()=>{
   const report=pathProgress(e.sender,'移到回收站');
   const checked=await copyRun(e.sender,'','validateTrash',project,plan),changedPaths=[],uncertainPaths=[];let failure;
@@ -5925,7 +5940,7 @@ ipcMain.handle('fs:trashCommit',(e,project,plan)=>pathResult(()=>PathJobs.withRa
         if(JSON.stringify(current.versions[0])!==JSON.stringify(entry)||JSON.stringify(current.projectIdentity)!==JSON.stringify(checked.projectIdentity))throw Object.assign(Error('回收站提交前对象已变化'),{code:'STALE_OPERATION'});
       }
       // 系统可能移动部分后代后才拒绝；提交一旦开始，编辑器按整个目录核对，不能把拒绝等同零副作用。
-      uncertainPaths.push(p);await shell.trashItem(path.resolve(p));changedPaths.push(p);uncertainPaths.pop();
+      uncertainPaths.push(p);await trashItemWithRetry(path.resolve(p));changedPaths.push(p);uncertainPaths.pop();
       report({phase:'trash',done:++done,total});
     }catch(e){failure=e;break;}
   }

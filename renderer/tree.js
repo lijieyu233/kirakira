@@ -2100,6 +2100,7 @@ const Tree = (() => {
     // 先即时弹出确认框（0ms 无等待），确认后再进入备份/删除，避免点完「删除」干等目录扫描和整份备份才见到弹窗。
     if(!approved){
       window.PathProgress?.hide?.(0);
+      window.Viewer?.pauseMediaForPaths?.(displayTargets);
       if(!await Modal.confirm(confirmTitle,'',{
         tone:systemTrash?'warn':'danger',
         icon:'trash',

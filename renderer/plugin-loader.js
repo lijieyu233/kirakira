@@ -2652,6 +2652,7 @@ MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer
   wrap.className = 'media-view';
   const v = document.createElement('video');
   v.controls = true;
+  v.preload = 'metadata';
   if (!String(path || '').startsWith('remote://')) {
     v.src = toLocalFileUrl(path);
     wrap.previewDispose = () => {
@@ -2692,6 +2693,7 @@ MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path, buffer
   wrap.className = 'media-view audio';
   const a = document.createElement('audio');
   a.controls = true;
+  a.preload = 'metadata';
   if (!String(path || '').startsWith('remote://')) {
     a.src = toLocalFileUrl(path);
     wrap.previewDispose = () => {

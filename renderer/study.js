@@ -1868,10 +1868,26 @@ const StudyPanel = (() => {
     try {
       try { videoEl.pause?.(); } catch {}
       try { videoEl.removeAttribute?.('src'); } catch {}
+      try { videoEl.load?.(); } catch {}
       videoEl.classList.remove('ready');
     } finally {
       suppressingVideoEvents = false;
     }
+  }
+
+  function localMediaMatchesRanges(ranges) {
+    if (state.mode !== 'local' || !state.sourcePath || !Array.isArray(ranges) || !ranges.length) return false;
+    return ranges.some((r) => r && (window.DocumentPaths ? DocumentPaths.contains(r, state.sourcePath) : normPath(r) === normPath(state.sourcePath)));
+  }
+  function pauseLocalMediaForPaths(ranges) {
+    if (!localMediaMatchesRanges(ranges)) return false;
+    try { videoEl?.pause?.(); } catch {}
+    return true;
+  }
+  function releaseLocalMediaForPaths(ranges) {
+    if (!localMediaMatchesRanges(ranges)) return false;
+    clearLocalVideoElement();
+    return true;
   }
 
   function resetCurrentPlayerState({ clearPlaylistSelection = false } = {}) {
@@ -3867,6 +3883,7 @@ const StudyPanel = (() => {
     if (!item?.path || !window.myIDE?.fs?.rename) return { ok: false };
     const nextName = (await window.Modal?.prompt?.('重命名', '新名称', item.name, { splitExtension: item.type !== 'dir' }))?.trim();
     if (!nextName || nextName === item.name) return { ok: false, cancelled: true };
+    if (window.Viewer?.releaseMediaHandles) await window.Viewer.releaseMediaHandles([item.path]); else releaseLocalMediaForPaths([item.path]);
     const res = await window.myIDE.fs.rename(item.path, nextName);
     if (res?.ok === false) {
       const msg = res?.error || '重命名失败';
@@ -3895,6 +3912,7 @@ const StudyPanel = (() => {
       { okText: '删除', cancelText: '取消', tone: 'danger', danger: true }
     );
     if (!confirmed) return { ok: false, cancelled: true };
+    if (window.Viewer?.releaseMediaHandles) await window.Viewer.releaseMediaHandles([item.path]); else releaseLocalMediaForPaths([item.path]);
 
     let res = null;
     if (window.myIDE?.fs?.trashPlan && window.myIDE?.fs?.trashCommit) {
@@ -8240,6 +8258,8 @@ const StudyPanel = (() => {
     refreshDirCard,
     flushPersistence,
     pauseIfNotPopout,
+    pauseLocalMediaForPaths,
+    releaseLocalMediaForPaths,
     refreshFileTree: () => refreshStudyFileTree({ silent: true, invalidateAll: true }),
     createStudyFile,
     createStudyNote,
