@@ -1,4 +1,4 @@
-// 网站未实现prefers-color-scheme时也需要变暗；CDP只作用于网页视图，不改IDE或反转整个窗口。
+// 通过 nativeTheme.themeSource 让所有网页（含免附着 CDP 的站点）原生获得 prefers-color-scheme；仅在需要强制反色且非豁免站点时附着 CDP，且 CDP 只作用于网页视图，不改 IDE 或反转整个窗口。
 // 深色模式下同时设置原生 WebContentsView 底色与 Blink 默认文档画布底色，避免新建标签、跨源导航或慢载时闪白屏。
 const DARK_BG_HEX = '#121316';
 const LIGHT_BG_HEX = '#ffffff';
@@ -14,6 +14,14 @@ function isCdpExemptUrl(rawUrl) {
 
 function createService({nativeTheme,onError=()=>{}}){
   let mode='dark',hostDark=null,queue=Promise.resolve();
+  let syncingNativeTheme=false;
+  const syncNativeTheme=(source=mode)=>{
+    if(!nativeTheme||typeof nativeTheme!=='object')return;
+    const target=source==='dark'?'dark':source==='light'?'light':'system';
+    if(nativeTheme.themeSource===target)return;
+    syncingNativeTheme=true;
+    try{nativeTheme.themeSource=target;}catch{}finally{syncingNativeTheme=false;}
+  };
   const contents=new Set();
   const views=new Map();
   const states=new WeakMap();
@@ -168,12 +176,13 @@ function createService({nativeTheme,onError=()=>{}}){
     });queue=next;return next;
   };
   const refresh=()=>{apply(null,{force:true}).catch(onError);};
-  const updated=()=>{if(mode==='system')refresh();};nativeTheme.on('updated',updated);
+  const updated=()=>{if(!syncingNativeTheme&&mode==='system')refresh();};nativeTheme.on('updated',updated);
   return {
     bind(wc,view){
       contents.add(wc);
       if(view)views.set(wc,view);
       const st=getState(wc);
+      syncNativeTheme(mode);
       syncSurface(wc,isSurfaceDark());
       const update=(opts)=>apply(wc,opts).catch(onError);
       const onStartNav=(_e,navUrl,isInPlace,isMainFrame)=>{
@@ -235,6 +244,7 @@ function createService({nativeTheme,onError=()=>{}}){
     },
     set(value,opts){
       mode=['dark','light','system'].includes(value)?value:'dark';
+      syncNativeTheme(mode);
       if(opts&&typeof opts.hostDark==='boolean')hostDark=opts.hostDark;
       return apply(null,{force:true});
     },
