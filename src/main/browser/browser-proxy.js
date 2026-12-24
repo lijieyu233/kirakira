@@ -5,6 +5,20 @@ const { atomicWrite } = require('../files/file-write');
 const PARTITION = 'persist:myide-browser';
 const DEFAULT = Object.freeze({ mode: 'system', server: '', bypass: '' });
 
+function cleanBrowserUserAgent(rawUa, appName = '') {
+  let ua = String(rawUa || '').trim();
+  if (!ua) return '';
+  ua = ua.replace(/\s+Electron\/[^\s]+/gi, '');
+  const names = ['my-ide', 'kirakira'];
+  const custom = String(appName || '').trim();
+  if (custom && !names.includes(custom.toLowerCase())) names.push(custom);
+  for (const name of names) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    ua = ua.replace(new RegExp(`\\s+${escaped}\\/[^\\s]+`, 'gi'), '');
+  }
+  return ua.replace(/\s{2,}/g, ' ').trim();
+}
+
 function normalizeServer(value) {
   const input = String(value ?? '').trim();
   const match = /^(?:(https?|socks[45]):\/\/)?([a-z0-9.-]+|\[[0-9a-f:.]+\]):(\d{1,5})$/i.exec(input);
@@ -96,4 +110,4 @@ function createService({ configFile, getSession }) {
   return { init, read, save };
 }
 
-module.exports = { PARTITION, createService };
+module.exports = { PARTITION, createService, cleanBrowserUserAgent };

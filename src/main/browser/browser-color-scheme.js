@@ -3,6 +3,14 @@
 const DARK_BG_HEX = '#121316';
 const LIGHT_BG_HEX = '#ffffff';
 const DARK_BG_RGBA = { r: 18, g: 19, b: 22, a: 1 };
+const CDP_EXEMPT_SUFFIXES = ['google.com', 'googleusercontent.com', 'googleapis.com'];
+function isCdpExemptUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  let host = '';
+  try { host = new URL(rawUrl).hostname.toLowerCase(); } catch { return false; }
+  if (!host) return false;
+  return CDP_EXEMPT_SUFFIXES.some((suffix) => host === suffix || host.endsWith('.' + suffix));
+}
 
 function createService({nativeTheme,onError=()=>{}}){
   let mode='dark',hostDark=null,queue=Promise.resolve();
@@ -12,7 +20,7 @@ function createService({nativeTheme,onError=()=>{}}){
   const unbinders=new Map();
   const getState=wc=>{
     let st=states.get(wc);
-    if(!st){st={navId:0,lastAppliedNavId:-1,lastAppliedUrl:'',lastAppliedKey:''};states.set(wc,st);}
+    if(!st){st={navId:0,lastAppliedNavId:-1,lastAppliedUrl:'',lastAppliedKey:'',attachedBySelf:false,detachingSelf:false,appliedCdp:false};states.set(wc,st);}
     return st;
   };
   const currentUrlOf=(wc,explicitUrl)=>{
@@ -46,6 +54,28 @@ function createService({nativeTheme,onError=()=>{}}){
       }
     }
   };
+  // 新标签 / 空白页还没有可调试的页面，Google 域名对常驻 CDP 敏感；这两类都不主动挂调试器。
+  const isUnnavigatedBlank=(wc,explicitUrl)=>{
+    if(typeof explicitUrl==='string'&&explicitUrl)return explicitUrl==='about:blank';
+    if(typeof wc?.getURL!=='function')return false;
+    const u=currentUrlOf(wc);
+    return !u||u==='about:blank';
+  };
+  const needsCdp=(wc,url,autoDark)=>!!autoDark&&!isUnnavigatedBlank(wc,url)&&!isCdpExemptUrl(currentUrlOf(wc,url));
+  // 只卸载自己附着的调试器，外部 DevTools / AI 自动化占用的会话绝不 detach。
+  const detachSelf=(wc,st)=>{
+    const dbg=debuggerOf(wc);
+    if(st.attachedBySelf&&dbg&&isAttached(wc)&&typeof dbg.detach==='function'){
+      st.detachingSelf=true;
+      st.attachedBySelf=false;
+      st.appliedCdp=false;
+      st.lastAppliedKey='';
+      st.lastAppliedNavId=-1;
+      try{dbg.detach();}catch{}finally{st.detachingSelf=false;}
+      return true;
+    }
+    return false;
+  };
   const apply=(target,{force=false,url=''}={})=>{
     syncSurface(target,isSurfaceDark());
     const next=queue.catch(()=>{}).then(async()=>{
@@ -60,18 +90,53 @@ function createService({nativeTheme,onError=()=>{}}){
         if(!isAlive(wc))continue;
         const st=getState(wc);
         const curUrl=currentUrlOf(wc,url);
+        const wantCdp=needsCdp(wc,curUrl,autoDark);
+        const dbg=debuggerOf(wc);
+        if(!wantCdp){
+          if(detachSelf(wc,st)){applied++;continue;}
+          if(isAttached(wc)){
+            if(st.appliedCdp){
+              if(!dbg||typeof dbg.sendCommand!=='function'){continue;}
+              // 外部会话不强卸，但自己之前下发的暗色覆盖要撤掉，否则页面会一直被强制暗色。
+              try{
+                await Promise.all([
+                  dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',{}),
+                  dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:mediaVal}]}),
+                  dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:false}),
+                ]);
+                st.appliedCdp=false;
+                st.lastAppliedKey=key;
+                st.lastAppliedNavId=st.navId;
+                st.lastAppliedUrl=curUrl;
+                applied++;
+              }catch(error){
+                st.lastAppliedKey='';
+                if(!isAlive(wc))continue;
+                if(!firstError)firstError=error;
+              }
+              continue;
+            }
+            // 外部 DevTools 占用或之前没挂过 CDP：不强改也不强附着。
+            st.lastAppliedKey='';
+            applied++;
+            continue;
+          }
+          st.lastAppliedKey='';
+          applied++;
+          continue;
+        }
         const alreadyAttached=isAttached(wc);
         // 同一导航周期内 URL 与深浅模式未变且 debugger 仍附着时，跳过重复下发 3 条完全相同的 Emulation 命令
         if(!force&&alreadyAttached&&curUrl&&st.lastAppliedNavId===st.navId&&st.lastAppliedUrl===curUrl&&st.lastAppliedKey===key){
           applied++;
           continue;
         }
-        const dbg=debuggerOf(wc);
         if(!dbg||typeof dbg.sendCommand!=='function'){continue;}
         try{
           if(!isAttached(wc)){
             try{
               dbg.attach('1.3');
+              st.attachedBySelf=true;
             }catch{
               // attach 失败最常见的原因是「已有别的客户端（DevTools / 扩展）占着调试目标」，
               // 这属于「不变暗」这一视觉降级，绝不能抛出异常打断页面首帧渲染 ——
@@ -86,6 +151,7 @@ function createService({nativeTheme,onError=()=>{}}){
             dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:mediaVal}]}),
             dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:!!autoDark}),
           ]);
+          st.appliedCdp=true;
           st.lastAppliedNavId=st.navId;
           st.lastAppliedUrl=curUrl;
           st.lastAppliedKey=key;
@@ -115,7 +181,9 @@ function createService({nativeTheme,onError=()=>{}}){
           st.navId++;
           st.lastAppliedNavId=-1;
           syncSurface(wc,isSurfaceDark());
-          update({force:true,url:typeof navUrl==='string'?navUrl:''});
+          const nextUrl=typeof navUrl==='string'?navUrl:'';
+          if(!needsCdp(wc,nextUrl,isAutoDark()))detachSelf(wc,st);
+          update({force:true,url:nextUrl});
         }
       };
       const onDidNavigate=(_e,navUrl)=>{
@@ -128,6 +196,7 @@ function createService({nativeTheme,onError=()=>{}}){
       // 网页就会莫名其妙变白。加载完成时若 debugger 已脱落或深浅键不一致，强制补发一次。
       const expectedKey=()=>mode+'|'+(isSurfaceDark(mode)?'1':'0')+'|'+(isAutoDark(mode)?'1':'0')+'|'+mediaColorScheme(mode);
       const onDidFinishLoad=()=>{
+        if(!needsCdp(wc,'',isAutoDark())){syncSurface(wc,isSurfaceDark());return;}
         if(!isAttached(wc)||st.lastAppliedKey!==expectedKey())update({force:true});
         else update();
       };
@@ -137,6 +206,9 @@ function createService({nativeTheme,onError=()=>{}}){
       let reattachTimer=null;
       const clearReattach=()=>{if(reattachTimer){clearTimeout(reattachTimer);reattachTimer=null;}};
       const onDetach=(_e,reason)=>{
+        st.attachedBySelf=false;
+        st.appliedCdp=false;
+        if(st.detachingSelf||!needsCdp(wc,'',isAutoDark()))return;
         st.lastAppliedKey='';
         st.lastAppliedNavId=-1;
         if(!isAlive(wc))return;
@@ -175,4 +247,4 @@ function createService({nativeTheme,onError=()=>{}}){
     dispose(){nativeTheme.removeListener('updated',updated);for(const fn of unbinders.values()){try{fn();}catch{}}unbinders.clear();contents.clear();views.clear();},
   };
 }
-module.exports={createService,DARK_BG_HEX,LIGHT_BG_HEX,DARK_BG_RGBA};
+module.exports={createService,DARK_BG_HEX,LIGHT_BG_HEX,DARK_BG_RGBA,isCdpExemptUrl};

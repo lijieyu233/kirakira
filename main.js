@@ -1481,7 +1481,15 @@ function createWindow() {
 // 弃用 <webview> 标签：其 guest 视口高度同步在 flex 布局下失效（卡默认 150px，
 // 元素 rect 正常但 guest 只渲染顶部一条 → 白屏），CSS/attribute/延迟 src 均无法修复。
 // WebContentsView 由主进程 setBounds 显式控制尺寸，不依赖渲染层 CSS 同步。
-const { PARTITION: BROWSER_PARTITION, createService: createBrowserProxy } = require('./src/main/browser/browser-proxy');
+const { PARTITION: BROWSER_PARTITION, createService: createBrowserProxy, cleanBrowserUserAgent } = require('./src/main/browser/browser-proxy');
+function ensureCleanBrowserSessionUA(ses) {
+  if (!ses || typeof ses.getUserAgent !== 'function' || typeof ses.setUserAgent !== 'function') return;
+  try {
+    const raw = ses.getUserAgent();
+    const cleaned = cleanBrowserUserAgent(raw, typeof app.getName === 'function' ? app.getName() : '');
+    if (cleaned && cleaned !== raw) ses.setUserAgent(cleaned);
+  } catch {}
+}
 const browserProxy = createBrowserProxy({
   configFile: () => path.join(path.dirname(SETTINGS_MIRROR()), 'browser-proxy.json'),
   getSession: () => session.fromPartition(BROWSER_PARTITION),
@@ -1744,6 +1752,7 @@ function bwShotToDataUrl(shot) {
   }
 }
 function createBwView(tabId) {
+  ensureCleanBrowserSessionUA(session.fromPartition(BROWSER_PARTITION));
   const view = new WebContentsView({
     // backgroundThrottling:false 与学习台 / 阅读 PiP 视图对齐：
     // 后台标签默认会被 Chromium 节流，视频解帧与合成被冻结，切回来只看到一片黑（声音还在）。
@@ -6478,6 +6487,7 @@ ipcMain.handle('plugins:loadAll', () => {
 // ---------- 启动 ----------
 app.whenReady().then(async () => {
   await browserProxy.init();
+  ensureCleanBrowserSessionUA(session.fromPartition(BROWSER_PARTITION));
   biliPurify.init();
   // 在首次创建内置浏览器视图前挂上下载会话监听，确保首屏触发的下载也被管理
   browserDownloads.bindSession(session.fromPartition(BROWSER_PARTITION));
