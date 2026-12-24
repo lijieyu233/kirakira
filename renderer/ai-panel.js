@@ -10097,7 +10097,10 @@ const AiPanel = (() => {
     if(exact || /^(session-|myide-|host:)/.test(sessionId))return exact||null;
     const savedHostId = loadSessions().find(s => s.id === sessionId)?.hostId;
     return dshCatalog.items.find(item => item.sessionId === savedHostId)
-      || dshCatalog.items.find(item => bindingsOf(item).some(binding => binding.sessionId === sessionId)) || null;
+      || dshCatalog.items.find(item => bindingsOf(item).some(binding => binding.sessionId === sessionId))
+      || dshCatalog.items.find(item => (item.bindings || []).some(binding => binding.sessionId === sessionId && pathKey(binding.rootId) === pathKey(workspaceRoot())))
+      || dshCatalog.items.find(item => (item.bindings || []).some(binding => binding.sessionId === sessionId))
+      || null;
   }
   function codexSessionsForHist() {
     const root = workspaceRoot();
@@ -12613,7 +12616,9 @@ const AiPanel = (() => {
     if(ticket!==sessionLoadTicket||!isDsh()||root!==workspaceRoot()||scope!==dshScope())return false;
     const saved=loadSessions().find(item=>item.id===id),host=catalogOf(id);
     if(host&&(!host.cwd||pathKey(host.cwd)!==pathKey(root))){
-      blockDshSession('该会话属于其他工作区，不能在当前项目续聊');clearMessageView();MI.toast(dshSessionAccess.error,'err');return false;
+      const rootDir=host.rootDir||(/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(host.cwd||'')?host.cwd:'');
+      if(rootDir)return openForeignSession({hostId:host.sessionId,rootDir,title:host.title||saved?.title});
+      blockDshSession('宿主未确认会话工作区，不能在当前项目续聊');clearMessageView();MI.toast(dshSessionAccess.error,'err');return false;
     }
     const nativeId=id?.startsWith('host:')?id.slice(5):/^(session-|myide-)/.test(id||'')?id:'';
     const hostId=nativeId || host?.sessionId || saved?.hostId;

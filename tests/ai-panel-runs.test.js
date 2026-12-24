@@ -2022,6 +2022,19 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     assert(f.text().includes('离线缓存正文'));assert(f.element('#ai-send').disabled);assert.equal(f.send('不要新建'),false);assert.equal(options,0);assert.equal(f.calls.length,0);
     f.element('#ai-new').click();assert(!f.element('#ai-send').disabled);assert(f.send('用户明确新建'));await until(()=>f.calls.length===1);assert.notEqual(f.calls[0].context.sessionId,'s-lost');
   });
+  await test('旧scope:reader绑定且缓存无hostId时按所属工程恢复跨工作区续聊',async()=>{
+    const f=fixture(),key='myide-ai-sessions:'+f.A+':dsh';
+    f.w.localStorage.setItem(key,JSON.stringify([{id:'s-legacy-detached',msgs:[{role:'assistant',content:'旧缓存'}]}]));f.w.localStorage.setItem(key+':active','s-legacy-detached');
+    f.dshCatalog=[{sessionId:'myide-detached-host',title:'跨工作区旧会话',cwd:f.B,rootDir:f.B,bindings:[{sessionId:'s-legacy-detached',rootId:f.A,scope:'reader'}]}];
+    f.w.myIDE.ai.dshHistory=async(cfg,id)=>{
+      if(cfg.catalogScope==='all'&&cfg.catalogRoot===f.B&&id==='myide-detached-host')return {ok:true,sessionId:id,readOnly:true,rootDir:f.B,turns:[{parts:[{kind:'text',role:'assistant',text:'旧会话原生正文'}]}]};
+      return {ok:false,error:'未按跨工作区归属读取'};
+    };
+    f.w.App.showAi();await f.w.AiPanel.setConfig({engine:'dsh'});await until(()=>f.w.AiPanel.aiState().dshSession?.state==='ready');
+    assert(f.text().includes('旧会话原生正文'));assert.equal(f.w.AiPanel.aiState().dshSession.canSend,true);assert(!f.element('#ai-send').disabled);assert.equal(f.w.App.root,f.A);
+    f.send('继续旧会话');await until(()=>f.calls.length===1);
+    assert.equal(f.calls[0].context.rootId,f.B);assert.equal(f.calls[0].context.foreignHostId,'myide-detached-host');
+  });
   await test('已绑定项目历史进入阅读页与书架只读，不inspect或发往reader新身份，回项目恢复续聊',async()=>{
     const f=fixture(),key='myide-ai-sessions:'+f.A+':dsh',id='session-project-history';
     f.w.localStorage.setItem(key,JSON.stringify([{id,hostId:id,msgs:[{role:'assistant',content:'项目历史缓存'}]}]));f.w.localStorage.setItem(key+':active',id);
