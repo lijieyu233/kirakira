@@ -422,6 +422,21 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
   await test('队列编辑多行、撤回和提升为插入只走原生update，不触发prompt或abort',async()=>{
     const f=fixture();f.enableInputs();await f.w.AiPanel.setConfig({engine:'dsh'});f.hold=true;f.send('任务');await until(()=>f.calls.length===1);await f.inputState();f.type('第一条');f.element('#ai-queue-submit').click();await tick();f.element('[data-queue-action="edit"]').click();await tick();f.element('.ai-queue-editor').value='编辑第一行\n编辑第二行';f.element('[data-save]').click();await tick();await tick();assert.equal(f.queueItems[0].text,'编辑第一行\n编辑第二行');f.element('[data-queue-action="steer"]').click();await tick();assert.equal(f.queueItems[0].mode,'steer');assert(f.element('.ai-queue-mode').textContent.includes('下一步'));f.element('[data-queue-action="remove"]').click();await tick();assert.equal(f.queueItems.length,0);assert.deepEqual(f.queueUpdates.map(row=>row.action.kind),['edit','steer','remove']);assert.equal(f.inputs.length,1);assert.equal(f.calls.length,1);assert.equal(f.aborts.length,0);
   });
+  await test('DSH待发队列支持立即发送：先移出队列并中止当前轮，再立即发出且保留输入框新草稿',async()=>{
+    const f=fixture();f.enableInputs();await f.w.AiPanel.setConfig({engine:'dsh'});f.hold=true;f.send('慢任务');await until(()=>f.calls.length===1);await f.inputState();
+    f.type('立刻打断追问');f.element('#ai-steer-submit').click();await tick();
+    const sendNowBtn=f.element('[data-queue-action="sendNow"]');
+    assert(sendNowBtn && sendNowBtn.textContent.includes('立即发送'), 'DSH 待发队列应显示立即发送按钮');
+    f.type('用户新草稿');
+    sendNowBtn.click();
+    await until(()=>f.calls.length===2);
+    assert.equal(f.queueUpdates.length,1);
+    assert.equal(f.queueUpdates[0].action.kind,'remove');
+    assert.equal(f.aborts.length,1);
+    assert.equal(f.calls[1].messages.at(-1).content,'立刻打断追问');
+    assert.equal(f.element('#ai-input').value,'用户新草稿');
+    assert(!f.element('.ai-queue-failed'));
+  });
   await test('迟到补充回执不清新项目输入或显示旧队列，切回可接原后台而不取消',async()=>{
     const f=fixture();f.enableInputs();await f.w.AiPanel.setConfig({engine:'dsh'});f.hold=true;f.send('A任务');await until(()=>f.calls.length===1);await f.inputState();const gate=defer();f.onInput=()=>gate.promise;f.type('A排队原稿');f.element('#ai-queue-submit').click();f.switchRoot(f.B);f.type('B项目输入');gate.resolve({ok:true,accepted:true,queue:{available:true,items:[{id:'A-only',mode:'queue',text:'不得串到B',editable:true}]}});await tick();assert.equal(f.element('#ai-input').value,'B项目输入');assert(!f.element('#ai-input-queue').textContent.includes('不得串到B'));assert.equal(f.aborts.length,0);f.switchRoot(f.A);assert(f.element('#ai-input-queue').textContent.includes('不得串到B'));assert.equal(f.calls.length,1);
   });

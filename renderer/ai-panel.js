@@ -2007,6 +2007,14 @@ const AiPanel = (() => {
     if (!backgroundView && run.engine==='antigravity') void refreshAntigravityOptions();
     const agySendNowId=run.engine==='antigravity'?run.antigravitySendNowItemId:'';
     if(agySendNowId){run.antigravitySendNowItemId='';if(agyPendingSendNow?.itemId===agySendNowId)agyPendingSendNow=null;}
+    const dshSendNow = isDsh(run.engine) ? run.dshSendNowDraft : null;
+    if (dshSendNow) {
+      run.dshSendNowDraft = null;
+      if (dshPendingSendNow?.itemId === dshSendNow.itemId) dshPendingSendNow = null;
+      if (!backgroundView && inputViewKey() === dshSendNow.key) {
+        queueMicrotask(() => { void dispatchDshSendNow(dshSendNow); });
+      }
+    }
     if(run.engine==='antigravity'&&(status==='completed'||(agySendNowId&&['cancelled','incomplete','failed'].includes(status)&&!run.antigravityUnknown))){
       if(agySendNowId)run.antigravityPendingSendNowId=agySendNowId;
       queueMicrotask(()=>dispatchAntigravityQueue(run,agySendNowId));
@@ -7756,6 +7764,19 @@ const AiPanel = (() => {
       const text=document.createElement('span');text.className='ai-queue-text';text.textContent=item.text||'（图片或附件）';text.title=text.textContent;row.append(mode,text);
       const add=(name,kind,disabled=false,extraClass='')=>{const button=document.createElement('button');button.type='button';button.className='ai-queue-action'+(extraClass?' '+extraClass:'');button.textContent=name;button.disabled=!target||nativeInputPending||disabled;button.dataset.queueAction=kind;button.onclick=()=>updateNativeQueue(item,kind);row.appendChild(button);};
       if (item.editable) add('编辑', 'edit');
+      if (!codex && !item.syncing) {
+        const viewKey = inputViewKey();
+        const isSendingThis = dshPendingSendNow?.key === viewKey && dshPendingSendNow?.itemId === item.id;
+        const sendNowBtn = document.createElement('button');
+        sendNowBtn.type = 'button';
+        sendNowBtn.className = 'ai-queue-action ai-queue-send-now';
+        sendNowBtn.dataset.queueAction = 'sendNow';
+        sendNowBtn.textContent = isSendingThis ? '发送中…' : '立即发送';
+        sendNowBtn.title = running ? '停止当前轮次并立即发送这条消息' : '立即发送这条待发消息';
+        sendNowBtn.disabled = !target || nativeInputPending || !!(dshPendingSendNow && dshPendingSendNow.key === viewKey);
+        sendNowBtn.onclick = () => { void sendDshQueueNow(item); };
+        row.insertBefore(sendNowBtn, row.querySelector('[data-queue-action="edit"]') || null);
+      }
       if (!item.syncing && item.mode === 'queue') {
         if (canInsertQueuedCodex) add('插入', 'steerQueued');
         if (!codex && running) add('插入', 'steer', target?.kind === 'run' ? !currentRun?.inputActive : !dshWatch?.state?.running);
@@ -7863,6 +7884,61 @@ const AiPanel = (() => {
     let text;if(kind==='edit'){text=await editQueueText(item.text);if(text==null)return;if(!text.trim()){MI.toast('待发消息不能为空','err');return;}if(key!==inputViewKey())return;}
     nativeInputPending=true;renderNativeInputUI();
     try{const result=await window.myIDE.ai.dshQueueUpdate(getConfig(),target,{itemId:item.id,kind,...(kind==='edit'?{text}: {})});if(!result?.ok||result.accepted!==true)throw Error(result?.error||'原生队列未确认修改');const pending=nativeInputRequests.get(item.requestId);if(pending&&kind==='edit'){pending.draft={...pending.draft,text,raw:text,imgs:[],message:{role:'user',content:text,_text:text,_imgs:[],_dshAttachments:[]}};}if(pending&&kind==='remove')nativeInputRequests.delete(item.requestId);if(key===inputViewKey())acceptNativeQueue(result,target);}catch(error){if(key===inputViewKey())MI.toast(error.message,'err');}finally{nativeInputPending=false;renderNativeInputUI();}
+  }
+  let dshPendingSendNow = null;
+  async function dispatchDshSendNow(draft) {
+    if (!draft || !isDsh() || inputViewKey() !== draft.key || busy || dshObservedRunning()) return;
+    await send({ directDraft: draft });
+  }
+  async function sendDshQueueNow(item) {
+    const target = nativeInputTarget(), key = inputViewKey();
+    if (!target || !item || nativeInputPending || (dshPendingSendNow && dshPendingSendNow.key === key) || !window.myIDE.ai.dshQueueUpdate) return;
+    const pending = item.requestId ? nativeInputRequests.get(item.requestId) : null;
+    const text = String(pending?.draft?.text ?? item.text ?? '');
+    const imgs = Array.isArray(pending?.draft?.imgs) ? pending.draft.imgs.slice() : [];
+    const attachments = Array.isArray(pending?.draft?.message?._dshAttachments) ? pending.draft.message._dshAttachments.slice() : [];
+    if (!text.trim() && !imgs.length) { MI.toast('待发消息为空', 'err'); return; }
+    const draft = { key, itemId: item.id, text, imgs, attachments };
+    let shouldStopOwn = false, shouldStopHost = false, shouldDispatchIdle = false;
+    nativeInputPending = true;
+    dshPendingSendNow = { key, itemId: item.id };
+    renderNativeInputUI();
+    try {
+      const result = await window.myIDE.ai.dshQueueUpdate(getConfig(), target, { itemId: item.id, kind: 'remove' });
+      if (!result?.ok || result.accepted !== true) throw Error(result?.error || '无法取出待发消息');
+      if (item.requestId) nativeInputRequests.delete(item.requestId);
+      if (key === inputViewKey()) acceptNativeQueue(result, target);
+      if (key !== inputViewKey()) {
+        if (dshPendingSendNow?.itemId === item.id) dshPendingSendNow = null;
+        return;
+      }
+      if (dshOwnRun() && currentRun?.status === 'active') {
+        currentRun.dshSendNowDraft = draft;
+        shouldStopOwn = true;
+      } else if (dshObservedRunning()) {
+        shouldStopHost = true;
+      } else {
+        shouldDispatchIdle = true;
+      }
+    } catch (error) {
+      if (dshPendingSendNow?.itemId === item.id) dshPendingSendNow = null;
+      if (key === inputViewKey()) MI.toast(error?.message || '立即发送失败', 'err');
+    } finally {
+      nativeInputPending = false;
+      renderNativeInputUI();
+    }
+    if (shouldStopOwn) {
+      stopRun();
+    } else if (shouldStopHost) {
+      await stopDshHost();
+      if (dshPendingSendNow?.itemId === item.id) dshPendingSendNow = null;
+      renderNativeInputUI();
+      if (key === inputViewKey()) await dispatchDshSendNow(draft);
+    } else if (shouldDispatchIdle) {
+      if (dshPendingSendNow?.itemId === item.id) dshPendingSendNow = null;
+      renderNativeInputUI();
+      await dispatchDshSendNow(draft);
+    }
   }
   async function submitCodexInput(mode) {
     const target = nativeInputTarget(), draft = freezeInputDraft();
@@ -8858,10 +8934,11 @@ const AiPanel = (() => {
     if(getConfig().engine==='antigravity'&&pendingImages.length&&!antigravityCap('image')){MI.toast('当前 Antigravity 连接未开放图片发送，图片已保留','err');return;}
     if (standardSelectedSessionArchived()) { MI.toast('请先取消归档再发送', 'err'); return; }
     if (busy || isCodex() && nativeInputPending || rejectDshSend(inputOptions?.codexIdle)) return;
+    const directDraft = inputOptions?.directDraft || null;
     const continuation = inputOptions?.codexContinueTurnId;
     if (continuation && continuation !== codexContinuationId()) return;
-    const text = continuation ? '继续' : (inputEl.value || '').trim();
-    if (!hasInputDraft(text)) return;
+    const text = directDraft ? String(directDraft.text || '').trim() : (continuation ? '继续' : (inputEl.value || '').trim());
+    if (directDraft ? (!text && !(directDraft.imgs?.length)) : !hasInputDraft(text)) return;
     const cfg = getConfig();
     const skills = skillMessageFields();
     const effectiveModel = cfg.model || document.getElementById('ai-model')?.value || standardModelList(cfg)[0] || '';
@@ -8883,7 +8960,7 @@ const AiPanel = (() => {
       codexQueue.value.interruptedTurnId = null;
     }
     if(inputOptions?.draft){run.initialInputDraft=inputOptions.draft;run.inputTransport={dshWatchId:inputOptions.dshWatchId,dshInputMode:inputOptions.dshInputMode,expectedRunId:inputOptions.expectedRunId};}
-    if (!run.initialInputDraft && !['codex','codex-cli','antigravity'].includes(cfg.engine)) await followActive();
+    if (!run.initialInputDraft && !directDraft && !['codex','codex-cli','antigravity'].includes(cfg.engine)) await followActive();
     if (!runIsLive(run)) return;
     messageNavigation?.resume();
     agentRounds = 0;   // 新任务重置 Agent 循环计数
@@ -8895,14 +8972,14 @@ const AiPanel = (() => {
       msgsEl.querySelector('.ai-codex-rejected')?.remove();
       run.codexDraft = { key: inputViewKey(), scope: inputScopeKey(), revision: inputDraftRevision, raw: inputEl.value, images: pendingImages.slice() };
     }
-    if(!run.initialInputDraft)inputEl.value = '';
+    if(!run.initialInputDraft&&!directDraft)inputEl.value = '';
     autoGrowInput();   // 运行中补充保留草稿，收到原生接受回执后再消费。
     // 清空欢迎语
     const w = msgsEl.querySelector('.ai-welcome');
     if (w) w.remove();
     // 文件上下文在发送时并入该条 user 消息（一次性，不污染后续 tool_results 轮次）
     let content = text;
-    let files = continuation ? [] : run.initialInputDraft?run.initialInputDraft.message._dshAttachments.map(f=>({path:f.path,content:f.content,special:f.kind==='clipboard'?'clip':undefined,isDir:f.kind==='directory'})):effectiveCtxFiles().filter(f=>!nativeEngine(cfg.engine)||!f.auto);
+    let files = continuation ? [] : directDraft ? (directDraft.attachments || []).map(f => ({ path: f.path, content: f.content, special: f.kind === 'clipboard' ? 'clip' : undefined, isDir: f.kind === 'directory' })) : run.initialInputDraft?run.initialInputDraft.message._dshAttachments.map(f=>({path:f.path,content:f.content,special:f.kind==='clipboard'?'clip':undefined,isDir:f.kind==='directory'})):effectiveCtxFiles().filter(f=>!nativeEngine(cfg.engine)||!f.auto);
     if (!continuation && !nativeEngine(cfg.engine) && text.includes('@') && /#L\d+/i.test(text)) {
       files = await resolveInlineAtRefs(text, files);
       if (!runIsLive(run)) return;
@@ -8911,8 +8988,8 @@ const AiPanel = (() => {
       const blocks = files.map((f) => '（' + (f.isDir ? '目录 ' : '文件 ') + f.path + ' 的' + (f.isDir ? '结构' : '内容') + '：）\n```\n' + f.content + '\n```');
       content = blocks.join('\n\n') + '\n\n' + text;
     }
-    const imgs = run.initialInputDraft?run.initialInputDraft.imgs.slice():pendingImages.slice();
-    if(!run.initialInputDraft)pendingImages = [];
+    const imgs = directDraft ? (directDraft.imgs || []).slice() : run.initialInputDraft?run.initialInputDraft.imgs.slice():pendingImages.slice();
+    if(!run.initialInputDraft&&!directDraft)pendingImages = [];
     if(cfg.engine==='antigravity')saveAntigravityComposer();
     renderImages();
     content = userContent(content, imgs);
