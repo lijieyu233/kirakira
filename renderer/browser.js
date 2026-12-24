@@ -1928,7 +1928,7 @@ const BrowserPanel = (() => {
       if (overlayImage && !overlayHid && overlayRevision === mountOverlayRev) clearOverlayImage();
     };
     const isJsdom = /jsdom/i.test(navigator.userAgent || '');
-    Promise.resolve(b.viewOpen(url || null, tabId, validBounds)).then(r => {
+    const openView = () => Promise.resolve(b.viewOpen(url || null, tabId, validBounds)).then(r => {
       if (seq !== mountSeq || overlayOpen() || overlayHid || !shouldMountNativeView()) {
         if ((overlayOpen() || overlayHid) && !overlayHideInFlight) {
           forceDetachNativeView();
@@ -1972,6 +1972,14 @@ const BrowserPanel = (() => {
       dropBridgeSnapshot();
       if (tabStore?.active.id === tabId) showError(error.message, true);
     });
+    if (!darkModeInitPending || !darkModeReadyPromise) {
+      openView();
+    } else {
+      darkModeReadyPromise.then(() => {
+        if (seq !== mountSeq || overlayOpen() || overlayHid || !shouldMountNativeView()) return;
+        openView();
+      });
+    }
   }
 
   // ---------- HTML 浮层遮挡规避 ----------
@@ -3106,16 +3114,35 @@ const BrowserPanel = (() => {
     // 「跟随系统」不点亮：只有明确深色才算"开着"，否则看不出当前是哪种
     darkBtnEl.classList.toggle('active', darkMode === 'dark');
   }
+  function syncViewSurfaceScheme() {
+    if (!viewEl) return;
+    let scheme;
+    if (darkMode === 'dark') scheme = 'dark';
+    else if (darkMode === 'light') scheme = 'light';
+    else {
+      let ideDark = true;
+      try { ideDark = !(window.Theme?.isLight?.()); } catch {}
+      let sysDark = false;
+      try { sysDark = !!window.matchMedia?.('(prefers-color-scheme: dark)')?.matches; } catch {}
+      scheme = (ideDark || sysDark) ? 'dark' : 'light';
+    }
+    viewEl.dataset.webScheme = scheme;
+  }
   let lastSentColorScheme = null;
+  let darkModeInitPending = false;
+  let darkModeReadyPromise = null;
   function applyDarkMode(mode, persist, { force = false } = {}) {
     darkMode = DARK_ORDER.includes(mode) ? mode : 'dark';
     if (persist) { try { localStorage.setItem(DARK_KEY, darkMode); } catch {} }
+    let req = null;
     const b = B();
     if (b && b.setColorScheme && (force || lastSentColorScheme !== darkMode)) {
       lastSentColorScheme = darkMode;
-      Promise.resolve(b.setColorScheme(darkMode, { hostDark: !(window.Theme?.isLight?.()) })).then(result=>{if(result?.error)MI.toast('网页深色未生效：'+result.error,'err');}).catch(error=>MI.toast('网页深色未生效：'+error.message,'err'));
+      req = Promise.resolve(b.setColorScheme(darkMode, { hostDark: !(window.Theme?.isLight?.()) })).then(result=>{if(result?.error)MI.toast('网页深色未生效：'+result.error,'err');}).catch(error=>MI.toast('网页深色未生效：'+error.message,'err'));
     }
+    syncViewSurfaceScheme();
     renderDarkBtn();
+    return req;
   }
   function cycleDarkMode() {
     const i = DARK_ORDER.indexOf(darkMode);
@@ -3130,6 +3157,7 @@ const BrowserPanel = (() => {
   function syncThemeColorScheme({ prevLight, nextLight } = {}) {
     if (darkMode === 'system' && typeof nextLight === 'boolean' && prevLight !== nextLight) {
       B()?.setColorScheme?.('system', { hostDark: !nextLight });
+      syncViewSurfaceScheme();
       return true;
     }
     return false;
@@ -3139,14 +3167,25 @@ const BrowserPanel = (() => {
   function initDarkMode() {
     let saved = null;
     try { saved = localStorage.getItem(DARK_KEY); } catch {}
-    if (DARK_ORDER.includes(saved)) { applyDarkMode(saved, false, { force: true }); return; }
-    // 走 Theme.isLight()：原来写死 current() !== 'light'，新加的浅色主题
-    // （雾白/樱雾/纸墨）首次打开网页时会被当成深色底，白底网页反而更刺眼。
-    let ideDark = true;
-    try { ideDark = !(window.Theme && Theme.isLight && Theme.isLight()); } catch {}
-    // persist=true 把这第一次的值固化下来：不落盘的话下次启动仍是"无历史记录"，
-    // 又会被 IDE 主题重新带跑。
-    applyDarkMode(ideDark ? 'dark' : 'light', true, { force: true });
+    let initPromise = null;
+    if (DARK_ORDER.includes(saved)) {
+      initPromise = applyDarkMode(saved, false, { force: true });
+    } else {
+      // 走 Theme.isLight()：原来写死 current() !== 'light'，新加的浅色主题
+      // （雾白/樱雾/纸墨）首次打开网页时会被当成深色底，白底网页反而更刺眼。
+      let ideDark = true;
+      try { ideDark = !(window.Theme && Theme.isLight && Theme.isLight()); } catch {}
+      // persist=true 把这第一次的值固化下来：不落盘的话下次启动仍是"无历史记录"，
+      // 又会被 IDE 主题重新带跑。
+      initPromise = applyDarkMode(ideDark ? 'dark' : 'light', true, { force: true });
+    }
+    if (initPromise && !/jsdom/i.test(navigator.userAgent || '')) {
+      darkModeInitPending = true;
+      darkModeReadyPromise = Promise.race([
+        Promise.resolve(initPromise).catch(() => {}),
+        new Promise((r) => setTimeout(r, 300)),
+      ]).finally(() => { darkModeInitPending = false; });
+    }
   }
 
   // ---------- 导航 ----------
@@ -5218,7 +5257,7 @@ const BrowserPanel = (() => {
     if(operation==='immersive'){setImmersive(!!args.enabled);return {ok:true,immersive};}
     if(operation==='color_scheme')return (async()=>{
       const result=await B().setColorScheme(args.scheme);if(!result?.ok)return {ok:false,error:result?.error||'网页显示设置未生效'};
-      darkMode=args.scheme;lastSentColorScheme=darkMode;renderDarkBtn();
+      darkMode=args.scheme;lastSentColorScheme=darkMode;syncViewSurfaceScheme();renderDarkBtn();
       try{localStorage.setItem(DARK_KEY,darkMode);}catch{return {ok:false,committed:true,colorScheme:darkMode,errorCode:'BROWSER_SAVE_FAILED',error:'网页显示已生效，但偏好保存失败'};}
       return {...result,committed:true,colorScheme:darkMode};
     })();

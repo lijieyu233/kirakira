@@ -8367,6 +8367,8 @@ body:is(.style-construct, .style-pixel) .browser-url { border-radius: var(--ui-r
 .browser-prog { height: 2px; flex-shrink: 0; background: transparent; }
 #bw-prog { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
 #browser-view { flex: 1; min-height: 0; position: relative; overflow: hidden; background: var(--bg); } /* 占位区：rect 上报主进程 setBounds（网页由 WebContentsView 原生层渲染） */
+#browser-view[data-web-scheme="dark"] { background: #121316; }
+#browser-view[data-web-scheme="light"] { background: #ffffff; }
 .bw-overlay-snapshot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
 /* 浮层与原生 WebContentsView 重叠时，等主进程确认摘除原生视图后再原子显现，避免「先被浏览器切半遮挡再弹出」 */
 .bw-overlay-awaiting-detach {

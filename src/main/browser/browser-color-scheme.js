@@ -13,7 +13,7 @@ function isCdpExemptUrl(rawUrl) {
 }
 
 function createService({nativeTheme,onError=()=>{}}){
-  let mode='dark',hostDark=null,queue=Promise.resolve();
+  let mode='dark',hostDark=null;
   let syncingNativeTheme=false;
   const syncNativeTheme=(source=mode)=>{
     if(!nativeTheme||typeof nativeTheme!=='object')return;
@@ -28,7 +28,7 @@ function createService({nativeTheme,onError=()=>{}}){
   const unbinders=new Map();
   const getState=wc=>{
     let st=states.get(wc);
-    if(!st){st={navId:0,lastAppliedNavId:-1,lastAppliedUrl:'',lastAppliedKey:'',attachedBySelf:false,detachingSelf:false,appliedCdp:false};states.set(wc,st);}
+    if(!st){st={navId:0,preCommitNavId:-1,committedNavId:-1,lastAppliedUrl:'',lastAppliedKey:'',attachedBySelf:false,detachingSelf:false,appliedCdp:false,queue:Promise.resolve()};states.set(wc,st);}
     return st;
   };
   const currentUrlOf=(wc,explicitUrl)=>{
@@ -77,105 +77,118 @@ function createService({nativeTheme,onError=()=>{}}){
       st.detachingSelf=true;
       st.attachedBySelf=false;
       st.appliedCdp=false;
+      st.preCommitNavId=-1;
+      st.committedNavId=-1;
       st.lastAppliedKey='';
-      st.lastAppliedNavId=-1;
       try{dbg.detach();}catch{}finally{st.detachingSelf=false;}
       return true;
     }
     return false;
   };
-  const apply=(target,{force=false,url=''}={})=>{
-    syncSurface(target,isSurfaceDark());
-    const next=queue.catch(()=>{}).then(async()=>{
+  const applyOne=(wc,{force=false,url='',stage='auto',expectedNavId=null}={})=>{
+    const st=getState(wc);
+    const next=st.queue.catch(()=>{}).then(async()=>{
+      if(!isAlive(wc))return 0;
       const source=mode,surfaceDark=isSurfaceDark(source),autoDark=isAutoDark(source),mediaVal=mediaColorScheme(source);
       const key=source+'|'+(surfaceDark?'1':'0')+'|'+(autoDark?'1':'0')+'|'+mediaVal;
-      syncSurface(target,surfaceDark);
-      const targets=target?[target]:[...contents];let applied=0;
-      // 单个 target 的 CDP 失败不能中断其余 target 的暗色覆盖（否则一个崩掉的标签会让整窗不变暗、
-      // 甚至因为异常穿到导航事件回调里打断首帧）。先记下首个错误，全部处理完再抛，语义与原来一致。
-      let firstError=null;
-      for(const wc of targets){
-        if(!isAlive(wc))continue;
-        const st=getState(wc);
-        const curUrl=currentUrlOf(wc,url);
-        const wantCdp=needsCdp(wc,curUrl,autoDark);
-        const dbg=debuggerOf(wc);
-        if(!wantCdp){
-          if(detachSelf(wc,st)){applied++;continue;}
-          if(isAttached(wc)){
-            if(st.appliedCdp){
-              if(!dbg||typeof dbg.sendCommand!=='function'){continue;}
-              // 外部会话不强卸，但自己之前下发的暗色覆盖要撤掉，否则页面会一直被强制暗色。
-              try{
-                await Promise.all([
-                  dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',{}),
-                  dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:mediaVal}]}),
-                  dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:false}),
-                ]);
-                st.appliedCdp=false;
-                st.lastAppliedKey=key;
-                st.lastAppliedNavId=st.navId;
-                st.lastAppliedUrl=curUrl;
-                applied++;
-              }catch(error){
-                st.lastAppliedKey='';
-                if(!isAlive(wc))continue;
-                if(!firstError)firstError=error;
-              }
-              continue;
-            }
-            // 外部 DevTools 占用或之前没挂过 CDP：不强改也不强附着。
-            st.lastAppliedKey='';
-            applied++;
-            continue;
-          }
-          st.lastAppliedKey='';
-          applied++;
-          continue;
-        }
-        const alreadyAttached=isAttached(wc);
-        // 同一导航周期内 URL 与深浅模式未变且 debugger 仍附着时，跳过重复下发 3 条完全相同的 Emulation 命令
-        if(!force&&alreadyAttached&&curUrl&&st.lastAppliedNavId===st.navId&&st.lastAppliedUrl===curUrl&&st.lastAppliedKey===key){
-          applied++;
-          continue;
-        }
-        if(!dbg||typeof dbg.sendCommand!=='function'){continue;}
-        try{
-          if(!isAttached(wc)){
+      syncSurface(wc,surfaceDark);
+      const curUrl=currentUrlOf(wc,url);
+      const wantCdp=needsCdp(wc,curUrl,autoDark);
+      const navToken=expectedNavId!==null?expectedNavId:st.navId;
+      const dbg=debuggerOf(wc);
+      if(!wantCdp){
+        if(detachSelf(wc,st))return 1;
+        if(isAttached(wc)){
+          if(st.appliedCdp){
+            if(!dbg||typeof dbg.sendCommand!=='function')return 0;
+            // 外部会话不强卸，但自己之前下发的暗色覆盖要撤掉，否则页面会一直被强制暗色。
             try{
-              dbg.attach('1.3');
-              st.attachedBySelf=true;
-            }catch{
-              // attach 失败最常见的原因是「已有别的客户端（DevTools / 扩展）占着调试目标」，
-              // 这属于「不变暗」这一视觉降级，绝不能抛出异常打断页面首帧渲染 ——
-              // 直接跳过本 target，等下一次导航/主题切换再试。
+              await Promise.all([
+                dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',{}),
+                dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:mediaVal}]}),
+                dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:false}),
+              ]);
+              st.appliedCdp=false;
+              st.lastAppliedKey=key;
+              st.lastAppliedUrl=curUrl;
+              if(stage==='start')st.preCommitNavId=navToken;
+              else st.committedNavId=navToken;
+              return 1;
+            }catch(error){
               st.lastAppliedKey='';
-              continue;
+              st.committedNavId=-1;
+              if(!isAlive(wc))return 0;
+              throw error;
             }
           }
-          if(!isAlive(wc))continue;
-          await Promise.all([
-            dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',surfaceDark?{color:DARK_BG_RGBA}:{}),
-            dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:mediaVal}]}),
-            dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:!!autoDark}),
-          ]);
-          st.appliedCdp=true;
-          st.lastAppliedNavId=st.navId;
-          st.lastAppliedUrl=curUrl;
-          st.lastAppliedKey=key;
-          applied++;
-        }catch(error){
+          // 外部 DevTools 占用或之前没挂过 CDP：不强改也不强附着。
           st.lastAppliedKey='';
-          if(!isAlive(wc))continue;
-          if(!firstError)firstError=error;
-          continue;
+          st.committedNavId=-1;
+          return 1;
         }
+        st.lastAppliedKey='';
+        st.committedNavId=-1;
+        return 1;
       }
-      if(firstError)throw firstError;
-      return {ok:true,source,dark:!!surfaceDark,...(!applied?{pending:true}:{})};
-    });queue=next;return next;
+      const alreadyAttached=isAttached(wc);
+      // 仅信任「已提交」阶段的去重缓存：did-start-navigation 的预下发可能被 Chromium 在 commit 时丢弃，
+      // 必须允许随后的 did-navigate 再次下发，而 dom-ready / did-finish-load 命中已提交缓存即可跳过。
+      if(!force&&alreadyAttached&&curUrl&&st.committedNavId===navToken&&st.lastAppliedUrl===curUrl&&st.lastAppliedKey===key){
+        return 1;
+      }
+      if(!dbg||typeof dbg.sendCommand!=='function')return 0;
+      try{
+        if(!isAttached(wc)){
+          try{
+            dbg.attach('1.3');
+            st.attachedBySelf=true;
+          }catch{
+            // attach 失败最常见的原因是「已有别的客户端（DevTools / 扩展）占着调试目标」，
+            // 这属于「不变暗」这一视觉降级，绝不能抛出异常打断页面首帧渲染 ——
+            // 直接跳过本 target，等下一次导航/主题切换再试。
+            st.lastAppliedKey='';
+            st.committedNavId=-1;
+            return 0;
+          }
+        }
+        if(!isAlive(wc))return 0;
+        await Promise.all([
+          dbg.sendCommand('Emulation.setDefaultBackgroundColorOverride',surfaceDark?{color:DARK_BG_RGBA}:{}),
+          dbg.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:mediaVal}]}),
+          dbg.sendCommand('Emulation.setAutoDarkModeOverride',{enabled:!!autoDark}),
+        ]);
+        st.appliedCdp=true;
+        st.lastAppliedUrl=curUrl;
+        st.lastAppliedKey=key;
+        if(stage==='start')st.preCommitNavId=navToken;
+        else st.committedNavId=navToken;
+        return 1;
+      }catch(error){
+        st.lastAppliedKey='';
+        st.committedNavId=-1;
+        if(!isAlive(wc))return 0;
+        throw error;
+      }
+    });
+    st.queue=next;
+    return next;
   };
-  const refresh=()=>{apply(null,{force:true}).catch(onError);};
+  const apply=async(target,opts={})=>{
+    const source=mode,surfaceDark=isSurfaceDark(source);
+    syncSurface(target,surfaceDark);
+    const targets=target?[target]:[...contents];
+    // 按 WebContents 独立队列并发下发：一个慢标签不会阻塞其他正在加载标签的深色注入。
+    // 单个 target 的 CDP 失败也不能中断其余 target，全部完成后再抛出首个错误。
+    const results=await Promise.allSettled(targets.map(wc=>applyOne(wc,opts)));
+    let applied=0,firstError=null;
+    for(const r of results){
+      if(r.status==='fulfilled')applied+=r.value||0;
+      else if(!firstError)firstError=r.reason;
+    }
+    if(firstError)throw firstError;
+    return {ok:true,source,dark:!!surfaceDark,...(!applied?{pending:true}:{})};
+  };
+  const refresh=()=>{apply(null,{force:true,stage:'manual'}).catch(onError);};
   const updated=()=>{if(!syncingNativeTheme&&mode==='system')refresh();};nativeTheme.on('updated',updated);
   return {
     bind(wc,view){
@@ -188,27 +201,49 @@ function createService({nativeTheme,onError=()=>{}}){
       const onStartNav=(_e,navUrl,isInPlace,isMainFrame)=>{
         if(!isInPlace&&isMainFrame!==false){
           st.navId++;
-          st.lastAppliedNavId=-1;
+          st.preCommitNavId=-1;
+          st.committedNavId=-1;
           syncSurface(wc,isSurfaceDark());
           const nextUrl=typeof navUrl==='string'?navUrl:'';
           if(!needsCdp(wc,nextUrl,isAutoDark()))detachSelf(wc,st);
-          update({force:true,url:nextUrl});
+          update({force:true,url:nextUrl,stage:'start',expectedNavId:st.navId});
+        }
+      };
+      const onRedirectNav=(_e,navUrl,isInPlace,isMainFrame)=>{
+        if(!isInPlace&&isMainFrame!==false){
+          st.committedNavId=-1;
+          syncSurface(wc,isSurfaceDark());
+          const nextUrl=typeof navUrl==='string'?navUrl:'';
+          if(!needsCdp(wc,nextUrl,isAutoDark()))detachSelf(wc,st);
+          update({force:true,url:nextUrl,stage:'start',expectedNavId:st.navId});
         }
       };
       const onDidNavigate=(_e,navUrl)=>{
-        update({url:typeof navUrl==='string'?navUrl:''});
+        syncSurface(wc,isSurfaceDark());
+        const nextUrl=typeof navUrl==='string'?navUrl:'';
+        if(!needsCdp(wc,nextUrl,isAutoDark())){
+          detachSelf(wc,st);
+          update({url:nextUrl,stage:'commit',expectedNavId:st.navId});
+        }else{
+          // 文档提交到新 RenderFrameHost 后 Chromium 可能已丢弃预下发的 AutoDarkModeOverride，
+          // commit 阶段必须强制补发一次并写入 committedNavId。
+          update({force:true,url:nextUrl,stage:'commit',expectedNavId:st.navId});
+        }
       };
-      wc.on('did-start-navigation',onStartNav);
-      wc.on('did-navigate',onDidNavigate);
-      wc.on('dom-ready',()=>update());
+      const onDomReady=()=>{
+        update({stage:'post',expectedNavId:st.navId});
+      };
       // 跨进程导航 / 渲染进程替换后 Chromium 会把 Emulation 覆盖重置成浅色，而去重缓存仍以为「已应用」，
-      // 网页就会莫名其妙变白。加载完成时若 debugger 已脱落或深浅键不一致，强制补发一次。
-      const expectedKey=()=>mode+'|'+(isSurfaceDark(mode)?'1':'0')+'|'+(isAutoDark(mode)?'1':'0')+'|'+mediaColorScheme(mode);
+      // 网页就会莫名其妙变白。加载完成时交由 per-wc 队列按真实已提交状态与附着态判定是否补发，
+      // 避免与排队中的 did-navigate 竞态产生冗余的 force 重发。
       const onDidFinishLoad=()=>{
         if(!needsCdp(wc,'',isAutoDark())){syncSurface(wc,isSurfaceDark());return;}
-        if(!isAttached(wc)||st.lastAppliedKey!==expectedKey())update({force:true});
-        else update();
+        update({stage:'post',expectedNavId:st.navId});
       };
+      wc.on('did-start-navigation',onStartNav);
+      wc.on('did-redirect-navigation',onRedirectNav);
+      wc.on('did-navigate',onDidNavigate);
+      wc.on('dom-ready',onDomReady);
       wc.on('did-finish-load',onDidFinishLoad);
       // debugger 断开（跨进程切换、目标重建）后自愈：清掉去重缓存，短防抖后重新下发用户选定的深浅模式。
       // DevTools 抢占或目标已关闭时不重连，避免与 DevTools 互相抢占死循环。
@@ -218,8 +253,9 @@ function createService({nativeTheme,onError=()=>{}}){
         st.attachedBySelf=false;
         st.appliedCdp=false;
         if(st.detachingSelf||!needsCdp(wc,'',isAutoDark()))return;
+        st.preCommitNavId=-1;
+        st.committedNavId=-1;
         st.lastAppliedKey='';
-        st.lastAppliedNavId=-1;
         if(!isAlive(wc))return;
         const r=String(reason||'');
         if(r==='target closed'||r==='replaced_with_devtools')return;
@@ -227,7 +263,7 @@ function createService({nativeTheme,onError=()=>{}}){
         reattachTimer=setTimeout(()=>{
           reattachTimer=null;
           if(!isAlive(wc)||!contents.has(wc))return;
-          apply(wc,{force:true}).catch(()=>{});
+          apply(wc,{force:true,stage:'manual'}).catch(()=>{});
         },80);
         if(typeof reattachTimer.unref==='function')reattachTimer.unref();
       };
@@ -236,21 +272,29 @@ function createService({nativeTheme,onError=()=>{}}){
       const unbind=()=>{
         clearReattach();
         try{if(dbg&&typeof dbg.removeListener==='function')dbg.removeListener('detach',onDetach);}catch{}
-        try{if(typeof wc.removeListener==='function')wc.removeListener('did-finish-load',onDidFinishLoad);}catch{}
+        try{
+          if(typeof wc.removeListener==='function'){
+            wc.removeListener('did-start-navigation',onStartNav);
+            wc.removeListener('did-redirect-navigation',onRedirectNav);
+            wc.removeListener('did-navigate',onDidNavigate);
+            wc.removeListener('dom-ready',onDomReady);
+            wc.removeListener('did-finish-load',onDidFinishLoad);
+          }
+        }catch{}
       };
       unbinders.set(wc,unbind);
       wc.once('destroyed',()=>{unbind();unbinders.delete(wc);contents.delete(wc);views.delete(wc);states.delete(wc);});
-      update({force:true});
+      update({force:true,stage:'manual'});
     },
     set(value,opts){
       mode=['dark','light','system'].includes(value)?value:'dark';
       syncNativeTheme(mode);
       if(opts&&typeof opts.hostDark==='boolean')hostDark=opts.hostDark;
-      return apply(null,{force:true});
+      return apply(null,{force:true,stage:'manual'});
     },
     setHostDark(value){
       hostDark=Boolean(value);
-      if(mode==='system')return apply(null,{force:true});
+      if(mode==='system')return apply(null,{force:true,stage:'manual'});
       return Promise.resolve({ok:true,source:mode,hostDark});
     },
     getSurfaceBg(){return isSurfaceDark()?DARK_BG_HEX:LIGHT_BG_HEX;},

@@ -2078,6 +2078,7 @@ ipcMain.handle('browser:view-open', (_e, url, tabId, bounds) => {
       : (bwView || browserTabViews.activate(browserTabViews.activeId || 'legacy', { keepOldAttached: true }));
     const cv = mainWindow.contentView;
     bwView = v;
+    try { v.setBackgroundColor?.(browserColorScheme.getSurfaceBg?.() || '#121316'); } catch {}
     // 挂载前先写入当前占位矩形，防止复用视图携上次全屏或旧尺寸 bounds 闪现遮挡宿主 UI
     const validBounds = bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && Number.isFinite(bounds.width) && Number.isFinite(bounds.height) && bounds.width > 0 && bounds.height > 0;
     if (validBounds) {
@@ -2677,7 +2678,7 @@ ipcMain.handle('browser:popout', async (event, payload) => {
         title: 'KiraKira 网页小窗预览',
         autoHideMenuBar: true,
         alwaysOnTop,
-        backgroundColor: '#1a1b1f',
+        backgroundColor: browserColorScheme.getSurfaceBg?.() || '#121316',
         webPreferences: {
           partition: BROWSER_PARTITION,
           contextIsolation: true,
