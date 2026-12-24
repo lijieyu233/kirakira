@@ -668,6 +668,15 @@ async function test(name, fn) {
         assert.ok(el, `找不到可点击的${label}`);
         el.click();
       };
+      const assertFootActions = (root, label) => {
+        const foot = root.querySelector('.media-insp-foot');
+        assert.ok(foot, `${label}缺少底部操作栏 .media-insp-foot`);
+        const copy = foot.querySelector('[data-act="copy"]');
+        assert.ok(copy, `${label}底部应提供复制按钮`);
+        assert.ok(copy.classList.contains('media-insp-act'), `${label}复制按钮应含类名 media-insp-act`);
+        const reveal = foot.querySelector('[data-act="reveal"]');
+        if (reveal) assert.ok(reveal.classList.contains('media-insp-act'), `${label}定位按钮应含类名 media-insp-act`);
+      };
 
       // 视频：顶部触发器精简核心项，点击弹出属性浮层
       assert((await browse(vPath)).ok);
@@ -676,11 +685,21 @@ async function test(name, fn) {
       assert.ok(doc.querySelector('#viewer .media-stage video'), 'video 位于 .media-stage');
       assertNoCanvasBar();
       triggerHas(['MP4', '1920×1080', '14.8 MB'], '视频');
+      const metaDots = [...doc.querySelectorAll('.media-meta-dot')];
+      assert.ok(metaDots.length > 0, '顶部触发器应存在 .media-meta-dot 分隔点');
+      for (const dot of metaDots) assert.equal(dot.textContent, '', '.media-meta-dot 应为空节点，纯 CSS 圆点');
+      const firstItemBeforeOpen = doc.querySelector('.media-meta-item');
+      assert.ok(firstItemBeforeOpen, '顶部触发器应存在 .media-meta-item');
 
       click(trigger(), '顶部媒体触发器');
       await tick(0);
       const videoPop = popover();
       assert.ok(videoPop, '点击 .media-meta-trigger 应弹出 .media-inspector-popover');
+      assert.equal(doc.querySelector('.media-meta-item'), firstItemBeforeOpen, '打开浮层前后第一个 .media-meta-item 应为同一 DOM 节点');
+      const popTitle = videoPop.querySelector('.media-insp-title');
+      assert.ok(popTitle, '浮层应存在 .media-insp-title');
+      assert.equal(popTitle.querySelector('svg'), null, '浮层 .media-insp-title 内不应包含 svg');
+      assertFootActions(videoPop, '浮层');
       const videoPopText = videoPop.textContent || '';
       for (const n of ['1920×1080', '16:9', '30 fps', 'H.264', 'AAC', '48 kHz', '立体声', '14.8 MB']) {
         assert.ok(videoPopText.includes(n), `视频浮层缺少 "${n}"，实际：${videoPopText}`);
@@ -693,6 +712,7 @@ async function test(name, fn) {
       await tick(0);
       assert.equal(popoverOpen(), false, '固定后浮层应收起');
       assert.ok(dock(), '固定后应出现 .media-inspector-dock');
+      assertFootActions(dock(), '停靠栏');
       const videoDockRoot = dock().closest('.media-view, .img-view');
       assert.ok(videoDockRoot, '停靠栏应位于预览根容器内');
       assert.equal(videoDockRoot.lastElementChild, dock(), '停靠栏应渲染在预览根容器末尾');

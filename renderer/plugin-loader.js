@@ -2810,7 +2810,10 @@ function createMediaMetaController(opts) {
 
   function notify() {
     if (disposed) return;
-    if (popoverEl) renderInspectorInner(popoverEl, { mode: 'popover' });
+    if (popoverEl) {
+      renderInspectorInner(popoverEl, { mode: 'popover' });
+      positionPopover();
+    }
     if (dockHost) {
       const dock = dockHost.querySelector('.media-inspector-dock');
       if (dock) renderInspectorInner(dock, { mode: 'dock' });
@@ -2833,7 +2836,14 @@ function createMediaMetaController(opts) {
     title.className = 'media-insp-title';
     const titleText = document.createElement('span');
     titleText.textContent = '文件属性';
-    title.append(titleText, makeInfoIcon());
+    title.append(titleText);
+    const fmt = info.format || initialFormat;
+    if (fmt) {
+      const fmtBadge = document.createElement('span');
+      fmtBadge.className = 'media-insp-fmt';
+      fmtBadge.textContent = fmt;
+      title.append(fmtBadge);
+    }
     const headBtns = document.createElement('div');
     headBtns.className = 'media-insp-head-btns';
     const pinBtn = document.createElement('button');
@@ -2887,7 +2897,7 @@ function createMediaMetaController(opts) {
     foot.className = 'media-insp-foot';
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
-    copyBtn.className = 'media-insp-foot-btn';
+    copyBtn.className = 'media-insp-act';
     copyBtn.dataset.act = 'copy';
     copyBtn.textContent = '复制参数';
     copyBtn.addEventListener('click', async () => {
@@ -2908,7 +2918,7 @@ function createMediaMetaController(opts) {
     if (!isRemote && typeof window.myIDE?.shell?.showInFolder === 'function') {
       const revealBtn = document.createElement('button');
       revealBtn.type = 'button';
-      revealBtn.className = 'media-insp-foot-btn';
+      revealBtn.className = 'media-insp-act';
       revealBtn.dataset.act = 'reveal';
       revealBtn.textContent = '定位文件';
       revealBtn.addEventListener('click', () => {
@@ -2920,15 +2930,15 @@ function createMediaMetaController(opts) {
     pinBtn.addEventListener('click', () => {
       if (disposed) return;
       const wasPinned = isMediaInspectorPinned();
-      setMediaInspectorPinned(!wasPinned);
       if (!wasPinned) {
+        setMediaInspectorPinned(true);
         closePopover();
         syncDock();
       } else {
+        setMediaInspectorPinned(false);
         syncDock();
-        closePopover();
+        notify();
       }
-      notify();
     });
     closeBtn.addEventListener('click', () => {
       if (disposed) return;
@@ -3005,9 +3015,11 @@ function createMediaMetaController(opts) {
     };
     document.addEventListener('click', onDocClick, true);
     document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', positionPopover);
     cleanupPopListeners = () => {
       document.removeEventListener('click', onDocClick, true);
       document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', positionPopover);
     };
     closeActiveMediaPopover = closePopover;
     notify();
@@ -3103,22 +3115,26 @@ function createMediaMetaController(opts) {
     fmtEl.className = 'media-meta-fmt';
     const icon = makeInfoIcon();
     el.append(fmtEl, icon);
+    let lastSummaryKey = '';
 
     const update = () => {
       if (disposed || typeof document === 'undefined') return;
       const { format, items } = getSummary();
-      fmtEl.textContent = format || '未知';
-      el.querySelectorAll('.media-meta-dot, .media-meta-item').forEach((n) => n.remove());
-      for (const it of items) {
-        const dot = document.createElement('span');
-        dot.className = 'media-meta-dot';
-        dot.setAttribute('aria-hidden', 'true');
-        dot.textContent = '·';
-        const item = document.createElement('span');
-        item.className = 'media-meta-item';
-        item.textContent = it;
-        el.insertBefore(dot, icon);
-        el.insertBefore(item, icon);
+      const summaryKey = `${format || '未知'}|${items.join('|')}`;
+      if (summaryKey !== lastSummaryKey) {
+        lastSummaryKey = summaryKey;
+        fmtEl.textContent = format || '未知';
+        el.querySelectorAll('.media-meta-dot, .media-meta-item').forEach((n) => n.remove());
+        for (const it of items) {
+          const dot = document.createElement('span');
+          dot.className = 'media-meta-dot';
+          dot.setAttribute('aria-hidden', 'true');
+          const item = document.createElement('span');
+          item.className = 'media-meta-item';
+          item.textContent = it;
+          el.insertBefore(dot, icon);
+          el.insertBefore(item, icon);
+        }
       }
       const active = isMediaInspectorPinned() || popoverOpen;
       el.classList.toggle('open', active);
