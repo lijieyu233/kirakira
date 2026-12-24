@@ -1394,6 +1394,7 @@ const Viewer = (() => {
     empty.classList.toggle('visible', tabs.length === 0 && !window.App?.root && currentWorkspaceKey === 'dev');
   }
   function releaseBookShells(tab) {
+    tab.__mediaMeta = null;
     if (tab.preparedPreview) { disposePreviewNode(tab.preparedPreview); tab.preparedPreview = null; }
     if (tab.reader || tab.readerInfo) window.Reader?.release?.(tab);
     window.DirGrid?.release?.(tab);
@@ -1642,6 +1643,8 @@ const Viewer = (() => {
     const tabActions = paneLayout?.visible ? activePane.actions : mainTabActions;
     const fileActions = paneLayout?.visible ? activePane.fileActions : mainFileActions;
     tabActions.replaceChildren();
+    try { fileActions.__mediaTriggerCleanup?.(); } catch {}
+    fileActions.__mediaTriggerCleanup = null;
     fileActions.replaceChildren();
     const chromePane = paneLayout?.visible
       ? (paneLayout.orientation === 'vertical' ? paneLayout.groups[0] : paneLayout.groups[paneLayout.groups.length - 1])
@@ -1974,6 +1977,13 @@ const Viewer = (() => {
       btnBack.dataset.editorShortcut = 'source-preview';
       btnBack.onclick = (e) => { e.stopPropagation(); tab.mode = 'preview'; renderView(); };
       acts.appendChild(btnBack);
+    }
+    if (tab.__mediaMeta && !tab.__mediaMeta.disposed && typeof tab.__mediaMeta.createHeaderTrigger === 'function') {
+      const mediaTrigger = tab.__mediaMeta.createHeaderTrigger();
+      if (mediaTrigger?.el) {
+        acts.appendChild(mediaTrigger.el);
+        fileActions.__mediaTriggerCleanup = mediaTrigger.cleanup || null;
+      }
     }
 
     // HTML：本地文件支持内置浏览器/系统打开
@@ -2922,6 +2932,13 @@ const Viewer = (() => {
     tab.preparedPreview=null;
     if (node instanceof HTMLElement) {
       viewer.appendChild(node);
+      if (node.__mediaMeta) {
+        tab.__mediaMeta = node.__mediaMeta;
+        renderTabActions();
+      } else if (tab.__mediaMeta) {
+        tab.__mediaMeta = null;
+        renderTabActions();
+      }
       // 滚动位置：恢复上次 + 实时记录（切回文件不回开头）
       const scroller = node.matches('.md-view') ? node : (node.querySelector('.md-view') || node);
       try {
@@ -3845,6 +3862,7 @@ const Viewer = (() => {
           for (const child of [...pane.view.children]) disposePreviewNode(child);
           pane.view.replaceChildren(); releasedCount++; releasedTabs.add(tab);
         }
+        if (tab.__mediaMeta) { try { tab.__mediaMeta.dispose?.(); } catch {} tab.__mediaMeta = null; releasedCount++; }
         if (tab.pdfShell || tab.docxShell || tab.reader || tab.readerInfo) { releaseBookShells(tab); releasedCount++; }
         handled.add(tab);
       }
@@ -3867,6 +3885,7 @@ const Viewer = (() => {
     }
     if (window.StudyPanel?.releaseLocalMediaForPaths?.(list)) releasedCount++;
     if (window.DirGrid?.releaseMediaForPaths?.(list)) releasedCount++;
+    if (releasedCount > 0) renderTabActions();
     if (releasedCount > 0 && !(typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent))) await new Promise(r => setTimeout(r, 120));
     return { releasedTabs, releasedCount };
   }
@@ -4319,6 +4338,7 @@ const Viewer = (() => {
     releaseMediaHandles, pauseMediaForPaths,
     get cm() { return cmApi; },
     renderActive: () => renderView(),
+    refreshHeaderActions: () => renderTabActions(),
     syncEmptyState,
     swapWorkspace,
     getWorkspaceKey: () => currentWorkspaceKey,

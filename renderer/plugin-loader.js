@@ -486,8 +486,11 @@ MI.buildImageViewer = function (src, alt) {
   stage.appendChild(img);
   const bar = document.createElement('div');
   bar.className = 'zoom-bar img-bar';
-  root.appendChild(stage);
-  root.appendChild(bar);
+  const canvas = document.createElement('div');
+  canvas.className = 'img-canvas';
+  canvas.appendChild(stage);
+  canvas.appendChild(bar);
+  root.appendChild(canvas);
   const z = MI.createZoomer({
     stage, el: img, bar, dblclick: true,
     extra: [['⛶ 全屏', '全屏查看（Esc 关闭）', () => MI.showImgLightbox(src, alt), '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" style="width:12px;height:12px"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg><span class="sr-only">⛶ </span>全屏']],
@@ -2662,191 +2665,538 @@ function fmtDateTime(ms) {
   const p = (x) => String(x).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-function createMediaMetaBar({ kind, path, mediaEl, imgEl, variant = 'footer' }) {
-  const el = document.createElement('div');
-  el.className = 'media-meta-bar' + (variant === 'overlay' ? ' is-overlay' : '');
-  el.setAttribute('role', 'region');
-  el.setAttribute('aria-label', '文件信息');
-  const badge = document.createElement('span');
-  badge.className = 'media-meta-badge';
-  const items = document.createElement('div');
-  items.className = 'media-meta-items';
-  const copyBtn = document.createElement('button');
-  copyBtn.type = 'button';
-  copyBtn.className = 'media-meta-copy';
-  copyBtn.textContent = '复制';
-  copyBtn.title = '复制文件参数';
-  copyBtn.setAttribute('aria-label', '复制文件参数');
-  el.append(badge, items, copyBtn);
+const MEDIA_INSPECTOR_PIN_KEY = 'myide-media-inspector-pinned';
+function isMediaInspectorPinned() {
+  try {
+    return window.localStorage.getItem(MEDIA_INSPECTOR_PIN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function setMediaInspectorPinned(val) {
+  try {
+    if (val) window.localStorage.setItem(MEDIA_INSPECTOR_PIN_KEY, '1');
+    else window.localStorage.removeItem(MEDIA_INSPECTOR_PIN_KEY);
+  } catch {}
+}
 
+let closeActiveMediaPopover = null;
+
+function createMediaMetaController(opts) {
+  const { kind, path, dockHost, onLayoutChange } = opts || {};
+  let mediaEl = null;
+  let imgEl = null;
   let disposed = false;
-  let info = {};
-  let resetTimer = null;
-  let copyTimer = null;
+  let popoverOpen = false;
+  let popoverEl = null;
+  let popoverAnchor = null;
+  const listeners = new Set();
+  let cleanupPopListeners = null;
+  const copyTimers = new WeakMap();
 
   const ext = String(path || '').split(/[\\/]/).pop().split('.').pop().toLowerCase();
   const initialFormat = MEDIA_EXT_FORMAT[ext] || (ext ? ext.toUpperCase() : '');
+  let info = { format: initialFormat };
 
-  function render() {
-    if (disposed || typeof document === 'undefined') return;
-    badge.textContent = info.format || initialFormat || '未知';
-    const parts = [];
-    const add = (...vals) => {
-      const text = vals.filter(Boolean).join(' / ');
-      if (text) parts.push(text);
-    };
+  function makeIcon(inner) {
+    const span = document.createElement('span');
+    span.innerHTML = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+    return span.firstElementChild;
+  }
+  function makeInfoIcon() {
+    return makeIcon('<circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8h.01"/>');
+  }
+
+  function getSummary() {
+    const format = info.format || initialFormat || '';
     const w = Number(info.width) || 0, h = Number(info.height) || 0;
-    const ratio = fmtAspectRatio(w, h);
-    const size = fmtBytes(info.size);
-    const mtime = fmtDateTime(info.mtimeMs);
-    const duration = fmtDuration(info.durationSec);
-    const bitrate = fmtBitrate(info.bitrateKbps);
+    let items;
     if (kind === 'video') {
-      add(w && h ? `${w}×${h}${ratio ? ' ' + ratio : ''}` : (ratio || ''));
-      add(duration);
-      if (Number(info.fps) > 0) add(`${Number(info.fps)} fps`);
-      const codecs = [info.videoCodec, info.audioCodec].filter(Boolean).join(' / ');
-      add(codecs);
-      add(fmtSampleRate(info.sampleRate));
-      add(fmtChannels(info.channels));
-      add(bitrate);
-      add(size);
-      add(mtime);
+      items = [
+        w && h ? `${w}×${h}` : '',
+        fmtDuration(info.durationSec),
+        fmtBytes(info.size),
+        Number(info.fps) > 0 ? `${info.fps} fps` : '',
+        info.videoCodec || '',
+      ];
     } else if (kind === 'audio') {
-      add(duration);
-      const fmt = String(info.format || initialFormat || '').toUpperCase();
-      if (info.audioCodec && String(info.audioCodec).toUpperCase() !== fmt) add(info.audioCodec);
-      add(fmtSampleRate(info.sampleRate));
-      add(fmtChannels(info.channels));
-      if (Number(info.bitDepth) > 0) add(`${Number(info.bitDepth)}-bit`);
-      add(bitrate);
-      add(size);
-      add(mtime);
+      items = [
+        fmtDuration(info.durationSec),
+        fmtSampleRate(info.sampleRate) || (Number(info.bitDepth) > 0 ? `${Number(info.bitDepth)}-bit` : '') || fmtBitrate(info.bitrateKbps),
+        fmtBytes(info.size),
+      ];
     } else {
-      add(w && h ? `${w}×${h}${ratio ? ' ' + ratio : ''}` : (ratio || ''));
-      const depth = Number(info.bitDepth) > 0 ? `${Number(info.bitDepth)}-bit` : '';
-      add([depth, info.colorType || ''].filter(Boolean).join(' '));
-      add(size);
-      add(mtime);
+      items = [
+        w && h ? `${w}×${h}` : '',
+        info.colorType || (Number(info.bitDepth) > 0 ? `${Number(info.bitDepth)}-bit` : ''),
+        fmtBytes(info.size),
+      ];
     }
-    items.replaceChildren();
-    parts.forEach((p, i) => {
-      if (i > 0) {
-        const sep = document.createElement('span');
-        sep.className = 'media-meta-sep';
-        sep.setAttribute('aria-hidden', 'true');
-        items.appendChild(sep);
-      }
-      const item = document.createElement('span');
-      item.className = 'media-meta-item';
-      item.textContent = p;
-      items.appendChild(item);
-    });
+    items = items.filter(Boolean).slice(0, 3);
+    return { format, items };
+  }
+
+  function getSections() {
+    const w = Number(info.width) || 0, h = Number(info.height) || 0;
+    const sections = [];
+    const push = (title, rows) => {
+      const kept = rows.filter(([, v]) => v !== undefined && v !== null && String(v) !== '');
+      if (kept.length) sections.push({ title, rows: kept });
+    };
+    push('基本信息', [
+      ['格式', info.format || initialFormat || ''],
+      ['文件大小', fmtBytes(info.size)],
+      ['修改时间', fmtDateTime(info.mtimeMs)],
+      ['创建时间', fmtDateTime(info.birthtimeMs)],
+    ]);
+    if (kind === 'video') {
+      push('视频流', [
+        ['分辨率', w && h ? `${w}×${h}` : ''],
+        ['纵横比', fmtAspectRatio(w, h)],
+        ['时长', fmtDuration(info.durationSec)],
+        ['帧率', Number(info.fps) > 0 ? `${info.fps} fps` : ''],
+        ['编码', info.videoCodec || ''],
+        ['总码率', fmtBitrate(info.bitrateKbps)],
+      ]);
+    }
+    const hasAudioFields = [info.audioCodec, info.sampleRate, info.channels, info.bitDepth]
+      .some((v) => v !== undefined && v !== null && v !== '');
+    if (kind === 'audio' || (kind === 'video' && hasAudioFields)) {
+      push('音频流', [
+        ['时长', kind === 'audio' ? fmtDuration(info.durationSec) : ''],
+        ['编码', info.audioCodec || ''],
+        ['采样率', fmtSampleRate(info.sampleRate)],
+        ['声道', fmtChannels(info.channels)],
+        ['位深', Number(info.bitDepth) > 0 ? `${Number(info.bitDepth)}-bit` : ''],
+        ['码率', kind === 'audio' ? fmtBitrate(info.bitrateKbps) : ''],
+      ]);
+    }
+    if (kind === 'image') {
+      push('图像信息', [
+        ['分辨率', w && h ? `${w}×${h}` : ''],
+        ['纵横比', fmtAspectRatio(w, h)],
+        ['位深', Number(info.bitDepth) > 0 ? `${Number(info.bitDepth)}-bit` : ''],
+        ['色彩模式', info.colorType || ''],
+      ]);
+    }
+    return sections;
   }
 
   function summaryText() {
-    const parts = [badge.textContent || initialFormat];
-    for (const it of items.querySelectorAll('.media-meta-item')) parts.push(it.textContent);
-    return parts.filter(Boolean).join(' · ');
+    const fileName = String(path || '').split(/[\\/]/).pop() || '';
+    const lines = [fileName];
+    for (const sec of getSections()) {
+      for (const [k, v] of sec.rows) lines.push(`${k}: ${v}`);
+    }
+    return lines.filter(Boolean).join('\n');
   }
 
-  copyBtn.addEventListener('click', async () => {
+  async function copySummaryText() {
     const text = summaryText();
-    if (!text) return;
-    try {
-      const clip = navigator.clipboard?.writeText
-        ? navigator.clipboard
-        : window.myIDE?.clipboard?.writeText
-          ? window.myIDE.clipboard
-          : null;
-      if (!clip) throw Error('clipboard unavailable');
-      await clip.writeText(text);
-      if (disposed) return;
+    if (!text) return false;
+    const attempts = [];
+    if (typeof window.MI?.copyText === 'function') attempts.push(() => window.MI.copyText(text));
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) attempts.push(() => navigator.clipboard.writeText(text));
+    if (window.myIDE?.clipboard?.writeText) attempts.push(() => window.myIDE.clipboard.writeText(text));
+    for (const run of attempts) {
+      try {
+        const r = await run();
+        if (r === false) continue;
+        return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  function notify() {
+    if (disposed) return;
+    if (popoverEl) renderInspectorInner(popoverEl, { mode: 'popover' });
+    if (dockHost) {
+      const dock = dockHost.querySelector('.media-inspector-dock');
+      if (dock) renderInspectorInner(dock, { mode: 'dock' });
+    }
+    for (const fn of listeners) {
+      try { fn(); } catch {}
+    }
+  }
+
+  function renderInspectorInner(container, { mode } = {}) {
+    if (!container || disposed || typeof document === 'undefined') return;
+    const prevTimer = copyTimers.get(container);
+    if (prevTimer) clearTimeout(prevTimer);
+    container.replaceChildren();
+    const pinned = isMediaInspectorPinned();
+
+    const head = document.createElement('div');
+    head.className = 'media-insp-head';
+    const title = document.createElement('div');
+    title.className = 'media-insp-title';
+    const titleText = document.createElement('span');
+    titleText.textContent = '文件属性';
+    title.append(titleText, makeInfoIcon());
+    const headBtns = document.createElement('div');
+    headBtns.className = 'media-insp-head-btns';
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'media-insp-icon-btn' + (pinned ? ' pinned' : '');
+    pinBtn.dataset.act = 'pin';
+    pinBtn.title = pinned ? '取消固定' : '固定到右侧';
+    pinBtn.setAttribute('aria-label', pinBtn.title);
+    pinBtn.appendChild(makeIcon('<path d="M9.8 2.2l4 4-1.5.5-2.4 2.4.4 2.6-1.1 1.1-3-3-3.4 3.4-.5-.5L5.7 9.3l-3-3 1.1-1.1 2.6.4 2.4-2.4z"/>'));
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'media-insp-icon-btn';
+    closeBtn.dataset.act = 'close';
+    closeBtn.title = '关闭';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.appendChild(makeIcon('<path d="M4 4l8 8M12 4l-8 8"/>'));
+    headBtns.append(pinBtn, closeBtn);
+    head.append(title, headBtns);
+
+    const body = document.createElement('div');
+    body.className = 'media-insp-body';
+    getSections().forEach((sec, i) => {
+      if (i > 0) {
+        const div = document.createElement('div');
+        div.className = 'media-insp-div';
+        body.appendChild(div);
+      }
+      const section = document.createElement('div');
+      section.className = 'media-insp-section';
+      const secTitle = document.createElement('div');
+      secTitle.className = 'media-insp-sec-title';
+      secTitle.textContent = sec.title;
+      section.appendChild(secTitle);
+      for (const [k, v] of sec.rows) {
+        const row = document.createElement('div');
+        row.className = 'media-insp-row';
+        const key = document.createElement('span');
+        key.className = 'media-insp-k';
+        key.textContent = k;
+        const val = document.createElement('span');
+        val.className = 'media-insp-v';
+        val.textContent = v;
+        val.title = v;
+        row.append(key, val);
+        section.appendChild(row);
+      }
+      body.appendChild(section);
+    });
+
+    const foot = document.createElement('div');
+    foot.className = 'media-insp-foot';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'media-insp-foot-btn';
+    copyBtn.dataset.act = 'copy';
+    copyBtn.textContent = '复制参数';
+    copyBtn.addEventListener('click', async () => {
+      const ok = await copySummaryText();
+      if (disposed || typeof document === 'undefined') return;
+      if (!ok) { MI.toast?.('复制失败', 'err'); return; }
       copyBtn.textContent = '已复制';
       copyBtn.classList.add('is-done');
-      clearTimeout(resetTimer);
-      resetTimer = setTimeout(() => {
+      clearTimeout(copyTimers.get(container));
+      copyTimers.set(container, setTimeout(() => {
         if (disposed) return;
-        copyBtn.textContent = '复制';
+        copyBtn.textContent = '复制参数';
         copyBtn.classList.remove('is-done');
-      }, 1500);
-    } catch {
-      MI.toast?.('复制失败', 'err');
+      }, 1400));
+    });
+    foot.appendChild(copyBtn);
+    const isRemote = String(path || '').startsWith('remote://');
+    if (!isRemote && typeof window.myIDE?.shell?.showInFolder === 'function') {
+      const revealBtn = document.createElement('button');
+      revealBtn.type = 'button';
+      revealBtn.className = 'media-insp-foot-btn';
+      revealBtn.dataset.act = 'reveal';
+      revealBtn.textContent = '定位文件';
+      revealBtn.addEventListener('click', () => {
+        try { window.myIDE.shell.showInFolder(path); } catch {}
+      });
+      foot.appendChild(revealBtn);
     }
-  });
+
+    pinBtn.addEventListener('click', () => {
+      if (disposed) return;
+      const wasPinned = isMediaInspectorPinned();
+      setMediaInspectorPinned(!wasPinned);
+      if (!wasPinned) {
+        closePopover();
+        syncDock();
+      } else {
+        syncDock();
+        closePopover();
+      }
+      notify();
+    });
+    closeBtn.addEventListener('click', () => {
+      if (disposed) return;
+      if (mode === 'dock') {
+        setMediaInspectorPinned(false);
+        syncDock();
+        notify();
+      } else {
+        closePopover();
+      }
+    });
+
+    container.append(head, body, foot);
+  }
+
+  function positionPopover() {
+    if (!popoverEl || typeof window === 'undefined') return;
+    const rect = popoverAnchor?.getBoundingClientRect?.() || { bottom: 8, right: (window.innerWidth || 1280) - 8 };
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const pw = popoverEl.offsetWidth || 300;
+    const ph = popoverEl.offsetHeight || 320;
+    let top = rect.bottom + 6;
+    let right = Math.max(8, vw - rect.right);
+    if (top + ph > vh - 8) top = rect.top - ph - 6;
+    top = Math.max(8, Math.min(top, Math.max(8, vh - ph - 8)));
+    right = Math.max(8, Math.min(right, Math.max(8, vw - pw - 8)));
+    popoverEl.style.position = 'fixed';
+    popoverEl.style.top = `${top}px`;
+    popoverEl.style.right = `${right}px`;
+  }
+
+  function closePopover() {
+    if (cleanupPopListeners) {
+      try { cleanupPopListeners(); } catch {}
+      cleanupPopListeners = null;
+    }
+    if (popoverEl) {
+      try { popoverEl.remove(); } catch {}
+      popoverEl = null;
+    }
+    popoverAnchor = null;
+    if (closeActiveMediaPopover === closePopover) closeActiveMediaPopover = null;
+    popoverOpen = false;
+    notify();
+  }
+
+  function openPopover(anchorEl) {
+    if (disposed || typeof document === 'undefined') return;
+    closeActiveMediaPopover?.();
+    if (popoverEl) {
+      if (cleanupPopListeners) { try { cleanupPopListeners(); } catch {} cleanupPopListeners = null; }
+      try { popoverEl.remove(); } catch {}
+      popoverEl = null;
+    }
+    const pop = document.createElement('div');
+    pop.className = 'media-inspector-popover';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '文件属性');
+    popoverEl = pop;
+    popoverAnchor = anchorEl;
+    popoverOpen = true;
+    document.body.appendChild(pop);
+    const onDocClick = (e) => {
+      if (!popoverEl) return;
+      if (popoverEl.contains(e.target) || (anchorEl && anchorEl.contains(e.target))) return;
+      closePopover();
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closePopover();
+      }
+    };
+    document.addEventListener('click', onDocClick, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    cleanupPopListeners = () => {
+      document.removeEventListener('click', onDocClick, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+    closeActiveMediaPopover = closePopover;
+    notify();
+    positionPopover();
+  }
+
+  function syncDock() {
+    if (disposed || typeof document === 'undefined' || !dockHost) return;
+    const pinned = isMediaInspectorPinned();
+    let dock = dockHost.querySelector('.media-inspector-dock');
+    let changed = false;
+    if (pinned) {
+      if (!dock) {
+        dock = document.createElement('aside');
+        dock.className = 'media-inspector-dock';
+        dock.setAttribute('aria-label', '文件属性');
+        dockHost.appendChild(dock);
+        changed = true;
+      } else if (dockHost.lastElementChild !== dock) {
+        dockHost.appendChild(dock);
+        changed = true;
+      }
+      renderInspectorInner(dock, { mode: 'dock' });
+    } else if (dock) {
+      dock.remove();
+      changed = true;
+    }
+    if (changed) {
+      requestAnimationFrame(() => {
+        if (!disposed) onLayoutChange?.();
+      });
+    }
+  }
 
   function onLoadedMetadata() {
-    if (disposed || !mediaEl) return;
+    if (disposed || typeof document === 'undefined' || !mediaEl) return;
     const vw = Number(mediaEl.videoWidth) || 0;
     const vh = Number(mediaEl.videoHeight) || 0;
     const dur = Number(mediaEl.duration);
-    info = { ...info };
-    if (vw > 0 && vh > 0 && !(Number(info.width) > 0 && Number(info.height) > 0)) {
-      info.width = vw;
-      info.height = vh;
+    const next = { ...info };
+    if (vw > 0 && vh > 0 && !(Number(next.width) > 0 && Number(next.height) > 0)) {
+      next.width = vw;
+      next.height = vh;
     }
-    if (Number.isFinite(dur) && dur > 0 && !(Number(info.durationSec) > 0)) {
-      info.durationSec = dur;
+    if (Number.isFinite(dur) && dur > 0 && !(Number(next.durationSec) > 0)) {
+      next.durationSec = dur;
     }
-    if (kind === 'video' && Number(info.size) > 0 && !(Number(info.bitrateKbps) > 0)) {
-      const d = Number(info.durationSec) || dur;
-      if (d > 0) info.bitrateKbps = (Number(info.size) * 8) / d / 1000;
+    if (kind === 'video' && Number(next.size) > 0 && !(Number(next.bitrateKbps) > 0) && Number(next.durationSec) > 0) {
+      next.bitrateKbps = (Number(next.size) * 8) / Number(next.durationSec) / 1000;
     }
-    render();
+    info = next;
+    notify();
   }
 
   function onImgLoad() {
-    if (disposed || !imgEl) return;
+    if (disposed || typeof document === 'undefined' || !imgEl) return;
     const nw = Number(imgEl.naturalWidth) || 0;
     const nh = Number(imgEl.naturalHeight) || 0;
     if (nw > 0 && nh > 0 && !(Number(info.width) > 0 && Number(info.height) > 0)) {
       info = { ...info, width: nw, height: nh };
     }
-    render();
+    notify();
   }
 
   function bindMedia(target) {
-    if (mediaEl && mediaEl !== target) mediaEl.removeEventListener('loadedmetadata', onLoadedMetadata);
-    mediaEl = target || null;
-    if (mediaEl) mediaEl.addEventListener('loadedmetadata', onLoadedMetadata);
+    const next = target || null;
+    if (mediaEl === next) return;
+    if (mediaEl) mediaEl.removeEventListener('loadedmetadata', onLoadedMetadata);
+    mediaEl = next;
+    if (mediaEl) {
+      mediaEl.addEventListener('loadedmetadata', onLoadedMetadata);
+      if (mediaEl.readyState >= 1) onLoadedMetadata();
+    }
   }
   function bindImg(target) {
-    if (imgEl && imgEl !== target) imgEl.removeEventListener('load', onImgLoad);
-    imgEl = target || null;
-    if (imgEl) imgEl.addEventListener('load', onImgLoad);
+    const next = target || null;
+    if (imgEl === next) return;
+    if (imgEl) imgEl.removeEventListener('load', onImgLoad);
+    imgEl = next;
+    if (imgEl) {
+      imgEl.addEventListener('load', onImgLoad);
+      if (imgEl.complete && imgEl.naturalWidth > 0) onImgLoad();
+    }
   }
 
-  // 先同步展示扩展名徽章，再异步请求 mediaMeta（不在预览加载期间抢发额外的 fileSize stat）。
-  render();
-  const fsApi = window.myIDE?.fs;
-  const pending = typeof fsApi?.mediaMeta === 'function' ? fsApi.mediaMeta(path) : null;
-  Promise.resolve(pending).then((r) => {
-    if (disposed || !r || r.ok === false) return;
-    const raw = r && typeof r === 'object' && r.ok === true && 'format' in r ? r : (r || {});
-    const next = {};
-    for (const k of ['format', 'size', 'mtimeMs', 'birthtimeMs', 'width', 'height', 'durationSec', 'fps', 'bitrateKbps', 'videoCodec', 'audioCodec', 'sampleRate', 'channels', 'bitDepth', 'colorType', 'remote']) {
-      const v = raw[k];
-      if (v !== undefined && v !== null && v !== '') next[k] = v;
-    }
-    info = { ...next, ...info };
-    if (kind === 'video' && Number(info.size) > 0 && !(Number(info.bitrateKbps) > 0) && Number(info.durationSec) > 0) {
-      info.bitrateKbps = (Number(info.size) * 8) / Number(info.durationSec) / 1000;
-    }
-    render();
-  }).catch(() => {});
+  function createHeaderTrigger() {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'media-meta-trigger';
+    el.setAttribute('aria-haspopup', 'dialog');
+    el.setAttribute('aria-expanded', 'false');
+    const fmtEl = document.createElement('span');
+    fmtEl.className = 'media-meta-fmt';
+    const icon = makeInfoIcon();
+    el.append(fmtEl, icon);
 
-  return {
-    el,
+    const update = () => {
+      if (disposed || typeof document === 'undefined') return;
+      const { format, items } = getSummary();
+      fmtEl.textContent = format || '未知';
+      el.querySelectorAll('.media-meta-dot, .media-meta-item').forEach((n) => n.remove());
+      for (const it of items) {
+        const dot = document.createElement('span');
+        dot.className = 'media-meta-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        dot.textContent = '·';
+        const item = document.createElement('span');
+        item.className = 'media-meta-item';
+        item.textContent = it;
+        el.insertBefore(dot, icon);
+        el.insertBefore(item, icon);
+      }
+      const active = isMediaInspectorPinned() || popoverOpen;
+      el.classList.toggle('open', active);
+      el.setAttribute('aria-expanded', active ? 'true' : 'false');
+    };
+
+    const onClick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (disposed) return;
+      if (isMediaInspectorPinned()) {
+        setMediaInspectorPinned(false);
+        closePopover();
+        syncDock();
+        notify();
+      } else if (popoverOpen) {
+        closePopover();
+      } else {
+        openPopover(el);
+      }
+    };
+    el.addEventListener('click', onClick);
+    listeners.add(update);
+    update();
+
+    const cleanup = () => {
+      el.removeEventListener('click', onClick);
+      listeners.delete(update);
+      if (popoverOpen) closePopover();
+    };
+    return { el, cleanup };
+  }
+
+  function dispose() {
+    disposed = true;
+    closePopover();
+    if (mediaEl) mediaEl.removeEventListener('loadedmetadata', onLoadedMetadata);
+    if (imgEl) imgEl.removeEventListener('load', onImgLoad);
+    mediaEl = null;
+    imgEl = null;
+    listeners.clear();
+  }
+
+  if (opts?.mediaEl) bindMedia(opts.mediaEl);
+  if (opts?.imgEl) bindImg(opts.imgEl);
+
+  // 只走 mediaMeta，绝不回退 fileSize：避免预览加载期间额外的 stat 干扰 TOCTOU 校验。
+  const fsApi = window.myIDE?.fs;
+  if (typeof fsApi?.mediaMeta === 'function') {
+    Promise.resolve(fsApi.mediaMeta(path)).then((r) => {
+      if (disposed || typeof document === 'undefined') return;
+      if (!r || r.ok === false) return;
+      const raw = r && typeof r === 'object' && r.ok === true && 'format' in r ? r : (r || {});
+      const next = {};
+      for (const k of ['format', 'size', 'mtimeMs', 'birthtimeMs', 'width', 'height', 'durationSec', 'fps', 'bitrateKbps', 'videoCodec', 'audioCodec', 'sampleRate', 'channels', 'bitDepth', 'colorType', 'remote']) {
+        const v = raw[k];
+        if (v !== undefined && v !== null && v !== '') next[k] = v;
+      }
+      const merged = { ...next, ...info };
+      if (next.format) merged.format = next.format;
+      info = merged;
+      if (kind === 'video' && Number(info.size) > 0 && !(Number(info.bitrateKbps) > 0) && Number(info.durationSec) > 0) {
+        info.bitrateKbps = (Number(info.size) * 8) / Number(info.durationSec) / 1000;
+      }
+      notify();
+    }).catch(() => {});
+  }
+
+  const controller = {
+    get disposed() { return disposed; },
+    createHeaderTrigger,
+    syncDock,
     bindMedia,
     bindImg,
-    dispose() {
-      disposed = true;
-      clearTimeout(resetTimer);
-      clearTimeout(copyTimer);
-      if (mediaEl) mediaEl.removeEventListener('loadedmetadata', onLoadedMetadata);
-      if (imgEl) imgEl.removeEventListener('load', onImgLoad);
-    },
+    dispose,
   };
+  syncDock();
+  return controller;
 }
 
 // 图片（解码交给 Chromium，零依赖；支持本地 file:// 与远程 remote:// Blob URL；工具条缩放/适应/全屏见 MI.buildImageViewer）
@@ -2854,9 +3204,14 @@ MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], 
   if (!String(path || '').startsWith('remote://')) {
     const viewerNode = MI.buildImageViewer(toLocalFileUrl(path), '图片预览');
     const img = viewerNode.querySelector('img');
-    const meta = createMediaMetaBar({ kind: 'image', path, imgEl: img, variant: 'overlay' });
+    const meta = createMediaMetaController({
+      kind: 'image',
+      path,
+      dockHost: viewerNode,
+      onLayoutChange: () => { try { viewerNode.__zoomer?.refresh?.(true); } catch {} },
+    });
     meta.bindImg(img);
-    viewerNode.appendChild(meta.el);
+    viewerNode.__mediaMeta = meta;
     viewerNode.previewDispose = () => {
       meta.dispose();
       try { viewerNode.__zoomer?.destroy?.(); } catch {}
@@ -2887,9 +3242,15 @@ MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], 
     host.__zoomer = innerViewer.__zoomer;
     requestAnimationFrame(() => { try { innerViewer.__zoomer?.refresh?.(true); } catch {} });
     const img = host.querySelector('img');
-    meta = createMediaMetaBar({ kind: 'image', path, imgEl: img, variant: 'overlay' });
+    meta = createMediaMetaController({
+      kind: 'image',
+      path,
+      dockHost: host,
+      onLayoutChange: () => { try { host.__zoomer?.refresh?.(true); } catch {} },
+    });
     meta.bindImg(img);
-    host.appendChild(meta.el);
+    host.__mediaMeta = meta;
+    window.Viewer?.refreshHeaderActions?.();
     return new Promise(resolve => {
       if (!img) return resolve({ ok: true });
       if (img.complete && img.naturalWidth > 0) return resolve({ ok: true });
@@ -2915,9 +3276,10 @@ MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer
   v.controls = true;
   v.preload = 'metadata';
   stage.appendChild(v);
-  const meta = createMediaMetaBar({ kind: 'video', path, mediaEl: v, variant: 'footer' });
+  wrap.appendChild(stage);
+  const meta = createMediaMetaController({ kind: 'video', path, dockHost: wrap });
   meta.bindMedia(v);
-  wrap.append(stage, meta.el);
+  wrap.__mediaMeta = meta;
   if (!String(path || '').startsWith('remote://')) {
     v.src = toLocalFileUrl(path);
     wrap.previewDispose = () => {
@@ -2946,7 +3308,7 @@ MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer
     v.src = url;
     return { ok: true };
   }).catch(err => {
-    if (!disposed) { const d = document.createElement('div'); d.className = 'viewer-msg'; d.textContent = '视频加载失败：' + (err?.message || err); wrap.appendChild(d); }
+    if (!disposed) { const d = document.createElement('div'); d.className = 'viewer-msg'; d.textContent = '视频加载失败：' + (err?.message || err); stage.appendChild(d); }
     return { ok: false, error: err?.message || String(err) };
   });
   return wrap;
@@ -2956,12 +3318,16 @@ MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer
 MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path, buffer }) => {
   const wrap = document.createElement('div');
   wrap.className = 'media-view audio';
+  const stage = document.createElement('div');
+  stage.className = 'media-stage';
   const a = document.createElement('audio');
   a.controls = true;
   a.preload = 'metadata';
-  const meta = createMediaMetaBar({ kind: 'audio', path, mediaEl: a, variant: 'footer' });
+  stage.appendChild(a);
+  wrap.appendChild(stage);
+  const meta = createMediaMetaController({ kind: 'audio', path, dockHost: wrap });
   meta.bindMedia(a);
-  wrap.append(a, meta.el);
+  wrap.__mediaMeta = meta;
   if (!String(path || '').startsWith('remote://')) {
     a.src = toLocalFileUrl(path);
     wrap.previewDispose = () => {
@@ -2990,7 +3356,7 @@ MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path, buffer
     a.src = url;
     return { ok: true };
   }).catch(err => {
-    if (!disposed) { const d = document.createElement('div'); d.className = 'viewer-msg'; d.textContent = '音频加载失败：' + (err?.message || err); wrap.appendChild(d); }
+    if (!disposed) { const d = document.createElement('div'); d.className = 'viewer-msg'; d.textContent = '音频加载失败：' + (err?.message || err); stage.appendChild(d); }
     return { ok: false, error: err?.message || String(err) };
   });
   return wrap;

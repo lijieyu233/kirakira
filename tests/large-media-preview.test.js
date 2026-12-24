@@ -618,7 +618,7 @@ async function test(name, fn) {
     assert.equal(w.document.querySelector('#viewer video')?.getAttribute('src'), w.MI.toLocalFileUrl(renamedClip));
   });
 
-  await test('视频/音频/图片预览渲染文件元数据栏，不破坏媒体选择器与 previewDispose', async (f) => {
+  await test('媒体元数据统一到顶部触发器 + 浮层/右侧停靠检查器，切文件自动刷新且删除同步清理', async (f) => {
     const { w, bridge, addBinaryFile, browse } = f;
     const origMediaMeta = bridge.mediaMeta;
     const metaMap = new Map();
@@ -626,6 +626,7 @@ async function test(name, fn) {
       const hit = metaMap.get(p);
       return hit ? { ok: true, ...hit } : { ok: false, error: 'ENOENT' };
     };
+    w.localStorage.removeItem('myide-media-inspector-pinned');
     try {
       const vPath = P + '/meta-demo.mp4';
       const aPath = P + '/meta-demo.wav';
@@ -646,48 +647,107 @@ async function test(name, fn) {
       addBinaryFile(aPath, { size: 3355443, mtimeMs: 1700000000000 });
       addBinaryFile(iPath, { size: 24576, mtimeMs: 1700000000000 });
 
-      const textOf = () => w.document.querySelector('#viewer .media-meta-bar')?.textContent || '';
-      const metaHas = (needles) => {
-        const text = textOf();
-        for (const n of needles) assert.ok(text.includes(n), `元数据栏缺少 "${n}"，实际：${text}`);
+      const doc = w.document;
+      const trigger = () => doc.querySelector('.file-actions .media-meta-trigger');
+      const popover = () => doc.querySelector('.media-inspector-popover');
+      const dock = () => doc.querySelector('.media-inspector-dock');
+      const popoverOpen = () => {
+        const p = popover();
+        return !!p && p.isConnected && !p.hidden && p.style.display !== 'none' && p.getAttribute('aria-hidden') !== 'true';
+      };
+      const assertNoCanvasBar = () => assert.equal(doc.querySelector('#viewer .media-meta-bar'), null, '画布内不应再出现旧 .media-meta-bar');
+      const triggerHas = (needles, label) => {
+        const el = trigger();
+        assert.ok(el, `${label}预览顶部缺少 .media-meta-trigger`);
+        assert.equal(el.tagName, 'BUTTON', '顶部触发器应为 <button>');
+        assert.ok(el.querySelector('.media-meta-fmt'), '顶部触发器应带紧凑格式徽章 .media-meta-fmt');
+        const text = el.textContent || '';
+        for (const n of needles) assert.ok(text.includes(n), `${label}顶部触发器缺少 "${n}"，实际：${text}`);
+      };
+      const click = (el, label) => {
+        assert.ok(el, `找不到可点击的${label}`);
+        el.click();
       };
 
-      // 视频
+      // 视频：顶部触发器精简核心项，点击弹出属性浮层
       assert((await browse(vPath)).ok);
       await tick(30);
-      assert.ok(w.document.querySelector('#viewer .media-view video'), '视频选择器保留');
-      assert.ok(w.document.querySelector('#viewer .media-stage video'), 'video 位于 .media-stage');
-      metaHas(['MP4', '1920×1080', '16:9', '30 fps', 'H.264', 'AAC', '48 kHz', '立体声', '14.8 MB']);
-      const videoMetaBar = w.document.querySelector('#viewer .media-meta-bar');
-      assert.equal(videoMetaBar.getAttribute('role'), 'region');
-      assert.equal(videoMetaBar.getAttribute('aria-label'), '文件信息');
-      assert.ok(videoMetaBar.querySelector('.media-meta-copy'));
+      assert.ok(doc.querySelector('#viewer .media-view video'), '视频选择器保留');
+      assert.ok(doc.querySelector('#viewer .media-stage video'), 'video 位于 .media-stage');
+      assertNoCanvasBar();
+      triggerHas(['MP4', '1920×1080', '14.8 MB'], '视频');
 
-      // 音频
+      click(trigger(), '顶部媒体触发器');
+      await tick(0);
+      const videoPop = popover();
+      assert.ok(videoPop, '点击 .media-meta-trigger 应弹出 .media-inspector-popover');
+      const videoPopText = videoPop.textContent || '';
+      for (const n of ['1920×1080', '16:9', '30 fps', 'H.264', 'AAC', '48 kHz', '立体声', '14.8 MB']) {
+        assert.ok(videoPopText.includes(n), `视频浮层缺少 "${n}"，实际：${videoPopText}`);
+      }
+      assert.ok(videoPop.querySelector('[data-act="copy"]'), '视频浮层应提供复制按钮');
+      assert.ok(videoPop.querySelector('[data-act="pin"]'), '视频浮层应提供固定按钮');
+
+      // 固定 → 浮层收起，预览根容器末尾出现右侧停靠栏
+      click(videoPop.querySelector('[data-act="pin"]'), '固定按钮');
+      await tick(0);
+      assert.equal(popoverOpen(), false, '固定后浮层应收起');
+      assert.ok(dock(), '固定后应出现 .media-inspector-dock');
+      const videoDockRoot = dock().closest('.media-view, .img-view');
+      assert.ok(videoDockRoot, '停靠栏应位于预览根容器内');
+      assert.equal(videoDockRoot.lastElementChild, dock(), '停靠栏应渲染在预览根容器末尾');
+
+      // 切到音频：停靠栏保持打开并自动刷新为音频属性
       assert((await browse(aPath)).ok);
       await tick(30);
-      assert.ok(w.document.querySelector('#viewer .media-view.audio audio'), '音频选择器保留');
-      metaHas(['WAV', 'PCM', '48 kHz', '立体声', '16-bit', '1.5 Mbps', '3.2 MB']);
+      assert.ok(doc.querySelector('#viewer .media-view.audio audio'), '音频选择器保留');
+      assertNoCanvasBar();
+      triggerHas(['WAV', '48 kHz', '3.2 MB'], '音频');
+      assert.ok(dock(), '切到音频后右侧停靠栏应保持打开');
+      let dockText = dock().textContent || '';
+      for (const n of ['PCM', '16-bit', '1.5 Mbps']) {
+        assert.ok(dockText.includes(n), `音频停靠栏缺少 "${n}"，实际：${dockText}`);
+      }
+      assert.ok(!dockText.includes('H.264'), '停靠栏应刷新为音频内容，不应残留视频编码');
 
-      // 图片
+      // 切到图片：停靠栏保持打开并自动刷新为图片属性
       assert((await browse(iPath)).ok);
       await tick(30);
-      assert.ok(w.document.querySelector('#viewer img'), '图片选择器保留');
-      const imgMetaBar = w.document.querySelector('#viewer .media-meta-bar');
-      assert.ok(imgMetaBar.classList.contains('is-overlay'), '图片信息栏使用左上角浮层');
-      metaHas(['PNG', '1280×720', '16:9', '8-bit RGBA', '24.0 KB']);
+      assert.ok(doc.querySelector('#viewer img'), '图片选择器保留');
+      assertNoCanvasBar();
+      triggerHas(['PNG', '1280×720', '24.0 KB'], '图片');
+      assert.ok(dock(), '切到图片后右侧停靠栏应保持打开');
+      assert.ok(dock().closest('.img-view'), '图片停靠栏应挂在 .img-view 预览根容器内');
+      dockText = dock().textContent || '';
+      for (const n of ['RGBA', '8-bit']) {
+        assert.ok(dockText.includes(n), `图片停靠栏缺少 "${n}"，实际：${dockText}`);
+      }
+      assert.ok(!dockText.includes('PCM'), '停靠栏应刷新为图片内容，不应残留音频编码');
 
-      // previewDispose：预览切换后旧信息栏随节点移除
+      // 再点固定按钮取消固定 → 停靠栏移除
+      const unpinBtn = dock().querySelector('[data-act="pin"]') || popover()?.querySelector('[data-act="pin"]');
+      click(unpinBtn, '取消固定按钮');
+      await tick(0);
+      assert.equal(dock(), null, '取消固定后应移除 .media-inspector-dock');
+
+      // 删除当前预览文件：withCopyChange 清理时浮层、停靠栏与顶部触发器同步关闭无残留
       assert((await browse(vPath)).ok);
       await tick(30);
-      const activeMeta = w.document.querySelector('#viewer .media-meta-bar');
-      assert.ok(activeMeta);
+      assertNoCanvasBar();
+      click(trigger(), '顶部媒体触发器');
+      await tick(0);
+      assert.ok(popoverOpen(), '删除前浮层应已打开');
       await w.Viewer.withCopyChange([], [vPath], async () => {
-        assert.equal(w.document.querySelector('#viewer .media-meta-bar'), null);
+        assert.equal(popoverOpen(), false, '删除清理时应收起浮层');
+        assert.equal(trigger(), null, '删除清理时应移除顶部媒体触发器');
+        assert.equal(dock(), null, '删除清理时应移除停靠栏');
         return { ok: true, changedPaths: [vPath] };
       }, '删除');
-      assert.equal(w.document.querySelector('#viewer .media-meta-bar'), null);
+      assert.equal(popoverOpen(), false, '删除后不应残留浮层');
+      assert.equal(trigger(), null, '删除后不应残留顶部媒体触发器');
+      assert.equal(dock(), null, '删除后不应残留停靠栏');
     } finally {
+      w.localStorage.removeItem('myide-media-inspector-pinned');
       bridge.mediaMeta = origMediaMeta;
     }
   });
