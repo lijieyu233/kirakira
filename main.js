@@ -3,6 +3,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, dialog, clipboard, shell, 
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { probeMediaMeta } = require('./src/main/files/media-meta');
 app.commandLine.appendSwitch('autoplay-policy', 'document-user-activation-required');
 const windowToggle = require('./src/main/app/window-toggle');
 const HtmlPreview = require('./src/main/browser/html-preview');
@@ -4730,6 +4731,20 @@ ipcMain.handle('fs:fileSize', async (_e, p) => {
     // 未保存的新文件 / 远程虚拟路径走不到这里，按「未知」处理，不弹错
     return { ok: false, error: String((error && error.message) || error), errorCode: (error && error.code) || 'STAT_FAILED' };
   }
+});
+
+// 媒体元信息（纯 Node 读取文件头少量字节；remote:// 只取远端大小）
+ipcMain.handle('fs:mediaMeta', async (_e, p) => {
+  if (typeof p !== 'string' || !p.trim()) return { ok: false, error: '无效路径' };
+  if (/^remote:\/\//i.test(p)) {
+    try {
+      const remote = await remoteFs.fileSize?.(p);
+      return { ok: true, format: path.extname(p).toLowerCase().slice(1).toUpperCase(), size: remote.size, mtimeMs: remote.mtimeMs, remote: true };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    }
+  }
+  return await probeMediaMeta(p);
 });
 
 // 原生文件图标（Windows 资源管理器同源 .exe/.msi/.lnk/.ico/.url 嵌入图标，按路径+size+mtime 缓存）

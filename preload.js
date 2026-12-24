@@ -141,6 +141,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     fileVersion: (p) => ipcRenderer.invoke('fs:fileVersion', p),
     // 文件大小（状态栏）：只 stat 不读内容，大文件也无开销
     fileSize: (p) => ipcRenderer.invoke('fs:fileSize', p),
+    mediaMeta: (p) => ipcRenderer.invoke('fs:mediaMeta', p),
     // 原生文件图标（.exe/.lnk/.msi/.ico 等系统嵌入图标；size 可选 'small' | 'normal' | 'large'）
     fileIcon: (p, size) => ipcRenderer.invoke('fs:fileIcon', p, size),
     decryptShield: (project, p) => ipcRenderer.invoke('fs:shield-decrypt', project, p),

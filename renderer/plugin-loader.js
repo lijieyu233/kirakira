@@ -2602,11 +2602,265 @@ function toLocalFileUrl(p) {
 }
 MI.toLocalFileUrl = toLocalFileUrl;
 
+// ---------- 媒体元数据信息栏（图片 / 视频 / 音频共用） ----------
+const MEDIA_EXT_FORMAT = {
+  png: 'PNG', jpg: 'JPEG', jpeg: 'JPEG', gif: 'GIF', webp: 'WebP', svg: 'SVG', bmp: 'BMP', ico: 'ICO',
+  mp4: 'MP4', m4v: 'M4V', webm: 'WebM', ogv: 'OGV', mkv: 'MKV', mov: 'MOV',
+  mp3: 'MP3', wav: 'WAV', ogg: 'OGG', flac: 'FLAC', m4a: 'M4A', aac: 'AAC',
+};
+function fmtBytes(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v < 0) return '';
+  if (v < 1024) return `${Math.round(v)} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let x = v / 1024, i = 0;
+  while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }
+  return `${x.toFixed(1)} ${units[i]}`;
+}
+function fmtDuration(sec) {
+  const v = Number(sec);
+  if (!Number.isFinite(v) || v < 0) return '';
+  const total = Math.round(v);
+  const s = total % 60, m = Math.floor(total / 60) % 60, h = Math.floor(total / 3600);
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${String(m).padStart(2, '0')}:${ss}`;
+}
+function fmtBitrate(kbps) {
+  const v = Number(kbps);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  return v >= 1000 ? `${(v / 1000).toFixed(1)} Mbps` : `${Math.round(v)} kbps`;
+}
+function fmtSampleRate(hz) {
+  const v = Number(hz);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  if (v >= 1000) {
+    const k = v / 1000;
+    return `${Number.isInteger(k) ? k : k.toFixed(1)} kHz`;
+  }
+  return `${Math.round(v)} Hz`;
+}
+function fmtChannels(ch) {
+  const v = Number(ch);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  if (v === 1) return '单声道';
+  if (v === 2) return '立体声';
+  return `${v} 声道`;
+}
+function fmtAspectRatio(w, h) {
+  const a = Math.round(Number(w)), b = Math.round(Number(h));
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0) return '';
+  const gcd = (x, y) => (y ? gcd(y, x % y) : x);
+  const g = gcd(a, b);
+  const nw = a / g, nh = b / g;
+  return nw <= 32 && nh <= 32 ? `${nw}:${nh}` : `${(a / b).toFixed(2)}:1`;
+}
+function fmtDateTime(ms) {
+  const v = Number(ms);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function createMediaMetaBar({ kind, path, mediaEl, imgEl, variant = 'footer' }) {
+  const el = document.createElement('div');
+  el.className = 'media-meta-bar' + (variant === 'overlay' ? ' is-overlay' : '');
+  el.setAttribute('role', 'region');
+  el.setAttribute('aria-label', '文件信息');
+  const badge = document.createElement('span');
+  badge.className = 'media-meta-badge';
+  const items = document.createElement('div');
+  items.className = 'media-meta-items';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'media-meta-copy';
+  copyBtn.textContent = '复制';
+  copyBtn.title = '复制文件参数';
+  copyBtn.setAttribute('aria-label', '复制文件参数');
+  el.append(badge, items, copyBtn);
+
+  let disposed = false;
+  let info = {};
+  let resetTimer = null;
+  let copyTimer = null;
+
+  const ext = String(path || '').split(/[\\/]/).pop().split('.').pop().toLowerCase();
+  const initialFormat = MEDIA_EXT_FORMAT[ext] || (ext ? ext.toUpperCase() : '');
+
+  function render() {
+    if (disposed || typeof document === 'undefined') return;
+    badge.textContent = info.format || initialFormat || '未知';
+    const parts = [];
+    const add = (...vals) => {
+      const text = vals.filter(Boolean).join(' / ');
+      if (text) parts.push(text);
+    };
+    const w = Number(info.width) || 0, h = Number(info.height) || 0;
+    const ratio = fmtAspectRatio(w, h);
+    const size = fmtBytes(info.size);
+    const mtime = fmtDateTime(info.mtimeMs);
+    const duration = fmtDuration(info.durationSec);
+    const bitrate = fmtBitrate(info.bitrateKbps);
+    if (kind === 'video') {
+      add(w && h ? `${w}×${h}${ratio ? ' ' + ratio : ''}` : (ratio || ''));
+      add(duration);
+      if (Number(info.fps) > 0) add(`${Number(info.fps)} fps`);
+      const codecs = [info.videoCodec, info.audioCodec].filter(Boolean).join(' / ');
+      add(codecs);
+      add(fmtSampleRate(info.sampleRate));
+      add(fmtChannels(info.channels));
+      add(bitrate);
+      add(size);
+      add(mtime);
+    } else if (kind === 'audio') {
+      add(duration);
+      const fmt = String(info.format || initialFormat || '').toUpperCase();
+      if (info.audioCodec && String(info.audioCodec).toUpperCase() !== fmt) add(info.audioCodec);
+      add(fmtSampleRate(info.sampleRate));
+      add(fmtChannels(info.channels));
+      if (Number(info.bitDepth) > 0) add(`${Number(info.bitDepth)}-bit`);
+      add(bitrate);
+      add(size);
+      add(mtime);
+    } else {
+      add(w && h ? `${w}×${h}${ratio ? ' ' + ratio : ''}` : (ratio || ''));
+      const depth = Number(info.bitDepth) > 0 ? `${Number(info.bitDepth)}-bit` : '';
+      add([depth, info.colorType || ''].filter(Boolean).join(' '));
+      add(size);
+      add(mtime);
+    }
+    items.replaceChildren();
+    parts.forEach((p, i) => {
+      if (i > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'media-meta-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        items.appendChild(sep);
+      }
+      const item = document.createElement('span');
+      item.className = 'media-meta-item';
+      item.textContent = p;
+      items.appendChild(item);
+    });
+  }
+
+  function summaryText() {
+    const parts = [badge.textContent || initialFormat];
+    for (const it of items.querySelectorAll('.media-meta-item')) parts.push(it.textContent);
+    return parts.filter(Boolean).join(' · ');
+  }
+
+  copyBtn.addEventListener('click', async () => {
+    const text = summaryText();
+    if (!text) return;
+    try {
+      const clip = navigator.clipboard?.writeText
+        ? navigator.clipboard
+        : window.myIDE?.clipboard?.writeText
+          ? window.myIDE.clipboard
+          : null;
+      if (!clip) throw Error('clipboard unavailable');
+      await clip.writeText(text);
+      if (disposed) return;
+      copyBtn.textContent = '已复制';
+      copyBtn.classList.add('is-done');
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        if (disposed) return;
+        copyBtn.textContent = '复制';
+        copyBtn.classList.remove('is-done');
+      }, 1500);
+    } catch {
+      MI.toast?.('复制失败', 'err');
+    }
+  });
+
+  function onLoadedMetadata() {
+    if (disposed || !mediaEl) return;
+    const vw = Number(mediaEl.videoWidth) || 0;
+    const vh = Number(mediaEl.videoHeight) || 0;
+    const dur = Number(mediaEl.duration);
+    info = { ...info };
+    if (vw > 0 && vh > 0 && !(Number(info.width) > 0 && Number(info.height) > 0)) {
+      info.width = vw;
+      info.height = vh;
+    }
+    if (Number.isFinite(dur) && dur > 0 && !(Number(info.durationSec) > 0)) {
+      info.durationSec = dur;
+    }
+    if (kind === 'video' && Number(info.size) > 0 && !(Number(info.bitrateKbps) > 0)) {
+      const d = Number(info.durationSec) || dur;
+      if (d > 0) info.bitrateKbps = (Number(info.size) * 8) / d / 1000;
+    }
+    render();
+  }
+
+  function onImgLoad() {
+    if (disposed || !imgEl) return;
+    const nw = Number(imgEl.naturalWidth) || 0;
+    const nh = Number(imgEl.naturalHeight) || 0;
+    if (nw > 0 && nh > 0 && !(Number(info.width) > 0 && Number(info.height) > 0)) {
+      info = { ...info, width: nw, height: nh };
+    }
+    render();
+  }
+
+  function bindMedia(target) {
+    if (mediaEl && mediaEl !== target) mediaEl.removeEventListener('loadedmetadata', onLoadedMetadata);
+    mediaEl = target || null;
+    if (mediaEl) mediaEl.addEventListener('loadedmetadata', onLoadedMetadata);
+  }
+  function bindImg(target) {
+    if (imgEl && imgEl !== target) imgEl.removeEventListener('load', onImgLoad);
+    imgEl = target || null;
+    if (imgEl) imgEl.addEventListener('load', onImgLoad);
+  }
+
+  // 先同步展示扩展名徽章，再异步请求 mediaMeta（不在预览加载期间抢发额外的 fileSize stat）。
+  render();
+  const fsApi = window.myIDE?.fs;
+  const pending = typeof fsApi?.mediaMeta === 'function' ? fsApi.mediaMeta(path) : null;
+  Promise.resolve(pending).then((r) => {
+    if (disposed || !r || r.ok === false) return;
+    const raw = r && typeof r === 'object' && r.ok === true && 'format' in r ? r : (r || {});
+    const next = {};
+    for (const k of ['format', 'size', 'mtimeMs', 'birthtimeMs', 'width', 'height', 'durationSec', 'fps', 'bitrateKbps', 'videoCodec', 'audioCodec', 'sampleRate', 'channels', 'bitDepth', 'colorType', 'remote']) {
+      const v = raw[k];
+      if (v !== undefined && v !== null && v !== '') next[k] = v;
+    }
+    info = { ...next, ...info };
+    if (kind === 'video' && Number(info.size) > 0 && !(Number(info.bitrateKbps) > 0) && Number(info.durationSec) > 0) {
+      info.bitrateKbps = (Number(info.size) * 8) / Number(info.durationSec) / 1000;
+    }
+    render();
+  }).catch(() => {});
+
+  return {
+    el,
+    bindMedia,
+    bindImg,
+    dispose() {
+      disposed = true;
+      clearTimeout(resetTimer);
+      clearTimeout(copyTimer);
+      if (mediaEl) mediaEl.removeEventListener('loadedmetadata', onLoadedMetadata);
+      if (imgEl) imgEl.removeEventListener('load', onImgLoad);
+    },
+  };
+}
+
 // 图片（解码交给 Chromium，零依赖；支持本地 file:// 与远程 remote:// Blob URL；工具条缩放/适应/全屏见 MI.buildImageViewer）
 MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], ({ path, buffer }) => {
   if (!String(path || '').startsWith('remote://')) {
     const viewerNode = MI.buildImageViewer(toLocalFileUrl(path), '图片预览');
-    viewerNode.previewDispose = () => { try { viewerNode.__zoomer?.destroy?.(); } catch {} };
+    const img = viewerNode.querySelector('img');
+    const meta = createMediaMetaBar({ kind: 'image', path, imgEl: img, variant: 'overlay' });
+    meta.bindImg(img);
+    viewerNode.appendChild(meta.el);
+    viewerNode.previewDispose = () => {
+      meta.dispose();
+      try { viewerNode.__zoomer?.destroy?.(); } catch {}
+    };
     return viewerNode;
   }
   const host = document.createElement('div');
@@ -2618,8 +2872,10 @@ MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], 
   let disposed = false;
   let blobUrl = null;
   let innerViewer = null;
+  let meta = null;
   host.previewDispose = () => {
     disposed = true;
+    meta?.dispose();
     try { innerViewer?.__zoomer?.destroy?.(); } catch {}
     if (blobUrl) { try { URL.revokeObjectURL(blobUrl); } catch {} blobUrl = null; }
   };
@@ -2631,6 +2887,9 @@ MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], 
     host.__zoomer = innerViewer.__zoomer;
     requestAnimationFrame(() => { try { innerViewer.__zoomer?.refresh?.(true); } catch {} });
     const img = host.querySelector('img');
+    meta = createMediaMetaBar({ kind: 'image', path, imgEl: img, variant: 'overlay' });
+    meta.bindImg(img);
+    host.appendChild(meta.el);
     return new Promise(resolve => {
       if (!img) return resolve({ ok: true });
       if (img.complete && img.naturalWidth > 0) return resolve({ ok: true });
@@ -2650,12 +2909,19 @@ MI.registerRenderer(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'], 
 MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer }) => {
   const wrap = document.createElement('div');
   wrap.className = 'media-view';
+  const stage = document.createElement('div');
+  stage.className = 'media-stage';
   const v = document.createElement('video');
   v.controls = true;
   v.preload = 'metadata';
+  stage.appendChild(v);
+  const meta = createMediaMetaBar({ kind: 'video', path, mediaEl: v, variant: 'footer' });
+  meta.bindMedia(v);
+  wrap.append(stage, meta.el);
   if (!String(path || '').startsWith('remote://')) {
     v.src = toLocalFileUrl(path);
     wrap.previewDispose = () => {
+      meta.dispose();
       try {
         v.pause();
         if (v.hasAttribute('src') || v.src) {
@@ -2664,13 +2930,13 @@ MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer
         }
       } catch {}
     };
-    wrap.appendChild(v);
     return wrap;
   }
   let disposed = false;
   let blobUrl = null;
   wrap.previewDispose = () => {
     disposed = true;
+    meta.dispose();
     try { v.pause(); v.removeAttribute('src'); v.load(); } catch {}
     if (blobUrl) { try { URL.revokeObjectURL(blobUrl); } catch {} blobUrl = null; }
   };
@@ -2678,7 +2944,6 @@ MI.registerRenderer(['mp4', 'webm', 'ogv', 'm4v', 'mkv', 'mov'], ({ path, buffer
     if (disposed) { try { URL.revokeObjectURL(url); } catch {} return { ok: false, error: '已取消' }; }
     blobUrl = url;
     v.src = url;
-    wrap.appendChild(v);
     return { ok: true };
   }).catch(err => {
     if (!disposed) { const d = document.createElement('div'); d.className = 'viewer-msg'; d.textContent = '视频加载失败：' + (err?.message || err); wrap.appendChild(d); }
@@ -2694,9 +2959,13 @@ MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path, buffer
   const a = document.createElement('audio');
   a.controls = true;
   a.preload = 'metadata';
+  const meta = createMediaMetaBar({ kind: 'audio', path, mediaEl: a, variant: 'footer' });
+  meta.bindMedia(a);
+  wrap.append(a, meta.el);
   if (!String(path || '').startsWith('remote://')) {
     a.src = toLocalFileUrl(path);
     wrap.previewDispose = () => {
+      meta.dispose();
       try {
         a.pause();
         if (a.hasAttribute('src') || a.src) {
@@ -2705,13 +2974,13 @@ MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path, buffer
         }
       } catch {}
     };
-    wrap.appendChild(a);
     return wrap;
   }
   let disposed = false;
   let blobUrl = null;
   wrap.previewDispose = () => {
     disposed = true;
+    meta.dispose();
     try { a.pause(); a.removeAttribute('src'); a.load(); } catch {}
     if (blobUrl) { try { URL.revokeObjectURL(blobUrl); } catch {} blobUrl = null; }
   };
@@ -2719,7 +2988,6 @@ MI.registerRenderer(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'], ({ path, buffer
     if (disposed) { try { URL.revokeObjectURL(url); } catch {} return { ok: false, error: '已取消' }; }
     blobUrl = url;
     a.src = url;
-    wrap.appendChild(a);
     return { ok: true };
   }).catch(err => {
     if (!disposed) { const d = document.createElement('div'); d.className = 'viewer-msg'; d.textContent = '音频加载失败：' + (err?.message || err); wrap.appendChild(d); }

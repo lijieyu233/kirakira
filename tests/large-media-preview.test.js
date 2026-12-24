@@ -618,6 +618,80 @@ async function test(name, fn) {
     assert.equal(w.document.querySelector('#viewer video')?.getAttribute('src'), w.MI.toLocalFileUrl(renamedClip));
   });
 
+  await test('视频/音频/图片预览渲染文件元数据栏，不破坏媒体选择器与 previewDispose', async (f) => {
+    const { w, bridge, addBinaryFile, browse } = f;
+    const origMediaMeta = bridge.mediaMeta;
+    const metaMap = new Map();
+    bridge.mediaMeta = async (p) => {
+      const hit = metaMap.get(p);
+      return hit ? { ok: true, ...hit } : { ok: false, error: 'ENOENT' };
+    };
+    try {
+      const vPath = P + '/meta-demo.mp4';
+      const aPath = P + '/meta-demo.wav';
+      const iPath = P + '/meta-demo.png';
+      metaMap.set(vPath, {
+        format: 'MP4', width: 1920, height: 1080, fps: 30, durationSec: 20.5,
+        videoCodec: 'H.264', audioCodec: 'AAC', sampleRate: 48000, channels: 2,
+        bitrateKbps: 15518924 * 8 / 20.5 / 1000, size: 15518924, mtimeMs: 1700000000000,
+      });
+      metaMap.set(aPath, {
+        format: 'WAV', audioCodec: 'PCM', sampleRate: 48000, channels: 2, bitDepth: 16,
+        bitrateKbps: 1536, size: 3355443, durationSec: 17.5, mtimeMs: 1700000000000,
+      });
+      metaMap.set(iPath, {
+        format: 'PNG', width: 1280, height: 720, bitDepth: 8, colorType: 'RGBA', size: 24576, mtimeMs: 1700000000000,
+      });
+      addBinaryFile(vPath, { size: 15518924, mtimeMs: 1700000000000 });
+      addBinaryFile(aPath, { size: 3355443, mtimeMs: 1700000000000 });
+      addBinaryFile(iPath, { size: 24576, mtimeMs: 1700000000000 });
+
+      const textOf = () => w.document.querySelector('#viewer .media-meta-bar')?.textContent || '';
+      const metaHas = (needles) => {
+        const text = textOf();
+        for (const n of needles) assert.ok(text.includes(n), `元数据栏缺少 "${n}"，实际：${text}`);
+      };
+
+      // 视频
+      assert((await browse(vPath)).ok);
+      await tick(30);
+      assert.ok(w.document.querySelector('#viewer .media-view video'), '视频选择器保留');
+      assert.ok(w.document.querySelector('#viewer .media-stage video'), 'video 位于 .media-stage');
+      metaHas(['MP4', '1920×1080', '16:9', '30 fps', 'H.264', 'AAC', '48 kHz', '立体声', '14.8 MB']);
+      const videoMetaBar = w.document.querySelector('#viewer .media-meta-bar');
+      assert.equal(videoMetaBar.getAttribute('role'), 'region');
+      assert.equal(videoMetaBar.getAttribute('aria-label'), '文件信息');
+      assert.ok(videoMetaBar.querySelector('.media-meta-copy'));
+
+      // 音频
+      assert((await browse(aPath)).ok);
+      await tick(30);
+      assert.ok(w.document.querySelector('#viewer .media-view.audio audio'), '音频选择器保留');
+      metaHas(['WAV', 'PCM', '48 kHz', '立体声', '16-bit', '1.5 Mbps', '3.2 MB']);
+
+      // 图片
+      assert((await browse(iPath)).ok);
+      await tick(30);
+      assert.ok(w.document.querySelector('#viewer img'), '图片选择器保留');
+      const imgMetaBar = w.document.querySelector('#viewer .media-meta-bar');
+      assert.ok(imgMetaBar.classList.contains('is-overlay'), '图片信息栏使用左上角浮层');
+      metaHas(['PNG', '1280×720', '16:9', '8-bit RGBA', '24.0 KB']);
+
+      // previewDispose：预览切换后旧信息栏随节点移除
+      assert((await browse(vPath)).ok);
+      await tick(30);
+      const activeMeta = w.document.querySelector('#viewer .media-meta-bar');
+      assert.ok(activeMeta);
+      await w.Viewer.withCopyChange([], [vPath], async () => {
+        assert.equal(w.document.querySelector('#viewer .media-meta-bar'), null);
+        return { ok: true, changedPaths: [vPath] };
+      }, '删除');
+      assert.equal(w.document.querySelector('#viewer .media-meta-bar'), null);
+    } finally {
+      bridge.mediaMeta = origMediaMeta;
+    }
+  });
+
   console.log(`大体积媒体与路径预览：${passed} 通过 / 0 失败`);
 })().catch((e) => {
   console.error(e);
