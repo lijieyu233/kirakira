@@ -2365,9 +2365,21 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
   // 代码块语法高亮 + 复制/运行按钮（运行 = run:code IPC 写临时文件新开 cmd 执行）
   const RUNNABLE = ['js', 'javascript', 'node', 'py', 'python', 'bat', 'cmd', 'batch', 'powershell', 'ps1', 'pwsh', 'sh', 'bash'];
   wrap.querySelectorAll('pre code').forEach((el) => {
+    if (/(?:^|\s)(?:language|lang)-mermaid(?:\s|$)/i.test(el.className)) return;
     if (window.hljs) { try { window.hljs.highlightElement(el); } catch {} }
     const lang = (el.className.match(/(?:language|lang)-([\w-]+)/) || [])[1] || '';
-    const btn = document.createElement('span');
+    const pre = el.parentElement;
+    const card = document.createElement('div');
+    card.className = 'md-code-block';
+    const head = document.createElement('div');
+    head.className = 'md-code-head';
+    const langEl = document.createElement('span');
+    langEl.className = 'md-code-lang';
+    langEl.textContent = lang || 'text';
+    const acts = document.createElement('span');
+    acts.className = 'md-code-acts';
+    const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'code-copy';
     btn.textContent = '复制';
     btn.onclick = () => {
@@ -2375,16 +2387,13 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
       btn.textContent = '已复制';
       setTimeout(() => { btn.textContent = '复制'; }, 1200);
     };
-    const pre = el.parentElement;
-    pre.style.position = 'relative';
-    pre.insertBefore(btn, pre.firstChild);
     if (RUNNABLE.includes(lang.toLowerCase())) {
-      const r = document.createElement('span');
+      const r = document.createElement('button');
+      r.type = 'button';
       const runIcon = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" style="width:11px;height:11px;vertical-align:-1px;margin-right:3px"><path d="M5 3.5l7.5 4.5-7.5 4.5z"/></svg>运行';
       r.className = 'code-copy';
       r.innerHTML = runIcon;
       r.title = '在新 cmd 窗口中运行此代码块';
-      r.style.marginRight = '4px';
       r.onclick = async () => {
         r.textContent = '启动中…';
         try {
@@ -2397,8 +2406,14 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
         }
         setTimeout(() => { r.innerHTML = runIcon; }, 1500);
       };
-      pre.insertBefore(r, pre.firstChild);
+      acts.appendChild(r);
     }
+    acts.appendChild(btn);
+    head.appendChild(langEl);
+    head.appendChild(acts);
+    pre.parentNode.insertBefore(card, pre);
+    card.appendChild(head);
+    card.appendChild(pre);
   });
   // mermaid 图（```mermaid 围栏）：mermaid.render 转 SVG 替换代码块（支持方案 A 悬停/全屏排列切换）
   if (window.mermaid || window.VendorLoader) {

@@ -238,28 +238,57 @@ window.MdEditor = (() => {
     // heightmap 与 DOM 错位 → 点击偏移（fence-first/last 同理）
     // 背景/边框画在 ::before(z:-3)，选区可见（见 liveTheme 头部注释）
     '.cm-line.cm-md-fence-line': {
-      fontFamily: 'var(--font-mono)', fontSize: '0.96em', lineHeight: '1.6', padding: '0.08em 0.92em',
+      fontFamily: 'var(--font-mono)', fontSize: '0.94em', lineHeight: '1.6', padding: '0.06em 0.96em',
     },
-    '.cm-line.cm-md-fence-line::before': { backgroundColor: 'var(--code-bg)' },
-    '.cm-line.cm-md-fence-first': { paddingTop: '0.92em', position: 'relative' },
-    '.cm-line.cm-md-fence-first::before': { borderTopLeftRadius: '8px', borderTopRightRadius: '8px' },
-    // 代码块复制按钮（hover 浮现右上角：语言名 + 复制）
-    '.cm-md-copybtn': {
-      position: 'absolute', right: '0.77em', top: '0.38em', display: 'flex', alignItems: 'center', gap: '6px',
-      opacity: '0', transition: 'opacity .12s', zIndex: '5',
+    '.cm-line.cm-md-fence-line::before': {
+      backgroundColor: 'var(--code-bg)',
+      borderLeft: '1px solid color-mix(in srgb, var(--text) 11%, transparent)',
+      borderRight: '1px solid color-mix(in srgb, var(--text) 11%, transparent)',
     },
-    '.cm-line.cm-md-fence-first:hover .cm-md-copybtn': { opacity: '1' },
+    '.cm-line.cm-md-fence-delim': {
+      color: 'var(--text-dim)',
+    },
+    '.cm-line.cm-md-fence-first': { paddingTop: '0.68em', position: 'relative' },
+    '.cm-line.cm-md-fence-first::before': {
+      borderTop: '1px solid color-mix(in srgb, var(--text) 11%, transparent)',
+      borderTopLeftRadius: '8px', borderTopRightRadius: '8px',
+    },
+    '.cm-line.cm-md-fence-first.cm-md-fence-after-head::before': {
+      borderTop: 'none', borderTopLeftRadius: '0', borderTopRightRadius: '0',
+    },
+    '.cm-md-fence-head': {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
+      boxSizing: 'border-box', width: '100%', padding: '0.32em 0.92em',
+      backgroundColor: 'color-mix(in srgb, var(--text) 4%, var(--code-bg))',
+      border: '1px solid color-mix(in srgb, var(--text) 11%, transparent)',
+      borderBottom: '1px solid color-mix(in srgb, var(--text) 7%, transparent)',
+      borderRadius: '8px 8px 0 0',
+      userSelect: 'none',
+    },
+    '.cm-md-fence-head.cm-md-fence-head-empty': {
+      borderRadius: '8px',
+      borderBottom: '1px solid color-mix(in srgb, var(--text) 11%, transparent)',
+    },
+    '.cm-md-fence-acts': {
+      display: 'inline-flex', alignItems: 'center', gap: '4px',
+    },
     '.cm-md-copybtn-lang': {
-      fontSize: '0.77em', color: 'var(--text-dim)', textTransform: 'uppercase',
-      letterSpacing: '0.5px', userSelect: 'none',
+      fontFamily: 'var(--font-mono)', fontSize: '0.78em', color: 'var(--text-dim)',
+      letterSpacing: '0.03em', lineHeight: '1.4', userSelect: 'none',
     },
     '.cm-md-copybtn button': {
-      fontSize: '0.85em', padding: '0.08em 0.69em', background: 'var(--btn-bg)', color: 'var(--text)',
-      border: '1px solid var(--btn-border)', borderRadius: '3px', cursor: 'pointer', lineHeight: '1.5',
+      display: 'inline-flex', alignItems: 'center', gap: '3px',
+      fontFamily: 'inherit', fontSize: '0.78em', lineHeight: '1.4',
+      padding: '0.12em 0.5em', background: 'transparent', color: 'var(--text-dim)',
+      border: '1px solid transparent', borderRadius: '4px', cursor: 'pointer',
+      transition: 'background-color .12s ease, color .12s ease',
     },
-    '.cm-md-copybtn button:hover': { background: 'var(--btn-hover)' },
-    '.cm-line.cm-md-fence-last': { paddingBottom: '0.92em' },
-    '.cm-line.cm-md-fence-last::before': { borderBottomLeftRadius: '8px', borderBottomRightRadius: '8px' },
+    '.cm-md-copybtn button:hover': { background: 'var(--bg-hover)', color: 'var(--text-bright)' },
+    '.cm-line.cm-md-fence-last': { paddingBottom: '0.72em' },
+    '.cm-line.cm-md-fence-last::before': {
+      borderBottom: '1px solid color-mix(in srgb, var(--text) 11%, transparent)',
+      borderBottomLeftRadius: '8px', borderBottomRightRadius: '8px',
+    },
     // 分隔线 ---：文本替换为 1px 线 widget（行高不变 —— 行高压 0 会让 CM6 高度
     // 模型错位导致点击偏移），间距用行 padding 表达（.md-view hr margin 1.38em 同源）
     '.cm-line.cm-md-hr-line': { paddingTop: '0.69em', paddingBottom: '0.69em' },
@@ -1787,19 +1816,23 @@ window.MdEditor = (() => {
     ignoreEvent() { return true; }
   }
 
-  // ---------- 代码块复制/运行按钮 widget（fence 首内容行行首，absolute 右上浮层） ----------
+  // ---------- 代码块头部 widget（fence 开围栏行 block replace：语言名 + 运行/复制按钮） ----------
   // 可运行语言（run:code IPC 同款映射）：点「▶ 运行」写临时文件并在新 cmd 窗口执行
   const RUNNABLE_LANGS = ['js', 'javascript', 'node', 'py', 'python', 'bat', 'cmd', 'batch', 'powershell', 'ps1', 'pwsh', 'sh', 'bash'];
   class CopyBtnWidget extends WidgetType {
-    constructor(code, lang) { super(); this.code = code; this.lang = lang; }
-    eq(other) { return other.code === this.code && other.lang === this.lang; }
+    constructor(code, lang, isEmpty = false) { super(); this.code = code; this.lang = lang; this.isEmpty = isEmpty; }
+    eq(other) { return other.code === this.code && other.lang === this.lang && other.isEmpty === this.isEmpty; }
     toDOM() {
-      const s = document.createElement('span');
-      s.className = 'cm-md-copybtn';
+      const s = document.createElement('div');
+      s.className = 'cm-md-fence-head cm-md-copybtn' + (this.isEmpty ? ' cm-md-fence-head-empty' : '');
+      s.contentEditable = 'false';
       const lang = document.createElement('span');
       lang.className = 'cm-md-copybtn-lang';
       lang.textContent = this.lang || 'text';
+      const acts = document.createElement('span');
+      acts.className = 'cm-md-fence-acts';
       const b = document.createElement('button');
+      b.type = 'button';
       b.textContent = '复制';
       b.title = '复制代码';
       b.addEventListener('mousedown', (e) => e.preventDefault()); // 不抢编辑器焦点
@@ -1821,11 +1854,10 @@ window.MdEditor = (() => {
         b.textContent = ok ? '已复制' : '复制失败';
         setTimeout(() => { b.textContent = '复制'; }, 1200);
       });
-      s.appendChild(lang);
-      s.appendChild(b);
       // ▶ 运行（仅可执行语言显示）：新开 cmd 窗口执行，窗口保留可看输出
       if (RUNNABLE_LANGS.includes(String(this.lang || '').toLowerCase())) {
         const r = document.createElement('button');
+        r.type = 'button';
         const runIcon = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" style="width:11px;height:11px;vertical-align:-1px;margin-right:3px"><path d="M5 3.5l7.5 4.5-7.5 4.5z"/></svg>运行';
         r.innerHTML = runIcon;
         r.title = '在新 cmd 窗口中运行此代码块';
@@ -1843,8 +1875,11 @@ window.MdEditor = (() => {
           }
           setTimeout(() => { r.innerHTML = runIcon; }, 1500);
         });
-        s.appendChild(r);
+        acts.appendChild(r);
       }
+      acts.appendChild(b);
+      s.appendChild(lang);
+      s.appendChild(acts);
       return s;
     }
     ignoreEvent() { return true; }
@@ -2307,33 +2342,32 @@ window.MdEditor = (() => {
                 }).range(node.from, node.to));
                 return;
               }
-              let firstContent = null, lastContent = null;
-              for (let n = first.number; n <= last.number; n++) {
-                const l = doc.line(n);
-                if (/^\s*(```|~~~)/.test(l.text)) {
-                  if (!cursorIn) {
-                    decos.push(Decoration.replace({ block: true }).range(l.from, l.to));
-                  }
-                } else {
-                  decos.push(Decoration.line({ class: 'cm-md-fence-line' }).range(l.from));
+              const lang = langM0 ? langM0[2] : '';
+              const hasClosingFence = last.number > first.number && /^\s*(```|~~~)\s*$/.test(last.text);
+              if (!cursorIn) {
+                const contentStart = first.number + 1;
+                const contentEnd = hasClosingFence ? last.number - 1 : last.number;
+                let firstContent = null, lastContent = null;
+                for (let n = contentStart; n <= contentEnd; n++) {
+                  const l = doc.line(n);
                   if (!firstContent) firstContent = l;
                   lastContent = l;
+                  decos.push(Decoration.line({ class: 'cm-md-fence-line' }).range(l.from));
                 }
-              }
-              for (let n = first.number + 1; n < last.number; n++) {
-                if (/^\s*(```|~~~)/.test(doc.line(n).text)) continue;
-                decos.push(Decoration.line({ class: 'cm-md-fence-first' }).range(doc.line(n).from));
-                break;
-              }
-              for (let n = last.number - 1; n > first.number; n--) {
-                if (/^\s*(```|~~~)/.test(doc.line(n).text)) continue;
-                decos.push(Decoration.line({ class: 'cm-md-fence-last' }).range(doc.line(n).from));
-                break;
-              }
-              if (firstContent && lastContent) {
-                const langM = /^\s*(```|~~~)\s*(\S+)/.exec(first.text);
-                const code = doc.sliceString(firstContent.from, lastContent.to);
-                decos.push(Decoration.widget({ widget: new CopyBtnWidget(code, langM ? langM[2] : '') }).range(firstContent.from));
+                const code = firstContent && lastContent ? doc.sliceString(firstContent.from, lastContent.to) : '';
+                decos.push(Decoration.replace({ block: true, widget: new CopyBtnWidget(code, lang, !firstContent) }).range(first.from, first.to));
+                if (firstContent) decos.push(Decoration.line({ class: 'cm-md-fence-first cm-md-fence-after-head' }).range(firstContent.from));
+                if (lastContent) decos.push(Decoration.line({ class: 'cm-md-fence-last' }).range(lastContent.from));
+                if (hasClosingFence) decos.push(Decoration.replace({ block: true }).range(last.from, last.to));
+              } else {
+                for (let n = first.number; n <= last.number; n++) {
+                  const l = doc.line(n);
+                  const cls = ['cm-md-fence-line'];
+                  if (n === first.number || (hasClosingFence && n === last.number)) cls.push('cm-md-fence-delim');
+                  if (n === first.number) cls.push('cm-md-fence-first');
+                  if (n === last.number) cls.push('cm-md-fence-last');
+                  decos.push(Decoration.line({ class: cls.join(' ') }).range(l.from));
+                }
               }
               return;
             }
