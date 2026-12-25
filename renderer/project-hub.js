@@ -119,12 +119,38 @@ const ProjectHub = (() => {
     return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
-  function classifyLogClass(text, stream) {
-    const s = String(text || '');
-    if (stream === 'stderr' || /\b(error|exception|traceback|failed|fatal|err!)\b/i.test(s)) return 'stderr';
-    if (/\b(warn|warning|deprecated)\b/i.test(s)) return 'warn';
-    if (/\b(ready in|listening on|started|uptime|application startup complete|local:\s*https?:)\b/i.test(s)) return 'ok';
-    return '';
+  function parseLogEntry(rawText, stream) {
+    const s = String(rawText || '');
+    const m = s.match(/^\s*\[?(WARNING|SUCCESS|ERROR|FATAL|INFO|WARN|ERR|OK)\b\]?:?\s*(.*)$/i);
+    let lvl = '';
+    let lvlCls = '';
+    let text = s;
+    if (m) {
+      const tag = m[1].toUpperCase();
+      lvl = tag === 'WARNING' ? 'WARN' : tag === 'SUCCESS' ? 'OK' : tag === 'ERROR' ? 'ERR' : tag;
+      lvlCls = lvl === 'WARN' ? 'warn' : (lvl === 'ERR' || lvl === 'FATAL') ? 'err' : lvl === 'OK' ? 'ok' : 'info';
+      text = m[2] || s;
+    } else if (/\b(warn|warning|deprecated)\b/i.test(s)) {
+      lvl = 'WARN';
+      lvlCls = 'warn';
+    } else if (/\b(error|exception|traceback|failed|fatal|err!)\b/i.test(s) || stream === 'stderr') {
+      lvl = stream === 'stderr' && !/\b(error|exception|traceback|failed|fatal)\b/i.test(s) ? 'ERR' : 'ERR';
+      lvlCls = 'err';
+    } else if (/\b(ready in|listening on|started|uptime|application startup complete|local:\s*https?:)\b/i.test(s)) {
+      lvl = 'OK';
+      lvlCls = 'ok';
+    } else {
+      lvl = '';
+      lvlCls = '';
+    }
+    const isGenuineErr = lvlCls === 'err' && !/\b(warn|warning)\b/i.test(s);
+    return { lvl, lvlCls, text, cls: isGenuineErr ? 'stderr' : '' };
+  }
+
+  function linkifyLogText(text) {
+    return esc(text).replace(/(https?:\/\/(?:&amp;|[^\s&<>"')])+)/g, (u) => (
+      `<a class="ph-log-link" href="#" data-ph-open-url="${u}">${u}</a>`
+    ));
   }
 
   function normalizeLogs(raw) {
@@ -133,10 +159,14 @@ const ProjectHub = (() => {
       ? raw
       : (Array.isArray(raw.records) && raw.records.length ? raw.records : (Array.isArray(raw.lines) ? raw.lines : []));
     return list.map((item) => {
-      if (typeof item === 'string') return { ts: '', text: item, cls: classifyLogClass(item, '') };
-      const text = String(item && (item.text != null ? item.text : item.line != null ? item.line : item.message != null ? item.message : ''));
+      if (typeof item === 'string') {
+        const parsed = parseLogEntry(item, '');
+        return { ts: '', ...parsed };
+      }
+      const rawText = String(item && (item.text != null ? item.text : item.line != null ? item.line : item.message != null ? item.message : ''));
       const stream = String((item && item.stream) || '');
-      return { ts: formatLogTime(item && (item.ts || item.time || item.at)), text, cls: classifyLogClass(text, stream) };
+      const parsed = parseLogEntry(rawText, stream);
+      return { ts: formatLogTime(item && (item.ts || item.time || item.at)), ...parsed };
     });
   }
 
@@ -465,12 +495,43 @@ const ProjectHub = (() => {
     return n;
   }
 
+  function shortCwdLabel(cwd) {
+    const clean = String(cwd || '').trim().replace(/[\\/]+$/, '');
+    if (!clean) return '';
+    const parts = clean.split(/[\\/]/).filter(Boolean);
+    if (parts.length <= 2) return parts.join('\\');
+    return parts.slice(-2).join('\\');
+  }
+
+  function projectSubtitle(p, st) {
+    if (!p) return '';
+    if (p.note) return String(p.note).trim();
+    const stackText = Array.isArray(p.stacks) && p.stacks.length ? p.stacks[0] : '';
+    if (st && st.key === 'unconfigured') return `${stackText ? `${stackText} · ` : ''}未配置启动`;
+    if (st && st.key === 'ext') return '外部进程占用';
+    if (stackText) return stackText;
+    const cat = String(p.category || '').trim();
+    if (cat) return cat;
+    const primaryCwd = (st && st.entry && st.entry.cwd) || p.path || '';
+    return shortCwdLabel(primaryCwd) || '';
+  }
+
   function updateStripBadge() {
-    const badge = $('ph-strip-badge');
-    if (!badge) return;
     const n = runningCount();
-    badge.textContent = String(n);
-    badge.hidden = n <= 0;
+    const badge = $('ph-strip-badge');
+    if (badge) {
+      badge.textContent = String(n);
+      badge.hidden = n <= 0;
+    }
+    const sb = $('ph-sb-running');
+    if (sb) {
+      sb.hidden = n <= 0;
+      if (n > 0) {
+        sb.innerHTML = `<span class="ph-sb-running-dot" aria-hidden="true"></span><span>${n} 个服务运行中</span>`;
+      } else {
+        sb.innerHTML = '';
+      }
+    }
   }
 
   function recomputeOrder() {
@@ -1021,8 +1082,7 @@ const ProjectHub = (() => {
       const primary = st.entry;
       const runCnt = st.entries.filter((e) => e.status === 'running' || e.status === 'starting').length;
       const rightText = st.entries.length > 1 ? `${runCnt}/${st.entries.length}` : (st.port ? `:${st.port}` : '');
-      const stackText = Array.isArray(p.stacks) && p.stacks.length ? p.stacks[0] : '';
-      const subLine = p.note || (st.key === 'unconfigured' ? `${stackText ? `${stackText} · ` : ''}未配置启动` : (st.key === 'ext' ? '外部进程占用' : stackText));
+      const subLine = projectSubtitle(p, st);
 
       let quick = '';
       if (primary) {
@@ -1101,13 +1161,14 @@ const ProjectHub = (() => {
 
   function renderLogLines(lines) {
     const q = state.logFilter.trim().toLowerCase();
-    const filtered = q ? lines.filter((l) => String(l.text || '').toLowerCase().includes(q)) : lines;
+    const filtered = q ? lines.filter((l) => String(l.text || '').toLowerCase().includes(q) || String(l.lvl || '').toLowerCase().includes(q)) : lines;
     if (!filtered.length) {
       return `<div class="ph-console-empty">${q ? '没有匹配筛选条件的日志' : '暂无日志输出，启动后将在这里实时显示。'}</div>`;
     }
     return filtered.map((l) => `<div class="ph-log-line ${l.cls || ''}">
       ${l.ts ? `<span class="ph-log-ts ph-tnum">${esc(l.ts)}</span>` : ''}
-      <span class="ph-log-msg">${esc(l.text)}</span>
+      ${l.lvl ? `<span class="ph-log-lvl ${l.lvlCls || ''}">${esc(l.lvl)}</span>` : ''}
+      <span class="ph-log-msg">${linkifyLogText(l.text)}</span>
     </div>`).join('');
   }
 
@@ -1116,6 +1177,13 @@ const ProjectHub = (() => {
     const back = $(backBtnId);
     if (!box) return;
     if (state.logPinned) box.scrollTop = box.scrollHeight;
+    box.addEventListener('click', (ev) => {
+      const link = ev.target.closest('.ph-log-link[data-ph-open-url]');
+      if (!link) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      openExternalUrl(null, link.getAttribute('data-ph-open-url'));
+    });
     box.addEventListener('scroll', () => {
       const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 28;
       state.logPinned = atBottom;
@@ -1456,6 +1524,9 @@ const ProjectHub = (() => {
             <button id="ph-grp-edit" class="ph-btn ph-btn-ghost" type="button">${ICONS.edit}<span>编辑</span></button>
           </div>
         </div>
+        <div class="ph-header-row-2">
+          <span style="font-size:12.5px;color:var(--text)">${esc(grp.note || `${members.length} 个成员服务联合启停`)}</span>
+        </div>
       </div>
 
       <div id="ph-group-members" class="ph-group-members" ${collapsed ? 'hidden' : ''}>
@@ -1484,19 +1555,14 @@ const ProjectHub = (() => {
 
       <div class="ph-console-shell ph-group-console">
         <div class="ph-console-toolbar">
-          ${collapsed
-            ? `<div class="ph-group-tabs-inline">${members.map((m) => {
-                const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
-                const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
-                return `<button class="ph-svc-chip ${activeM && activeM.entry.id === m.entry.id ? 'active' : ''}" type="button" data-ph-grp-pick="${esc(m.entry.id)}">
-                  <span class="ph-status-dot ${cls}"></span>
-                  <span>${esc(groupMemberLabel(m))}</span>
-                </button>`;
-              }).join('')}</div>`
-            : `<div class="ph-console-title-group">
-                <span style="color:var(--text-bright, var(--text));font-weight:500">终端日志 · ${esc(activeM ? groupMemberLabel(activeM) : '无')}</span>
-                <span class="ph-tnum">${logs.length} 行</span>
-              </div>`}
+          <div class="ph-group-tabs-inline">${members.map((m) => {
+            const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
+            const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
+            return `<button class="ph-svc-chip ${activeM && activeM.entry.id === m.entry.id ? 'active' : ''}" type="button" data-ph-grp-pick="${esc(m.entry.id)}">
+              <span class="ph-status-dot ${cls}"></span>
+              <span>${esc(groupMemberLabel(m))}</span>
+            </button>`;
+          }).join('')}</div>
           <div class="ph-console-tools">
             <button id="ph-grp-toggle-members" class="ph-btn ph-btn-ghost ph-btn-sm" type="button">${collapsed ? `展开成员 (${members.length})` : '收起成员'}</button>
             ${activeM && activeM.project ? `<button id="ph-grp-open-detail" class="ph-btn ph-btn-ghost ph-btn-sm" type="button">查看详情</button>` : ''}
@@ -1663,8 +1729,7 @@ const ProjectHub = (() => {
         const primary = st.entry;
         const runCnt = st.entries.filter((e) => e.status === 'running' || e.status === 'starting').length;
         const rightText = st.entries.length > 1 ? `${runCnt}/${st.entries.length}` : (st.port ? `:${st.port}` : '');
-        const stackText = Array.isArray(p.stacks) && p.stacks.length ? p.stacks[0] : '';
-        const noteText = p.note || (st.key === 'unconfigured' ? `${stackText ? `${stackText} · ` : ''}未配置启动` : (st.key === 'ext' ? '外部进程占用' : stackText));
+        const noteText = projectSubtitle(p, st);
 
         let leftBtn = '';
         if (!primary && !st.extPort) {
@@ -1687,7 +1752,7 @@ const ProjectHub = (() => {
               ${rightText ? `<span class="ph-card-port ph-tnum">${esc(rightText)}</span>` : ''}
             </div>
             <div class="ph-card-body">
-              <div class="ph-card-note">${esc(noteText)}</div>
+              ${noteText ? `<div class="ph-card-note">${esc(noteText)}</div>` : ''}
               <div class="ph-card-cmd" title="${esc(primary ? primary.command : '')}">${esc(primary ? primary.command : '')}</div>
             </div>
           </div>
@@ -1897,7 +1962,16 @@ const ProjectHub = (() => {
       renderTopbarService();
     });
     const box = $('ph-code-log-body');
-    if (box) box.scrollTop = box.scrollHeight;
+    if (box) {
+      box.scrollTop = box.scrollHeight;
+      box.addEventListener('click', (ev) => {
+        const link = ev.target.closest('.ph-log-link[data-ph-open-url]');
+        if (!link) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        openExternalUrl(null, link.getAttribute('data-ph-open-url'));
+      });
+    }
   }
 
   /* ---------- Single-Layer Modals ---------- */
@@ -2530,6 +2604,15 @@ const ProjectHub = (() => {
     }
     ensureOverlays();
     bindGlobalListeners();
+    const sbBtn = $('ph-sb-running');
+    if (sbBtn && !sbBtn.dataset.phBound) {
+      sbBtn.dataset.phBound = '1';
+      sbBtn.addEventListener('click', () => {
+        state.scope = 'running';
+        if (APP() && typeof APP().switchTool === 'function') APP().switchTool('launch');
+        else show();
+      });
+    }
     refreshLaunchState().then(() => refreshPorts()).then(() => {
       updateStripBadge();
       renderTopbarService();
@@ -2540,6 +2623,7 @@ const ProjectHub = (() => {
     init();
     state.visible = true;
     state.svcPopoverOpen = false;
+    if (typeof document !== 'undefined' && document.body) document.body.classList.add('ph-active');
     const root = $('project-hub-main');
     if (root) root.classList.remove('hidden');
     if (!state.shellBuilt) buildShell();
@@ -2549,6 +2633,7 @@ const ProjectHub = (() => {
 
   function hide() {
     state.visible = false;
+    if (typeof document !== 'undefined' && document.body) document.body.classList.remove('ph-active');
     const root = $('project-hub-main');
     if (root) root.classList.add('hidden');
     renderTopbarService();

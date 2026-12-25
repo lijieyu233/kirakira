@@ -8,7 +8,8 @@
 #ph-topbar-service,
 #ph-code-log-drawer {
   --ph-bg-elevated: color-mix(in srgb, var(--bg-panel) 45%, var(--bg) 55%);
-  --ph-bg-console: var(--code-bg, color-mix(in srgb, var(--bg-title) 75%, var(--bg-panel) 25%));
+  --ph-bg-console: color-mix(in srgb, var(--bg-title) 68%, var(--bg-panel) 32%);
+  --ph-bg-console-bar: color-mix(in srgb, var(--bg-panel) 72%, var(--bg) 28%);
   --ph-hover: color-mix(in srgb, var(--text-bright, var(--text)) 6%, transparent);
   --ph-active: color-mix(in srgb, var(--text-bright, var(--text)) 10%, transparent);
   --ph-border: color-mix(in srgb, var(--text-bright, var(--text)) 9%, transparent);
@@ -31,7 +32,8 @@
 :is(body.theme-light, body.theme-light-family) #ph-topbar-service,
 :is(body.theme-light, body.theme-light-family) #ph-code-log-drawer {
   --ph-bg-elevated: var(--bg);
-  --ph-bg-console: color-mix(in srgb, var(--bg-panel) 72%, var(--bg) 28%);
+  --ph-bg-console: color-mix(in srgb, var(--bg-panel) 78%, var(--bg) 22%);
+  --ph-bg-console-bar: color-mix(in srgb, var(--bg-panel) 92%, var(--bg) 8%);
   --ph-hover: color-mix(in srgb, var(--text-bright, var(--text)) 4.5%, transparent);
   --ph-active: color-mix(in srgb, var(--text-bright, var(--text)) 8%, transparent);
   --ph-border: color-mix(in srgb, var(--text-bright, var(--text)) 10%, transparent);
@@ -40,6 +42,13 @@
   --ph-shadow-pop: 0 12px 30px color-mix(in srgb, black 16%, transparent), 0 0 0 1px var(--ph-border) inset;
   --ph-shadow-modal: 0 20px 56px color-mix(in srgb, black 22%, transparent);
   --ph-backdrop: color-mix(in srgb, black 28%, transparent);
+}
+
+/* Remove outer #content double-ring frame when Project Hub islands are shown */
+body.ph-active #content {
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 #project-hub-main [hidden],
@@ -109,17 +118,17 @@
 .ph-tnum { font-variant-numeric: tabular-nums; }
 .ph-mono { font-family: var(--font-mono); }
 
-/* ---------- Strip Running Badge ---------- */
+/* ---------- Strip Running Badge (outside #project-hub-main, must use global tokens) ---------- */
 #ph-strip-badge {
   position: absolute;
-  top: -1px;
-  right: -2px;
+  top: 0;
+  right: 0;
   min-width: 14px;
   height: 14px;
   padding: 0 3.5px;
   border-radius: 999px;
-  background: var(--ph-ok);
-  color: var(--bg-title);
+  background: var(--green);
+  color: var(--on-accent, var(--bg-title));
   font-size: 9.5px;
   font-weight: 700;
   line-height: 14px;
@@ -127,7 +136,38 @@
   font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 1.5px var(--bg-title);
   pointer-events: none;
-  z-index: 2;
+  z-index: 3;
+}
+
+/* Statusbar running service indicator */
+.ph-sb-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 6px;
+  margin-left: 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ph-sb-running:hover {
+  background: color-mix(in srgb, var(--text-bright, var(--text)) 7%, transparent);
+  color: var(--text-bright, var(--text));
+}
+.ph-sb-running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  flex-shrink: 0;
 }
 
 /* ---------- Floating Islands ---------- */
@@ -723,7 +763,7 @@
   justify-content: space-between;
   gap: 10px;
   border-bottom: 1px solid var(--ph-border-subtle);
-  background: color-mix(in srgb, var(--bg-panel) 55%, var(--ph-bg-console));
+  background: var(--ph-bg-console-bar);
 }
 
 .ph-console-title-group {
@@ -774,11 +814,26 @@
   word-break: break-word;
   padding: 1px 0;
 }
-.ph-log-line.stderr { color: var(--ph-err); }
-.ph-log-line.warn { color: var(--ph-warn); }
-.ph-log-line.ok { color: var(--ph-ok); }
+.ph-log-line.stderr { color: color-mix(in srgb, var(--ph-err) 82%, var(--text-bright, var(--text)) 18%); }
 .ph-log-ts { color: var(--text-dim); flex-shrink: 0; user-select: none; }
+.ph-log-lvl {
+  flex-shrink: 0;
+  font-weight: 600;
+  min-width: 40px;
+  user-select: none;
+}
+.ph-log-lvl.info { color: var(--accent); }
+.ph-log-lvl.ok { color: var(--ph-ok); }
+.ph-log-lvl.warn { color: var(--ph-warn); }
+.ph-log-lvl.err { color: var(--ph-err); }
 .ph-log-msg { flex: 1; min-width: 0; }
+.ph-log-link {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  cursor: pointer;
+}
+.ph-log-link:hover { border-bottom-style: solid; }
 
 .ph-console-empty {
   height: 100%;
@@ -1062,6 +1117,7 @@
   position: relative;
   display: inline-flex;
   align-items: center;
+  -webkit-app-region: no-drag;
 }
 
 .ph-top-ports-btn {
@@ -1071,6 +1127,7 @@
   color: var(--text-dim);
   font-size: 11.5px;
   gap: 4px;
+  -webkit-app-region: no-drag;
 }
 .ph-top-ports-btn:hover { background: var(--ph-hover); color: var(--text-bright, var(--text)); }
 
@@ -1086,6 +1143,7 @@
   box-shadow: 0 0 0 1px var(--ph-border) inset;
   white-space: nowrap;
   gap: 5px;
+  -webkit-app-region: no-drag;
 }
 .ph-svc-pill-btn:hover { background: var(--ph-active); }
 
@@ -1102,6 +1160,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  -webkit-app-region: no-drag;
 }
 .ph-pop-head {
   padding: 6px 8px 8px;

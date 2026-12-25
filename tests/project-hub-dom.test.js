@@ -6,6 +6,7 @@ const { JSDOM } = require('jsdom');
 const rootDir = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(rootDir, 'renderer/index.html'), 'utf8');
 const cssSource = fs.readFileSync(path.join(rootDir, 'renderer/project-hub.css'), 'utf8');
+const stylesSource = fs.readFileSync(path.join(rootDir, 'renderer/styles.css'), 'utf8');
 const jsSource = fs.readFileSync(path.join(rootDir, 'renderer/project-hub.js'), 'utf8');
 const appSrc = fs.readFileSync(path.join(rootDir, 'renderer/app.js'), 'utf8');
 
@@ -219,6 +220,15 @@ async function test(name, fn) {
     assert.match(cssSource, /:where\(#project-hub-main,/);
     assert.match(cssSource, /theme-light-family/);
     assert.match(cssSource, /\.ph-group-members[\s\S]*max-height:\s*144px/);
+    assert.match(cssSource, /#ph-strip-badge[\s\S]*background:\s*var\(--green\)/, '#ph-strip-badge 位于工具条内必须直接引用全局 var(--green)');
+    assert.match(stylesSource, /#toolbar #ph-topbar-service[\s\S]*-webkit-app-region:\s*no-drag/, 'styles.css 必须放行 #ph-topbar-service no-drag');
+    assert.match(cssSource, /\.ph-svc-anchor[\s\S]*-webkit-app-region:\s*no-drag/);
+    assert.match(cssSource, /\.ph-top-ports-btn[\s\S]*-webkit-app-region:\s*no-drag/);
+    assert.match(cssSource, /\.ph-svc-pill-btn[\s\S]*-webkit-app-region:\s*no-drag/);
+    assert.equal(/--ph-bg-console:\s*var\(--code-bg/.test(cssSource), false, '深色终端底色不得引用偏亮的 --code-bg');
+    assert.match(cssSource, /body\.ph-active #content[\s\S]*box-shadow:\s*none/);
+    assert.ok(html.indexOf('id="ph-topbar-service"') > html.indexOf('id="navigation-forward"'), '#ph-topbar-service 应靠右侧主题/设置区放置');
+    assert.ok(html.indexOf('id="ph-topbar-service"') < html.indexOf('id="btn-theme"'));
     assert.match(appSrc, /hasProjectHub && sideTool === 'launch'/);
     assert.match(appSrc, /getDevProjects:\s*\(\)\s*=>\s*knownDevProjects\(\)/);
   });
@@ -260,10 +270,10 @@ async function test(name, fn) {
     f.qa('[data-ph-scope="groups"]')[0].click();
     await wait(() => !!f.q('ph-group-members'));
     assert.equal(f.q('ph-group-members').hidden, false);
-    assert.equal(f.qa('.ph-group-tabs-inline').length, 0, '成员展开时不得重复显示成员 Tab');
+    assert.equal(f.qa('.ph-group-tabs-inline').length, 1, '成员展开时日志工具栏同步展示单行成员切换标签');
     f.q('ph-grp-toggle-members').click();
     await wait(() => f.q('ph-group-members').hidden === true);
-    assert.equal(f.qa('.ph-group-tabs-inline').length, 1, '收起成员后日志工具栏出现紧凑切换');
+    assert.equal(f.qa('.ph-group-tabs-inline').length, 1, '收起成员后保留紧凑切换');
     f.q('ph-grp-stop-all').click();
     await wait(() => f.calls.stop.length === 1 && f.q('ph-toast-wrap').textContent.includes('跳过 1 项外部进程'));
     assert.deepEqual(f.calls.stop, ['ent-admin']);
@@ -464,6 +474,54 @@ async function test(name, fn) {
       await f.w.ProjectHub.show();
       await wait(() => f.q('ph-console-body') && f.q('ph-console-body').textContent.includes('VITE ready in 400ms'));
       assert.doesNotMatch(f.q('ph-main-island').textContent, /终端日志\s*0\s*行/, '首屏不得因 stale selectedEntryId 显示 0 行');
+    } finally { f.close(); }
+  });
+
+  await test('P1/P2 回归：日志级别拆分不把 WARN 染红、URL 安全链接化、无 note 兜底、body.ph-active 与状态栏运行计数', async () => {
+    const f = makeFixture({
+      hubData: { version: 1, scanRoots: [], maxDepth: 3, excludeRules: [], projects: [], groups: [], updatedAt: 0 },
+      launchCfg: {
+        apiOrigins: [],
+        keepOnExit: true,
+        entries: [
+          { id: 'ent-raw', name: 'Legacy Service', command: 'node app.js', cwd: 'D:\\work\\svc-alpha', port: 9001 },
+        ],
+      },
+      launchStatus: {
+        'ent-raw': { alive: true, processAlive: true, by: 'proc', ownership: 'owned', canStop: true, pid: 5511 },
+      },
+      portsList: [],
+    });
+    const opened = [];
+    f.w.myIDE.launch.openUrl = (u) => opened.push(u);
+    f.w.myIDE.launch.logs = async () => ({
+      records: [
+        { ts: Date.now(), stream: 'stderr', text: 'WARNING slow query <script>alert(1)</script> http://127.0.0.1:9001/docs?a=1&b=2' },
+        { ts: Date.now(), stream: 'stdout', text: 'INFO server listening http://127.0.0.1:9001' },
+      ],
+    });
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => !!f.q('ph-console-body') && f.qa('.ph-log-lvl').length === 2);
+      assert.equal(f.w.document.body.classList.contains('ph-active'), true);
+      const warnLine = f.qa('.ph-log-line')[0];
+      assert.equal(warnLine.classList.contains('stderr'), false, 'stderr 中的 WARN 行不得染红');
+      assert.ok(warnLine.querySelector('.ph-log-lvl.warn'));
+      assert.match(warnLine.querySelector('.ph-log-msg').textContent, /^slow query/, 'WARNING 前缀必须完整剥离，不得残留 ING');
+      assert.equal(f.q('ph-console-body').querySelector('script'), null, '日志必须先转义防止 XSS');
+      const link = warnLine.querySelector('.ph-log-link');
+      assert.ok(link, '日志 URL 必须渲染为可点击链接');
+      link.click();
+      assert.equal(opened[0], 'http://127.0.0.1:9001/docs?a=1&b=2');
+
+      const sub = f.q('ph-nav-scroll').querySelector('.ph-nav-item-sub');
+      assert.ok(sub && sub.textContent.trim().length > 0 && !sub.textContent.includes('node app.js'), '无 note 历史条目应显示兜底副标题且不倾倒原命令');
+
+      assert.equal(f.q('ph-sb-running').hidden, false);
+      assert.match(f.q('ph-sb-running').textContent, /1 个服务运行中/);
+
+      f.w.ProjectHub.hide();
+      assert.equal(f.w.document.body.classList.contains('ph-active'), false);
     } finally { f.close(); }
   });
 
