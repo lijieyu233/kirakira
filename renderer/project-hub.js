@@ -36,6 +36,8 @@ const ProjectHub = (() => {
     arrowDown: '<svg class="ic ph-ic-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.4M4.4 9.2L8 12.8l3.6-3.6"/></svg>',
     listIcon: '<svg class="ic ph-ic-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 4.2h10.4M2.8 8h10.4M2.8 11.8h10.4"/></svg>',
     gridIcon: '<svg class="ic ph-ic-sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.6" height="4.6" rx="1"/><rect x="8.9" y="2.5" width="4.6" height="4.6" rx="1"/><rect x="2.5" y="8.9" width="4.6" height="4.6" rx="1"/><rect x="8.9" y="8.9" width="4.6" height="4.6" rx="1"/></svg>',
+    expand: '<svg class="ic ph-ic-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"/></svg>',
+    shrink: '<svg class="ic ph-ic-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 6.5h-4v-4M9.5 6.5L14 2M2.5 9.5h4v4M6.5 9.5L2 14"/></svg>',
   };
 
   function readSavedLayout() {
@@ -53,15 +55,14 @@ const ProjectHub = (() => {
     loadError: '',
     scanning: false,
     layoutMode: readSavedLayout(), // 'list' | 'cards'
-    cardDetailOpen: false,
+    drawerOpen: false,
+    drawerExpanded: false,
     scope: 'all', // 'all' | 'running' | 'groups'
     query: '',
-    selectedType: 'project', // 'project' | 'group'
     selectedId: null,
     selectedEntryId: null,
     kbId: null,
-    groupLogEntryId: null,
-    groupMembersCollapsed: false,
+    collapsedGroups: new Set(),
     editingNote: false,
     urlMenuOpen: false,
     logFilter: '',
@@ -903,10 +904,32 @@ const ProjectHub = (() => {
     } catch { return ''; }
   }
 
+  function groupOfEntry(entryId) {
+    if (!entryId) return null;
+    return state.hub.groups.find((g) => groupMembers(g).some((m) => m.entry.id === entryId)) || null;
+  }
+
+  function firstGroupMember() {
+    for (const g of state.hub.groups) {
+      const members = groupMembers(g);
+      if (members.length) return members[0];
+    }
+    return null;
+  }
+
+  function ensureValidGroupSelection() {
+    if (state.scope !== 'groups') return;
+    if (state.selectedEntryId && groupOfEntry(state.selectedEntryId)) return;
+    const first = firstGroupMember();
+    if (first && first.project) {
+      state.selectedId = first.project.id;
+      state.selectedEntryId = first.entry.id;
+    }
+  }
+
   function selectProject(projId, opts = {}) {
     const p = findProjectById(projId);
     if (!p) return;
-    state.selectedType = 'project';
     state.selectedId = p.id;
     state.kbId = p.id;
     const entries = entriesForProject(p);
@@ -917,45 +940,35 @@ const ProjectHub = (() => {
     state.logPinned = true;
     if (opts.openList) {
       state.layoutMode = 'list';
-      state.cardDetailOpen = false;
-    } else if (opts.cardDetail) {
-      state.cardDetailOpen = true;
+      state.drawerOpen = false;
+      state.drawerExpanded = false;
+    } else if (opts.openDrawer) {
+      state.drawerOpen = true;
     }
-    renderAll();
+    if (state.layoutMode === 'cards') {
+      renderNav();
+      renderCardsGrid();
+      renderCardDrawer();
+    } else {
+      renderAll();
+    }
     if (state.selectedEntryId) {
-      refreshLogsFor(state.selectedEntryId).then(() => { if (state.visible) renderMain(); });
-    }
-    syncPolling();
-  }
-
-  function selectGroup(groupId, opts = {}) {
-    const g = state.hub.groups.find((x) => x.id === groupId);
-    if (!g) return;
-    state.selectedType = 'group';
-    state.selectedId = g.id;
-    state.kbId = g.id;
-    const members = groupMembers(g);
-    state.groupLogEntryId = opts.entryId || (members[0] ? members[0].entry.id : null);
-    state.logFilter = '';
-    state.logPinned = true;
-    if (opts.openList) {
-      state.layoutMode = 'list';
-      state.cardDetailOpen = false;
-    } else if (opts.cardDetail) {
-      state.cardDetailOpen = true;
-    }
-    renderAll();
-    if (state.groupLogEntryId) {
-      refreshLogsFor(state.groupLogEntryId).then(() => { if (state.visible) renderMain(); });
+      refreshLogsFor(state.selectedEntryId).then(() => {
+        if (!state.visible) return;
+        if (state.layoutMode === 'cards') renderCardDrawer();
+        else renderMain();
+      });
     }
     syncPolling();
   }
 
   function setLayoutMode(mode) {
     state.layoutMode = mode === 'cards' ? 'cards' : 'list';
-    state.cardDetailOpen = false;
+    state.drawerOpen = false;
+    state.drawerExpanded = false;
     try { if (typeof localStorage !== 'undefined') localStorage.setItem(LAYOUT_KEY, state.layoutMode); } catch {}
     state.urlMenuOpen = false;
+    ensureValidGroupSelection();
     renderAll();
   }
 
@@ -1007,16 +1020,13 @@ const ProjectHub = (() => {
     root.querySelectorAll('[data-ph-scope]').forEach((b) => {
       b.addEventListener('click', () => {
         state.scope = b.dataset.phScope;
-        if (state.scope === 'groups' && state.selectedType !== 'group' && state.hub.groups.length) {
-          selectGroup(state.hub.groups[0].id);
-          return;
-        }
-        if (state.scope !== 'groups' && state.selectedType === 'group') {
-          const first = orderedProjects()[0];
-          state.selectedType = 'project';
-          state.selectedId = first ? first.id : null;
-        }
+        ensureValidGroupSelection();
         renderAll();
+        if (state.scope === 'groups' && state.selectedEntryId) {
+          refreshLogsFor(state.selectedEntryId).then(() => {
+            if (state.visible && state.layoutMode === 'list') renderMain();
+          });
+        }
       });
     });
     $('ph-btn-scan-settings')?.addEventListener('click', openRootsModal);
@@ -1050,27 +1060,84 @@ const ProjectHub = (() => {
     const q = state.query.trim().toLowerCase();
 
     if (state.scope === 'groups') {
-      const groups = state.hub.groups.filter((g) => !q || String(g.name || '').toLowerCase().includes(q));
+      const groups = state.hub.groups;
       let html = groups.map((g) => {
-        const members = groupMembers(g);
-        const run = members.filter((m) => m.entry.status === 'running' || m.entry.status === 'starting').length;
-        const active = state.selectedType === 'group' && state.selectedId === g.id;
-        return `<button class="ph-nav-item ${active ? 'active' : ''}" type="button" data-ph-select-group="${esc(g.id)}">
-          <span class="ph-status-dot ${run > 0 ? 'run' : 'idle'}"></span>
-          <span class="ph-nav-item-body">
-            <span class="ph-nav-item-top">
-              <span class="ph-nav-item-title">${esc(g.name)}</span>
-              <span class="ph-nav-item-right"><span class="ph-nav-port ph-tnum">${run}/${members.length}</span></span>
+        const allMembers = groupMembers(g);
+        const members = q ? allMembers.filter((m) => (
+          String(g.name || '').toLowerCase().includes(q) ||
+          groupMemberLabel(m).toLowerCase().includes(q) ||
+          String(m.entry.command || '').toLowerCase().includes(q) ||
+          String(m.entry.port || '').includes(q)
+        )) : allMembers;
+        if (q && !members.length && !String(g.name || '').toLowerCase().includes(q)) return '';
+        const run = allMembers.filter((m) => m.entry.status === 'running' || m.entry.status === 'starting').length;
+        const collapsed = state.collapsedGroups.has(g.id);
+        return `<div class="ph-tree-group ${collapsed ? 'collapsed' : ''}">
+          <div class="ph-tree-group-head" data-ph-toggle-grp="${esc(g.id)}">
+            <span class="ph-tree-chev">${ICONS.chevDown}</span>
+            <span class="ph-tree-group-name">${esc(g.name)}</span>
+            <span class="ph-tree-group-cnt ph-tnum ${run > 0 ? 'run' : ''}">${run}/${allMembers.length}</span>
+            <span class="ph-tree-group-acts">
+              <button class="ph-tree-mini-btn play" type="button" data-ph-grp-start="${esc(g.id)}" title="全部启动" aria-label="全部启动">${ICONS.play}</button>
+              <button class="ph-tree-mini-btn stop" type="button" data-ph-grp-stop="${esc(g.id)}" title="全部停止" aria-label="全部停止">${ICONS.stop}</button>
+              <button class="ph-tree-mini-btn" type="button" data-ph-grp-edit="${esc(g.id)}" title="编辑项目组" aria-label="编辑项目组">${ICONS.edit}</button>
             </span>
-            <span class="ph-nav-item-sub">${members.length} 个服务${run > 0 ? ` · ${run} 运行中` : ''}</span>
-          </span>
-        </button>`;
-      }).join('');
-      if (!groups.length) html = '<div class="ph-nav-empty">暂无项目组</div>';
+          </div>
+          <div class="ph-tree-children">
+            ${members.length ? members.map((m) => {
+              const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
+              const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
+              const active = state.selectedEntryId === m.entry.id;
+              return `<div class="ph-tree-child ${active ? 'active' : ''}" role="button" tabindex="0" data-ph-pick-member="${esc(m.project ? m.project.id : '')}|${esc(m.entry.id)}">
+                <span class="ph-status-dot ${cls}"></span>
+                <span class="ph-tree-child-name">${esc(groupMemberLabel(m))}</span>
+                ${m.entry.port ? `<span class="ph-nav-port ph-tnum ${cls}">:${m.entry.port}</span>` : ''}
+              </div>`;
+            }).join('') : '<div class="ph-tree-empty">暂无成员服务</div>'}
+          </div>
+        </div>`;
+      }).filter(Boolean).join('');
+      if (!groups.length || !html) {
+        html = `<div class="ph-nav-empty">${q ? '没有匹配的项目组' : '暂无项目组'}</div>`;
+      }
       html += `<button id="ph-btn-new-group" class="ph-new-group-btn" type="button">${ICONS.plus}<span>新建项目组</span></button>`;
       scroll.innerHTML = html;
-      scroll.querySelectorAll('[data-ph-select-group]').forEach((b) => {
-        b.addEventListener('click', () => selectGroup(b.dataset.phSelectGroup));
+
+      scroll.querySelectorAll('[data-ph-toggle-grp]').forEach((el) => {
+        el.addEventListener('click', (ev) => {
+          if (ev.target.closest('[data-ph-grp-start],[data-ph-grp-stop],[data-ph-grp-edit]')) return;
+          const gid = el.dataset.phToggleGrp;
+          if (state.collapsedGroups.has(gid)) state.collapsedGroups.delete(gid);
+          else state.collapsedGroups.add(gid);
+          renderNav();
+        });
+      });
+      scroll.querySelectorAll('[data-ph-grp-start]').forEach((b) => b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const g = state.hub.groups.find((x) => x.id === b.dataset.phGrpStart);
+        if (g) startGroup(g);
+      }));
+      scroll.querySelectorAll('[data-ph-grp-stop]').forEach((b) => b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const g = state.hub.groups.find((x) => x.id === b.dataset.phGrpStop);
+        if (g) stopGroup(g);
+      }));
+      scroll.querySelectorAll('[data-ph-grp-edit]').forEach((b) => b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const g = state.hub.groups.find((x) => x.id === b.dataset.phGrpEdit);
+        if (g) openGroupModal(g);
+      }));
+      scroll.querySelectorAll('[data-ph-pick-member]').forEach((el) => {
+        const pick = () => {
+          const [pid, eid] = el.dataset.phPickMember.split('|');
+          const hit = findEntryById(eid);
+          const targetPid = pid || (hit && hit.project && hit.project.id) || '';
+          if (targetPid) selectProject(targetPid, { entryId: eid });
+        };
+        el.addEventListener('click', pick);
+        el.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); }
+        });
       });
       $('ph-btn-new-group')?.addEventListener('click', () => openGroupModal(null));
       return;
@@ -1089,7 +1156,7 @@ const ProjectHub = (() => {
 
     scroll.innerHTML = items.map((p) => {
       const st = projectStatus(p);
-      const active = state.selectedType === 'project' && state.selectedId === p.id;
+      const active = state.selectedId === p.id;
       const kb = state.kbId === p.id;
       const primary = st.entry;
       const runCnt = st.entries.filter((e) => e.status === 'running' || e.status === 'starting').length;
@@ -1146,12 +1213,8 @@ const ProjectHub = (() => {
   function renderMain() {
     const host = $('ph-main-island');
     if (!host) return;
-    if (state.layoutMode === 'cards' && !state.cardDetailOpen) {
+    if (state.layoutMode === 'cards') {
       renderCardsView(host);
-      return;
-    }
-    if (state.selectedType === 'group') {
-      renderGroupView(host);
       return;
     }
     const p = findProjectById(state.selectedId) || orderedProjects()[0] || null;
@@ -1168,7 +1231,7 @@ const ProjectHub = (() => {
       return;
     }
     state.selectedId = p.id;
-    renderProjectDetail(host, p);
+    renderDetailInto(host, p, { isDrawer: false });
   }
 
   function renderLogLines(lines) {
@@ -1208,27 +1271,31 @@ const ProjectHub = (() => {
     });
   }
 
-  function renderProjectDetail(host, p) {
+  function renderDetailInto(container, p, opts = {}) {
+    if (!container || !p) return;
+    const isDrawer = Boolean(opts.isDrawer);
     const st = projectStatus(p);
     const entry = st.entries.find((e) => e.id === state.selectedEntryId) || st.entries[0] || null;
     if (entry) state.selectedEntryId = entry.id;
     const isExt = entry ? (entry.status === 'running' && entry.ownership === 'external') : Boolean(st.extPort);
+    const smCls = isDrawer ? ' ph-btn-sm' : '';
+    const grpTag = (!isDrawer && state.scope === 'groups' && entry) ? groupOfEntry(entry.id) : null;
 
     let actions = '';
     if (entry) {
       if (entry.status === 'running' && entry.ownership === 'owned') {
-        actions += `<button id="ph-act-stop" class="ph-btn ph-btn-danger-soft" type="button">${ICONS.stop}<span>停止</span></button>`;
-        actions += `<button id="ph-act-restart" class="ph-btn ph-btn-subtle" type="button">${ICONS.restart}<span>重启</span></button>`;
+        actions += `<button id="ph-act-stop" class="ph-btn ph-btn-danger-soft${smCls}" type="button">${ICONS.stop}<span>停止</span></button>`;
+        actions += `<button id="ph-act-restart" class="ph-btn ph-btn-subtle${smCls}" type="button">${ICONS.restart}<span>重启</span></button>`;
       } else if (isExt) {
-        actions += `<button id="ph-act-ports" class="ph-btn ph-btn-danger-soft" type="button">${ICONS.port}<span>查看端口</span></button>`;
+        actions += `<button id="ph-act-ports" class="ph-btn ph-btn-danger-soft${smCls}" type="button">${ICONS.port}<span>查看端口</span></button>`;
       } else {
-        actions += `<button id="ph-act-start" class="ph-btn ph-btn-primary" type="button">${ICONS.play}<span>${entry.status === 'exited' ? '重试启动' : '启动'}</span></button>`;
+        actions += `<button id="ph-act-start" class="ph-btn ph-btn-primary${smCls}" type="button">${ICONS.play}<span>${entry.status === 'exited' ? '重试启动' : '启动'}</span></button>`;
       }
-      if (p.path) actions += `<button id="ph-act-code" class="ph-btn ph-btn-subtle" type="button">${ICONS.code}<span>打开代码</span></button>`;
+      if (p.path) actions += `<button id="ph-act-code" class="ph-btn ph-btn-subtle${smCls}" type="button">${ICONS.code}<span>${isDrawer ? '代码' : '打开代码'}</span></button>`;
       if (entry.url) {
         if (entry.extraUrls.length) {
           actions += `<div class="ph-split-wrap">
-            <button class="ph-btn ph-btn-subtle ph-split-main" type="button" data-ph-open-url="${esc(entry.url)}">${ICONS.ext}<span>打开页面</span></button>
+            <button class="ph-btn ph-btn-subtle${smCls} ph-split-main" type="button" data-ph-open-url="${esc(entry.url)}">${ICONS.ext}<span>打开页面</span></button>
             <button id="ph-btn-url-menu" class="ph-split-arrow" type="button" title="更多地址">${ICONS.chevDown}</button>
             ${state.urlMenuOpen ? `<div class="ph-dropdown-menu">
               <button class="ph-menu-item" type="button" data-ph-open-url="${esc(entry.url)}"><span>主入口页面</span><span class="ph-menu-hint">${entry.port ? `:${entry.port}` : ''}</span></button>
@@ -1236,12 +1303,12 @@ const ProjectHub = (() => {
             </div>` : ''}
           </div>`;
         } else {
-          actions += `<button class="ph-btn ph-btn-subtle" type="button" data-ph-open-url="${esc(entry.url)}">${ICONS.ext}<span>打开页面</span></button>`;
+          actions += `<button class="ph-btn ph-btn-subtle${smCls}" type="button" data-ph-open-url="${esc(entry.url)}">${ICONS.ext}<span>打开页面</span></button>`;
         }
       }
-      actions += `<button id="ph-act-edit" class="ph-btn ph-btn-ghost" type="button" title="编辑配置">${ICONS.edit}<span>编辑</span></button>`;
+      actions += `<button id="ph-act-edit" class="ph-btn ph-btn-ghost${smCls}" type="button" title="编辑配置">${ICONS.edit}<span>编辑</span></button>`;
     } else if (p.path) {
-      actions += `<button id="ph-act-code" class="ph-btn ph-btn-subtle" type="button">${ICONS.code}<span>打开代码</span></button>`;
+      actions += `<button id="ph-act-code" class="ph-btn ph-btn-subtle${smCls}" type="button">${ICONS.code}<span>${isDrawer ? '代码' : '打开代码'}</span></button>`;
     }
 
     const noteHtml = state.editingNote
@@ -1329,28 +1396,45 @@ const ProjectHub = (() => {
       </div>`;
     }
 
-    const backBtn = (state.layoutMode === 'cards' && state.cardDetailOpen)
-      ? `<button id="ph-card-back" class="ph-btn ph-btn-ghost ph-btn-sm ph-card-back" type="button" title="返回卡片总览">${ICONS.back}<span>返回</span></button>`
-      : '';
-
-    host.innerHTML = `<div class="ph-view-pane">
-      <div class="ph-compact-header">
-        <div class="ph-header-row-1">
-          <div class="ph-title-cluster">
-            ${backBtn}
-            <h1 class="ph-detail-title">${esc(p.name)}</h1>
-            <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
+    if (isDrawer) {
+      container.innerHTML = `
+        <div class="ph-drawer-head">
+          <div class="ph-drawer-row-1">
+            <div class="ph-drawer-title-wrap">
+              <h2 class="ph-drawer-title">${esc(p.name)}</h2>
+              <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
+            </div>
+            <div class="ph-drawer-tools-right">
+              <button id="ph-drawer-expand" class="ph-icon-btn" type="button" title="${state.drawerExpanded ? '还原宽度' : '放大日志'}" aria-label="${state.drawerExpanded ? '还原宽度' : '放大日志'}">${state.drawerExpanded ? ICONS.shrink : ICONS.expand}</button>
+              <button id="ph-drawer-close" class="ph-icon-btn" type="button" title="关闭" aria-label="关闭">${ICONS.close}</button>
+            </div>
           </div>
-          <div class="ph-header-actions">${actions}</div>
+          <div class="ph-drawer-row-2">${actions}</div>
+          <div class="ph-drawer-row-3">${row2.join('')}</div>
         </div>
-        <div class="ph-header-row-2">${row2.join('')}</div>
-      </div>
-      ${multiBar}
-      ${extStrip}
-      ${block2}
-    </div>`;
+        ${multiBar}
+        ${extStrip}
+        ${block2}`;
+    } else {
+      container.innerHTML = `<div class="ph-view-pane">
+        <div class="ph-compact-header">
+          <div class="ph-header-row-1">
+            <div class="ph-title-cluster">
+              <h1 class="ph-detail-title">${esc(p.name)}</h1>
+              ${grpTag ? `<span class="ph-detail-group-tag">${esc(grpTag.name)}</span>` : ''}
+              <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
+            </div>
+            <div class="ph-header-actions">${actions}</div>
+          </div>
+          <div class="ph-header-row-2">${row2.join('')}</div>
+        </div>
+        ${multiBar}
+        ${extStrip}
+        ${block2}
+      </div>`;
+    }
 
-    bindDetailEvents(p, entry, st.extPort);
+    bindDetailEvents(container, p, entry, st.extPort, isDrawer);
   }
 
   async function openProjectCode(projectPath) {
@@ -1362,11 +1446,18 @@ const ProjectHub = (() => {
     }
   }
 
-  function bindDetailEvents(p, entry, extPort) {
-    $('ph-card-back')?.addEventListener('click', () => {
-      state.cardDetailOpen = false;
+  function bindDetailEvents(container, p, entry, extPort, isDrawer) {
+    const refreshDetail = () => (isDrawer ? renderCardDrawer() : renderMain());
+    $('ph-drawer-close')?.addEventListener('click', () => {
+      state.drawerOpen = false;
+      state.drawerExpanded = false;
       state.urlMenuOpen = false;
-      renderAll();
+      renderCardsGrid();
+      renderCardDrawer();
+    });
+    $('ph-drawer-expand')?.addEventListener('click', () => {
+      state.drawerExpanded = !state.drawerExpanded;
+      renderCardDrawer();
     });
     $('ph-act-start')?.addEventListener('click', () => startEntry(entry));
     $('ph-act-stop')?.addEventListener('click', () => stopOwnedEntry(entry));
@@ -1383,14 +1474,14 @@ const ProjectHub = (() => {
     $('ph-btn-url-menu')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       state.urlMenuOpen = !state.urlMenuOpen;
-      renderMain();
+      refreshDetail();
     });
     $('ph-act-copy-cmd')?.addEventListener('click', () => flashCopy('cmd', entry.command));
     $('ph-act-copy-path')?.addEventListener('click', () => flashCopy('path', p.path));
 
     $('ph-note-btn')?.addEventListener('click', () => {
       state.editingNote = true;
-      renderMain();
+      refreshDetail();
       const ni = $('ph-note-input');
       ni?.focus();
       ni?.select();
@@ -1406,28 +1497,30 @@ const ProjectHub = (() => {
       };
       noteInp.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') saveNote();
-        if (ev.key === 'Escape') { state.editingNote = false; renderMain(); }
+        if (ev.key === 'Escape') { state.editingNote = false; refreshDetail(); }
       });
       noteInp.addEventListener('blur', saveNote);
     }
 
-    $('ph-main-island')?.querySelectorAll('[data-ph-pick-entry]').forEach((b) => {
+    container.querySelectorAll('[data-ph-pick-entry]').forEach((b) => {
       b.addEventListener('click', async () => {
         state.selectedEntryId = b.dataset.phPickEntry;
         state.logFilter = '';
         state.logPinned = true;
         await refreshLogsFor(state.selectedEntryId);
-        renderMain();
+        if (state.layoutMode === 'cards') renderCardsGrid();
+        else renderNav();
+        refreshDetail();
       });
     });
     $('ph-btn-add-to-proj')?.addEventListener('click', () => openNewServiceModal(p));
 
-    $('ph-main-island')?.querySelectorAll('button[data-ph-open-url]').forEach((b) => {
+    container.querySelectorAll('button[data-ph-open-url]').forEach((b) => {
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
         state.urlMenuOpen = false;
         openExternalUrl(entry && entry.raw, b.dataset.phOpenUrl);
-        renderMain();
+        refreshDetail();
       });
     });
 
@@ -1440,7 +1533,7 @@ const ProjectHub = (() => {
       if (!entry) return;
       if (L() && typeof L().clearLogs === 'function') await L().clearLogs(entry.id);
       state.logsByEntryId[entry.id] = [];
-      renderMain();
+      refreshDetail();
     });
     $('ph-act-copy-logs')?.addEventListener('click', () => {
       if (!entry) return;
@@ -1449,7 +1542,7 @@ const ProjectHub = (() => {
     wireNonStealingLog('ph-console-body', 'ph-jump-bottom');
 
     // Onboarding
-    $('ph-main-island')?.querySelectorAll('[data-ph-adopt],[data-ph-adopt-start]').forEach((b) => {
+    container.querySelectorAll('[data-ph-adopt],[data-ph-adopt-start]').forEach((b) => {
       b.addEventListener('click', () => {
         const startNow = b.hasAttribute('data-ph-adopt-start');
         const idx = Number(startNow ? b.dataset.phAdoptStart : b.dataset.phAdopt);
@@ -1460,7 +1553,7 @@ const ProjectHub = (() => {
       if (!PH() || typeof PH().analyzeLaunch !== 'function') return;
       state.aiLoadingFor = p.id;
       state.aiErrorByProj[p.id] = '';
-      renderMain();
+      refreshDetail();
       try {
         const res = await PH().analyzeLaunch(p.path);
         const data = res && res.suggestion ? res.suggestion : (res && res.command ? res : null);
@@ -1470,7 +1563,7 @@ const ProjectHub = (() => {
         state.aiErrorByProj[p.id] = String(err && err.message || err);
       } finally {
         state.aiLoadingFor = null;
-        renderMain();
+        refreshDetail();
       }
     });
     $('ph-btn-adopt-ai')?.addEventListener('click', async () => {
@@ -1500,7 +1593,7 @@ const ProjectHub = (() => {
     });
     $('ph-btn-dismiss-ai')?.addEventListener('click', () => {
       delete state.aiResultByProj[p.id];
-      renderMain();
+      refreshDetail();
     });
     $('ph-btn-manual-cfg')?.addEventListener('click', () => openNewServiceModal(p));
   }
@@ -1515,143 +1608,96 @@ const ProjectHub = (() => {
     return pName;
   }
 
-  /* ---------- Render Project Group (Bounded + Collapsible Members, Zero Duplicate Tabs) ---------- */
-  function renderGroupView(host) {
-    const grp = state.hub.groups.find((g) => g.id === state.selectedId) || state.hub.groups[0] || null;
-    if (!grp) {
-      host.innerHTML = `<div class="ph-console-empty">
-        <span>暂无项目组</span>
-        <button id="ph-grp-empty-new" class="ph-btn ph-btn-primary" type="button">${ICONS.plus}<span>新建项目组</span></button>
-      </div>`;
-      $('ph-grp-empty-new')?.addEventListener('click', () => openGroupModal(null));
-      return;
+  /* ---------- Render Full-Width Card Grid Mode (Group Sections + Right Slide-In Drawer) ---------- */
+  function renderCardHtmlForProject(p) {
+    const st = projectStatus(p);
+    const primary = st.entry;
+    const runCnt = st.entries.filter((e) => e.status === 'running' || e.status === 'starting').length;
+    const rightText = st.entries.length > 1 ? `${runCnt}/${st.entries.length}` : (st.port ? `:${st.port}` : '');
+    const noteText = projectSubtitle(p, st);
+    const selected = state.drawerOpen && state.selectedId === p.id;
+
+    let leftBtn = '';
+    if (!primary && !st.extPort) {
+      leftBtn = `<button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-card-setup="${esc(p.id)}">去配置</button>`;
+    } else if (st.key === 'ext') {
+      leftBtn = `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-ports="1" style="color:var(--ph-warn)">查看端口</button>`;
+    } else if (primary && primary.status === 'running' && primary.ownership === 'owned') {
+      leftBtn = `<button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-stop="${esc(primary.id)}">${ICONS.stop}<span>停止</span></button>`;
+    } else if (primary) {
+      leftBtn = `<button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-start="${esc(primary.id)}">${ICONS.play}<span>${primary.status === 'exited' ? '重试' : '启动'}</span></button>`;
     }
-    const members = groupMembers(grp);
-    const run = members.filter((m) => m.entry.status === 'running' || m.entry.status === 'starting').length;
-    const activeM = members.find((m) => m.entry.id === state.groupLogEntryId) || members[0] || null;
-    if (activeM) state.groupLogEntryId = activeM.entry.id;
-    const collapsed = state.groupMembersCollapsed;
-    const logs = activeM ? (state.logsByEntryId[activeM.entry.id] || []) : [];
-    const backBtn = (state.layoutMode === 'cards' && state.cardDetailOpen)
-      ? `<button id="ph-card-back" class="ph-btn ph-btn-ghost ph-btn-sm ph-card-back" type="button" title="返回卡片总览">${ICONS.back}<span>返回</span></button>`
-      : '';
-    const noteRow = grp.note
-      ? `<div class="ph-header-row-2"><span style="font-size:12.5px;color:var(--text)">${esc(grp.note)}</span></div>`
-      : '';
-    const consoleLeft = collapsed
-      ? `<div class="ph-group-tabs-inline">${members.map((m) => {
-          const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
-          const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
-          return `<button class="ph-svc-chip ${activeM && activeM.entry.id === m.entry.id ? 'active' : ''}" type="button" data-ph-grp-pick="${esc(m.entry.id)}">
-            <span class="ph-status-dot ${cls}"></span>
-            <span>${esc(groupMemberLabel(m))}</span>
-          </button>`;
-        }).join('')}</div>`
-      : `<div class="ph-console-title-group">
-          <span style="color:var(--text-bright, var(--text));font-weight:500">终端日志${activeM ? ` · ${esc(groupMemberLabel(activeM))}` : ''}</span>
-          <span class="ph-tnum">${logs.length} 行</span>
-        </div>`;
 
-    host.innerHTML = `<div class="ph-view-pane">
-      <div class="ph-compact-header">
-        <div class="ph-header-row-1">
-          <div class="ph-title-cluster">
-            ${backBtn}
-            <h1 class="ph-detail-title">${esc(grp.name)}</h1>
-            <span class="ph-status-inline ${run > 0 ? 'run' : ''}"><span class="ph-status-dot ${run > 0 ? 'run' : 'idle'}"></span><span class="ph-tnum">${run}/${members.length} 运行中</span></span>
+    return `<div class="ph-proj-card ${st.key} ${state.kbId === p.id ? 'ph-kb-focus' : ''} ${selected ? 'selected' : ''}" data-ph-card="${esc(p.id)}" tabindex="0" role="button">
+      <div>
+        <div class="ph-card-head">
+          <div class="ph-card-title-wrap">
+            <span class="ph-status-dot ${st.key}"></span>
+            <span class="ph-card-title">${esc(p.name)}</span>
           </div>
-          <div class="ph-header-actions">
-            <button id="ph-grp-start-all" class="ph-btn ph-btn-primary" type="button">${ICONS.play}<span>全部启动</span></button>
-            <button id="ph-grp-stop-all" class="ph-btn ph-btn-danger-soft" type="button" data-ph-group-stop="${esc(grp.id)}">${ICONS.stop}<span>全部停止</span></button>
-            <button id="ph-grp-edit" class="ph-btn ph-btn-ghost" type="button">${ICONS.edit}<span>编辑</span></button>
-          </div>
+          ${rightText ? `<span class="ph-card-port ph-tnum">${esc(rightText)}</span>` : ''}
         </div>
-        ${noteRow}
-      </div>
-
-      <div id="ph-group-members" class="ph-group-members" ${collapsed ? 'hidden' : ''}>
-        ${members.map((m) => {
-          const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
-          const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
-          const label = m.entry.status === 'running' ? (isExt ? '外部进程' : '运行中') : m.entry.status === 'exited' ? '异常退出' : '未运行';
-          return `<div class="ph-member-row ${activeM && activeM.entry.id === m.entry.id ? 'active' : ''}" data-ph-grp-pick="${esc(m.entry.id)}">
-            <div class="ph-member-name">
-              <span class="ph-status-dot ${cls}"></span>
-              <span>${esc(groupMemberLabel(m))}</span>
-            </div>
-            <div class="ph-member-port ph-tnum">${m.entry.port ? `:${m.entry.port}` : '-'}</div>
-            <div class="ph-status-inline ${cls}" style="font-size:11.5px">${label}</div>
-            <div class="ph-member-acts">
-              ${m.entry.status === 'running' && !isExt
-                ? `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-grp-stop-one="${esc(m.entry.id)}">停止</button>`
-                : isExt
-                  ? `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-grp-ports="1" style="color:var(--ph-warn)">查看端口</button>`
-                  : `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-grp-start-one="${esc(m.entry.id)}" style="color:var(--ph-ok)">启动</button>`}
-              ${m.entry.url ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(m.entry.url)}" title="打开页面">${ICONS.ext}</button>` : '<span class="ph-act-spacer"></span>'}
-            </div>
-          </div>`;
-        }).join('')}
-      </div>
-
-      <div class="ph-console-shell ph-group-console">
-        <div class="ph-console-toolbar">
-          ${consoleLeft}
-          <div class="ph-console-tools">
-            <button id="ph-grp-toggle-members" class="ph-btn ph-btn-ghost ph-btn-sm" type="button">${collapsed ? `展开成员 (${members.length})` : '收起成员'}</button>
-            ${activeM && activeM.project ? `<button id="ph-grp-open-detail" class="ph-btn ph-btn-ghost ph-btn-sm" type="button">查看详情</button>` : ''}
-          </div>
+        <div class="ph-card-body">
+          ${noteText ? `<div class="ph-card-note">${esc(noteText)}</div>` : ''}
+          <div class="ph-card-cmd" title="${esc(primary ? primary.command : '')}">${esc(primary ? primary.command : '')}</div>
         </div>
-        <div id="ph-grp-console-body" class="ph-console-body">${activeM ? renderLogLines(logs) : '<div class="ph-console-empty">此项目组暂无成员</div>'}</div>
-        <button id="ph-grp-jump-bottom" class="ph-jump-bottom" type="button" ${state.logPinned ? 'hidden' : ''}>${ICONS.arrowDown}<span>回到底部</span></button>
+      </div>
+      <div class="ph-card-foot">
+        <div>${leftBtn}</div>
+        <div class="ph-card-foot-icons">
+          ${p.path ? `<button class="ph-icon-btn" type="button" data-ph-card-code="${esc(p.path)}" title="打开代码">${ICONS.code}</button>` : ''}
+          ${primary && primary.url ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(primary.url)}" title="打开页面">${ICONS.ext}</button>` : ''}
+          ${primary ? `<button class="ph-icon-btn" type="button" data-ph-card-edit="${esc(p.id)}|${esc(primary.id)}" title="编辑配置">${ICONS.edit}</button>` : ''}
+          <button class="ph-icon-btn ${selected ? 'active' : ''}" type="button" data-ph-card-logs="${esc(p.id)}" title="查看日志">${ICONS.term}</button>
+        </div>
       </div>
     </div>`;
-
-    $('ph-card-back')?.addEventListener('click', () => {
-      state.cardDetailOpen = false;
-      renderAll();
-    });
-
-    $('ph-grp-start-all')?.addEventListener('click', () => startGroup(grp));
-    $('ph-grp-stop-all')?.addEventListener('click', () => stopGroup(grp));
-    $('ph-grp-edit')?.addEventListener('click', () => openGroupModal(grp));
-    $('ph-grp-toggle-members')?.addEventListener('click', () => {
-      state.groupMembersCollapsed = !state.groupMembersCollapsed;
-      renderMain();
-    });
-    $('ph-grp-open-detail')?.addEventListener('click', () => {
-      if (activeM && activeM.project) selectProject(activeM.project.id, { entryId: activeM.entry.id });
-    });
-    host.querySelectorAll('[data-ph-grp-pick]').forEach((el) => {
-      el.addEventListener('click', async (ev) => {
-        if (ev.target.closest('button[data-ph-grp-start-one],button[data-ph-grp-stop-one],button[data-ph-grp-ports],button[data-ph-open-url]')) return;
-        state.groupLogEntryId = el.dataset.phGrpPick;
-        state.logPinned = true;
-        await refreshLogsFor(state.groupLogEntryId);
-        renderMain();
-      });
-    });
-    host.querySelectorAll('[data-ph-grp-start-one]').forEach((b) => b.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const hit = findEntryById(b.dataset.phGrpStartOne);
-      if (hit) startEntry(hit.entry);
-    }));
-    host.querySelectorAll('[data-ph-grp-stop-one]').forEach((b) => b.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const hit = findEntryById(b.dataset.phGrpStopOne);
-      if (hit) stopOwnedEntry(hit.entry);
-    }));
-    host.querySelectorAll('[data-ph-grp-ports]').forEach((b) => b.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      openPortsModal();
-    }));
-    host.querySelectorAll('button[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      openExternalUrl(null, b.dataset.phOpenUrl);
-    }));
-    wireNonStealingLog('ph-grp-console-body', 'ph-grp-jump-bottom');
   }
 
-  /* ---------- Render Full-Width Card Grid Mode (Persistent Toolbar / IME-safe Search) ---------- */
+  function renderCardHtmlForMember(m) {
+    const e = m.entry;
+    const p = m.project;
+    const isExt = e.status === 'running' && e.ownership === 'external';
+    const cls = e.status === 'running' ? (isExt ? 'ext' : 'run') : e.status === 'exited' ? 'err' : e.status === 'starting' ? 'starting' : 'idle';
+    const pid = (p && p.id) || '';
+    const selected = state.drawerOpen && state.selectedEntryId === e.id;
+    const noteText = (p && p.note) ? String(p.note).trim() : shortCwdLabel(e.cwd);
+
+    let leftBtn = '';
+    if (isExt) {
+      leftBtn = `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-ports="1" style="color:var(--ph-warn)">查看端口</button>`;
+    } else if (e.status === 'running' && e.ownership === 'owned') {
+      leftBtn = `<button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-stop="${esc(e.id)}">${ICONS.stop}<span>停止</span></button>`;
+    } else {
+      leftBtn = `<button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-start="${esc(e.id)}">${ICONS.play}<span>${e.status === 'exited' ? '重试' : '启动'}</span></button>`;
+    }
+
+    return `<div class="ph-proj-card ${cls} ${selected ? 'selected' : ''}" data-ph-card-member="${esc(pid)}|${esc(e.id)}" tabindex="0" role="button">
+      <div>
+        <div class="ph-card-head">
+          <div class="ph-card-title-wrap">
+            <span class="ph-status-dot ${cls}"></span>
+            <span class="ph-card-title">${esc(groupMemberLabel(m))}</span>
+          </div>
+          ${e.port ? `<span class="ph-card-port ph-tnum">:${esc(e.port)}</span>` : ''}
+        </div>
+        <div class="ph-card-body">
+          ${noteText ? `<div class="ph-card-note">${esc(noteText)}</div>` : ''}
+          <div class="ph-card-cmd" title="${esc(e.command || '')}">${esc(e.command || '')}</div>
+        </div>
+      </div>
+      <div class="ph-card-foot">
+        <div>${leftBtn}</div>
+        <div class="ph-card-foot-icons">
+          ${p && p.path ? `<button class="ph-icon-btn" type="button" data-ph-card-code="${esc(p.path)}" title="打开代码">${ICONS.code}</button>` : ''}
+          ${e.url ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(e.url)}" title="打开页面">${ICONS.ext}</button>` : ''}
+          ${p ? `<button class="ph-icon-btn" type="button" data-ph-card-edit="${esc(p.id)}|${esc(e.id)}" title="编辑配置">${ICONS.edit}</button>` : ''}
+          <button class="ph-icon-btn ${selected ? 'active' : ''}" type="button" data-ph-card-member-logs="${esc(pid)}|${esc(e.id)}" title="查看日志">${ICONS.term}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
   function renderCardsView(host) {
     if (!$('ph-cards-pane') || !host.contains($('ph-cards-pane'))) {
       host.innerHTML = `<div id="ph-cards-pane" class="ph-view-pane">
@@ -1679,7 +1725,10 @@ const ProjectHub = (() => {
             <button id="ph-card-new-svc" class="ph-btn ph-btn-primary" type="button">${ICONS.plus}<span>新建服务</span></button>
           </div>
         </div>
-        <div class="ph-cards-scroll"><div id="ph-cards-grid" class="ph-cards-grid"></div></div>
+        <div class="ph-cards-stage">
+          <div id="ph-cards-scroll" class="ph-cards-scroll"></div>
+          <aside id="ph-card-drawer" class="ph-card-drawer" aria-label="服务详情与日志" hidden></aside>
+        </div>
       </div>`;
 
       const cs = $('ph-card-search');
@@ -1697,6 +1746,8 @@ const ProjectHub = (() => {
       $('ph-card-mode-cards')?.addEventListener('click', () => setLayoutMode('cards'));
       $('ph-cards-pane')?.querySelectorAll('[data-ph-card-scope]').forEach((b) => b.addEventListener('click', () => {
         state.scope = b.dataset.phCardScope;
+        state.drawerExpanded = false;
+        ensureValidGroupSelection();
         renderAll();
       }));
       $('ph-card-add-root')?.addEventListener('click', openRootsModal);
@@ -1705,12 +1756,35 @@ const ProjectHub = (() => {
     }
 
     renderCardsGrid();
+    renderCardDrawer();
+  }
+
+  function renderCardDrawer() {
+    const drawer = $('ph-card-drawer');
+    if (!drawer) return;
+    if (state.layoutMode !== 'cards' || !state.drawerOpen) {
+      drawer.hidden = true;
+      drawer.classList.remove('expanded');
+      drawer.innerHTML = '';
+      return;
+    }
+    const p = findProjectById(state.selectedId) || orderedProjects()[0] || null;
+    if (!p) {
+      drawer.hidden = true;
+      drawer.classList.remove('expanded');
+      drawer.innerHTML = '';
+      return;
+    }
+    state.selectedId = p.id;
+    drawer.hidden = false;
+    drawer.classList.toggle('expanded', Boolean(state.drawerExpanded));
+    renderDetailInto(drawer, p, { isDrawer: true });
   }
 
   function renderCardsGrid() {
     const pane = $('ph-cards-pane');
-    const grid = $('ph-cards-grid');
-    if (!pane || !grid) return;
+    const scrollEl = $('ph-cards-scroll');
+    if (!pane || !scrollEl) return;
 
     const cs = $('ph-card-search');
     if (cs && document.activeElement !== cs && cs.value !== state.query) cs.value = state.query;
@@ -1725,142 +1799,123 @@ const ProjectHub = (() => {
     if (newGrpBtn) newGrpBtn.hidden = state.scope !== 'groups';
 
     const q = state.query.trim().toLowerCase();
-    let gridHtml = '';
     if (state.scope === 'groups') {
-      const groups = state.hub.groups.filter((g) => !q || String(g.name || '').toLowerCase().includes(q));
-      gridHtml = groups.length ? groups.map((g) => {
-        const members = groupMembers(g);
-        const run = members.filter((m) => m.entry.status === 'running' || m.entry.status === 'starting').length;
-        return `<div class="ph-proj-card ${run > 0 ? 'run' : ''}" data-ph-card-group="${esc(g.id)}">
-          <div>
-            <div class="ph-card-head">
-              <div class="ph-card-title-wrap">
-                <span class="ph-status-dot ${run > 0 ? 'run' : 'idle'}"></span>
-                <span class="ph-card-title">${esc(g.name)}</span>
-              </div>
-              <span class="ph-card-port ph-tnum">${run}/${members.length} 运行中</span>
+      const sectionsHtml = state.hub.groups.map((g) => {
+        const allMembers = groupMembers(g);
+        const members = q ? allMembers.filter((m) => (
+          String(g.name || '').toLowerCase().includes(q) ||
+          groupMemberLabel(m).toLowerCase().includes(q) ||
+          String(m.entry.command || '').toLowerCase().includes(q) ||
+          String(m.entry.port || '').includes(q)
+        )) : allMembers;
+        if (q && !members.length && !String(g.name || '').toLowerCase().includes(q)) return '';
+        const run = allMembers.filter((m) => m.entry.status === 'running' || m.entry.status === 'starting').length;
+        const collapsed = state.collapsedGroups.has(g.id);
+        return `<section class="ph-group-section ${collapsed ? 'collapsed' : ''}" data-ph-group-section="${esc(g.id)}">
+          <div class="ph-group-section-head">
+            <div class="ph-group-section-title-wrap" data-ph-toggle-grp="${esc(g.id)}">
+              <span class="ph-tree-chev">${ICONS.chevDown}</span>
+              <h2 class="ph-group-section-title">${esc(g.name)}</h2>
+              <span class="ph-status-inline ${run > 0 ? 'run' : ''}"><span class="ph-status-dot ${run > 0 ? 'run' : 'idle'}"></span><span class="ph-tnum">${run}/${allMembers.length} 运行中</span></span>
             </div>
-            <div class="ph-grp-card-members">
-              ${members.slice(0, 3).map((m) => {
-                const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
-                const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
-                return `<div class="ph-grp-card-member">
-                  <span class="ph-grp-card-member-left"><span class="ph-status-dot ${cls}"></span><span class="ph-grp-card-member-name">${esc(groupMemberLabel(m))}</span></span>
-                  <span class="ph-mono ph-tnum" style="font-size:11px;color:var(--text-dim)">${m.entry.port ? `:${m.entry.port}` : ''}</span>
-                </div>`;
-              }).join('')}
-              ${members.length > 3 ? `<div class="ph-grp-card-more ph-tnum">+ 其余 ${members.length - 3} 个服务</div>` : ''}
+            <div class="ph-group-section-actions">
+              <button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-card-grp-start="${esc(g.id)}">${ICONS.play}<span>全部启动</span></button>
+              <button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-card-grp-stop="${esc(g.id)}">${ICONS.stop}<span>全部停止</span></button>
+              <button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-grp-edit="${esc(g.id)}">${ICONS.edit}<span>编辑</span></button>
             </div>
           </div>
-          <div class="ph-card-foot">
-            <div style="display:flex;gap:6px">
-              <button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-card-grp-start="${esc(g.id)}">全部启动</button>
-              <button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-card-grp-stop="${esc(g.id)}">全部停止</button>
-            </div>
-            <button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-grp-logs="${esc(g.id)}">查看日志</button>
-          </div>
-        </div>`;
-      }).join('') : '<div class="ph-nav-empty" style="grid-column:1/-1">暂无项目组</div>';
+          ${members.length
+            ? `<div class="ph-cards-grid">${members.map(renderCardHtmlForMember).join('')}</div>`
+            : `<div class="ph-group-section-empty"><span>${q ? '没有匹配的成员服务' : '此项目组暂未添加成员服务'}</span><button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-card-grp-edit="${esc(g.id)}">编辑成员</button></div>`}
+        </section>`;
+      }).filter(Boolean).join('');
+      scrollEl.innerHTML = sectionsHtml || `<div class="ph-nav-empty">${q ? '没有匹配的项目组或服务' : '暂无项目组'}</div>`;
     } else {
       const items = visibleProjects();
-      gridHtml = items.length ? items.map((p) => {
-        const st = projectStatus(p);
-        const primary = st.entry;
-        const runCnt = st.entries.filter((e) => e.status === 'running' || e.status === 'starting').length;
-        const rightText = st.entries.length > 1 ? `${runCnt}/${st.entries.length}` : (st.port ? `:${st.port}` : '');
-        const noteText = projectSubtitle(p, st);
-
-        let leftBtn = '';
-        if (!primary && !st.extPort) {
-          leftBtn = `<button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-card-setup="${esc(p.id)}">去配置</button>`;
-        } else if (st.key === 'ext') {
-          leftBtn = `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-ports="1" style="color:var(--ph-warn)">查看端口</button>`;
-        } else if (primary && primary.status === 'running' && primary.ownership === 'owned') {
-          leftBtn = `<button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-stop="${esc(primary.id)}">${ICONS.stop}<span>停止</span></button>`;
-        } else if (primary) {
-          leftBtn = `<button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-start="${esc(primary.id)}">${ICONS.play}<span>${primary.status === 'exited' ? '重试' : '启动'}</span></button>`;
-        }
-
-        return `<div class="ph-proj-card ${st.key} ${state.kbId === p.id ? 'ph-kb-focus' : ''}" data-ph-card="${esc(p.id)}" tabindex="0" role="button">
-          <div>
-            <div class="ph-card-head">
-              <div class="ph-card-title-wrap">
-                <span class="ph-status-dot ${st.key}"></span>
-                <span class="ph-card-title">${esc(p.name)}</span>
-              </div>
-              ${rightText ? `<span class="ph-card-port ph-tnum">${esc(rightText)}</span>` : ''}
-            </div>
-            <div class="ph-card-body">
-              ${noteText ? `<div class="ph-card-note">${esc(noteText)}</div>` : ''}
-              <div class="ph-card-cmd" title="${esc(primary ? primary.command : '')}">${esc(primary ? primary.command : '')}</div>
-            </div>
-          </div>
-          <div class="ph-card-foot">
-            <div>${leftBtn}</div>
-            <div class="ph-card-foot-icons">
-              ${p.path ? `<button class="ph-icon-btn" type="button" data-ph-card-code="${esc(p.path)}" title="打开代码">${ICONS.code}</button>` : ''}
-              ${primary && primary.url ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(primary.url)}" title="打开页面">${ICONS.ext}</button>` : ''}
-              ${primary ? `<button class="ph-icon-btn" type="button" data-ph-card-edit="${esc(p.id)}|${esc(primary.id)}" title="编辑配置">${ICONS.edit}</button>` : ''}
-              <button class="ph-icon-btn" type="button" data-ph-card-logs="${esc(p.id)}" title="查看日志">${ICONS.term}</button>
-            </div>
-          </div>
-        </div>`;
-      }).join('') : `<div class="ph-nav-empty" style="grid-column:1/-1">${state.scope === 'running' ? '当前没有运行中的服务' : '没有匹配的项目'}</div>`;
+      scrollEl.innerHTML = items.length
+        ? `<div id="ph-cards-grid" class="ph-cards-grid">${items.map(renderCardHtmlForProject).join('')}</div>`
+        : `<div class="ph-nav-empty">${state.scope === 'running' ? '当前没有运行中的服务' : '没有匹配的项目'}</div>`;
     }
 
-    grid.innerHTML = gridHtml;
-
-    grid.querySelectorAll('[data-ph-card]').forEach((card) => {
-      card.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-toggle-grp]').forEach((el) => {
+      el.addEventListener('click', (ev) => {
         if (ev.target.closest('button')) return;
-        selectProject(card.dataset.phCard, { cardDetail: true });
-      });
-      card.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' && ev.target === card) selectProject(card.dataset.phCard, { cardDetail: true });
+        const gid = el.dataset.phToggleGrp;
+        if (state.collapsedGroups.has(gid)) state.collapsedGroups.delete(gid);
+        else state.collapsedGroups.add(gid);
+        el.closest('.ph-group-section')?.classList.toggle('collapsed', state.collapsedGroups.has(gid));
       });
     });
-    grid.querySelectorAll('[data-ph-start]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-card]').forEach((card) => {
+      card.addEventListener('click', (ev) => {
+        if (ev.target.closest('button')) return;
+        selectProject(card.dataset.phCard, { openDrawer: true });
+      });
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && ev.target === card) selectProject(card.dataset.phCard, { openDrawer: true });
+      });
+    });
+    scrollEl.querySelectorAll('[data-ph-card-member]').forEach((card) => {
+      const open = () => {
+        const [pid, eid] = card.dataset.phCardMember.split('|');
+        const hit = findEntryById(eid);
+        const targetPid = pid || (hit && hit.project && hit.project.id) || '';
+        if (targetPid) selectProject(targetPid, { entryId: eid, openDrawer: true });
+      };
+      card.addEventListener('click', (ev) => {
+        if (ev.target.closest('button')) return;
+        open();
+      });
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && ev.target === card) open();
+      });
+    });
+    scrollEl.querySelectorAll('[data-ph-card-member-logs]').forEach((b) => b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const [pid, eid] = b.dataset.phCardMemberLogs.split('|');
+      const hit = findEntryById(eid);
+      const targetPid = pid || (hit && hit.project && hit.project.id) || '';
+      if (targetPid) selectProject(targetPid, { entryId: eid, openDrawer: true });
+    }));
+    scrollEl.querySelectorAll('[data-ph-start]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const hit = findEntryById(b.dataset.phStart);
       if (hit) startEntry(hit.entry);
     }));
-    grid.querySelectorAll('[data-ph-stop]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-stop]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const hit = findEntryById(b.dataset.phStop);
       if (hit) stopOwnedEntry(hit.entry);
     }));
-    grid.querySelectorAll('[data-ph-card-ports]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openPortsModal(); }));
-    grid.querySelectorAll('[data-ph-card-setup]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardSetup, { cardDetail: true }); }));
-    grid.querySelectorAll('[data-ph-card-logs]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardLogs, { cardDetail: true }); }));
-    grid.querySelectorAll('[data-ph-card-code]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-card-ports]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openPortsModal(); }));
+    scrollEl.querySelectorAll('[data-ph-card-setup]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardSetup, { openDrawer: true }); }));
+    scrollEl.querySelectorAll('[data-ph-card-logs]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardLogs, { openDrawer: true }); }));
+    scrollEl.querySelectorAll('[data-ph-card-code]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       openProjectCode(b.dataset.phCardCode);
     }));
-    grid.querySelectorAll('button[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openExternalUrl(null, b.dataset.phOpenUrl); }));
-    grid.querySelectorAll('[data-ph-card-edit]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('button[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openExternalUrl(null, b.dataset.phOpenUrl); }));
+    scrollEl.querySelectorAll('[data-ph-card-edit]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const [pid, eid] = b.dataset.phCardEdit.split('|');
       const p = findProjectById(pid);
       const e = p ? entriesForProject(p).find((x) => x.id === eid) : null;
       if (p && e) openEditServiceModal(p, e);
     }));
-    grid.querySelectorAll('[data-ph-card-group]').forEach((card) => card.addEventListener('click', (ev) => {
-      if (ev.target.closest('button')) return;
-      selectGroup(card.dataset.phCardGroup, { cardDetail: true });
-    }));
-    grid.querySelectorAll('[data-ph-card-grp-start]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-card-grp-start]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const g = state.hub.groups.find((x) => x.id === b.dataset.phCardGrpStart);
       if (g) startGroup(g);
     }));
-    grid.querySelectorAll('[data-ph-card-grp-stop]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-card-grp-stop]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const g = state.hub.groups.find((x) => x.id === b.dataset.phCardGrpStop);
       if (g) stopGroup(g);
     }));
-    grid.querySelectorAll('[data-ph-card-grp-logs]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-card-grp-edit]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      selectGroup(b.dataset.phCardGrpLogs, { cardDetail: true });
+      const g = state.hub.groups.find((x) => x.id === b.dataset.phCardGrpEdit);
+      if (g) openGroupModal(g);
     }));
   }
 
@@ -2361,7 +2416,6 @@ const ProjectHub = (() => {
       const ok = await saveLaunchConfig({ ...state.launchCfg, entries: [...state.launchCfg.entries, entry] });
       if (!ok) return;
       if (persisted) await saveHub();
-      state.selectedType = 'project';
       state.selectedId = persisted ? persisted.id : `launch:${normPath(cwd) || `entry:${id}`}`;
       state.selectedEntryId = id;
       closeModal();
@@ -2495,8 +2549,12 @@ const ProjectHub = (() => {
     $('ph-grp-del')?.addEventListener('click', async () => {
       state.hub.groups = state.hub.groups.filter((x) => x.id !== grp.id);
       await saveHub();
-      state.selectedType = 'project';
-      state.selectedId = orderedProjects()[0]?.id || null;
+      ensureValidGroupSelection();
+      if (!findProjectById(state.selectedId)) {
+        const first = orderedProjects()[0];
+        state.selectedId = first ? first.id : null;
+        state.selectedEntryId = first ? (entriesForProject(first)[0]?.id || null) : null;
+      }
       closeModal();
       renderAll();
     });
@@ -2512,9 +2570,11 @@ const ProjectHub = (() => {
         const created = { id: `grp-${Date.now()}`, name, entryIds };
         state.hub.groups.push(created);
         state.scope = 'groups';
-        state.selectedType = 'group';
-        state.selectedId = created.id;
-        state.groupLogEntryId = entryIds[0] || null;
+        const firstHit = entryIds.length ? findEntryById(entryIds[0]) : null;
+        if (firstHit && firstHit.project) {
+          state.selectedId = firstHit.project.id;
+          state.selectedEntryId = firstHit.entry.id;
+        }
       }
       await saveHub();
       closeModal();
@@ -2534,16 +2594,16 @@ const ProjectHub = (() => {
   /* ---------- Polling & Global Listeners ---------- */
   function syncPolling() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    const needLogs = (state.visible && (state.selectedEntryId || state.groupLogEntryId)) || (!state.visible && state.codeLogOpen);
+    const needLogs = (state.visible && state.selectedEntryId && (state.layoutMode === 'list' || state.drawerOpen)) || (!state.visible && state.codeLogOpen);
     if (!needLogs) return;
     pollTimer = setInterval(async () => {
       if (state.visible) {
         await refreshLaunchState();
-        const targetId = state.selectedType === 'group' ? state.groupLogEntryId : state.selectedEntryId;
+        const targetId = state.selectedEntryId;
         if (targetId) await refreshLogsFor(targetId);
         updateStripBadge();
-        if (state.layoutMode === 'list' || state.cardDetailOpen) {
-          const box = $(state.selectedType === 'group' ? 'ph-grp-console-body' : 'ph-console-body');
+        if (state.layoutMode === 'list' || state.drawerOpen) {
+          const box = $('ph-console-body');
           if (box && targetId) {
             box.innerHTML = renderLogLines(state.logsByEntryId[targetId] || []);
             if (state.logPinned) box.scrollTop = box.scrollHeight;
@@ -2579,8 +2639,9 @@ const ProjectHub = (() => {
       if (ev.key === 'Escape') {
         if (state.modal) { closeModal(); return; }
         if (state.svcPopoverOpen) { state.svcPopoverOpen = false; renderTopbarService(); return; }
-        if (state.urlMenuOpen) { state.urlMenuOpen = false; renderMain(); return; }
-        if (state.layoutMode === 'cards' && state.cardDetailOpen) { state.cardDetailOpen = false; renderAll(); return; }
+        if (state.urlMenuOpen) { state.urlMenuOpen = false; if (state.layoutMode === 'cards') renderCardDrawer(); else renderMain(); return; }
+        if (state.layoutMode === 'cards' && state.drawerExpanded) { state.drawerExpanded = false; renderCardDrawer(); return; }
+        if (state.layoutMode === 'cards' && state.drawerOpen) { state.drawerOpen = false; renderCardsGrid(); renderCardDrawer(); return; }
         if (state.query) {
           state.query = '';
           const si = $(state.layoutMode === 'cards' ? 'ph-card-search' : 'ph-search');
@@ -2592,13 +2653,13 @@ const ProjectHub = (() => {
 
       if (!state.visible || state.modal) return;
 
-      if (ev.key === '/' && !typing && !(state.layoutMode === 'cards' && state.cardDetailOpen)) {
+      if (ev.key === '/' && !typing && !(state.layoutMode === 'cards' && state.drawerExpanded)) {
         ev.preventDefault();
         $(state.layoutMode === 'cards' ? 'ph-card-search' : 'ph-search')?.focus();
         return;
       }
 
-      if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !typing && state.scope !== 'groups' && !(state.layoutMode === 'cards' && state.cardDetailOpen)) {
+      if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !typing && state.scope !== 'groups' && !(state.layoutMode === 'cards' && state.drawerExpanded)) {
         const items = visibleProjects();
         if (!items.length) return;
         ev.preventDefault();
@@ -2606,13 +2667,13 @@ const ProjectHub = (() => {
         const nextIdx = ev.key === 'ArrowDown' ? (curIdx + 1) % items.length : (curIdx - 1 + items.length) % items.length;
         state.kbId = items[nextIdx].id;
         if (state.layoutMode === 'list') selectProject(state.kbId);
-        else renderMain();
+        else renderCardsGrid();
         return;
       }
 
-      if (ev.key === 'Enter' && !typing && state.kbId && state.scope !== 'groups' && !(state.layoutMode === 'cards' && state.cardDetailOpen)) {
+      if (ev.key === 'Enter' && !typing && state.kbId && state.scope !== 'groups' && !(state.layoutMode === 'cards' && state.drawerExpanded)) {
         ev.preventDefault();
-        selectProject(state.kbId, state.layoutMode === 'cards' ? { cardDetail: true } : {});
+        selectProject(state.kbId, state.layoutMode === 'cards' ? { openDrawer: true } : {});
       }
     });
 

@@ -219,7 +219,9 @@ async function test(name, fn) {
     assert.match(cssSource, /#ph-modal-root\[hidden\]/);
     assert.match(cssSource, /:where\(#project-hub-main,/);
     assert.match(cssSource, /theme-light-family/);
-    assert.match(cssSource, /\.ph-group-members[\s\S]*max-height:\s*184px/);
+    assert.match(cssSource, /\.ph-card-drawer\s*\{/);
+    assert.match(cssSource, /\.ph-group-section\s*\{/);
+    assert.match(cssSource, /\.ph-tree-group\s*\{/);
     assert.match(cssSource, /#ph-strip-badge[\s\S]*background:\s*var\(--green\)/, '#ph-strip-badge 位于工具条内必须直接引用全局 var(--green)');
     assert.match(stylesSource, /#toolbar #ph-topbar-service[\s\S]*-webkit-app-region:\s*no-drag/, 'styles.css 必须放行 #ph-topbar-service no-drag');
     assert.match(cssSource, /\.ph-svc-anchor[\s\S]*-webkit-app-region:\s*no-drag/);
@@ -247,50 +249,62 @@ async function test(name, fn) {
     f.close();
   });
 
-  await test('双模式切换：卡片模式点卡留在全宽卡片详情（含返回按钮与实时日志），返回/Esc 回到卡片网格', async () => {
+  await test('双模式切换：卡片模式点卡保留卡片墙并在右侧滑出抽屉，支持放大/还原、原地切卡与 Esc 关闭', async () => {
     const f = makeFixture();
     await f.w.ProjectHub.show();
     await wait(() => f.qa('.ph-nav-item').length === 3);
     f.q('ph-mode-cards').click();
     await wait(() => f.qa('.ph-proj-card').length === 3);
     assert.equal(f.q('ph-nav-island').hidden, true, '卡片模式下隐藏左侧栏');
+    assert.equal(f.q('ph-card-drawer').hidden, true, '默认不展开右侧日志抽屉');
     const serverCard = f.qa('.ph-proj-card').find((el) => el.dataset.phCard === 'proj-server');
     assert.ok(serverCard);
     assert.equal(serverCard.querySelector('[data-ph-stop]'), null, '外部进程卡片严禁直接停止');
     assert.match(serverCard.textContent, /查看端口/);
     serverCard.click();
-    await wait(() => !!f.q('ph-card-back') && f.q('ph-main-island').textContent.includes('mh_server_api'));
-    assert.equal(f.q('ph-nav-island').hidden, true, '卡片详情必须保持全宽，不得切回双栏列表');
-    assert.ok(f.q('ph-console-body'), '卡片详情应展示实时日志');
-    f.q('ph-card-back').click();
-    await wait(() => f.qa('.ph-proj-card').length === 3);
+    await wait(() => f.q('ph-card-drawer').hidden === false && f.q('ph-card-drawer').textContent.includes('mh_server_api'));
+    assert.equal(f.q('ph-nav-island').hidden, true, '抽屉展开时不得切回双栏列表');
+    assert.equal(f.qa('.ph-proj-card').length, 3, '左侧卡片墙必须保留可见');
+    assert.equal(f.qa('.ph-proj-card.selected')[0].dataset.phCard, 'proj-server');
+    assert.ok(f.q('ph-console-body'), '右侧抽屉应展示实时日志');
+
+    // 原地切卡
     f.qa('.ph-proj-card').find((el) => el.dataset.phCard === 'proj-admin').click();
-    await wait(() => !!f.q('ph-card-back'));
+    await wait(() => f.q('ph-card-drawer').textContent.includes('mh_admin_suite'));
+    assert.equal(f.qa('.ph-proj-card.selected')[0].dataset.phCard, 'proj-admin');
+
+    // 放大与 Esc 分层收起（先退出放大，再关闭抽屉）
+    f.q('ph-drawer-expand').click();
+    assert.equal(f.q('ph-card-drawer').classList.contains('expanded'), true);
     f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape' }));
-    await wait(() => f.qa('.ph-proj-card').length === 3);
+    assert.equal(f.q('ph-card-drawer').classList.contains('expanded'), false);
+    assert.equal(f.q('ph-card-drawer').hidden, false);
+    f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape' }));
+    await wait(() => f.q('ph-card-drawer').hidden === true);
     f.close();
   });
 
-  await test('项目组支持限高折叠成员区且展开时不重复渲染日志标签栏，无注记时不渲染凑数副标题，全部停止跳过外部进程', async () => {
+  await test('列表模式项目组改为左侧可折叠树+右侧全高日志，无旧横条成员表；全部停止跳过外部进程', async () => {
     const f = makeFixture();
     await f.w.ProjectHub.show();
     await wait(() => f.qa('.ph-nav-item').length === 3);
     f.qa('[data-ph-scope="groups"]')[0].click();
-    await wait(() => !!f.q('ph-group-members'));
-    assert.equal(f.q('ph-group-members').hidden, false);
-    assert.equal(f.qa('.ph-group-tabs-inline').length, 0, '成员展开时不得重复渲染横向成员标签条');
-    assert.match(f.q('ph-main-island').textContent, /终端日志 ·/, '成员展开时工具栏应显示当前成员日志标题');
-    assert.doesNotMatch(f.q('ph-main-island').textContent, /个成员服务联合启停/, '无 note 时不得渲染凑数副标题');
-    f.q('ph-grp-toggle-members').click();
-    await wait(() => f.q('ph-group-members').hidden === true);
-    assert.equal(f.qa('.ph-group-tabs-inline').length, 1, '收起成员后保留紧凑切换');
-    f.q('ph-grp-stop-all').click();
+    await wait(() => f.qa('.ph-tree-group').length === 1);
+    assert.equal(f.q('ph-group-members'), null, '不得再渲染旧版宽横条成员表');
+    assert.equal(f.qa('.ph-group-tabs-inline').length, 0, '不得再渲染旧版横向成员标签条');
+    assert.equal(f.qa('.ph-tree-child').length, 2, '仅显示具备服务条目的组内成员');
+    assert.ok(f.q('ph-console-body'), '右侧直接展示 100% 全高服务日志');
+    f.qa('[data-ph-toggle-grp]')[0].click();
+    assert.equal(f.qa('.ph-tree-group.collapsed').length, 1, '组标题点击应可折叠');
+    f.qa('[data-ph-toggle-grp]')[0].click();
+    assert.equal(f.qa('.ph-tree-group.collapsed').length, 0);
+    f.qa('[data-ph-grp-stop]')[0].click();
     await wait(() => f.calls.stop.length === 1 && f.q('ph-toast-wrap').textContent.includes('跳过 1 项外部进程'));
     assert.deepEqual(f.calls.stop, ['ent-admin']);
     f.close();
   });
 
-  await test('项目组卡片超过 3 个成员时显示 + 其余 N 个服务提示，点击留在卡片详情', async () => {
+  await test('卡片模式项目组直接分块展示全部成员卡片（无截断），点击展开右侧抽屉并保留卡片墙', async () => {
     const f = makeFixture({
       hubData: {
         version: 1,
@@ -325,12 +339,13 @@ async function test(name, fn) {
       f.q('ph-mode-cards').click();
       await wait(() => !!f.q('ph-cards-pane'));
       f.qa('[data-ph-card-scope="groups"]')[0].click();
-      await wait(() => f.qa('[data-ph-card-group]').length === 1);
-      assert.match(f.qa('[data-ph-card-group]')[0].textContent, /\+ 其余 1 个服务/);
-      f.qa('[data-ph-card-group]')[0].click();
-      await wait(() => !!f.q('ph-card-back') && !!f.q('ph-group-members'));
-      assert.equal(f.q('ph-nav-island').hidden, true, '点击项目组卡片必须留在全宽卡片模式');
-      assert.equal(f.qa('.ph-group-tabs-inline').length, 0);
+      await wait(() => f.qa('.ph-group-section').length === 1);
+      assert.equal(f.qa('[data-ph-card-member]').length, 4, '分组区块应完整横排 4 个成员卡片，不得截断');
+      assert.equal(f.q('ph-card-drawer').hidden, true, '默认不常驻空日志抽屉');
+      f.qa('[data-ph-card-member]')[3].click();
+      await wait(() => f.q('ph-card-drawer').hidden === false && f.q('ph-card-drawer').textContent.includes('机构后台'));
+      assert.equal(f.qa('[data-ph-card-member]').length, 4, '点击成员卡后左侧卡片墙继续保留');
+      assert.equal(f.q('ph-nav-island').hidden, true);
     } finally { f.close(); }
   });
 
@@ -583,7 +598,7 @@ async function test(name, fn) {
     } finally { f.close(); }
   });
 
-  await test('P0 回归：项目组日志 .ph-log-link 点击同样 preventDefault 且不重建控制台', async () => {
+  await test('P0 回归：列表模式项目组树下日志 .ph-log-link 点击同样 preventDefault 且不重建控制台', async () => {
     const f = makeFixture();
     const opened = [];
     f.w.myIDE.launch.openUrl = (u) => opened.push(u);
@@ -594,13 +609,13 @@ async function test(name, fn) {
       await f.w.ProjectHub.show();
       await wait(() => f.qa('.ph-nav-item').length === 3);
       f.qa('[data-ph-scope="groups"]')[0].click();
-      await wait(() => !!f.q('ph-grp-console-body') && !!f.q('ph-grp-console-body').querySelector('.ph-log-link'));
-      const bodyBefore = f.q('ph-grp-console-body');
+      await wait(() => !!f.q('ph-console-body') && !!f.q('ph-console-body').querySelector('.ph-log-link'));
+      const bodyBefore = f.q('ph-console-body');
       const link = bodyBefore.querySelector('.ph-log-link');
       const clickEv = new f.w.MouseEvent('click', { bubbles: true, cancelable: true });
       link.dispatchEvent(clickEv);
-      assert.equal(clickEv.defaultPrevented, true, '项目组日志 .ph-log-link 必须 preventDefault');
-      assert.equal(f.q('ph-grp-console-body'), bodyBefore, '项目组点击日志链接不得多余重建控制台');
+      assert.equal(clickEv.defaultPrevented, true, '项目组树日志 .ph-log-link 必须 preventDefault');
+      assert.equal(f.q('ph-console-body'), bodyBefore, '点击日志链接不得多余重建控制台');
       assert.equal(opened[0], 'http://127.0.0.1:5173/dashboard');
     } finally { f.close(); }
   });
