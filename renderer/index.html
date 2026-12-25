@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="tree-search.css">
 <link rel="stylesheet" href="preview-location.css">
 <link rel="stylesheet" href="quick-launch.css">
+<link rel="stylesheet" href="project-hub.css">
 <link rel="stylesheet" href="remote.css">
 <link rel="stylesheet" href="clipboard.css">
 <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
@@ -75,6 +76,7 @@
   <button id="btn-leave-study" type="button" class="tb-btn space-leave-btn" title="返回开发空间" aria-label="返回开发空间" hidden>返回开发</button>
   <span class="spacer"></span>
   <span class="tb-sep" aria-hidden="true"></span>
+  <div id="ph-topbar-service" class="ph-svc-anchor" hidden></div>
   <button id="navigation-back" class="tb-btn tb-ic" title="返回" aria-label="返回" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 8H3.5M7 4.5 3.5 8 7 11.5"/></svg></button>
   <button id="navigation-forward" class="tb-btn tb-ic" title="前进" aria-label="前进" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/></svg></button>
   <button id="navigation-status" class="tb-btn" hidden>位置导航失败</button>
@@ -109,7 +111,7 @@
     <button id="tool-clipboard" class="tool-btn" title="剪贴板历史：复制过的文字与图片" aria-label="剪贴板历史"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.6" y="2.6" width="8.8" height="11" rx="1.4"/><path d="M6.2 2.6V1.8h3.6v.8"/><path d="M6 6h4M6 8.6h4M6 11.2h2.4"/></svg></button>
     <button id="tool-remote" class="tool-btn" title="远程服务器：SSH终端与SFTP文件" aria-label="远程服务器"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="9" rx="1.2"/><path d="M4 4.5l2 2-2 2M8 8.5h3M5 14h6M8 11v3"/></svg></button>
     <button id="tool-db" class="tool-btn" title="数据库 (Ctrl+7)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="5.2" ry="2.1"/><path d="M2.8 4v8c0 1.16 2.33 2.1 5.2 2.1s5.2-.94 5.2-2.1V4M2.8 8c0 1.16 2.33 2.1 5.2 2.1s5.2-.94 5.2-2.1"/></svg></button>
-    <button id="tool-launch" class="tool-btn" title="服务进程（后台服务 / 脚本）" aria-label="服务进程"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 4.8 5.6 8.2 2.2 11.6M6 11.6h3.2"/><path d="M9.8 3.6l4 2.6-4 2.6z"/></svg></button>
+    <button id="tool-launch" class="tool-btn" title="项目与服务" aria-label="项目与服务"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 4.8 5.6 8.2 2.2 11.6M6 11.6h3.2"/><path d="M9.8 3.6l4 2.6-4 2.6z"/></svg><span id="ph-strip-badge" class="ph-strip-badge" hidden></span></button>
     <button id="tool-quick-launch" class="tool-btn" title="快速启动：应用、文件夹与网页" aria-label="快速启动"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.3" y="2.3" width="4.3" height="4.3" rx="1"/><rect x="9.4" y="2.3" width="4.3" height="4.3" rx="1"/><rect x="2.3" y="9.4" width="4.3" height="4.3" rx="1"/><rect x="9.4" y="9.4" width="4.3" height="4.3" rx="1"/></svg></button>
     <!-- Git 日志默认放活动栏底部（可拖动自定义顺序）：「提交」和「日志」是两个不同的 git 入口、图标又都带分支/圆点，
          挨在一起容易点错；日志是低频入口，不该占上半区的好位置
@@ -345,6 +347,8 @@
       <div class="launch-meta" id="lm-meta"></div>
       <div class="launch-logview"><pre id="lm-log"></pre></div>
     </div>
+    <section id="project-hub-main" class="hidden" aria-label="项目与服务"></section>
+    <div id="ph-code-log-drawer" class="ph-code-log-drawer" hidden></div>
     <div id="empty-state">
       <div class="empty-card" data-space="dev">
         <div class="empty-hero">
@@ -923,6 +927,7 @@
 <script src="ai-code-blocks.js"></script>
   <script src="ai-panel.js"></script>
 <script src="launch-panel.js"></script>
+<script src="project-hub.js"></script>
 <script src="quick-launch.js"></script>
 <script src="tool-strip.js"></script>
 <script src="app.js"></script>

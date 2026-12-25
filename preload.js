@@ -346,6 +346,16 @@ contextBridge.exposeInMainWorld('myIDE', {
     getKeep: () => ipcRenderer.invoke('launch:get-keep'),
     setKeep: (v) => ipcRenderer.invoke('launch:set-keep', v),
   },
+  projectHub: {
+    load: () => ipcRenderer.invoke('project-hub:load'),
+    save: (data) => ipcRenderer.invoke('project-hub:save', data),
+    scan: (options) => ipcRenderer.invoke('project-hub:scan', options),
+    gitRefresh: (paths) => ipcRenderer.invoke('project-hub:git-refresh', paths),
+    ports: () => ipcRenderer.invoke('project-hub:ports'),
+    killExternal: (target) => ipcRenderer.invoke('project-hub:kill-external', target),
+    analyzeLaunch: (projectPath) => ipcRenderer.invoke('project-hub:analyze-launch', projectPath),
+    paths: () => ipcRenderer.invoke('project-hub:paths'),
+  },
   ai: {
     ...(process.argv.includes('--ai-approval-test') ? { testing: { snapshot: () => ipcRenderer.invoke('ai:testApprovalSnapshot'), click: (id,selector) => ipcRenderer.invoke('ai:testApprovalClick',id,selector) } } : {}),
     // AI 助手流式对话：chunk/done 事件推送；abort 中断生成；tools = 原生 function calling

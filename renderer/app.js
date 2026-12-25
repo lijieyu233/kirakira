@@ -645,6 +645,7 @@ const App = (() => {
   let winBtnsEl = null;
   let lastProjectPanelVisible = false;
   let lastLaunchPanelVisible = false;
+  let lastProjectHubVisible = false;
   function renderToolStrip() {
     if (spaceMode === 'dev') {
       if (sideTool === 'study' || sideTool === 'bookshelf') sideTool = 'project';
@@ -709,7 +710,8 @@ const App = (() => {
           const p = document.getElementById('panel-' + t);
           return sidePanel === t && !!p && !p.classList.contains('hidden');
         }));
-    document.body.classList.toggle('side-panel-empty', !hasSidePanel);
+    const phFullWidth = !!(window.ProjectHub && document.getElementById('project-hub-main') && activeTool === 'launch');
+    document.body.classList.toggle('side-panel-empty', !hasSidePanel || phFullWidth);
     scheduleSidebarScrollHint();
     const studyHostSpaceAllowed = spaceMode === 'study';
     window.StudyPanel?.syncVisible?.(studyHostSpaceAllowed && !sideCollapsed && sidePanel === 'study' && !document.body.classList.contains('sidebar-collapsed'));
@@ -717,7 +719,7 @@ const App = (() => {
     const projectPanelVisible = !sideCollapsed && sidePanel === 'project' && !document.body.classList.contains('sidebar-collapsed');
     if (projectPanelVisible && !lastProjectPanelVisible) requestAnimationFrame(() => window.Tree?.scrollSelectedIntoView?.());
     lastProjectPanelVisible = projectPanelVisible;
-    const launchPanelVisible = !sideCollapsed && sidePanel === 'launch' && !document.body.classList.contains('sidebar-collapsed');
+    const launchPanelVisible = !window.ProjectHub && !sideCollapsed && sidePanel === 'launch' && !document.body.classList.contains('sidebar-collapsed');
     if (launchPanelVisible && !lastLaunchPanelVisible) window.LaunchPanel?.refresh?.({ fromSidebar: true });
     lastLaunchPanelVisible = launchPanelVisible;
     window.AiPanel?.syncSessionSidebar?.(!sideCollapsed && sidePanel === 'sessions' && !document.body.classList.contains('sidebar-collapsed'));
@@ -729,9 +731,32 @@ const App = (() => {
     document.getElementById('clipboard-main')?.classList.toggle('hidden', activeTool !== 'clipboard');
     window.ClipboardPanel?.syncVisible?.(activeTool === 'clipboard');
     window.RemotePanel?.syncVisible(activeTool === 'remote');
-    // 启动面板同款双区联动：侧栏选条目，右侧主区看详情/日志
+    // 启动面板：有 ProjectHub 时由统一「项目与服务」全宽接管，否则保留旧版 #panel-launch + #launch-main
+    const hasProjectHub = !!(window.ProjectHub && document.getElementById('project-hub-main'));
+    const useLegacyLaunch = !hasProjectHub;
+    const panelLaunch = document.getElementById('panel-launch');
     const launchMain = document.getElementById('launch-main');
-    if (launchMain) launchMain.classList.toggle('hidden', activeTool !== 'launch');
+    const projectHubMain = document.getElementById('project-hub-main');
+    if (hasProjectHub && activeTool === 'launch') {
+      if (panelLaunch) panelLaunch.classList.add('hidden');
+      if (launchMain) launchMain.classList.add('hidden');
+      if (projectHubMain) projectHubMain.classList.remove('hidden');
+      document.body.classList.add('side-panel-empty');
+      if (!lastProjectHubVisible) {
+        lastProjectHubVisible = true;
+        window.ProjectHub.show?.();
+      }
+    } else {
+      if (hasProjectHub) {
+        if (projectHubMain) projectHubMain.classList.add('hidden');
+        if (lastProjectHubVisible) {
+          lastProjectHubVisible = false;
+          window.ProjectHub.hide?.();
+        }
+      }
+      if (launchMain) launchMain.classList.toggle('hidden', !(useLegacyLaunch && activeTool === 'launch'));
+    }
+    window.ProjectHub?.syncActiveProject?.(root || '');
     if (window.DbPanel) DbPanel.syncVisible(activeTool === 'db');
     // AI 助手右侧停靠面板：独立开关，不影响左侧任何工具；右侧栏整体收起（Alt+`）时隐藏
     const aiVisible = isAiVisible();
@@ -2919,6 +2944,7 @@ const App = (() => {
     root = p;
     window.Bookshelf?.projectChanged?.();
     window.BrowserPanel?.setProject?.(p);
+    window.ProjectHub?.syncActiveProject?.(p);
     if (!skipStudySync) window.StudyPanel?.onProjectChange?.(p);
     Viewer.syncEmptyState?.();
     MI.activeRoot = p;
@@ -3332,7 +3358,8 @@ const App = (() => {
     // （我最初只加了 HTML + ALL_TOOLS，这里和 shortcuts/tool-strip 都漏了，
     //   真实点击完全没反应 —— 端到端补上「真实鼠标点击」这一步才抓出来。）
     if (window.ClipboardPanel) { document.getElementById('tool-clipboard').onclick = () => switchTool('clipboard'); }
-    if (window.LaunchPanel) { LaunchPanel.init(); document.getElementById('tool-launch').onclick = () => switchTool('launch'); }
+    if (window.ProjectHub) { ProjectHub.init(); document.getElementById('tool-launch').onclick = () => switchTool('launch'); }
+    else if (window.LaunchPanel) { LaunchPanel.init(); document.getElementById('tool-launch').onclick = () => switchTool('launch'); }
     if (window.QuickLaunch) { QuickLaunch.init(); document.getElementById('tool-quick-launch').onclick = () => switchTool('quick-launch'); }
     if (window.AiPanel) {
       AiPanel.init();

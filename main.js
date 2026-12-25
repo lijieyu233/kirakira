@@ -6452,6 +6452,13 @@ ipcMain.handle('ai:launch',async(e,context,call)=>{
 for (const spec of LAUNCH_OPS) {
   ipcMain.handle('launch:' + spec.ch, (_e, ...args) => launchService[spec.op](...args));
 }
+// ---------- 项目中枢与端口监控 IPC（由 project-hub-ops.js 清单统一注册）----------
+const PROJECT_HUB_OPS = require('./src/main/launch/project-hub-ops');
+const projectHubService = require('./src/main/launch/project-hub-service');
+projectHubService.setLaunchService(launchService);
+for (const spec of PROJECT_HUB_OPS) {
+  ipcMain.handle('project-hub:' + spec.ch, (_e, ...args) => projectHubService[spec.op](...args));
+}
 // 打开页面（要 shell，不放进 service）
 ipcMain.handle('launch:open-url', (_e, url) => {
   if (url && /^[a-z][a-z0-9+.-]*:/i.test(String(url))) shell.openExternal(String(url)).catch(() => {});

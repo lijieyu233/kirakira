@@ -70,7 +70,9 @@ async function test(name, fn) {
       'src/main/browser/browser-downloads.js',
       'src/main/browser/browser-network.js',
       'src/main/files/locate-file-project.js',
-      'src/main/study/study-popout-preload.js'
+      'src/main/study/study-popout-preload.js',
+      'src/main/launch/project-hub-service.js',
+      'src/main/launch/project-hub-ops.js'
     );
     for (const file of production) put(file, fs.readFileSync(path.join(root, file)));
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
