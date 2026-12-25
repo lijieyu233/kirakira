@@ -556,6 +556,13 @@ body.ph-active #content {
   min-width: 0;
 }
 
+.ph-card-back {
+  padding: 0 7px 0 4px;
+  margin-left: -4px;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
 .ph-detail-title {
   margin: 0;
   font-size: 18px;
@@ -779,6 +786,7 @@ body.ph-active #content {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .ph-log-filter {
@@ -901,11 +909,32 @@ body.ph-active #content {
 .ph-detect-src { font-size: 11.5px; color: var(--text-dim); margin-top: 2px; }
 .ph-detect-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
+/* ---------- Subtle Custom Scrollbars ---------- */
+:is(.ph-nav-scroll, .ph-group-members, .ph-cards-scroll, .ph-console-body, .ph-group-tabs-inline) {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-bright, var(--text)) 16%, transparent) transparent;
+}
+:is(.ph-nav-scroll, .ph-group-members, .ph-cards-scroll, .ph-console-body, .ph-group-tabs-inline)::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+:is(.ph-nav-scroll, .ph-group-members, .ph-cards-scroll, .ph-console-body, .ph-group-tabs-inline)::-webkit-scrollbar-track {
+  background: transparent;
+}
+:is(.ph-nav-scroll, .ph-group-members, .ph-cards-scroll, .ph-console-body, .ph-group-tabs-inline)::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-bright, var(--text)) 15%, transparent);
+  border-radius: 999px;
+}
+:is(.ph-nav-scroll, .ph-group-members, .ph-cards-scroll, .ph-console-body, .ph-group-tabs-inline)::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-bright, var(--text)) 26%, transparent);
+}
+
 /* ---------- Group View ---------- */
 .ph-group-members {
   margin: 0 24px 12px;
-  max-height: 144px;
+  max-height: 184px;
   overflow-y: auto;
+  overflow-x: hidden;
   border-top: 1px solid var(--ph-border-subtle);
   border-bottom: 1px solid var(--ph-border-subtle);
   flex-shrink: 0;
@@ -922,7 +951,12 @@ body.ph-active #content {
   min-width: 0;
   overflow-x: auto;
   flex: 1;
+  padding-right: 16px;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 22px), transparent);
 }
+.ph-group-tabs-inline::-webkit-scrollbar { display: none; }
 
 .ph-member-row {
   display: grid;
@@ -934,6 +968,7 @@ body.ph-active #content {
   cursor: pointer;
   border-radius: var(--ph-radius-sm);
 }
+.ph-member-row:last-child { border-bottom: none; }
 .ph-member-row:hover { background: var(--ph-hover); }
 .ph-member-row.active { background: color-mix(in srgb, var(--accent) 11%, transparent); }
 .ph-member-name {
@@ -1095,6 +1130,11 @@ body.ph-active #content {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.ph-grp-card-more {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  padding-left: 13.5px;
 }
 
 .ph-card-foot {

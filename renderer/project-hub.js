@@ -53,6 +53,7 @@ const ProjectHub = (() => {
     loadError: '',
     scanning: false,
     layoutMode: readSavedLayout(), // 'list' | 'cards'
+    cardDetailOpen: false,
     scope: 'all', // 'all' | 'running' | 'groups'
     query: '',
     selectedType: 'project', // 'project' | 'group'
@@ -914,7 +915,12 @@ const ProjectHub = (() => {
     state.urlMenuOpen = false;
     state.logFilter = '';
     state.logPinned = true;
-    if (opts.openList) state.layoutMode = 'list';
+    if (opts.openList) {
+      state.layoutMode = 'list';
+      state.cardDetailOpen = false;
+    } else if (opts.cardDetail) {
+      state.cardDetailOpen = true;
+    }
     renderAll();
     if (state.selectedEntryId) {
       refreshLogsFor(state.selectedEntryId).then(() => { if (state.visible) renderMain(); });
@@ -932,7 +938,12 @@ const ProjectHub = (() => {
     state.groupLogEntryId = opts.entryId || (members[0] ? members[0].entry.id : null);
     state.logFilter = '';
     state.logPinned = true;
-    if (opts.openList) state.layoutMode = 'list';
+    if (opts.openList) {
+      state.layoutMode = 'list';
+      state.cardDetailOpen = false;
+    } else if (opts.cardDetail) {
+      state.cardDetailOpen = true;
+    }
     renderAll();
     if (state.groupLogEntryId) {
       refreshLogsFor(state.groupLogEntryId).then(() => { if (state.visible) renderMain(); });
@@ -942,6 +953,7 @@ const ProjectHub = (() => {
 
   function setLayoutMode(mode) {
     state.layoutMode = mode === 'cards' ? 'cards' : 'list';
+    state.cardDetailOpen = false;
     try { if (typeof localStorage !== 'undefined') localStorage.setItem(LAYOUT_KEY, state.layoutMode); } catch {}
     state.urlMenuOpen = false;
     renderAll();
@@ -1134,7 +1146,7 @@ const ProjectHub = (() => {
   function renderMain() {
     const host = $('ph-main-island');
     if (!host) return;
-    if (state.layoutMode === 'cards') {
+    if (state.layoutMode === 'cards' && !state.cardDetailOpen) {
       renderCardsView(host);
       return;
     }
@@ -1317,10 +1329,15 @@ const ProjectHub = (() => {
       </div>`;
     }
 
+    const backBtn = (state.layoutMode === 'cards' && state.cardDetailOpen)
+      ? `<button id="ph-card-back" class="ph-btn ph-btn-ghost ph-btn-sm ph-card-back" type="button" title="返回卡片总览">${ICONS.back}<span>返回</span></button>`
+      : '';
+
     host.innerHTML = `<div class="ph-view-pane">
       <div class="ph-compact-header">
         <div class="ph-header-row-1">
           <div class="ph-title-cluster">
+            ${backBtn}
             <h1 class="ph-detail-title">${esc(p.name)}</h1>
             <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
           </div>
@@ -1346,6 +1363,11 @@ const ProjectHub = (() => {
   }
 
   function bindDetailEvents(p, entry, extPort) {
+    $('ph-card-back')?.addEventListener('click', () => {
+      state.cardDetailOpen = false;
+      state.urlMenuOpen = false;
+      renderAll();
+    });
     $('ph-act-start')?.addEventListener('click', () => startEntry(entry));
     $('ph-act-stop')?.addEventListener('click', () => stopOwnedEntry(entry));
     $('ph-act-restart')?.addEventListener('click', () => restartEntry(entry));
@@ -1510,11 +1532,31 @@ const ProjectHub = (() => {
     if (activeM) state.groupLogEntryId = activeM.entry.id;
     const collapsed = state.groupMembersCollapsed;
     const logs = activeM ? (state.logsByEntryId[activeM.entry.id] || []) : [];
+    const backBtn = (state.layoutMode === 'cards' && state.cardDetailOpen)
+      ? `<button id="ph-card-back" class="ph-btn ph-btn-ghost ph-btn-sm ph-card-back" type="button" title="返回卡片总览">${ICONS.back}<span>返回</span></button>`
+      : '';
+    const noteRow = grp.note
+      ? `<div class="ph-header-row-2"><span style="font-size:12.5px;color:var(--text)">${esc(grp.note)}</span></div>`
+      : '';
+    const consoleLeft = collapsed
+      ? `<div class="ph-group-tabs-inline">${members.map((m) => {
+          const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
+          const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
+          return `<button class="ph-svc-chip ${activeM && activeM.entry.id === m.entry.id ? 'active' : ''}" type="button" data-ph-grp-pick="${esc(m.entry.id)}">
+            <span class="ph-status-dot ${cls}"></span>
+            <span>${esc(groupMemberLabel(m))}</span>
+          </button>`;
+        }).join('')}</div>`
+      : `<div class="ph-console-title-group">
+          <span style="color:var(--text-bright, var(--text));font-weight:500">终端日志${activeM ? ` · ${esc(groupMemberLabel(activeM))}` : ''}</span>
+          <span class="ph-tnum">${logs.length} 行</span>
+        </div>`;
 
     host.innerHTML = `<div class="ph-view-pane">
       <div class="ph-compact-header">
         <div class="ph-header-row-1">
           <div class="ph-title-cluster">
+            ${backBtn}
             <h1 class="ph-detail-title">${esc(grp.name)}</h1>
             <span class="ph-status-inline ${run > 0 ? 'run' : ''}"><span class="ph-status-dot ${run > 0 ? 'run' : 'idle'}"></span><span class="ph-tnum">${run}/${members.length} 运行中</span></span>
           </div>
@@ -1524,9 +1566,7 @@ const ProjectHub = (() => {
             <button id="ph-grp-edit" class="ph-btn ph-btn-ghost" type="button">${ICONS.edit}<span>编辑</span></button>
           </div>
         </div>
-        <div class="ph-header-row-2">
-          <span style="font-size:12.5px;color:var(--text)">${esc(grp.note || `${members.length} 个成员服务联合启停`)}</span>
-        </div>
+        ${noteRow}
       </div>
 
       <div id="ph-group-members" class="ph-group-members" ${collapsed ? 'hidden' : ''}>
@@ -1555,14 +1595,7 @@ const ProjectHub = (() => {
 
       <div class="ph-console-shell ph-group-console">
         <div class="ph-console-toolbar">
-          <div class="ph-group-tabs-inline">${members.map((m) => {
-            const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
-            const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
-            return `<button class="ph-svc-chip ${activeM && activeM.entry.id === m.entry.id ? 'active' : ''}" type="button" data-ph-grp-pick="${esc(m.entry.id)}">
-              <span class="ph-status-dot ${cls}"></span>
-              <span>${esc(groupMemberLabel(m))}</span>
-            </button>`;
-          }).join('')}</div>
+          ${consoleLeft}
           <div class="ph-console-tools">
             <button id="ph-grp-toggle-members" class="ph-btn ph-btn-ghost ph-btn-sm" type="button">${collapsed ? `展开成员 (${members.length})` : '收起成员'}</button>
             ${activeM && activeM.project ? `<button id="ph-grp-open-detail" class="ph-btn ph-btn-ghost ph-btn-sm" type="button">查看详情</button>` : ''}
@@ -1572,6 +1605,11 @@ const ProjectHub = (() => {
         <button id="ph-grp-jump-bottom" class="ph-jump-bottom" type="button" ${state.logPinned ? 'hidden' : ''}>${ICONS.arrowDown}<span>回到底部</span></button>
       </div>
     </div>`;
+
+    $('ph-card-back')?.addEventListener('click', () => {
+      state.cardDetailOpen = false;
+      renderAll();
+    });
 
     $('ph-grp-start-all')?.addEventListener('click', () => startGroup(grp));
     $('ph-grp-stop-all')?.addEventListener('click', () => stopGroup(grp));
@@ -1711,6 +1749,7 @@ const ProjectHub = (() => {
                   <span class="ph-mono ph-tnum" style="font-size:11px;color:var(--text-dim)">${m.entry.port ? `:${m.entry.port}` : ''}</span>
                 </div>`;
               }).join('')}
+              ${members.length > 3 ? `<div class="ph-grp-card-more ph-tnum">+ 其余 ${members.length - 3} 个服务</div>` : ''}
             </div>
           </div>
           <div class="ph-card-foot">
@@ -1774,10 +1813,10 @@ const ProjectHub = (() => {
     grid.querySelectorAll('[data-ph-card]').forEach((card) => {
       card.addEventListener('click', (ev) => {
         if (ev.target.closest('button')) return;
-        selectProject(card.dataset.phCard, { openList: true });
+        selectProject(card.dataset.phCard, { cardDetail: true });
       });
       card.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' && ev.target === card) selectProject(card.dataset.phCard, { openList: true });
+        if (ev.key === 'Enter' && ev.target === card) selectProject(card.dataset.phCard, { cardDetail: true });
       });
     });
     grid.querySelectorAll('[data-ph-start]').forEach((b) => b.addEventListener('click', (ev) => {
@@ -1791,8 +1830,8 @@ const ProjectHub = (() => {
       if (hit) stopOwnedEntry(hit.entry);
     }));
     grid.querySelectorAll('[data-ph-card-ports]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openPortsModal(); }));
-    grid.querySelectorAll('[data-ph-card-setup]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardSetup, { openList: true }); }));
-    grid.querySelectorAll('[data-ph-card-logs]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardLogs, { openList: true }); }));
+    grid.querySelectorAll('[data-ph-card-setup]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardSetup, { cardDetail: true }); }));
+    grid.querySelectorAll('[data-ph-card-logs]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardLogs, { cardDetail: true }); }));
     grid.querySelectorAll('[data-ph-card-code]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       openProjectCode(b.dataset.phCardCode);
@@ -1807,7 +1846,7 @@ const ProjectHub = (() => {
     }));
     grid.querySelectorAll('[data-ph-card-group]').forEach((card) => card.addEventListener('click', (ev) => {
       if (ev.target.closest('button')) return;
-      selectGroup(card.dataset.phCardGroup, { openList: true });
+      selectGroup(card.dataset.phCardGroup, { cardDetail: true });
     }));
     grid.querySelectorAll('[data-ph-card-grp-start]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -1821,7 +1860,7 @@ const ProjectHub = (() => {
     }));
     grid.querySelectorAll('[data-ph-card-grp-logs]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      selectGroup(b.dataset.phCardGrpLogs, { openList: true });
+      selectGroup(b.dataset.phCardGrpLogs, { cardDetail: true });
     }));
   }
 
@@ -2503,7 +2542,7 @@ const ProjectHub = (() => {
         const targetId = state.selectedType === 'group' ? state.groupLogEntryId : state.selectedEntryId;
         if (targetId) await refreshLogsFor(targetId);
         updateStripBadge();
-        if (state.layoutMode === 'list') {
+        if (state.layoutMode === 'list' || state.cardDetailOpen) {
           const box = $(state.selectedType === 'group' ? 'ph-grp-console-body' : 'ph-console-body');
           if (box && targetId) {
             box.innerHTML = renderLogLines(state.logsByEntryId[targetId] || []);
@@ -2541,6 +2580,7 @@ const ProjectHub = (() => {
         if (state.modal) { closeModal(); return; }
         if (state.svcPopoverOpen) { state.svcPopoverOpen = false; renderTopbarService(); return; }
         if (state.urlMenuOpen) { state.urlMenuOpen = false; renderMain(); return; }
+        if (state.layoutMode === 'cards' && state.cardDetailOpen) { state.cardDetailOpen = false; renderAll(); return; }
         if (state.query) {
           state.query = '';
           const si = $(state.layoutMode === 'cards' ? 'ph-card-search' : 'ph-search');
@@ -2552,13 +2592,13 @@ const ProjectHub = (() => {
 
       if (!state.visible || state.modal) return;
 
-      if (ev.key === '/' && !typing) {
+      if (ev.key === '/' && !typing && !(state.layoutMode === 'cards' && state.cardDetailOpen)) {
         ev.preventDefault();
         $(state.layoutMode === 'cards' ? 'ph-card-search' : 'ph-search')?.focus();
         return;
       }
 
-      if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !typing && state.scope !== 'groups') {
+      if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !typing && state.scope !== 'groups' && !(state.layoutMode === 'cards' && state.cardDetailOpen)) {
         const items = visibleProjects();
         if (!items.length) return;
         ev.preventDefault();
@@ -2570,9 +2610,9 @@ const ProjectHub = (() => {
         return;
       }
 
-      if (ev.key === 'Enter' && !typing && state.kbId && state.scope !== 'groups') {
+      if (ev.key === 'Enter' && !typing && state.kbId && state.scope !== 'groups' && !(state.layoutMode === 'cards' && state.cardDetailOpen)) {
         ev.preventDefault();
-        selectProject(state.kbId, { openList: true });
+        selectProject(state.kbId, state.layoutMode === 'cards' ? { cardDetail: true } : {});
       }
     });
 

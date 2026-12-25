@@ -219,7 +219,7 @@ async function test(name, fn) {
     assert.match(cssSource, /#ph-modal-root\[hidden\]/);
     assert.match(cssSource, /:where\(#project-hub-main,/);
     assert.match(cssSource, /theme-light-family/);
-    assert.match(cssSource, /\.ph-group-members[\s\S]*max-height:\s*144px/);
+    assert.match(cssSource, /\.ph-group-members[\s\S]*max-height:\s*184px/);
     assert.match(cssSource, /#ph-strip-badge[\s\S]*background:\s*var\(--green\)/, '#ph-strip-badge 位于工具条内必须直接引用全局 var(--green)');
     assert.match(stylesSource, /#toolbar #ph-topbar-service[\s\S]*-webkit-app-region:\s*no-drag/, 'styles.css 必须放行 #ph-topbar-service no-drag');
     assert.match(cssSource, /\.ph-svc-anchor[\s\S]*-webkit-app-region:\s*no-drag/);
@@ -247,7 +247,7 @@ async function test(name, fn) {
     f.close();
   });
 
-  await test('双模式切换：列表 ⇄ 卡片总览，点卡切回列表并定位实时日志', async () => {
+  await test('双模式切换：卡片模式点卡留在全宽卡片详情（含返回按钮与实时日志），返回/Esc 回到卡片网格', async () => {
     const f = makeFixture();
     await f.w.ProjectHub.show();
     await wait(() => f.qa('.ph-nav-item').length === 3);
@@ -259,18 +259,28 @@ async function test(name, fn) {
     assert.equal(serverCard.querySelector('[data-ph-stop]'), null, '外部进程卡片严禁直接停止');
     assert.match(serverCard.textContent, /查看端口/);
     serverCard.click();
-    await wait(() => f.q('ph-nav-island').hidden === false && f.q('ph-main-island').textContent.includes('mh_server_api'));
+    await wait(() => !!f.q('ph-card-back') && f.q('ph-main-island').textContent.includes('mh_server_api'));
+    assert.equal(f.q('ph-nav-island').hidden, true, '卡片详情必须保持全宽，不得切回双栏列表');
+    assert.ok(f.q('ph-console-body'), '卡片详情应展示实时日志');
+    f.q('ph-card-back').click();
+    await wait(() => f.qa('.ph-proj-card').length === 3);
+    f.qa('.ph-proj-card').find((el) => el.dataset.phCard === 'proj-admin').click();
+    await wait(() => !!f.q('ph-card-back'));
+    f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape' }));
+    await wait(() => f.qa('.ph-proj-card').length === 3);
     f.close();
   });
 
-  await test('项目组支持限高折叠成员区且展开时不重复渲染日志标签栏，全部停止跳过外部进程', async () => {
+  await test('项目组支持限高折叠成员区且展开时不重复渲染日志标签栏，无注记时不渲染凑数副标题，全部停止跳过外部进程', async () => {
     const f = makeFixture();
     await f.w.ProjectHub.show();
     await wait(() => f.qa('.ph-nav-item').length === 3);
     f.qa('[data-ph-scope="groups"]')[0].click();
     await wait(() => !!f.q('ph-group-members'));
     assert.equal(f.q('ph-group-members').hidden, false);
-    assert.equal(f.qa('.ph-group-tabs-inline').length, 1, '成员展开时日志工具栏同步展示单行成员切换标签');
+    assert.equal(f.qa('.ph-group-tabs-inline').length, 0, '成员展开时不得重复渲染横向成员标签条');
+    assert.match(f.q('ph-main-island').textContent, /终端日志 ·/, '成员展开时工具栏应显示当前成员日志标题');
+    assert.doesNotMatch(f.q('ph-main-island').textContent, /个成员服务联合启停/, '无 note 时不得渲染凑数副标题');
     f.q('ph-grp-toggle-members').click();
     await wait(() => f.q('ph-group-members').hidden === true);
     assert.equal(f.qa('.ph-group-tabs-inline').length, 1, '收起成员后保留紧凑切换');
@@ -278,6 +288,50 @@ async function test(name, fn) {
     await wait(() => f.calls.stop.length === 1 && f.q('ph-toast-wrap').textContent.includes('跳过 1 项外部进程'));
     assert.deepEqual(f.calls.stop, ['ent-admin']);
     f.close();
+  });
+
+  await test('项目组卡片超过 3 个成员时显示 + 其余 N 个服务提示，点击留在卡片详情', async () => {
+    const f = makeFixture({
+      hubData: {
+        version: 1,
+        scanRoots: [],
+        maxDepth: 3,
+        excludeRules: [],
+        projects: [
+          { id: 'p1', name: '一体机', path: 'D:\\c\\p1', note: '', stacks: [], candidates: [] },
+          { id: 'p2', name: '医疗终端', path: 'D:\\c\\p2', note: '', stacks: [], candidates: [] },
+          { id: 'p3', name: '平台后台', path: 'D:\\c\\p3', note: '', stacks: [], candidates: [] },
+          { id: 'p4', name: '机构后台', path: 'D:\\c\\p4', note: '', stacks: [], candidates: [] },
+        ],
+        groups: [{ id: 'grp-4', name: '心理', entryIds: ['e1', 'e2', 'e3', 'e4'] }],
+        updatedAt: Date.now(),
+      },
+      launchCfg: {
+        apiOrigins: [],
+        keepOnExit: true,
+        entries: [
+          { id: 'e1', projectId: 'p1', name: '一体机', command: 'pnpm dev', cwd: 'D:\\c\\p1', port: 5173 },
+          { id: 'e2', projectId: 'p2', name: '医疗终端', command: 'pnpm dev', cwd: 'D:\\c\\p2', port: 5174 },
+          { id: 'e3', projectId: 'p3', name: '平台后台', command: 'pnpm dev', cwd: 'D:\\c\\p3', port: 5301 },
+          { id: 'e4', projectId: 'p4', name: '机构后台', command: 'pnpm dev', cwd: 'D:\\c\\p4', port: 5302 },
+        ],
+      },
+      launchStatus: {},
+      portsList: [],
+    });
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => f.qa('.ph-nav-item').length === 4);
+      f.q('ph-mode-cards').click();
+      await wait(() => !!f.q('ph-cards-pane'));
+      f.qa('[data-ph-card-scope="groups"]')[0].click();
+      await wait(() => f.qa('[data-ph-card-group]').length === 1);
+      assert.match(f.qa('[data-ph-card-group]')[0].textContent, /\+ 其余 1 个服务/);
+      f.qa('[data-ph-card-group]')[0].click();
+      await wait(() => !!f.q('ph-card-back') && !!f.q('ph-group-members'));
+      assert.equal(f.q('ph-nav-island').hidden, true, '点击项目组卡片必须留在全宽卡片模式');
+      assert.equal(f.qa('.ph-group-tabs-inline').length, 0);
+    } finally { f.close(); }
   });
 
   await test('顶栏右上角端口监控原地切换 480px 强杀确认并传递 { pid, creationTime, port }', async () => {
