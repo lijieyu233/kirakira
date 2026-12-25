@@ -1400,7 +1400,7 @@ const ProjectHub = (() => {
     });
     $('ph-btn-add-to-proj')?.addEventListener('click', () => openNewServiceModal(p));
 
-    $('ph-main-island')?.querySelectorAll('[data-ph-open-url]').forEach((b) => {
+    $('ph-main-island')?.querySelectorAll('button[data-ph-open-url]').forEach((b) => {
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
         state.urlMenuOpen = false;
@@ -1606,7 +1606,7 @@ const ProjectHub = (() => {
       ev.stopPropagation();
       openPortsModal();
     }));
-    host.querySelectorAll('[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => {
+    host.querySelectorAll('button[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       openExternalUrl(null, b.dataset.phOpenUrl);
     }));
@@ -1797,7 +1797,7 @@ const ProjectHub = (() => {
       ev.stopPropagation();
       openProjectCode(b.dataset.phCardCode);
     }));
-    grid.querySelectorAll('[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openExternalUrl(null, b.dataset.phOpenUrl); }));
+    grid.querySelectorAll('button[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openExternalUrl(null, b.dataset.phOpenUrl); }));
     grid.querySelectorAll('[data-ph-card-edit]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const [pid, eid] = b.dataset.phCardEdit.split('|');

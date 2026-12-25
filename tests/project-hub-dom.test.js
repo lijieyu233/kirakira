@@ -511,7 +511,11 @@ async function test(name, fn) {
       assert.equal(f.q('ph-console-body').querySelector('script'), null, '日志必须先转义防止 XSS');
       const link = warnLine.querySelector('.ph-log-link');
       assert.ok(link, '日志 URL 必须渲染为可点击链接');
-      link.click();
+      const bodyBefore = f.q('ph-console-body');
+      const clickEv = new f.w.MouseEvent('click', { bubbles: true, cancelable: true });
+      link.dispatchEvent(clickEv);
+      assert.equal(clickEv.defaultPrevented, true, '详情页日志 .ph-log-link 点击必须 preventDefault 阻止 href="#" 跳转');
+      assert.equal(f.q('ph-console-body'), bodyBefore, '点击日志链接不得多余重建 #ph-console-body');
       assert.equal(opened[0], 'http://127.0.0.1:9001/docs?a=1&b=2');
 
       const sub = f.q('ph-nav-scroll').querySelector('.ph-nav-item-sub');
@@ -522,6 +526,28 @@ async function test(name, fn) {
 
       f.w.ProjectHub.hide();
       assert.equal(f.w.document.body.classList.contains('ph-active'), false);
+    } finally { f.close(); }
+  });
+
+  await test('P0 回归：项目组日志 .ph-log-link 点击同样 preventDefault 且不重建控制台', async () => {
+    const f = makeFixture();
+    const opened = [];
+    f.w.myIDE.launch.openUrl = (u) => opened.push(u);
+    f.w.myIDE.launch.logs = async () => ({
+      records: [{ ts: Date.now(), stream: 'stdout', text: 'OK Ready at http://127.0.0.1:5173/dashboard' }],
+    });
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => f.qa('.ph-nav-item').length === 3);
+      f.qa('[data-ph-scope="groups"]')[0].click();
+      await wait(() => !!f.q('ph-grp-console-body') && !!f.q('ph-grp-console-body').querySelector('.ph-log-link'));
+      const bodyBefore = f.q('ph-grp-console-body');
+      const link = bodyBefore.querySelector('.ph-log-link');
+      const clickEv = new f.w.MouseEvent('click', { bubbles: true, cancelable: true });
+      link.dispatchEvent(clickEv);
+      assert.equal(clickEv.defaultPrevented, true, '项目组日志 .ph-log-link 必须 preventDefault');
+      assert.equal(f.q('ph-grp-console-body'), bodyBefore, '项目组点击日志链接不得多余重建控制台');
+      assert.equal(opened[0], 'http://127.0.0.1:5173/dashboard');
     } finally { f.close(); }
   });
 
