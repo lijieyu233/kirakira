@@ -368,7 +368,7 @@ const AiPanel = (() => {
       if (prevLastAgy && deletedIds.has(prevLastAgy.id) && !loadLastAntigravitySession()) {
         rememberLastAntigravitySession(prevLastAgy);
       }
-      if (prevCur && curSessionId === null && !msgs.length && (!std || pathKey(prevCur.resolvedRoot) === pathKey(workspaceRoot()))) {
+      if (prevCur && getConfig().engine === engine && curSessionId === null && !msgs.length && (!std || pathKey(prevCur.resolvedRoot) === pathKey(workspaceRoot()))) {
         curSessionId = prevCur.id;
         msgs = prevCur.msgs;
         usageSum = Object.assign({ in: 0, out: 0, cacheHit: 0, cacheMiss: 0 }, prevCur.usageSum);
@@ -1996,6 +1996,7 @@ const AiPanel = (() => {
     run.status = status;
     if(run.engine==='antigravity')run.antigravityStopping=false;
     for (const card of run.questionCards?.values() || []) card.close();
+    for (const card of run.standardApprovals?.values() || []) card.close();
     if(isCodex(run.engine)&&run.nativeState){run.nativeState.localStatus=status;run.nativeState.endedAt=Date.now();}
     if(run.stream?.element){finishLiveText(run.stream.element);run.stream.element.querySelector('.ai-cursor')?.remove();}
     if(run.thought)finishLiveText(run.thought.querySelector('pre'));
@@ -2028,6 +2029,8 @@ const AiPanel = (() => {
       if (dshPendingSendNow?.itemId === dshSendNow.itemId) dshPendingSendNow = null;
       if (!backgroundView && inputViewKey() === dshSendNow.key) {
         queueMicrotask(() => { void dispatchDshSendNow(dshSendNow); });
+      } else {
+        queueMicrotask(() => { recoverDshSendNowDraft(dshSendNow, '已切换会话，立即发送消息已暂存，切回原会话后自动恢复'); });
       }
     }
     const stdSendNow = run.standardRuntime ? run.standardSendNowDraft : null;
@@ -2159,7 +2162,7 @@ const AiPanel = (() => {
   const codexModeSelections = new Map();
   const codexModeSelectionKey = () => JSON.stringify([getConfig().codexPath || '', pathKey(workspaceRoot())]);
   const workspaceRoot = () => normalizeConversationRoot(conversationRoot) || editorRoot();
-  const sessionRoot = () => backgroundView?.run.engine==='antigravity' ? backgroundView.run.identity.rootId : dshSessionAccess?.foreign ? dshSessionAccess.rootDir : workspaceRoot();
+  const sessionRoot = () => (backgroundView?.run?.identity && typeof backgroundView.run.identity.rootId === 'string') ? backgroundView.run.identity.rootId : dshSessionAccess?.foreign ? dshSessionAccess.rootDir : workspaceRoot();
   function dshView() {
     const engine = getConfig().engine;
     const codexProjectId = isCodex(engine) && !dshSessionAccess?.foreign ? codexDraftProjectId() : null;
@@ -2196,7 +2199,7 @@ const AiPanel = (() => {
   let pageKey = null, pageEpoch = 0, followTask = null, pageEditorRoot;
   let panelVisibilityKnown = false, panelHidden = false, pendingEditorProject = null, pendingFollowActive = false, pendingPageSync = false;
   function currentPage() {
-    if(backgroundView?.run.engine==='antigravity')return {...backgroundView.run.page,projectContext:false};
+    if(backgroundView?.run?.page)return {...backgroundView.run.page,projectContext:backgroundView.run.engine==='antigravity'?false:backgroundView.run.page.projectContext===true};
     if((getConfig().engine==='antigravity'||isStandardEngine())&&conversationPage?.id==='project'&&/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(sessionRoot()))return {...conversationPage,projectContext:true};
     if (dshSessionAccess?.foreign) return { id:'project', name:'会话工作区', projectContext:false };
     // 测试/早期初始化没有 App 时，不将隐藏编辑器误判为项目页。
@@ -3922,6 +3925,9 @@ const AiPanel = (() => {
       && JSON.stringify(previousConfig.toolkitPolicy || {}) !== JSON.stringify(getConfig().toolkitPolicy || {});
     if(switching && !isAgyDesktop(getConfig().engine)){agyDesktopActiveId='';agyDesktopActiveData=null;stopAgyDesktopRunState(true);void window.myIDE?.ai?.antigravityDesktopWatch?.('');}
     if(switching) {
+      agyDetachedRun = null;
+      agyBgActivity = null;
+      renderAgyDetachedRunState(null, true);
       historyWorkspaces.clear();
       onProjectChange(true);
     }
@@ -4394,6 +4400,7 @@ const AiPanel = (() => {
   }
   async function openAntigravitySession(target,showNotice = false) {
     const id = target.id, targetRoot = normalizeConversationRoot(target.rootDir);
+    const prevSessionId = curSessionId, prevRoot = sessionRoot();
     if (!targetRoot) clearEmptyConversationRoot();
     if (!target.forceReload && curSessionId === id && (!targetRoot || pathKey(targetRoot) === pathKey(sessionRoot()))
         && ((currentRun?.engine === 'antigravity' && runIsLive(currentRun))
@@ -4411,12 +4418,13 @@ const AiPanel = (() => {
     curSessionId=id;restoreAntigravityComposer();
     dshOptionsTicket++;
     const saved=loadSessions().find(item=>item.id===id), nativeId=target.nativeSessionId || saved?.nativeSessionId || (dshSessionAccess?.sessionId===id?dshSessionAccess.hostId:'');
-    const isSameReload = target.forceReload && curSessionId === id && (!targetRoot || pathKey(targetRoot) === pathKey(sessionRoot()));
+    const isSameReload = !!target.forceReload && prevSessionId === id && (!targetRoot || pathKey(targetRoot) === pathKey(prevRoot));
     const prevUsage = isSameReload
       ? { ...usageSum, ...(saved?.usage || {}), ...(Number.isFinite(usageSum.dshUsed) ? { dshUsed: usageSum.dshUsed } : {}), ...(Number.isFinite(usageSum.dshSize) ? { dshSize: usageSum.dshSize } : {}) }
       : { in: 0, out: 0, cacheHit: 0, cacheMiss: 0, ...(saved?.usage || {}) };
     const ticket=++sessionLoadTicket;msgs=saved?.msgs || [];usageSum=prevUsage;clearMessageView();replayMsgs();renderUsage();
     dshSessionAccess={sessionId:id,hostId:nativeId||'',state:nativeId && sessionRoot()?'loading':'ready',scope:dshScope(),epoch:pageEpoch,error:''};
+    renderAgyDetachedRunState(null, true);
     rememberSession();
     rememberLastAntigravitySession({ id, nativeSessionId: nativeId, rootDir: sessionRoot(), title: target.title || saved?.title || (msgs.length ? sessTitle(msgs) : '') });
     renderSessionOrigin();
@@ -6083,6 +6091,73 @@ const AiPanel = (() => {
     if(typeof preview?.path!=='string'||!preview.path)return;
     return {type:'myideVisualization',raw:match[0],path:preview.path};
   }
+  const MD_FORBIDDEN_TAGS = new Set(['script','style','iframe','object','embed','form','link','meta','base','noscript','frame','frameset','applet','button','select','textarea','svg','math']);
+  function sanitizeUrlAttr(attrName, value) {
+    const normalized = String(value || '').replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+    if (!normalized) return false;
+    if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) return false;
+    if (attrName === 'href' && normalized.startsWith('data:text/html')) return false;
+    return true;
+  }
+  function sanitizeRenderedHtml(html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = String(html || '');
+    const walk = (parent) => {
+      for (const node of [...parent.childNodes]) {
+        if (node.nodeType === 8) { node.remove(); continue; }
+        if (node.nodeType !== 1) continue;
+        const tag = node.tagName.toLowerCase();
+        if (tag === 'template') {
+          if (node.hasAttribute('data-ai-visualization')) {
+            const vizPath = node.getAttribute('data-ai-visualization') || '';
+            for (const attr of [...node.attributes]) node.removeAttribute(attr.name);
+            node.setAttribute('data-ai-visualization', vizPath);
+            if (node.content) {
+              while (node.content.firstChild) node.content.firstChild.remove();
+            }
+          } else {
+            node.remove();
+          }
+          continue;
+        }
+        if (MD_FORBIDDEN_TAGS.has(tag)) { node.remove(); continue; }
+        if (tag === 'input') {
+          const type = (node.getAttribute('type') || '').toLowerCase();
+          if (type !== 'checkbox') { node.remove(); continue; }
+          const checked = node.hasAttribute('checked');
+          const disabled = node.hasAttribute('disabled');
+          for (const attr of [...node.attributes]) node.removeAttribute(attr.name);
+          node.setAttribute('type', 'checkbox');
+          if (checked) node.setAttribute('checked', '');
+          if (disabled) node.setAttribute('disabled', '');
+          continue;
+        }
+        if (tag === 'img') {
+          const rawSrc = String(node.getAttribute('src') || '');
+          const normSrc = rawSrc.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+          if (!rawSrc || normSrc.startsWith('http://') || normSrc.startsWith('https://') || normSrc.startsWith('//')
+              || normSrc.startsWith('javascript:') || normSrc.startsWith('vbscript:')
+              || (normSrc.startsWith('data:') && !/^data:image\/(?:png|jpe?g|gif|webp|bmp|ico);base64,/.test(normSrc))) {
+            node.remove();
+            continue;
+          }
+        }
+        for (const attr of [...node.attributes]) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction' || name === 'style' || name === 'xlink:href') {
+            node.removeAttribute(attr.name);
+            continue;
+          }
+          if ((name === 'href' || name === 'src' || name === 'action') && !sanitizeUrlAttr(name, attr.value)) {
+            node.removeAttribute(attr.name);
+          }
+        }
+        walk(node);
+      }
+    };
+    walk(tpl.content);
+    return tpl.innerHTML;
+  }
   function renderMd(text) {
     try {
       // 工具调用块不进渲染（含流式中的未闭合半块）
@@ -6100,7 +6175,7 @@ const AiPanel = (() => {
         }};
       }
       const html = marked.parse(clean,options);
-      return hljsWrap(html);
+      return hljsWrap(sanitizeRenderedHtml(html));
     } catch { return '<p>' + esc(text) + '</p>'; }
   }
   const visualizationLeases=new Map();
@@ -6862,7 +6937,7 @@ const AiPanel = (() => {
       x.innerHTML = '<svg class="ic" style="width:10px;height:10px" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
       x.title = '移除这张图';
       x.setAttribute('aria-label', '移除这张图');
-      x.onclick = (e) => { e.stopPropagation(); pendingImages.splice(i, 1); renderImages(); };
+      x.onclick = (e) => { e.stopPropagation(); pendingImages.splice(i, 1); inputDraftRevision++; if (getConfig().engine === 'antigravity') saveAntigravityComposer(); renderImages(); };
       d.appendChild(preview);
       d.appendChild(x);
       box.appendChild(d);
@@ -7156,12 +7231,22 @@ const AiPanel = (() => {
     inputEl.value = '';
     if (it.nativePrompt) {
       inputEl.value = it.nativePrompt;
+      inputDraftRevision++;
       autoGrowInput();
+      renderNativeInputUI();
+      if (getConfig().engine === 'antigravity') saveAntigravityComposer();
       inputEl.focus();
       inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
       return;
     }
-    if (it.action) { autoGrowInput(); await runSlashAction(it.action); return; }
+    if (it.action) {
+      inputDraftRevision++;
+      autoGrowInput();
+      renderNativeInputUI();
+      if (getConfig().engine === 'antigravity') saveAntigravityComposer();
+      await runSlashAction(it.action);
+      return;
+    }
     // 内容整理类命令：有选区就带上选区（用户说「精简」多半指他选中的那段），否则跟随当前文件
     let hasSel = false;
     try {
@@ -7170,7 +7255,10 @@ const AiPanel = (() => {
     } catch {}
     if (hasSel) await addSpecialCtx('sel'); else await followActive();
     inputEl.value = it.prompt;
+    inputDraftRevision++;
     autoGrowInput();
+    renderNativeInputUI();
+    if (getConfig().engine === 'antigravity') saveAntigravityComposer();
     inputEl.focus();
     try { inputEl.setSelectionRange(it.prompt.length, it.prompt.length); } catch {}
   }
@@ -7541,7 +7629,7 @@ const AiPanel = (() => {
     const q = tok.query.toLowerCase();
     const candidates = getConfig().engine === 'antigravity'
       ? antigravitySlashCommands()
-      : SLASH_CMDS.filter(command => (!command.codex || codexProjectHistory() || (command.action === 'goal' && isStandardEngine() && standardTodos.has(inputScopeKey())))
+      : SLASH_CMDS.filter(command => (!command.codex || codexProjectHistory() || (command.action === 'goal' && isStandardEngine() && standardTodos.has(standardTodoKey())))
         && (!command.standardOnly || isStandardEngine()));
     const items = candidates.filter(c => (c.cmd + ' ' + (c.alias || '') + ' ' + c.tip).toLowerCase().includes(q));
     if (slashState) { slashState.items = items; slashState.sel = 0; renderSlash(); return true; }
@@ -7550,11 +7638,16 @@ const AiPanel = (() => {
   }
   function onKeydownSlash(e) {
     if (!slashState) return false;
+    if (e.key === 'Escape') { e.preventDefault(); closeSlash(); return true; }
+    if (!slashState.items.length) {
+      if (e.key === 'Enter' && !e.shiftKey) { closeSlash(); return false; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Tab') return false;
+      return false;
+    }
     if (e.key === 'ArrowDown') { e.preventDefault(); slashState.sel = Math.min(slashState.sel + 1, slashState.items.length - 1); renderSlash(); return true; }
     if (e.key === 'ArrowUp') { e.preventDefault(); slashState.sel = Math.max(slashState.sel - 1, 0); renderSlash(); return true; }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); pickSlash(slashState.sel); return true; }
     if (e.key === 'Tab') { e.preventDefault(); pickSlash(slashState.sel); return true; }
-    if (e.key === 'Escape') { e.preventDefault(); closeSlash(); return true; }
     return false;
   }
 
@@ -7694,6 +7787,7 @@ const AiPanel = (() => {
   function renderNativeInputUI(b = busy){
     if(backgroundView)return;
     if (standardRecoveredDrafts.size && typeof inputViewKey === 'function') flushRecoveredStandardDraft();
+    if (dshRecoveredDrafts.size && typeof inputViewKey === 'function') flushRecoveredDshDraft();
     renderSendButton(b);
     if(getConfig().engine==='antigravity')return renderAntigravityInputUI(b);
     renderObservedCodexQuestion();
@@ -8030,8 +8124,61 @@ const AiPanel = (() => {
     try{const result=await window.myIDE.ai.dshQueueUpdate(getConfig(),target,{itemId:item.id,kind,...(kind==='edit'?{text}: {})});if(!result?.ok||result.accepted!==true)throw Error(result?.error||'原生队列未确认修改');const pending=nativeInputRequests.get(item.requestId);if(pending&&kind==='edit'){pending.draft={...pending.draft,text,raw:text,imgs:[],message:{role:'user',content:text,_text:text,_imgs:[],_dshAttachments:[]}};}if(pending&&kind==='remove')nativeInputRequests.delete(item.requestId);if(key===inputViewKey())acceptNativeQueue(result,target);}catch(error){if(key===inputViewKey())MI.toast(error.message,'err');}finally{nativeInputPending=false;renderNativeInputUI();}
   }
   let dshPendingSendNow = null;
+  const dshRecoveredDrafts = new Map();
+  function flushRecoveredDshDraft(toastMessage) {
+    if (backgroundView) return;
+    const key = inputViewKey();
+    const draft = dshRecoveredDrafts.get(key);
+    if (!draft) return;
+    dshRecoveredDrafts.delete(key);
+    if (inputEl && draft.text) {
+      inputEl.value = inputEl.value.trim() ? `${inputEl.value.trim()}\n${draft.text}` : draft.text;
+      inputDraftRevision++;
+      if (typeof autoGrowInput === 'function') autoGrowInput();
+    }
+    if (Array.isArray(draft.imgs) && draft.imgs.length && Array.isArray(pendingImages)) {
+      pendingImages.push(...draft.imgs);
+      inputDraftRevision++;
+      if (typeof renderImages === 'function') renderImages();
+    }
+    if (Array.isArray(draft.attachments) && draft.attachments.length && Array.isArray(ctxFiles)) {
+      let added = false;
+      for (const f of draft.attachments) {
+        if (!f?.path || ctxFiles.some(x => x.path === f.path)) continue;
+        ctxFiles.push({
+          path: f.path,
+          content: f.content || '',
+          special: f.kind === 'clipboard' ? 'clip' : undefined,
+          isDir: f.kind === 'directory',
+        });
+        added = true;
+      }
+      if (added) {
+        if (typeof renderChips === 'function') renderChips();
+        if (typeof renderUsage === 'function') renderUsage();
+      }
+    }
+    MI.toast(toastMessage || draft.toastMessage || '已为你恢复切换会话时未发出的立即发送内容', toastMessage ? 'err' : 'ok');
+  }
+  function recoverDshSendNowDraft(draft, reasonText) {
+    if (!draft) return;
+    dshRecoveredDrafts.set(draft.key, reasonText ? { ...draft, toastMessage: reasonText } : draft);
+    if (!backgroundView && inputViewKey() === draft.key) {
+      flushRecoveredDshDraft(reasonText);
+    } else {
+      MI.toast(reasonText || '无法立即发送，已保留待发内容，切回原会话后自动恢复', 'err');
+    }
+  }
   async function dispatchDshSendNow(draft) {
-    if (!draft || !isDsh() || inputViewKey() !== draft.key || busy || dshObservedRunning()) return;
+    if (!draft) return;
+    if (!isDsh() || inputViewKey() !== draft.key) {
+      recoverDshSendNowDraft(draft, '已切换会话，立即发送消息已暂存，切回原会话后自动恢复');
+      return;
+    }
+    if (busy || dshObservedRunning()) {
+      recoverDshSendNowDraft(draft, '当前 DSH 仍在运行，无法立即发送，已恢复到输入框');
+      return;
+    }
     await send({ directDraft: draft });
   }
   async function sendDshQueueNow(item) {
@@ -8054,6 +8201,7 @@ const AiPanel = (() => {
       if (key === inputViewKey()) acceptNativeQueue(result, target);
       if (key !== inputViewKey()) {
         if (dshPendingSendNow?.itemId === item.id) dshPendingSendNow = null;
+        recoverDshSendNowDraft(draft, '已切换会话，立即发送消息已暂存，切回原会话后自动恢复');
         return;
       }
       if (dshOwnRun() && currentRun?.status === 'active') {
@@ -8078,6 +8226,7 @@ const AiPanel = (() => {
       if (dshPendingSendNow?.itemId === item.id) dshPendingSendNow = null;
       renderNativeInputUI();
       if (key === inputViewKey()) await dispatchDshSendNow(draft);
+      else recoverDshSendNowDraft(draft, '已切换会话，立即发送消息已暂存，切回原会话后自动恢复');
     } else if (shouldDispatchIdle) {
       if (dshPendingSendNow?.itemId === item.id) dshPendingSendNow = null;
       renderNativeInputUI();
@@ -9468,6 +9617,8 @@ const AiPanel = (() => {
     if (replyText) {
       md.innerHTML = renderMd(replyText);
       decorateCodeBlocks(curStream);
+      const copyBtn = curStream.querySelector?.('.ai-copy');
+      if (copyBtn) copyBtn.onclick = () => MI.copyText(replyText);
     } else if (isErr || !complete) curStream.remove();
     if (!r?.aborted && (isErr || !complete && warning)) {
       MI.toast((isErr ? '生成失败：' : '回复未完成：') + (warning || text || '请求失败'), 'err');
@@ -12113,13 +12264,22 @@ const AiPanel = (() => {
       if (std && !isReaderSpace) {
         standardDiskSessionsCache = standardDiskSessionsCache.filter(x => !(x?.id === id && pathKey(x?.projectRoot || x?.rootDir) === rk));
       }
+      const curEngine = getConfig().engine;
       for (const [key, record] of [...backgroundRuns.entries()]) {
-        if (record.run?.standardRuntime && record.run.identity?.sessionId === id && (!std || pathKey(record.run.identity.rootId) === rk)) {
-          record.run._endHandled = true;
-          record.run.status = 'cancelled';
-          record.run.controller?.abort();
+        const recRun = record.run;
+        if (!recRun || recRun.identity?.sessionId !== id) continue;
+        const sameRoot = !rk || !recRun.identity?.rootId || pathKey(recRun.identity.rootId) === rk;
+        if (recRun.standardRuntime && (!std || pathKey(recRun.identity.rootId) === rk)) {
+          recRun._endHandled = true;
+          recRun.status = 'cancelled';
+          recRun.controller?.abort();
           backgroundRuns.delete(key);
           Promise.resolve(window.myIDE?.ai?.standard?.abort?.(id)).catch(() => {});
+        } else if (!recRun.standardRuntime && recRun.engine === curEngine && sameRoot) {
+          recRun._endHandled = true;
+          recRun.status = 'cancelled';
+          recRun.controller?.abort();
+          backgroundRuns.delete(key);
         }
       }
       if (resolvedRoot && !isReaderSpace && typeof window.myIDE?.ai?.standard?.sessions?.delete === 'function') {
@@ -12205,15 +12365,6 @@ const AiPanel = (() => {
       }
     }
     const ticket = ++sessionLoadTicket;
-    releaseSessionPermissions(detachRun());
-    persistSession();
-    switchSessionDraft(id, targetRoot, true);
-    if (pathKey(targetRoot) !== pathKey(workspaceRoot())) {
-      const sameEditor = pathKey(targetRoot) === pathKey(editorRoot());
-      conversationRoot = sameEditor ? null : targetRoot;
-      conversationPage = sameEditor ? null : { id: 'project', name: sessionRootLabel(targetRoot), projectContext: true };
-      loadedSessionKey = sessKey();
-    }
     const isReaderKey = isReaderSessionKey(sessKey()) && (!target?.rootDir || pathKey(target.rootDir) === pathKey(workspaceRoot()));
     const targetKey = (targetRoot && !isReaderKey) ? (LS_SESS + ':' + targetRoot) : sessKey();
     let se = ((targetRoot && !isReaderKey) ? loadStandardLocalSessions(targetRoot) : loadSessions(targetKey)).find(x => x.id === id);
@@ -12234,6 +12385,15 @@ const AiPanel = (() => {
     if (!se) {
       MI.toast('找不到该会话', 'err');
       return;
+    }
+    releaseSessionPermissions(detachRun());
+    persistSession();
+    switchSessionDraft(id, targetRoot, true);
+    if (pathKey(targetRoot) !== pathKey(workspaceRoot())) {
+      const sameEditor = pathKey(targetRoot) === pathKey(editorRoot());
+      conversationRoot = sameEditor ? null : targetRoot;
+      conversationPage = sameEditor ? null : { id: 'project', name: sessionRootLabel(targetRoot), projectContext: true };
+      loadedSessionKey = sessKey();
     }
     deletedSessionIds.delete(se.id);
     msgs = repairToolHistory((se.msgs || []).slice());
@@ -12942,7 +13102,7 @@ const AiPanel = (() => {
     if (sessionDrafts.size > 24) sessionDrafts.delete(sessionDrafts.keys().next().value);
     const draft = sessionDrafts.get(newKey);
     if (inputEl) inputEl.value = draft?.text || '';
-    pendingImages = draft?.images || []; ctxFiles = draft?.files || []; followPath = null;
+    pendingImages = draft?.images ? draft.images.slice() : []; ctxFiles = draft?.files ? draft.files.slice() : []; followPath = null;
     closeMention(); closeSlash(); closeSkill(); autoGrowInput(); renderImages(); renderChips();
   }
   function beginDshSessionLoad(id,hostId,foreign = null) {
@@ -13049,7 +13209,7 @@ const AiPanel = (() => {
     moveActivityObservers(msgsEl,container);
     // scope 在挂起这一刻就固定下来，恢复时原样比对（见 runKeyOf 的注释）
     const scope=dshSessionAccess?.foreign ? LS_SESS+':'+run.identity.rootId+':'+run.engine : loadedSessionKey||(nativeEngine(run.engine)?LS_SESS+':'+run.identity.rootId+':'+run.engine:LS_SESS+':'+run.identity.rootId);
-    const record={run,scope,view:{...captureRunView(),msgsEl:container},pending:[]};
+    const record={run,scope,view:{...captureRunView(),msgs:msgs.slice(),usageSum:{...usageSum},msgsEl:container},pending:[]};
     const key=runKeyOf(scope,curSessionId);
     backgroundRuns.set(key,record);run.background=record;
     // 挂起的消息保持原样，会话栏负责接回运行中的任务。
@@ -13426,6 +13586,9 @@ const AiPanel = (() => {
     // 同一项目重复通知不能重置对话；重启后恢复明确的当前选择，项目之间仍保持独立历史。
     if(harness&&loadedSessionKey===nextKey){refreshDshOptions();return;}
     resetDshWatch();
+    agyDetachedRun = null;
+    agyBgActivity = null;
+    renderAgyDetachedRunState(null, true);
     sessionLoadTicket++;
     // 2026-11-01：切项目也不中断（用户要求「其他任务操作都不中断」）。
     // 原任务是 DSH 就整块挂起在后台记录里，切回来或点后台状态条都能接上。
@@ -13739,6 +13902,7 @@ const AiPanel = (() => {
     });
   }
   async function addDropped(paths, droppedFileObjects = []) {
+    const viewKey = inputViewKey();
     const uniq = [...new Set((paths || []).filter(Boolean))];
     const droppedFiles = [...(droppedFileObjects || [])];
     const projectCtx = usesProjectContext();
@@ -13746,6 +13910,7 @@ const AiPanel = (() => {
     const imageAllowed = !isAgyDesktop() && !(cfg.engine === 'antigravity' && !antigravityCap('image'));
     const refsToInsert = [];
     let added = 0;
+    let imageAdded = false;
     // 同一个文件可能已以相对路径（@ 补全）或绝对路径挂在 ctxFiles 里，两种键都算重复
     const inCtx = (p, ref) => ctxFiles.some((f) => {
       const k = pathKey(f.path);
@@ -13753,6 +13918,7 @@ const AiPanel = (() => {
     });
     const baseName = (x) => String(x || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop();
     for (const p of uniq) {
+      if (viewKey !== inputViewKey()) return;
       const ref = mentionRefForPath(p);
       if (DROP_IMAGE_RE.test(p)) {
         let attached = false;
@@ -13764,14 +13930,19 @@ const AiPanel = (() => {
           let size = fo && typeof fo.size === 'number' ? fo.size : null;
           if (size == null && typeof window.myIDE?.fs?.fileSize === 'function') {
             const st = await window.myIDE.fs.fileSize(p).catch(() => null);
+            if (viewKey !== inputViewKey()) return;
             if (st && st.ok) size = st.size;
           }
           let dataUrl = '';
           if (size == null || size <= MAX_DROP_IMAGE) {
-            if (fo) dataUrl = await readFileAsDataUrl(fo);
+            if (fo) {
+              dataUrl = await readFileAsDataUrl(fo);
+              if (viewKey !== inputViewKey()) return;
+            }
             // File 对象读失败（jsdom/受限 webUtils 场景）再退回 fs.readBuffer，避免白丢图片引用
             if (!dataUrl && typeof window.myIDE?.fs?.readBuffer === 'function') {
               const rb = await window.myIDE.fs.readBuffer(p).catch(() => null);
+              if (viewKey !== inputViewKey()) return;
               if (rb && rb.buffer && !rb.error && !rb.tooLarge) {
                 const bytes = rb.buffer instanceof Uint8Array ? rb.buffer : new Uint8Array(rb.buffer);
                 if (bytes.byteLength <= MAX_DROP_IMAGE) dataUrl = dataUrlFromBuffer(bytes, p);
@@ -13780,8 +13951,10 @@ const AiPanel = (() => {
           }
           if (dataUrl) {
             pendingImages.push(dataUrl);
+            inputDraftRevision++;
             renderImages();
             attached = true;
+            imageAdded = true;
             added++;
           }
         }
@@ -13792,6 +13965,7 @@ const AiPanel = (() => {
       if (!projectCtx) continue;
       if (inCtx(p, ref)) continue;
       const rf = await window.myIDE.fs.readFile(p).catch(() => null);
+      if (viewKey !== inputViewKey()) return;
       if (rf && !rf.error && !rf.binary && !rf.tooLarge && typeof rf.content === 'string') {
         let content = rf.content;
         if (content.length > MAX_CTX) content = content.slice(0, MAX_CTX) + '\n…（已截断）';
@@ -13815,13 +13989,16 @@ const AiPanel = (() => {
             + (files.length >= 300 ? '\n…（仅列前 300 个）' : '');
         }
       }
+      if (viewKey !== inputViewKey()) return;
       if (tree) {
         ctxFiles.push({ path: p, content: tree, isDir: true, dropped: true });
         added++;
       }
     }
+    if (viewKey !== inputViewKey()) return;
     const inserted = insertAtMentions(refsToInsert);
     if (projectCtx) renderChips();
+    if (imageAdded && getConfig().engine === 'antigravity') saveAntigravityComposer();
     // 没有任何新引用/芯片/图片（例如重复拖入且输入框已有 @ref）时静默聚焦，不再弹错误 Toast
     if (!inserted && !added) inputEl?.focus?.();
   }
@@ -14171,9 +14348,7 @@ const AiPanel = (() => {
       let rel = String(f.rel || '');
       const SEP = String.fromCharCode(92);   // 反斜杠（Windows 路径）
       for (;;) {
-        const i1 = rel.indexOf('/');
-        const i2 = rel.indexOf(SEP);
-        const cut = i1 < 0 ? i2 : (i2 < 0 ? i1 : Math.min(i1, i2));
+        const cut = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf(SEP));
         if (cut < 0) break;                  // 没有分隔符 = 已到顶层，收工
         rel = rel.slice(0, cut);
         if (!rel) break;
@@ -14250,7 +14425,9 @@ const AiPanel = (() => {
     const all = await ensureMentionList();
     if (epoch !== pageEpoch) return;
     if (!all || !all.length) return;
-    const q = token.query.toLowerCase();
+    const latest = activeMentionToken();
+    if (!latest) return;
+    const q = latest.query.toLowerCase();
     const items = (q
       ? all.filter((x) => (x.name + ' ' + x.rel).toLowerCase().includes(q))
       : all).slice(0, 50);
@@ -14261,7 +14438,7 @@ const AiPanel = (() => {
     popup.innerHTML = '<div class="ai-at-list"></div>';
     const bar = inputEl.closest('.ai-input-bar');
     (bar || panel).appendChild(popup);
-    mentionState = { start: token.start, items, sel: 0, popup };
+    mentionState = { start: latest.start, all, items, sel: 0, popup };
     renderMention();
   }
   async function pickMention(idx) {
@@ -14275,6 +14452,10 @@ const AiPanel = (() => {
       const val0 = inputEl.value;
       const cur0 = inputEl.selectionStart == null ? start + 1 : inputEl.selectionStart;
       inputEl.value = val0.slice(0, start) + val0.slice(cur0);
+      inputDraftRevision++;
+      autoGrowInput();
+      renderNativeInputUI();
+      if (getConfig().engine === 'antigravity') saveAntigravityComposer();
       inputEl.focus();
       try { inputEl.setSelectionRange(start, start); } catch {}
       await addSpecialCtx(it.special);
@@ -14284,6 +14465,10 @@ const AiPanel = (() => {
     const val = inputEl.value;
     const after = val.slice(inputEl.selectionStart == null ? start + 1 : inputEl.selectionStart);
     inputEl.value = val.slice(0, start) + '@' + it.rel + ' ' + after;
+    inputDraftRevision++;
+    autoGrowInput();
+    renderNativeInputUI();
+    if (getConfig().engine === 'antigravity') saveAntigravityComposer();
     inputEl.focus();
     try { inputEl.setSelectionRange(start + it.rel.length + 2, start + it.rel.length + 2); } catch {}
     // 附上下文：文件读内容（截断），文件夹列目录树
@@ -14304,7 +14489,7 @@ const AiPanel = (() => {
     if (mentionState) {
       // 已开弹窗：跟随输入过滤（保住 start 锚点）
       const q = token.query.toLowerCase();
-      const all = mentionCache || [];
+      const all = mentionState.all || mentionCache || [];
       mentionState.items = (q ? all.filter((x) => (x.name + ' ' + x.rel).toLowerCase().includes(q)) : all).slice(0, 50);
       mentionState.sel = 0;
       renderMention();
@@ -14315,10 +14500,15 @@ const AiPanel = (() => {
   // 弹窗打开时键盘接管：↑↓ 换选、Enter 选中、Esc 关闭（不与发送冲突）
   function onKeydownMention(e) {
     if (!mentionState) return false;
+    if (e.key === 'Escape') { e.preventDefault(); closeMention(); return true; }
+    if (!mentionState.items.length) {
+      if (e.key === 'Enter' && !e.shiftKey) { closeMention(); return false; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Tab') return false;
+      return false;
+    }
     if (e.key === 'ArrowDown') { e.preventDefault(); mentionState.sel = Math.min(mentionState.sel + 1, mentionState.items.length - 1); renderMention(); return true; }
     if (e.key === 'ArrowUp') { e.preventDefault(); mentionState.sel = Math.max(mentionState.sel - 1, 0); renderMention(); return true; }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); pickMention(mentionState.sel); return true; }
-    if (e.key === 'Escape') { e.preventDefault(); closeMention(); return true; }
     return false;
   }
 
@@ -14661,11 +14851,12 @@ const AiPanel = (() => {
           if(opt.description){const detail=document.createElement('small');detail.textContent=opt.description;caption.append(detail);}
           row.append(radio,caption);group.append(row);radios.push(radio);
         }
-        const radioVal=()=>radios.find(r=>r.checked)?.value;
-        fields.push({id,field,value:radioVal,isValid:()=>!required.has(id)||radioVal()!==undefined});
         const otherId=id+'_other';
-        if(pairedOtherIds.get(otherId)===id){
-          const built=buildOtherInput(otherId,props[otherId]);
+        const hasPairedOther=pairedOtherIds.get(otherId)===id;
+        const built=hasPairedOther?buildOtherInput(otherId,props[otherId]):null;
+        const radioVal=()=>radios.find(r=>r.checked)?.value;
+        fields.push({id,field,value:radioVal,isValid:()=>!required.has(id)||radioVal()!==undefined||(!!built&&built.entry.value()!==undefined)});
+        if(built){
           group.append(built.input);
           fields.push(built.entry);
           for(const radio of radios)radio.addEventListener('change',()=>{if(radio.checked)built.input.value='';});
@@ -14682,12 +14873,13 @@ const AiPanel = (() => {
           if(opt.description){const detail=document.createElement('small');detail.textContent=opt.description;caption.append(detail);}
           row.append(cb,caption);group.append(row);boxes.push(cb);
         }
-        const arrVal=()=>{const checked=boxes.filter(b=>b.checked).map(b=>b.value);return checked.length?checked:undefined;};
-        const arrValid=()=>{const n=boxes.filter(b=>b.checked).length;return (!required.has(id)||n>0)&&(field.minItems==null||n>=field.minItems)&&(field.maxItems==null||n<=field.maxItems);};
-        fields.push({id,field,value:arrVal,isValid:arrValid});
         const otherId=id+'_other';
-        if(pairedOtherIds.get(otherId)===id){
-          const built=buildOtherInput(otherId,props[otherId]);
+        const hasPairedOther=pairedOtherIds.get(otherId)===id;
+        const built=hasPairedOther?buildOtherInput(otherId,props[otherId]):null;
+        const arrVal=()=>{const checked=boxes.filter(b=>b.checked).map(b=>b.value);return checked.length?checked:undefined;};
+        const arrValid=()=>{const n=boxes.filter(b=>b.checked).length;const hasOther=!!built&&built.entry.value()!==undefined;return (!required.has(id)||n>0||hasOther)&&(field.minItems==null||n+(hasOther?1:0)>=field.minItems)&&(field.maxItems==null||n<=field.maxItems);};
+        fields.push({id,field,value:arrVal,isValid:arrValid});
+        if(built){
           group.append(built.input);
           fields.push(built.entry);
         }
@@ -14785,7 +14977,7 @@ const AiPanel = (() => {
         if(!result?.ok)throw Error(result?.error||'无法准备立即发送');
         if(key===antigravityStateKey()&&result.queue)antigravityQueues.set(key,result.queue);
       }
-      if(key!==antigravityStateKey())return;
+      if(key!==antigravityStateKey()){if(agyPendingSendNow?.itemId===item.id)agyPendingSendNow=null;return;}
       if(busy&&currentRun?.engine==='antigravity'&&currentRun.status==='active'){
         currentRun.antigravitySendNowItemId=item.id;
         stopRun();
@@ -15167,7 +15359,7 @@ const AiPanel = (() => {
         if(Number.isInteger(event.rpcErrorCode))run.nativeState.rpcErrorCode=event.rpcErrorCode;
         if(Number.isSafeInteger(event.retryCount)&&event.retryCount>=0)run.nativeState.retryCount=event.retryCount;
         if(typeof event.willRetry==='boolean')run.nativeState.willRetry=event.willRetry;
-        const box=run.notice?.element;if(box){box.dataset.nativePhase=run.nativeState.phase||'connecting';box.title=nativeLabel(run.engine)+' 阶段：'+(run.nativeState.phase||'connecting')+'\n原生线程：'+(run.nativeState.threadId||'尚未确认')+'\n原生轮次：'+(run.nativeState.turnId||'尚未确认');}
+        const box=run.notice?.element;if(!backgroundView&&box){box.dataset.nativePhase=run.nativeState.phase||'connecting';box.title=nativeLabel(run.engine)+' 阶段：'+(run.nativeState.phase||'connecting')+'\n原生线程：'+(run.nativeState.threadId||'尚未确认')+'\n原生轮次：'+(run.nativeState.turnId||'尚未确认');}
       }
       setRunState(run,event.phase === 'error' ? '生成失败' : event.text);
       if (!backgroundView && isCodex(run.engine) && event.phase === 'accepted') {
@@ -15221,6 +15413,8 @@ const AiPanel = (() => {
         scrollBottom();
         return;
       }
+      const cards=run.questionCards ||= new Map();
+      if(cards.has(event.id))return;
       const box=document.createElement('form');box.className='ai-dsh-permission ai-dsh-question';const fields=[];
       for(const question of event.questions||[]){
         const group=document.createElement('fieldset'),title=document.createElement('legend');title.textContent=question.question;group.appendChild(title);
@@ -15233,8 +15427,12 @@ const AiPanel = (() => {
       // 以前只 disabled，提交后表单一直挂在消息流里，下面还接着显示「正在生成」——
       // 用户以为没提交成功、或者以为它还在等问题（2026-11-06 反馈「提交后就别一直显示了」）。
       // 与下面的 permission 弹窗保持同一套收尾（那个一直是 remove），两处行为不该分叉。
-      const close=()=>{for(const control of box.querySelectorAll('button,input,textarea'))control.disabled=true;box.remove();};run.controller.signal.addEventListener('abort',close,{once:true});
-      box.onsubmit=async eventSubmit=>{eventSubmit.preventDefault();if(!runIsLive(run))return close();const answers=fields.map(field=>({id:field.question.id,selected:field.choices.filter(input=>input.checked).map(input=>input.value),...(field.custom.value.trim()?{custom:field.custom.value.trim()}:{})}));if(answers.some(answer=>!answer.selected.length&&!answer.custom)){MI.toast('请回答每个问题','err');return;}button.disabled=true;const result=await nativeCall(run.engine,'QuestionResult',event.context,event.id,answers);if(result?.ok){close();run.controller.signal.removeEventListener('abort',close);}else{button.disabled=false;MI.toast('问题已结束或回答未被接受','err');}};scrollBottom();return;
+      let closed=false;
+      const close=()=>{if(closed)return;closed=true;for(const control of box.querySelectorAll('button,input,textarea'))control.disabled=true;box.remove();cards.delete(event.id);run.controller.signal.removeEventListener('abort',close);if(!cards.size&&runIsLive(run))setRunState(run,'正在继续');};
+      cards.set(event.id,{box,close});
+      run.controller.signal.addEventListener('abort',close,{once:true});
+      setRunState(run,'等待回答');
+      box.onsubmit=async eventSubmit=>{eventSubmit.preventDefault();if(!runIsLive(run))return close();const answers=fields.map(field=>({id:field.question.id,selected:field.choices.filter(input=>input.checked).map(input=>input.value),...(field.custom.value.trim()?{custom:field.custom.value.trim()}:{})}));if(answers.some(answer=>!answer.selected.length&&!answer.custom)){MI.toast('请回答每个问题','err');return;}button.disabled=true;const result=await nativeCall(run.engine,'QuestionResult',event.context,event.id,answers);if(result?.ok){close();}else if(!closed&&runIsLive(run)){button.disabled=false;MI.toast('问题已结束或回答未被接受','err');}};scrollBottom();return;
     }
     if(event.type==='native'){
       const update=event.update;
@@ -15271,11 +15469,32 @@ const AiPanel = (() => {
     }
     if(event.type==='permission'){
       sealDshSegment(run); sealActivityGroup();
+      const cards=run.questionCards ||= new Map();
+      if(cards.has(event.id))return;
       const box=document.createElement('div');box.className='ai-dsh-permission';const call=run.dshRows?.get(event.toolCall?.toolCallId)?.call;
       const title=document.createElement('strong');title.textContent=nativeLabel(run.engine)+' 原生工具请求授权';const body=document.createElement('pre');body.textContent=(event.toolCall?.title||call?.name||'工具')+'\n'+JSON.stringify(event.toolCall?.rawInput??call?.args??{},null,2);box.append(title,body);msgsEl.appendChild(box);
       setRunState(run,'等待授权');
-      const close=()=>{for(const button of box.querySelectorAll('button'))button.disabled=true;box.remove();if(runIsLive(run))setRunState(run,'正在继续');};run.controller.signal.addEventListener('abort',close,{once:true});
-      for(const option of event.options||[]){const button=document.createElement('button');button.className='tb-btn';button.textContent=option.kind==='allow_once'?'本次允许':'拒绝';button.onclick=async()=>{if(!runIsLive(run))return close();const result=await nativeCall(run.engine,'PermissionResult',event.context,event.id,option.optionId);if(result?.ok){close();run.controller.signal.removeEventListener('abort',close);}};box.appendChild(button);}scrollBottom();return;
+      let closed=false;
+      const close=()=>{if(closed)return;closed=true;for(const button of box.querySelectorAll('button'))button.disabled=true;box.remove();cards.delete(event.id);run.controller.signal.removeEventListener('abort',close);if(!cards.size&&runIsLive(run))setRunState(run,'正在继续');};
+      cards.set(event.id,{box,close});
+      run.controller.signal.addEventListener('abort',close,{once:true});
+      for(const option of event.options||[]){
+        const button=document.createElement('button');
+        button.className='tb-btn';
+        button.textContent=option.kind==='allow_once'?'本次允许':'拒绝';
+        button.onclick=async()=>{
+          if(!runIsLive(run))return close();
+          const buttons=[...box.querySelectorAll('button')];
+          for(const b of buttons)b.disabled=true;
+          let result;
+          try{result=await nativeCall(run.engine,'PermissionResult',event.context,event.id,option.optionId);}
+          catch(err){result={ok:false};MI.toast(err?.message||'授权提交失败','err');}
+          if(result?.ok){close();}
+          else if(!closed&&runIsLive(run)){for(const b of buttons)b.disabled=false;}
+        };
+        box.appendChild(button);
+      }
+      scrollBottom();return;
     }
     if(event.type!=='tool')return;
     const call=event.call;let row,result;
@@ -15300,6 +15519,7 @@ const AiPanel = (() => {
     const projectRoot = project ? normalizeConversationRoot(project.roots?.[0] || project.path || project.rootDir) : '';
     const root = projectRoot || editorRoot();
     resetDshWatch();
+    renderAgyDetachedRunState(null, true);
     sessionLoadTicket++;
     // 2026-11-01：新建对话也是「切换会话」，同样不能掐断正在跑的 DSH 任务。
     // 从会话栏选回原会话可继续查看后台输出。
@@ -15600,7 +15820,7 @@ const AiPanel = (() => {
       let md;
       if(isCodex(run.engine)){
         run.nativeState={...(run.nativeState||{}),phase:'generating',willRetry:false,assistantCharacters:(run.nativeState?.assistantCharacters||0)+event.delta.length,lastEventAt:Date.now()};
-        if(run.notice?.element)run.notice.element.dataset.nativePhase='generating';setRunState(run,'Codex 正在回复');
+        if(!backgroundView&&run.notice?.element)run.notice.element.dataset.nativePhase='generating';setRunState(run,'Codex 正在回复');
       }
       if(nativeEngine(run.engine))md=appendDshText(run,event.delta,event.messageId);
       else{stream.text += event.delta;curText = stream.text;md = curStream.querySelector('.ai-md');paintLiveText(curStream,curText,{cursor:true});}

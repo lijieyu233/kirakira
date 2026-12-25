@@ -516,6 +516,37 @@ async function test(name, fn) {
     assert.ok(loadHostMatch[0].includes('...(prev?.usage || {})'), 'restores prev.usage in loadHostSession');
   });
 
+  await test('1.7b openAntigravitySession forceReload switching from Session A to B does not inherit A dshUsed/dshSize', async () => {
+    const root = 'C:/work/wave-a-proj';
+    const f = createFixture({
+      initialConfig: { engine: 'antigravity' },
+      initialStorage: {
+        ['myide-ai-sessions:' + root + ':antigravity:active']: 'agy-a',
+        ['myide-ai-sessions:' + root + ':antigravity']: [
+          { id: 'agy-a', nativeSessionId: 'native-a', title: 'Session A', ts: Date.now(), msgs: [{ role: 'user', content: 'A', _text: 'A' }], usage: { in: 10, out: 5, cacheHit: 0, cacheMiss: 10, dshUsed: 55000, dshSize: 100000 } },
+          { id: 'agy-b', nativeSessionId: 'native-b', title: 'Session B', ts: Date.now() - 1000, msgs: [{ role: 'user', content: 'B', _text: 'B' }], usage: { in: 20, out: 8, cacheHit: 0, cacheMiss: 20 } },
+        ],
+      },
+    });
+    try {
+      await tick();
+      f.state.agyHistoryResp = {
+        ok: true,
+        nativeSessionId: 'native-b',
+        rootDir: root,
+        messages: [{ role: 'user', content: 'B', _text: 'B' }, { role: 'assistant', content: 'reply B' }],
+      };
+      f.w.__testWaveA.setUsageSum({ in: 10, out: 5, cacheHit: 0, cacheMiss: 10, dshUsed: 55000, dshSize: 100000 });
+      await f.w.__testWaveA.openAntigravitySession({ id: 'agy-b', nativeSessionId: 'native-b', rootDir: root, forceReload: true }, false);
+      const usageB = f.w.__testWaveA.getUsageSum();
+      assert.equal(usageB.dshUsed, undefined, 'Session B must not inherit Session A dshUsed on forceReload');
+      assert.equal(usageB.dshSize, undefined, 'Session B must not inherit Session A dshSize on forceReload');
+      assert.equal(usageB.in, 20, 'Session B keeps its own saved usage.in');
+    } finally {
+      f.close();
+    }
+  });
+
   await test('1.8 openAntigravityDesktopSession resets usageSum and calls renderUsage; handleAntigravityDesktopEvent calls renderUsage', async () => {
     const f = createFixture({
       initialConfig: { engine: 'antigravity-desktop' },
