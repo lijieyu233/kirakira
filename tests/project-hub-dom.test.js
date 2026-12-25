@@ -460,6 +460,46 @@ async function test(name, fn) {
     }
   });
 
+  await test('空项目台账时仍完整展示原有 launch.json 服务，且未匹配随机端口不虚增角标', async () => {
+    const f = makeFixture();
+    try {
+      f.w.myIDE.projectHub.load = async () => ({
+        ok: true,
+        data: { version: 1, scanRoots: [], maxDepth: 3, excludeRules: ['node_modules'], projects: [], groups: [], updatedAt: 0 },
+      });
+      f.w.myIDE.projectHub.ports = async () => ({
+        ok: true,
+        ports: [
+          { port: 5173, pid: 1001, processName: 'node.exe', commandLine: 'pnpm dev', creationTime: '2026-12-25T01:00:00Z', cwd: 'D:\\code\\mh\\mh_admin_suite', projectId: '', projectName: 'mh_admin_suite', entryId: 'e-admin', ownership: 'owned', url: 'http://127.0.0.1:5173' },
+          ...Array.from({ length: 40 }, (_, i) => ({
+            port: 49000 + i, pid: 2000 + i, processName: 'randomapp.exe', commandLine: '', creationTime: '2026-12-25T01:00:00Z', cwd: '', projectId: '', projectName: '', entryId: '', ownership: 'external', url: `http://127.0.0.1:${49000 + i}`,
+          })),
+        ],
+      });
+      await f.w.ProjectHub.show();
+      await wait(() => f.qa('.ph-proj-card').length >= 2);
+      const text = f.q('project-hub-main').textContent;
+      assert.match(text, /Admin Dev/);
+      assert.match(text, /API Server/);
+      // 角标只计入 running launch 条目与已关联项目的外部端口，不包含 40 个未匹配随机系统端口
+      assert.equal(Number(f.q('ph-strip-badge').textContent) <= 5, true, `角标被未匹配端口虚增: ${f.q('ph-strip-badge').textContent}`);
+
+      // 端口监控默认仅展示开发/已关联端口，可切换「显示全部」
+      f.q('ph-btn-ports').click();
+      await wait(() => !!f.q('ph-m-toggle-ports') && f.w.document.querySelectorAll('.ph-port-row:not(.head)').length === 1);
+      f.q('ph-m-toggle-ports').click();
+      await wait(() => f.w.document.querySelectorAll('.ph-port-row:not(.head)').length === 41);
+      f.q('ph-m-close').click();
+
+      // 验证 app.js 在 ProjectHub 启用时彻底屏蔽旧 #panel-launch
+      const appSrc = fs.readFileSync(path.join(rootDir, 'renderer/app.js'), 'utf8');
+      assert.match(appSrc, /hasProjectHub && sideTool === 'launch'/);
+      assert.match(appSrc, /if \(panelLaunch\) panelLaunch\.classList\.add\('hidden'\)/);
+    } finally {
+      f.close();
+    }
+  });
+
   console.log(`\nproject-hub-dom: ${passed} passed`);
 })().catch((err) => {
   console.error(err);

@@ -298,16 +298,19 @@ const App = (() => {
     if (next === 'log' && window.GitLog) GitLog.open();
   }
 
+  const hasProjectHubUi = () => !!(window.ProjectHub && document.getElementById('project-hub-main'));
+
   function setToolState(next, { preserveSidebar = false } = {}) {
     const prev = activeTool;
+    const isHub = next === 'launch' && hasProjectHubUi();
     if (next === 'browser' && prev !== 'browser') {
       browserReturn = { tool: prev, sideTool, sideCollapsed };
       editorCollapsed = false;
     }
     activeTool = next;
-    if (SIDE_TOOLS.includes(next)) sideTool = next;
-    // 只在主编辑区弹出的工具（浏览器/书架/剪贴板/Git 日志/快速启动）不占用左侧主侧栏 #sidebar，不强行展开或重设侧栏折叠态
-    if (!MAIN_ONLY_TOOLS.includes(next) && !preserveSidebar) sideCollapsed = false;
+    if (SIDE_TOOLS.includes(next) && !isHub) sideTool = next;
+    // 只在主编辑区弹出的工具（浏览器/书架/剪贴板/Git 日志/快速启动，以及接管后的项目与服务）不占用左侧主侧栏 #sidebar
+    if (!MAIN_ONLY_TOOLS.includes(next) && !isHub && !preserveSidebar) sideCollapsed = false;
     if (prev !== next) applyToolChange(prev, next);
     renderToolStrip();
     saveToolState();
@@ -385,7 +388,8 @@ const App = (() => {
       void leaveBookshelfSpace({ targetTool: name });
       return;
     }
-    const mainOnly = MAIN_ONLY_TOOLS.includes(name);
+    const isHub = name === 'launch' && hasProjectHubUi();
+    const mainOnly = MAIN_ONLY_TOOLS.includes(name) || isHub;
     const pureSide = PURE_SIDE_TOOLS.includes(name);
     const wasCollapsed = document.body.classList.contains('sidebar-collapsed');
     // 若主区工具被模块直接 hide()，先清掉陈旧的 activeTool，避免状态脱节
@@ -422,8 +426,8 @@ const App = (() => {
     if (wasCollapsed && !mainOnly) toggleSidebar(false);
     if (activeTool === name && mainActuallyOpen && (!wasCollapsed || mainOnly)) { // 再点一次收起（PyCharm 行为）
       if (name === 'browser') { closeBrowser(); return; }
-      if (SIDE_TOOLS.includes(name)) sideCollapsed = true;
-      else sideCollapsed = false;
+      if (SIDE_TOOLS.includes(name) && !isHub) sideCollapsed = true;
+      else if (!isHub) sideCollapsed = false;
       activeTool = null;
       applyToolChange(name, null);
       renderToolStrip();
@@ -496,7 +500,8 @@ const App = (() => {
     const keepSessions = auto && name !== 'sessions' && isSessionsSidebarActive();
     if (keepSessions && name !== 'browser') return;
     if (MAIN_ONLY_TOOLS.includes(activeTool) && !isMainToolActuallyOpen(activeTool)) activeTool = null;
-    const mainOnly = MAIN_ONLY_TOOLS.includes(name);
+    const isHub = name === 'launch' && hasProjectHubUi();
+    const mainOnly = MAIN_ONLY_TOOLS.includes(name) || isHub;
     const pureSide = PURE_SIDE_TOOLS.includes(name);
     if (pureSide && isMainOnlyActive()) {
       exitBrowserOverlayModes();
@@ -588,7 +593,7 @@ const App = (() => {
   function backToEditor() {
     if (spaceMode === 'bookshelf' || spaceMode === 'browser') return;
     setEditorCollapsed(false);
-    if (activeTool === 'browser' || activeTool === 'log' || activeTool === 'quick-launch' || activeTool === 'bookshelf' || activeTool === 'remote' || activeTool === 'clipboard') {
+    if (activeTool === 'browser' || activeTool === 'log' || activeTool === 'quick-launch' || activeTool === 'bookshelf' || activeTool === 'remote' || activeTool === 'clipboard' || (activeTool === 'launch' && hasProjectHubUi())) {
       applyToolChange(activeTool, null);
       activeTool = spaceMode === 'study' ? 'study' : null;
       renderToolStrip();
@@ -631,6 +636,7 @@ const App = (() => {
       : (st && st.activeTool === null ? null : 'project');
     sideTool = keepSessions ? 'sessions' : st && SIDE_TOOLS.includes(st.sideTool) &&
       st.sideTool !== 'study' && st.sideTool !== 'bookshelf' &&
+      !(hasProjectHubUi() && st.sideTool === 'launch') &&
       (!sessionSidebar || st.sideTool !== 'sessions') ? st.sideTool : 'project';
     const prev = activeTool;
     activeTool = at;
@@ -647,6 +653,8 @@ const App = (() => {
   let lastLaunchPanelVisible = false;
   let lastProjectHubVisible = false;
   function renderToolStrip() {
+    const hasProjectHub = hasProjectHubUi();
+    if (hasProjectHub && sideTool === 'launch') sideTool = 'project';
     if (spaceMode === 'dev') {
       if (sideTool === 'study' || sideTool === 'bookshelf') sideTool = 'project';
       if (activeTool === 'study' || activeTool === 'bookshelf') activeTool = null;
@@ -672,8 +680,8 @@ const App = (() => {
         b.classList.toggle('tool-main-active', isBk);
         continue;
       }
-      const isMainOnly = MAIN_ONLY_TOOLS.includes(t);
-      const isDual = DUAL_TOOLS.includes(t);
+      const isMainOnly = MAIN_ONLY_TOOLS.includes(t) || (hasProjectHub && t === 'launch');
+      const isDual = DUAL_TOOLS.includes(t) && !(hasProjectHub && t === 'launch');
       const isSideActive = (t === 'bookshelf' ? spaceMode === 'bookshelf' && activeSideTool === 'bookshelf' : !isMainOnly && activeSideTool === t);
       const isMainActive = isMainOnly && activeTool === t;
       const isActive = isMainOnly ? (isMainActive || isSideActive) : (isDual ? (activeTool === t || isSideActive) : isSideActive);
@@ -731,30 +739,30 @@ const App = (() => {
     document.getElementById('clipboard-main')?.classList.toggle('hidden', activeTool !== 'clipboard');
     window.ClipboardPanel?.syncVisible?.(activeTool === 'clipboard');
     window.RemotePanel?.syncVisible(activeTool === 'remote');
-    // 启动面板：有 ProjectHub 时由统一「项目与服务」全宽接管，否则保留旧版 #panel-launch + #launch-main
-    const hasProjectHub = !!(window.ProjectHub && document.getElementById('project-hub-main'));
+    // 启动面板：有 ProjectHub 时由统一「项目与服务」全宽接管，并始终隐藏旧版 #panel-launch + #launch-main
     const useLegacyLaunch = !hasProjectHub;
     const panelLaunch = document.getElementById('panel-launch');
     const launchMain = document.getElementById('launch-main');
     const projectHubMain = document.getElementById('project-hub-main');
-    if (hasProjectHub && activeTool === 'launch') {
+    if (hasProjectHub) {
       if (panelLaunch) panelLaunch.classList.add('hidden');
       if (launchMain) launchMain.classList.add('hidden');
-      if (projectHubMain) projectHubMain.classList.remove('hidden');
-      document.body.classList.add('side-panel-empty');
-      if (!lastProjectHubVisible) {
-        lastProjectHubVisible = true;
-        window.ProjectHub.show?.();
-      }
-    } else {
-      if (hasProjectHub) {
+      if (activeTool === 'launch') {
+        if (projectHubMain) projectHubMain.classList.remove('hidden');
+        document.body.classList.add('side-panel-empty');
+        if (!lastProjectHubVisible) {
+          lastProjectHubVisible = true;
+          window.ProjectHub.show?.();
+        }
+      } else {
         if (projectHubMain) projectHubMain.classList.add('hidden');
         if (lastProjectHubVisible) {
           lastProjectHubVisible = false;
           window.ProjectHub.hide?.();
         }
       }
-      if (launchMain) launchMain.classList.toggle('hidden', !(useLegacyLaunch && activeTool === 'launch'));
+    } else if (launchMain) {
+      launchMain.classList.toggle('hidden', !(useLegacyLaunch && activeTool === 'launch'));
     }
     window.ProjectHub?.syncActiveProject?.(root || '');
     if (window.DbPanel) DbPanel.syncVisible(activeTool === 'db');

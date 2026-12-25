@@ -8,6 +8,7 @@ const ProjectHub = (() => {
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const DEFAULT_CATEGORIES = ['心理健康', '自研工具', '实验归档', '其他'];
+  const DEV_PROCESS_RE = /^(node|npm|pnpm|yarn|bun|deno|python|python3|pythonw|uvicorn|gunicorn|cargo|rustc|go|java|javaw|ruby|php|nginx|caddy|postgres|redis-server|mysqld|mongod|wsl|dotnet|electron|vite|esbuild)(\.exe)?$/i;
   const ICONS = {
     search: '<svg class="ic ph-ic-sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>',
     play: '<svg class="ic ph-ic-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5l7.5 4.5L5 12.5z"/></svg>',
@@ -72,6 +73,7 @@ const ProjectHub = (() => {
     aiError: '',
     portsLoading: false,
     portsError: '',
+    showAllPorts: false,
     killBusy: false,
   };
 
@@ -254,15 +256,89 @@ const ProjectHub = (() => {
     }
   }
 
+  function baseNameOfPath(p) {
+    const clean = String(p || '').replace(/[\\/]+$/, '');
+    const parts = clean.split(/[\\/]/).filter(Boolean);
+    return parts.at(-1) || clean;
+  }
+
+  function hubMatchesLaunchEntry(project, entry) {
+    if (!project || !entry) return false;
+    if (entry.projectId && entry.projectId === project.id) return true;
+    const pNorm = normPath(project.path);
+    const cNorm = normPath(entry.cwd);
+    if (!pNorm || !cNorm) return false;
+    return cNorm === pNorm || cNorm.startsWith(pNorm + '/');
+  }
+
+  // 合并项目台账与尚未归入任何项目的 launch.json 条目，确保原有服务 100% 可见
+  function getAllProjects() {
+    const hubProjects = state.hub.projects;
+    const unmatchedByKey = new Map();
+    for (const entry of state.launchCfg.entries) {
+      if (!entry || !entry.id) continue;
+      if (hubProjects.some((p) => hubMatchesLaunchEntry(p, entry))) continue;
+      const cNorm = normPath(entry.cwd);
+      const key = cNorm || `entry:${entry.id}`;
+      if (!unmatchedByKey.has(key)) unmatchedByKey.set(key, []);
+      unmatchedByKey.get(key).push(entry);
+    }
+    if (!unmatchedByKey.size) return hubProjects;
+    const virtuals = [];
+    for (const [key, list] of unmatchedByKey.entries()) {
+      const first = list[0];
+      virtuals.push({
+        id: `launch:${key}`,
+        name: list.length === 1 ? (first.name || baseNameOfPath(first.cwd) || '未命名服务') : (baseNameOfPath(first.cwd) || first.name || '未命名服务'),
+        path: first.cwd || '',
+        note: first.command || first.cmd || '',
+        category: String(first.category || '').trim() || '已有服务',
+        pinned: false,
+        stacks: [],
+        branch: '',
+        dirty: 0,
+        lastCommitAt: 0,
+        candidates: [],
+        isFromLaunchOnly: true,
+        launchEntryIds: list.map((e) => e.id),
+      });
+    }
+    return [...hubProjects, ...virtuals];
+  }
+
+  function findProjectById(id) {
+    if (!id) return null;
+    return getAllProjects().find((p) => p.id === id) || null;
+  }
+
+  function ensurePersistedProject(project) {
+    if (!project) return null;
+    const existing = state.hub.projects.find((p) => p.id === project.id);
+    if (existing) return existing;
+    const promoted = {
+      id: project.id,
+      name: project.name,
+      path: project.path || '',
+      note: project.note || '',
+      category: project.category || '已有服务',
+      pinned: !!project.pinned,
+      stacks: Array.isArray(project.stacks) ? [...project.stacks] : [],
+      branch: project.branch || '',
+      dirty: Number(project.dirty || 0),
+      lastCommitAt: Number(project.lastCommitAt || 0),
+      candidates: Array.isArray(project.candidates) ? [...project.candidates] : [],
+    };
+    state.hub.projects.push(promoted);
+    return promoted;
+  }
+
   function entriesForProject(project) {
     if (!project) return [];
-    const pNorm = normPath(project.path);
-    const list = state.launchCfg.entries.filter((e) => {
-      if (e.projectId && e.projectId === project.id) return true;
-      if (!pNorm || !e.cwd) return false;
-      const cNorm = normPath(e.cwd);
-      return cNorm === pNorm || cNorm.startsWith(pNorm + '/');
-    });
+    if (project.isFromLaunchOnly && Array.isArray(project.launchEntryIds)) {
+      const idSet = new Set(project.launchEntryIds);
+      return state.launchCfg.entries.filter((e) => idSet.has(e.id)).map((e) => decorateEntry(e, project));
+    }
+    const list = state.launchCfg.entries.filter((e) => hubMatchesLaunchEntry(project, e));
     return list.map((e) => decorateEntry(e, project));
   }
 
@@ -378,7 +454,8 @@ const ProjectHub = (() => {
       }
     }
     for (const pt of state.ports) {
-      if (pt.port && !seenPorts.has(Number(pt.port))) {
+      const matched = Boolean(pt && (pt.projectId || pt.entryId));
+      if (matched && pt.port && !seenPorts.has(Number(pt.port))) {
         seenPorts.add(Number(pt.port));
         n++;
       }
@@ -396,7 +473,7 @@ const ProjectHub = (() => {
 
   function categoriesList() {
     const set = new Set();
-    for (const p of state.hub.projects) {
+    for (const p of getAllProjects()) {
       const c = String(p.category || '').trim();
       if (c) set.add(c);
     }
@@ -409,7 +486,7 @@ const ProjectHub = (() => {
   // 稳定排序：仅在初始加载或用户切换排序方式时重算
   function recomputeOrder() {
     const rank = { run: 0, starting: 1, ext: 2, err: 3, idle: 4, pending: 5 };
-    const sorted = [...state.hub.projects].sort((a, b) => {
+    const sorted = [...getAllProjects()].sort((a, b) => {
       const pa = !!a.pinned, pb = !!b.pinned;
       if (pa !== pb) return pa ? -1 : 1;
       if (state.sort === 'running') {
@@ -425,7 +502,7 @@ const ProjectHub = (() => {
 
   function visibleProjects() {
     const q = state.query.trim().toLowerCase();
-    const byId = new Map(state.hub.projects.map((p) => [p.id, p]));
+    const byId = new Map(getAllProjects().map((p) => [p.id, p]));
     const ordered = [];
     for (const id of state.orderIds) {
       if (byId.has(id)) { ordered.push(byId.get(id)); byId.delete(id); }
@@ -476,6 +553,10 @@ const ProjectHub = (() => {
       if (typeof L().status === 'function') {
         const st = await L().status(state.launchCfg.entries);
         state.launchStatus = normalizeLaunchStatus(st);
+      }
+      if (typeof L().getKeep === 'function') {
+        const keep = await L().getKeep();
+        if (typeof keep === 'boolean') state.launchCfg.keepOnExit = keep;
       }
     } catch {}
     updateStripBadge();
@@ -793,7 +874,8 @@ const ProjectHub = (() => {
         </label>
         <div class="ph-head-actions">
           <button id="ph-btn-ports" class="ph-btn" type="button" title="端口监控">${ICONS.port}<span>端口监控</span></button>
-          <button id="ph-btn-scan-settings" class="ph-btn icon-only" type="button" title="扫描目录设置" aria-label="扫描目录设置">${ICONS.sliders}</button>
+          <button id="ph-btn-add-svc" class="ph-btn icon-only" type="button" title="添加服务" aria-label="添加服务">${ICONS.plus}</button>
+          <button id="ph-btn-scan-settings" class="ph-btn icon-only" type="button" title="扫描与服务设置" aria-label="扫描与服务设置">${ICONS.sliders}</button>
           <button id="ph-btn-scan" class="ph-btn primary" type="button" title="扫描目录 (Ctrl+R)"><span id="ph-ic-scan" style="display:inline-flex">${ICONS.scan}</span><span id="ph-txt-scan">扫描目录</span></button>
         </div>
       </div>
@@ -829,6 +911,7 @@ const ProjectHub = (() => {
       </div>`;
 
     $('ph-btn-ports').onclick = () => { void openPortsModal(); };
+    $('ph-btn-add-svc').onclick = () => { state.modal = { type: 'add-service' }; renderModal(); };
     $('ph-btn-scan-settings').onclick = () => { state.modal = { type: 'scan-settings' }; renderModal(); };
     $('ph-btn-scan').onclick = () => { void runScan(); };
     $('ph-search').oninput = (ev) => {
@@ -865,16 +948,17 @@ const ProjectHub = (() => {
     const pills = $('ph-filter-pills');
     const total = $('ph-total-label');
     if (!pills || !total) return;
+    const all = getAllProjects();
     const cats = categoriesList();
     const items = [['all', '全部'], ['running', '运行中'], ...cats.map((c) => [c, c])];
     if (state.filter !== 'all' && state.filter !== 'running' && !cats.includes(state.filter)) state.filter = 'all';
-    total.textContent = `${state.hub.projects.length} 项`;
+    total.textContent = `${all.length} 项`;
     pills.innerHTML = items.map(([k, label]) => {
       const count = k === 'all'
-        ? state.hub.projects.length
+        ? all.length
         : k === 'running'
-        ? state.hub.projects.filter((p) => ['run', 'ext', 'starting'].includes(projectStatus(p).key)).length
-        : state.hub.projects.filter((p) => p.category === k).length;
+        ? all.filter((p) => ['run', 'ext', 'starting'].includes(projectStatus(p).key)).length
+        : all.filter((p) => p.category === k).length;
       return `<button class="ph-filter-pill ${state.filter === k ? 'active' : ''}" type="button" data-ph-filter="${esc(k)}">${esc(label)}<span class="ph-filter-n">${count}</span></button>`;
     }).join('');
     pills.querySelectorAll('[data-ph-filter]').forEach((b) => {
@@ -893,7 +977,7 @@ const ProjectHub = (() => {
     if (!sec || !strip) return;
     if (state.query.trim()) { sec.hidden = true; return; }
     const matching = state.hub.groups.filter((g) => {
-      const members = g.members.map((id) => state.hub.projects.find((p) => p.id === id)).filter(Boolean);
+      const members = g.members.map((id) => findProjectById(id)).filter(Boolean);
       if (!members.length) return false;
       if (state.filter === 'all') return true;
       if (state.filter === 'running') return members.some((p) => ['run', 'ext', 'starting'].includes(projectStatus(p).key));
@@ -902,7 +986,7 @@ const ProjectHub = (() => {
     if (!matching.length) { sec.hidden = true; return; }
     sec.hidden = false;
     strip.innerHTML = matching.map((g) => {
-      const members = g.members.map((id) => state.hub.projects.find((p) => p.id === id)).filter(Boolean);
+      const members = g.members.map((id) => findProjectById(id)).filter(Boolean);
       const runMembers = members.filter((p) => ['run', 'ext'].includes(projectStatus(p).key)).length;
       const allRun = runMembers === members.length && members.length > 0;
       const canStart = members.some((p) => entriesForProject(p).some((e) => e.status === 'stopped' || e.status === 'exited'));
@@ -927,7 +1011,7 @@ const ProjectHub = (() => {
         const g = state.hub.groups.find((x) => x.id === b.dataset.phGroupStart);
         if (!g) return;
         for (const id of g.members) {
-          const p = state.hub.projects.find((x) => x.id === id);
+          const p = findProjectById(id);
           if (!p) continue;
           const entries = entriesForProject(p);
           const candidate = entries.find((e) => e.status === 'stopped' || e.status === 'exited');
@@ -942,7 +1026,7 @@ const ProjectHub = (() => {
         let stopped = 0;
         let skippedExt = 0;
         for (const id of g.members) {
-          const p = state.hub.projects.find((x) => x.id === id);
+          const p = findProjectById(id);
           if (!p) continue;
           const entries = entriesForProject(p);
           const extOnly = externalOnlyPortsForProject(p);
@@ -1019,8 +1103,9 @@ const ProjectHub = (() => {
     container.querySelectorAll('[data-ph-pin]').forEach((b) => {
       b.onclick = async (ev) => {
         ev.stopPropagation();
-        const p = state.hub.projects.find((x) => x.id === b.dataset.phPin);
-        if (!p) return;
+        const found = findProjectById(b.dataset.phPin);
+        if (!found) return;
+        const p = ensurePersistedProject(found);
         p.pinned = !p.pinned;
         renderProjects();
         await saveHub();
@@ -1081,7 +1166,7 @@ const ProjectHub = (() => {
         state.inspLogPinned = true;
         renderProjects();
         renderInspector();
-        const p = state.hub.projects.find((x) => x.id === state.selectedId);
+        const p = findProjectById(state.selectedId);
         const primary = p ? entriesForProject(p)[0] : null;
         if (primary) {
           await refreshLogsFor(primary.id);
@@ -1211,7 +1296,7 @@ const ProjectHub = (() => {
   function renderInspector() {
     const el = $('ph-inspector');
     if (!el) return;
-    const p = state.selectedId ? state.hub.projects.find((x) => x.id === state.selectedId) : null;
+    const p = state.selectedId ? findProjectById(state.selectedId) : null;
     if (!p) { el.hidden = true; el.innerHTML = ''; syncToastOffset(); return; }
     el.hidden = false;
     syncToastOffset();
@@ -1289,7 +1374,9 @@ const ProjectHub = (() => {
                         ? `<button class="ph-btn sm danger" type="button" data-ph-ie-kill-ext="${esc(e.id)}">${ICONS.warn}<span>结束外部进程</span></button>`
                         : `<button class="ph-btn sm ${e.status === 'exited' ? 'warn-soft' : 'success'}" type="button" data-ph-ie-start="${esc(e.id)}" ${e.status === 'starting' ? 'disabled' : ''}>${e.status === 'exited' ? ICONS.restart + '<span>重试</span>' : ICONS.play + '<span>启动</span>'}</button>`}
                       <span class="ph-spacer"></span>
+                      ${e.raw && Array.isArray(e.raw.extraUrls) ? e.raw.extraUrls.filter((u) => u && u.url).map((u) => `<button class="ph-btn sm ghost" type="button" data-ph-ie-url="${esc(u.url)}" data-ph-ie-id="${esc(e.id)}">${esc(u.label || '链接')}</button>`).join('') : ''}
                       ${e.url ? `<button class="ph-btn sm ghost" type="button" data-ph-ie-url="${esc(e.url)}" data-ph-ie-id="${esc(e.id)}">${ICONS.ext}<span>页面</span></button>` : ''}
+                      ${e.raw ? `<button class="ph-icon-btn" style="width:22px;height:22px" type="button" data-ph-ie-remove="${esc(e.id)}" title="从服务列表移除" aria-label="从服务列表移除">${ICONS.trash}</button>` : ''}
                     </div>
                   </div>`;
               }).join('')}
@@ -1339,12 +1426,14 @@ const ProjectHub = (() => {
     $('ph-insp-open-code').onclick = () => openProjectCode(p.path);
     $('ph-insp-copy').onclick = () => { void copyText(p.path, $('ph-insp-copy')); };
     $('ph-insp-note').onchange = async (ev) => {
-      p.note = ev.target.value;
+      const target = ensurePersistedProject(p);
+      target.note = ev.target.value;
       renderProjects();
       await saveHub();
     };
     $('ph-insp-cat').onchange = async (ev) => {
-      p.category = ev.target.value;
+      const target = ensurePersistedProject(p);
+      target.category = ev.target.value;
       renderFilters();
       renderGroups();
       renderProjects();
@@ -1392,6 +1481,35 @@ const ProjectHub = (() => {
     });
     el.querySelectorAll('[data-ph-ie-restart]').forEach((b) => {
       b.onclick = () => { const e = findEntryById(b.dataset.phIeRestart); if (e) void restartEntry(e); };
+    });
+    el.querySelectorAll('[data-ph-ie-remove]').forEach((b) => {
+      b.onclick = async () => {
+        if (!L() || typeof L().save !== 'function') return;
+        const id = b.dataset.phIeRemove;
+        const idx = state.launchCfg.entries.findIndex((x) => x.id === id);
+        if (idx < 0) return;
+        const prevCfg = { ...state.launchCfg, entries: [...state.launchCfg.entries], apiOrigins: [...state.launchCfg.apiOrigins] };
+        const removed = prevCfg.entries[idx];
+        const nextCfg = { ...prevCfg, entries: prevCfg.entries.filter((x) => x.id !== id) };
+        try {
+          const res = await L().save(nextCfg, prevCfg);
+          if (res && res.ok === false) { showNotice(`移除失败：${res.error || '未知错误'}`, 'err'); return; }
+          state.launchCfg = res && res.entries ? normalizeLaunchConfig(res) : nextCfg;
+          renderHub();
+          showNotice(`已移除 ${removed.name || removed.id}`, 'warn', async () => {
+            const cur = { ...state.launchCfg, entries: [...state.launchCfg.entries], apiOrigins: [...state.launchCfg.apiOrigins] };
+            const restored = [...cur.entries];
+            restored.splice(Math.min(idx, restored.length), 0, removed);
+            const saveRes = await L().save({ ...cur, entries: restored }, cur);
+            if (saveRes && saveRes.ok !== false) {
+              state.launchCfg = saveRes.entries ? normalizeLaunchConfig(saveRes) : { ...cur, entries: restored };
+              renderHub();
+            }
+          });
+        } catch (err) {
+          showNotice(`移除失败：${err && err.message || err}`, 'err');
+        }
+      };
     });
     el.querySelectorAll('[data-ph-ie-kill-ext]').forEach((b) => {
       b.onclick = () => {
@@ -1612,11 +1730,13 @@ const ProjectHub = (() => {
     root.hidden = false;
 
     if (m.type === 'ports') {
-      const list = state.ports;
+      const allPorts = state.ports;
+      const isDevPort = (pt) => Boolean(pt && (pt.projectId || pt.entryId || DEV_PROCESS_RE.test(String(pt.processName || '').trim())));
+      const list = state.showAllPorts ? allPorts : allPorts.filter(isDevPort);
       root.innerHTML = `
         <div class="ph-modal" role="dialog" aria-modal="true" aria-label="端口监控">
           <div class="ph-modal-head">
-            <h2>端口监控 <span class="ph-count-label">${list.length} 项</span></h2>
+            <h2>端口监控 <span class="ph-count-label">${list.length}${!state.showAllPorts && allPorts.length > list.length ? ' / ' + allPorts.length : ''} 项</span></h2>
             <button id="ph-m-close" class="ph-icon-btn" type="button" aria-label="关闭">${ICONS.close}</button>
           </div>
           <div class="ph-modal-body">
@@ -1646,6 +1766,7 @@ const ProjectHub = (() => {
               : '<div class="ph-empty-box" style="padding:24px">暂无活动开发端口</div>'}
           </div>
           <div class="ph-modal-foot">
+            ${allPorts.length > 0 ? `<button id="ph-m-toggle-ports" class="ph-btn ghost" type="button">${state.showAllPorts ? '仅看开发端口' : `显示全部 (${allPorts.length})`}</button><span class="ph-spacer"></span>` : ''}
             <button id="ph-m-refresh-ports" class="ph-btn ghost" type="button">${ICONS.restart}<span>刷新</span></button>
             <button id="ph-m-done" class="ph-btn" type="button">关闭</button>
           </div>
@@ -1653,6 +1774,8 @@ const ProjectHub = (() => {
 
       $('ph-m-close').onclick = () => { state.modal = null; renderModal(); };
       $('ph-m-done').onclick = () => { state.modal = null; renderModal(); };
+      const tog = $('ph-m-toggle-ports');
+      if (tog) tog.onclick = () => { state.showAllPorts = !state.showAllPorts; renderModal(); };
       const ref = $('ph-m-refresh-ports');
       if (ref) ref.onclick = () => { void openPortsModal(); };
       const rty = $('ph-m-retry-ports');
@@ -1747,6 +1870,63 @@ const ProjectHub = (() => {
       return;
     }
 
+    if (m.type === 'add-service') {
+      root.innerHTML = `
+        <div class="ph-modal ph-modal-480" role="dialog" aria-modal="true" aria-label="添加服务">
+          <div class="ph-modal-head">
+            <h2>添加服务</h2>
+            <button id="ph-m-close" class="ph-icon-btn" type="button" aria-label="关闭">${ICONS.close}</button>
+          </div>
+          <div class="ph-modal-body">
+            <div class="ph-kv-panel" style="grid-template-columns:72px 1fr;align-items:center">
+              <span class="ph-kv-k">名称</span><input id="ph-add-name" class="ph-input" type="text" placeholder="例如：管理端开发服务">
+              <span class="ph-kv-k">工作目录</span><input id="ph-add-cwd" class="ph-input" type="text" value="${esc(state.activeProjectPath || '')}" placeholder="绝对路径">
+              <span class="ph-kv-k">启动命令</span><input id="ph-add-cmd" class="ph-input" type="text" placeholder="例如：pnpm dev">
+              <span class="ph-kv-k">端口</span><input id="ph-add-port" class="ph-input" type="number" min="0" max="65535" placeholder="可选，如 5173">
+              <span class="ph-kv-k">访问地址</span><input id="ph-add-url" class="ph-input" type="text" placeholder="可选，如 http://127.0.0.1:5173">
+              <span class="ph-kv-k">分类</span><input id="ph-add-cat" class="ph-input" type="text" placeholder="可选，如 自研工具">
+            </div>
+          </div>
+          <div class="ph-modal-foot">
+            <button id="ph-m-cancel" class="ph-btn ghost" type="button">取消</button>
+            <button id="ph-m-ok" class="ph-btn primary" type="button">保存</button>
+          </div>
+        </div>`;
+      $('ph-m-close').onclick = () => { state.modal = null; renderModal(); };
+      $('ph-m-cancel').onclick = () => { state.modal = null; renderModal(); };
+      $('ph-m-ok').onclick = async () => {
+        if (!L() || typeof L().save !== 'function') return;
+        const name = ($('ph-add-name').value || '').trim();
+        const cwd = ($('ph-add-cwd').value || '').trim();
+        const command = ($('ph-add-cmd').value || '').trim();
+        if (!name || !cwd || !command) { showNotice('请填写名称、工作目录和启动命令', 'warn'); return; }
+        const portNum = Number($('ph-add-port').value || 0);
+        const openUrl = ($('ph-add-url').value || '').trim();
+        const category = ($('ph-add-cat').value || '').trim();
+        const prevCfg = { ...state.launchCfg, entries: [...state.launchCfg.entries], apiOrigins: [...state.launchCfg.apiOrigins] };
+        const entry = {
+          id: `svc-${Date.now()}`,
+          name, cwd, command,
+          ...(portNum >= 1 && portNum <= 65535 ? { port: portNum } : {}),
+          ...(openUrl ? { openUrl } : {}),
+          ...(category ? { category } : {}),
+        };
+        const nextCfg = { ...prevCfg, entries: [...prevCfg.entries, entry] };
+        try {
+          const res = await L().save(nextCfg, prevCfg);
+          if (res && res.ok === false) { showNotice(`保存失败：${res.error || '未知错误'}`, 'err'); return; }
+          state.launchCfg = res && res.entries ? normalizeLaunchConfig(res) : nextCfg;
+          state.modal = null;
+          await refreshLaunchState();
+          renderModal();
+          renderHub();
+        } catch (err) {
+          showNotice(`保存失败：${err && err.message || err}`, 'err');
+        }
+      };
+      return;
+    }
+
     if (m.type === 'scan-settings') {
       const rulesStr = Array.isArray(state.hub.excludeRules) ? state.hub.excludeRules.join(', ') : '';
       root.innerHTML = `
@@ -1775,6 +1955,10 @@ const ProjectHub = (() => {
                 <option value="3" ${Number(state.hub.maxDepth) !== 2 ? 'selected' : ''}>3 层</option>
               </select>
             </div>
+            <label class="ph-meta-kv-inline" style="cursor:pointer">
+              <span>关闭窗口后后台保留运行</span>
+              <input id="ph-keep-toggle" type="checkbox" ${state.launchCfg.keepOnExit ? 'checked' : ''}>
+            </label>
             <details class="ph-exclude-details">
               <summary>${ICONS.chev}<span>排除规则</span></summary>
               <input id="ph-exclude-input" class="ph-input" type="text" value="${esc(rulesStr)}" aria-label="排除目录">
@@ -1791,6 +1975,18 @@ const ProjectHub = (() => {
         state.hub.maxDepth = Number(ev.target.value) || 3;
         await saveHub();
       };
+      const keepToggle = $('ph-keep-toggle');
+      if (keepToggle) {
+        keepToggle.onchange = async (ev) => {
+          const val = !!ev.target.checked;
+          if (L() && typeof L().setKeep === 'function') {
+            try { await L().setKeep(val); state.launchCfg.keepOnExit = val; } catch (err) {
+              ev.target.checked = !val;
+              showNotice(`更新后台保留设置失败：${err && err.message || err}`, 'err');
+            }
+          }
+        };
+      }
       $('ph-exclude-input').onchange = async (ev) => {
         state.hub.excludeRules = String(ev.target.value || '').split(',').map((s) => s.trim()).filter(Boolean);
         await saveHub();
@@ -1905,7 +2101,7 @@ const ProjectHub = (() => {
     pollTimer = setInterval(async () => {
       if (state.visible) {
         await Promise.all([refreshLaunchState(), refreshPorts()]);
-        const p = state.selectedId ? state.hub.projects.find((x) => x.id === state.selectedId) : null;
+        const p = state.selectedId ? findProjectById(state.selectedId) : null;
         const primary = p ? entriesForProject(p)[0] : null;
         if (primary) await refreshLogsFor(primary.id);
         renderFilters();
@@ -1992,8 +2188,8 @@ const ProjectHub = (() => {
         renderProjects();
       } else if (ev.key === 'Enter' && state.kbId) {
         if (state.selectedId === state.kbId) {
-          const p = state.hub.projects.find((x) => x.id === state.kbId);
-          if (p) openProjectCode(p.path);
+          const p = findProjectById(state.kbId);
+          if (p && p.path) openProjectCode(p.path);
         } else {
           state.selectedId = state.kbId;
           state.inspLogPinned = true;
