@@ -64,7 +64,13 @@ async function test(name, fn) {
       'src/main/ai/ai-skills-memory.js',
       'src/main/ai/ai-web-tools.js',
       'src/main/ai/ai-shell-jobs.js',
-      'src/main/ai/standard-agent-runtime.js'
+      'src/main/ai/standard-agent-runtime.js',
+      'src/main/ai/ai-standard-session-store.js',
+      'src/main/antigravity/antigravity-host-daemon.js',
+      'src/main/browser/browser-downloads.js',
+      'src/main/browser/browser-network.js',
+      'src/main/files/locate-file-project.js',
+      'src/main/study/study-popout-preload.js'
     );
     for (const file of production) put(file, fs.readFileSync(path.join(root, file)));
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -79,6 +85,20 @@ async function test(name, fn) {
     // 按需预览库不再出现在 HTML 的静态 script 中，发行包仍必须包含真实资源。
     for (const name of ['mermaid', 'mermaid-layout-elk', 'docx-preview', 'xlsx', 'pptx-preview', 'pdf']) put('renderer/vendor/' + name + '.min.js', fs.readFileSync(path.join(root, 'renderer/vendor/' + name + '.min.js')));
     put('renderer/vendor/pdf.worker.min.mjs', fs.readFileSync(path.join(root, 'renderer/vendor/pdf.worker.min.mjs')));
+    const lazyAssets = [
+      'renderer/pdf-reader.css',
+      'renderer/pdf-reader.js',
+      'node_modules/@xterm/xterm/css/xterm.css',
+      'node_modules/@xterm/xterm/lib/xterm.js',
+      'node_modules/@xterm/addon-fit/lib/addon-fit.js',
+      'renderer/drawio-canvas-document.js',
+      'renderer/drawio-canvas-menu.js',
+      'renderer/drawio-color-picker.js',
+      'renderer/drawio-canvas-assets.js',
+      'renderer/drawio-canvas.js',
+      'renderer/drawio-editor.js',
+    ];
+    for (const file of lazyAssets) put(file, fs.readFileSync(path.join(root, file)));
     put('plugins/example.js', 'api.registerRenderer(["test"], () => "");');
     for (const name of Object.keys(pkg.dependencies)) {
       put('node_modules/' + name + '/package.json', '{"main":"index.js"}');
@@ -105,6 +125,7 @@ async function test(name, fn) {
       'renderer/vendor/cm6-bundle.min.js', 'renderer/vendor/mermaid.min.js', 'renderer/vendor/mermaid-layout-elk.min.js', 'renderer/vendor/docx-preview.min.js',
       'renderer/vendor/xlsx.min.js', 'renderer/vendor/pptx-preview.min.js',
       'renderer/vendor/pdf.min.js', 'renderer/vendor/pdf.worker.min.mjs',
+      ...lazyAssets,
       'node_modules/sql.js/dist/sql-wasm.wasm', 'renderer/app.js', 'renderer/session.js', 'renderer/session.css', 'renderer/preview-location.js', 'renderer/preview-location.css', 'renderer/study-prompts.js', nativeBase + 'index.js', nativeBase + 'win32_x64/koffi.node'];
     for (let i = 0; i < required.length; i++) {
       const file = required[i], bytes = fs.readFileSync(path.join(source, file));

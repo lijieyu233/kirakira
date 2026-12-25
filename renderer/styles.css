@@ -6665,69 +6665,7 @@ body.theme-light-family .fl-btn-danger-solid:hover { color: #ffffff; }
 }
 .fl-tip { font-size: 11.5px; color: var(--text-dim); margin-right: auto; }
 
-/* ---------- Codex：中性深灰、冷灰界面、绿色强调 ---------- */
-body.theme-codex {
-  --md-title: #dce5df;
-  --bg: #1f2223;
-  --bg-tabbar: #1a1d1e;
-  --bg-panel: #16191a;
-  --bg-title: #121516;
-  --bg-hover: #24292b;
-  --bg-selected: #2c3133;
-  --bg-input: #24282a;
-  --border: #141718;
-  --border-mid: #3d4446;
-  --text: #d3d9d7;
-  --text-bright: #f1f4f2;
-  --text-dim: #9da8a7;
-  --accent: #68bb78;
-  --on-accent: #152019;
-  --green: #83c78e;
-  --red: #e5898a;
-  --yellow: #dbba73;
-  --btn-bg: #252a2c;
-  --btn-border: #3a4244;
-  --btn-hover: #303638;
-  --panel-strong: #222729;
-  --menu-border: #3a4244;
-  --code-bg: color-mix(in srgb, var(--bg-title) 45%, var(--bg));
-  --code-text: #d2ddd6;
-  --editor-text: #dce2df;
-  --num-dim: #849190;
-}
-
-/* ---------- 反重力深色：近黑画布、冷灰侧栏、蓝色强调 ---------- */
-body.theme-antigravity {
-  --bg: #17171a;
-  --bg-tabbar: #131316;
-  --bg-panel: #101013;
-  --bg-title: #0b0b0e;
-  --bg-hover: #1e1e20;
-  --bg-selected: #262628;
-  --bg-input: #18181d;
-  --border: #232328;
-  --border-mid: #3b3b3f;
-  --text: #d9d9dc;
-  --text-bright: #f3f3f4;
-  --text-dim: #96969b;
-  --accent: #79adff;
-  --on-accent: #101722;
-  --green: #83c7a2;
-  --red: #f08a95;
-  --yellow: #e3bb77;
-  --btn-bg: #1b1b20;
-  --btn-hover: #25252d;
-  --btn-border: #2b2b34;
-  --panel-strong: #19191f;
-  --menu-border: #34343e;
-  --editor-text: #e2e3ea;
-  --num-dim: #83848f;
-  --md-title: var(--text-bright);
-  --md-table-head: #1c1c20;
-  --code-bg: color-mix(in srgb, var(--text) 4%, var(--bg));
-  --code-text: #a2bdf0;
-  --ui-focus: var(--bg-selected);
-}
+/* Theme palette definitions moved to themes/palettes.css */
 
 /* 导航靠灰色明度区分悬停和选中，蓝色留给链接和主要操作。 */
 body.theme-antigravity #sidebar {
@@ -6766,559 +6704,7 @@ body.theme-antigravity :is(.ai-hist-group-title, .ai-hist-open, .ai-hist-other-t
   outline-offset: -1px;
 }
 
-/* ---------- 日间浅色：纯工具向浅色工作台（中性冷灰、低眩光高对比，编辑区不用纯白） ----------
-   与 codex/antigravity 同级的内置主题，刻意不挂任何 style-* 视觉风格类：
-   工具主题的价值是「无色个性、零装饰」，一旦套上风格家族的覆写就无法当日常默认用。
-   浅色通用补丁由 body.theme-light-family 承载（daylight 在 Theme.LIGHT 里自动获得），
-   但语法高亮/描边这类需要更冷、更硬的取值，在这里显式覆盖（本块在 light-family 之后，优先级更高）。 */
-body.theme-daylight {
-  --bg: #fbfbfa;
-  --bg-tabbar: #eceef1;
-  --bg-panel: #f3f4f6;
-  --bg-title: #eceef1;
-  --bg-hover: #e8ebef;
-  --bg-selected: #dbe7fb;
-  --bg-input: #ffffff;
-  --border: #d8dde3;
-  --border-mid: #c4cbd3;
-  --text: #24292f;
-  --text-bright: #1f2328;
-  /* 对 --bg-panel(#f3f4f6) 实测对比度 ≈ 5.1:1，弱化文字仍满足 4.5:1 */
-  --text-dim: #57606a;
-  --accent: #0969da;
-  --on-accent: #ffffff;
-  --style-btn-lo: #0757b8;
-  --green: #1a7f37;
-  --red: #cf222e;
-  --yellow: #9a6700;
-  --btn-bg: #f3f4f6;
-  --btn-border: #d0d7de;
-  --btn-hover: #e8ebef;
-  --panel-strong: #ffffff;
-  --menu-border: #d0d7de;
-  --code-bg: #f6f8fa;
-  --code-text: #953800;
-  --editor-text: #1f2328;
-  --num-dim: #6e7781;
-  --md-title: #1f2328;
-  --md-heading: #0b3b82;
-  --md-table-head: #f3f4f6;
-  --ui-slider-track: #d8dde3;
-  /* 语法高亮对齐 GitHub Light：红关键字 / 深蓝字符串 / 蓝数字 / 紫函数 / 棕类型 / 灰注释 */
-  --syn-kw: #cf222e;
-  --syn-str: #0a3069;
-  --syn-num: #0550ae;
-  --syn-com: #6e7781;
-  --syn-var: #24292f;
-  --syn-fn: #8250df;
-  --syn-def: #8250df;
-  --syn-type: #953800;
-  --syn-prop: #24292f;
-  --syn-op: #0550ae;
-  --syn-punct: #57606a;
-  --syn-tag: #116329;
-  --syn-attr: #0550ae;
-  /* 浮岛层次：极淡冷灰描边保证侧栏/编辑区/AI 面板分层清晰，又不出现生硬的实线 */
-  --island-ring: rgba(87, 96, 106, 0.16);
-  --scroll-line: rgba(87, 96, 106, 0.18);
-  --border-pane: rgba(87, 96, 106, 0.14);
-}
-
-/* ==========================================================================
-   6 大视觉风格家族 + 6 大新风格家族色板（结构与外壳覆写已模块化迁移至 renderer/themes/*.css）
-   序号只表示家族分组顺序、不参与任何逻辑判断；主题注册表唯一事实源是 renderer/theme.js 的 ORDER。
-   ========================================================================== */
-
-/* ---------- 1. 构成主义：先锋红黑（浅色 · 全浅石柔纸阶梯 + 1px 建筑墨线 + ≤3% 朱红点睛） ---------- */
-body.theme-construct-red {
-  --bg: #f5f3ed; --bg-tabbar: #e5e2da; --bg-panel: #eceae3; --bg-title: #dfdcd4;
-  --bg-hover: #e2dfd7; --bg-selected: #e7dfd6; --bg-input: #faf9f5;
-  --border: rgba(24, 24, 23, 0.22); --border-mid: #5c5850;
-  --text: #22211e; --text-bright: #141413; --text-dim: #5c5850;
-  --accent: #d62424; --on-accent: #faf9f5; --style-shadow: #181817;
-  --construct-bar: linear-gradient(90deg, #d62424 0 30%, #1c1b18 30% 82%, #d19415 82% 100%);
-  --construct-rail-bg: #dfdcd4; --construct-rail-fg: #1c1b18; --construct-rail-dim: #5c5850; --construct-rail-hover: #d2cec4;
-  --construct-ink: #1c1b18; --construct-ink-fg: #faf9f5;
-  --construct-link: #1f3c58;
-  --sidebar-tree-branch: var(--text); --sidebar-tree-branch-hover: var(--text-bright);
-  --git-modified: #2b4c6f; --git-added: #246342;
-  --green: #246342; --red: #d62424; --yellow: #b57a09;
-  --btn-bg: #e7e4dc; --btn-border: rgba(24, 24, 23, 0.24); --btn-hover: #dcd8ce;
-  --panel-strong: #f5f3ed; --menu-border: rgba(24, 24, 23, 0.28);
-  --code-bg: #e6e3db; --code-text: #272522; --editor-text: #141413; --num-dim: #6e6b62;
-  --md-title: #141413; --md-table-head: #e7e4dc;
-  --ui-slider-track: #d7d3c9;
-}
-
-/* ---------- 4. 构成主义：包豪斯原色（浅色 · 同族低眩光浅石阶梯） ---------- */
-body.theme-construct-bauhaus {
-  --bg: #f6f5f0; --bg-tabbar: #e6e5de; --bg-panel: #eeede7; --bg-title: #e0dfd9;
-  --bg-hover: #e3e2db; --bg-selected: #dde6f5; --bg-input: #fafaf7;
-  --border: rgba(24, 26, 30, 0.20); --border-mid: #575b64;
-  --text: #202226; --text-bright: #121212; --text-dim: #575b64;
-  --accent: #1849a9; --on-accent: #ffffff; --style-shadow: #181a1e;
-  --construct-bar: linear-gradient(90deg, #1849a9 0 34%, #d62828 34% 62%, #e3a616 62% 84%, #181a1e 84% 100%);
-  --construct-rail-bg: #e0dfd9; --construct-rail-fg: #1b1d21; --construct-rail-dim: #575b64; --construct-rail-hover: #d3d2cb;
-  --construct-ink: #1b1d21; --construct-ink-fg: #fafaf7;
-  --construct-link: #1849a9;
-  --sidebar-tree-branch: var(--text); --sidebar-tree-branch-hover: var(--text-bright);
-  --green: #1d7246; --red: #d62828; --yellow: #b47d0a;
-  --btn-bg: #e7e6df; --btn-border: rgba(24, 26, 30, 0.22); --btn-hover: #dcdbd3;
-  --panel-strong: #f6f5f0; --menu-border: rgba(24, 26, 30, 0.26);
-  --code-bg: #e6e5de; --code-text: #203b66; --editor-text: #121212; --num-dim: #686b75;
-  --md-title: #121212; --md-table-head: #e7e6df;
-  --ui-slider-track: #d6d5ce;
-}
-
-/* ---------- 5. 构成主义：工业铁黑（深色） ---------- */
-body.theme-construct-iron {
-  --bg: #1d1c19; --bg-tabbar: #191815; --bg-panel: #161513; --bg-title: #0d0d0c;
-  --bg-hover: #2f2d28; --bg-selected: #382422; --bg-input: #12110f;
-  --border: #4a463d; --border-mid: #7d7668;
-  --text: #dfd8ca; --text-bright: #f2ece0; --text-dim: #9c9484;
-  --accent: #e83b3b; --on-accent: #ffffff; --style-shadow: #e83b3b;
-  --construct-bar: linear-gradient(90deg, #e83b3b 0 30%, #f2ece0 30% 82%, #e6ad2e 82% 100%);
-  --construct-rail-bg: #090908; --construct-rail-fg: #f2ece0; --construct-rail-dim: #9c9484; --construct-rail-hover: #24221e;
-  --construct-ink: #0d0d0c; --construct-ink-fg: #f2ece0;
-  --green: #47b876; --red: #ff5c5c; --yellow: #e6ad2e;
-  --btn-bg: #262521; --btn-border: #666053; --btn-hover: #2f2d28;
-  --panel-strong: #161513; --menu-border: #666053;
-  --code-bg: #12110f; --code-text: #e6ad2e; --editor-text: #f2ece0; --num-dim: #8a8272;
-  --md-title: #f2ece0; --md-table-head: #262521;
-  --syn-kw: #ff6b6b; --syn-str: #63c78a; --syn-num: #e6ad2e; --syn-com: #857e70;
-  --syn-var: #f2ece0; --syn-fn: #f4a261; --syn-def: #e9c46a; --syn-type: #ff9f80;
-  --syn-prop: #d9cfc0; --syn-op: #e85d5d; --syn-punct: #b8b0a0; --syn-tag: #ff6b6b; --syn-attr: #e6ad2e;
-}
-
-/* ---------- 2. 印象派：日出·印象（浅色） ---------- */
-body.theme-impress-sunrise {
-  --bg: #fcf9f2; --bg-tabbar: #f4efe6; --bg-panel: #eaeff1; --bg-title: #eee7dc;
-  --bg-hover: #ebe4d8; --bg-selected: #f7e6de; --bg-input: #f8f5ec;
-  --border: #d5ccc0; --border-mid: #b2a89a;
-  --text: #3b4b59; --text-bright: #202f3d; --text-dim: #6f7c87;
-  --accent: #d45d32; --on-accent: #fcf9f2;
-  --impress-bar: linear-gradient(90deg, #d45d32, #dc9f3d, #497694);
-  --green: #227a57; --red: #c24136; --yellow: #a87516;
-  --btn-bg: #f4efe6; --btn-border: #d5ccc0; --btn-hover: #ebe4d8;
-  --panel-strong: #fcf9f2; --menu-border: #c5bbb0;
-  --code-bg: #f4efe6; --code-text: #b84a24; --editor-text: #202f3d; --num-dim: #7c8791;
-  --md-title: #202f3d; --md-table-head: #f4efe6;
-  --ui-slider-track: #dfd6c9;
-}
-
-/* ---------- 3. 复古像素：RPG 暖羊皮（浅色） ---------- */
-body.theme-pixel-parchment {
-  --bg: #f7f2e2; --bg-tabbar: #e7dec5; --bg-panel: #ece3cc; --bg-title: #d8ccb2;
-  --bg-hover: #dfd3b5; --bg-selected: #ead8c3; --bg-input: #fffdf5;
-  --border: #241e2f; --border-mid: #6e6378;
-  --text: #352d42; --text-bright: #241e2f; --text-dim: #665b70;
-  --accent: #d9462f; --on-accent: #fffdf5;
-  --style-bevel-hi: #fffaf0; --style-btn-hi: #ff7a59; --style-btn-lo: #942718;
-  --green: #2c7a4b; --red: #c92a2a; --yellow: #a16b09;
-  --btn-bg: #e7dec5; --btn-border: #241e2f; --btn-hover: #dfd3b5;
-  --panel-strong: #f7f2e2; --menu-border: #241e2f;
-  --code-bg: #ece3cc; --code-text: #942718; --editor-text: #241e2f; --num-dim: #6e6378;
-  --md-title: #241e2f; --md-table-head: #ece3cc;
-  --ui-slider-track: #d4c8aa;
-}
-
-/* ---------- 4. 复古像素：街机霓虹夜（深色） ---------- */
-body.theme-pixel-arcade {
-  --bg: #1f223d; --bg-tabbar: #1b1e36; --bg-panel: #181a30; --bg-title: #0f1021;
-  --bg-hover: #313661; --bg-selected: #3b4278; --bg-input: #131528;
-  --border: #4b528c; --border-mid: #6e77bd;
-  --text: #e6ecff; --text-bright: #ffffff; --text-dim: #9aa3cc;
-  --accent: #ff4f79; --on-accent: #ffffff;
-  --style-bevel-hi: #4f578f; --style-btn-hi: #ff8aa7; --style-btn-lo: #9e193d;
-  --green: #38d98c; --red: #ff5c6c; --yellow: #ffcc33;
-  --btn-bg: #282c4f; --btn-border: #555e9e; --btn-hover: #313661;
-  --panel-strong: #181a30; --menu-border: #555e9e;
-  --code-bg: #131528; --code-text: #ffcc33; --editor-text: #edf2ff; --num-dim: #838cb8;
-  --md-title: #ffffff; --md-table-head: #282c4f;
-  --syn-kw: #ff4f79; --syn-str: #38d98c; --syn-num: #ffcc33; --syn-com: #7680b0;
-  --syn-var: #ff8aa7; --syn-fn: #4db8ff; --syn-def: #ffe066; --syn-type: #70e4ef;
-  --syn-prop: #99d6ff; --syn-op: #ff77a8; --syn-punct: #b9c2e8; --syn-tag: #ff4f79; --syn-attr: #ffcc33;
-}
-
-/* ---------- 12. 波普艺术：利希滕斯坦美漫（浅色 · 暖漫画纸底防眩光） ---------- */
-body.theme-pop-lichtenstein {
-  --bg: #fffdf5; --bg-tabbar: #f4f6fc; --bg-panel: #fff8dc; --bg-title: #ffe047;
-  --bg-hover: #fff1a8; --bg-selected: #ffe6eb; --bg-input: #fffef9;
-  --border: #1e1b18; --border-mid: #52525b;
-  --text: #1c1c21; --text-bright: #111111; --text-dim: #52525b;
-  --accent: #ff2e4c; --on-accent: #ffffff; --style-shadow: #1e1b18;
-  --pop-dot: rgba(17, 17, 17, 0.14);
-  --ui-slider-track: #f3e4a8;
-  --green: #009e60; --red: #e01e37; --yellow: #b45309;
-  --btn-bg: #fff8dc; --btn-border: #1e1b18; --btn-hover: #fff1a8;
-  --panel-strong: #fffdf5; --menu-border: #1e1b18;
-  --code-bg: #f4f6fc; --code-text: #1b6ef3; --editor-text: #141414; --num-dim: #52525b;
-  --md-title: #111111; --md-table-head: #fff8dc;
-}
-
-/* ---------- 13. 波普艺术：沃霍尔丝网撞色（浅色 · 柔和丝网纸底防眩光） ---------- */
-body.theme-pop-warhol {
-  --bg: #fdfaff; --bg-tabbar: #fff3fa; --bg-panel: #f4fffd; --bg-title: #62e6e0;
-  --bg-hover: #ffe0f0; --bg-selected: #f3e8ff; --bg-input: #fefcff;
-  --border: #231b3a; --border-mid: #5d5475;
-  --text: #221c35; --text-bright: #141024; --text-dim: #5d5475;
-  --accent: #ff1e8e; --on-accent: #ffffff; --style-shadow: #231b3a;
-  --pop-dot: rgba(20, 16, 36, 0.14);
-  --ui-slider-track: #d5f0ee;
-  --green: #00a86b; --red: #e11d48; --yellow: #b45309;
-  --btn-bg: #fff3fa; --btn-border: #231b3a; --btn-hover: #ffe0f0;
-  --panel-strong: #fdfaff; --menu-border: #231b3a;
-  --code-bg: #fff3fa; --code-text: #7c3aed; --editor-text: #141024; --num-dim: #5d5475;
-  --md-title: #141024; --md-table-head: #fff3fa;
-}
-
-/* ---------- 14. 波普艺术：暗夜霓虹漫画（深色） ---------- */
-body.theme-pop-noir {
-  --bg: #221f3a; --bg-tabbar: #1f1c35; --bg-panel: #1b182e; --bg-title: #12101f;
-  --bg-hover: #38335e; --bg-selected: #432c59; --bg-input: #141224;
-  --border: #685fa3; --border-mid: #9a91d4;
-  --text: #ebe9ff; --text-bright: #ffffff; --text-dim: #a5a0c8;
-  --accent: #ffe033; --on-accent: #111111; --style-shadow: #ff2e88;
-  --pop-dot: rgba(255, 224, 51, 0.13);
-  --green: #2ee59d; --red: #ff4d6d; --yellow: #ffe033;
-  --btn-bg: #2d294d; --btn-border: #7a71b8; --btn-hover: #38335e;
-  --panel-strong: #1b182e; --menu-border: #9a91d4;
-  --code-bg: #141224; --code-text: #00e5ff; --editor-text: #ffffff; --num-dim: #958ec2;
-  --md-title: #ffffff; --md-table-head: #2d294d;
-  --syn-kw: #ff2e88; --syn-str: #2ee59d; --syn-num: #ffe033; --syn-com: #807aa8;
-  --syn-var: #ffb3d1; --syn-fn: #00e5ff; --syn-def: #ffe033; --syn-type: #70f3ff;
-  --syn-prop: #b8b3ff; --syn-op: #ff66a8; --syn-punct: #d4d0f5; --syn-tag: #ff4d6d; --syn-attr: #ffe033;
-}
-
-/* ---------- 5. 原子朋克：阴极荧光终端（深色） ---------- */
-body.theme-atom-phosphor {
-  --bg: #12231a; --bg-tabbar: #101f17; --bg-panel: #0e1b14; --bg-title: #08110c;
-  --bg-hover: #1f3c2c; --bg-selected: #234733; --bg-input: #08120c;
-  --border: #256e45; --border-mid: #2ea865;
-  --text: #d2fae0; --text-bright: #ebfff2; --text-dim: #7ec29a;
-  --accent: #39ff88; --on-accent: #07140d; --style-btn-lo: #168f48;
-  --style-chrome: rgba(154, 255, 198, 0.14);
-  --green: #39ff88; --red: #ff5a5f; --yellow: #ffb833;
-  --btn-bg: #182e22; --btn-border: #2ea865; --btn-hover: #1f3c2c;
-  --panel-strong: #0e1b14; --menu-border: #2ea865;
-  --code-bg: #08120c; --code-text: #39ff88; --editor-text: #d2fae0; --num-dim: #6eb389;
-  --md-title: #ebfff2; --md-table-head: #182e22;
-  --syn-kw: #39ff88; --syn-str: #9ef7c0; --syn-num: #ffb833; --syn-com: #5b8f6f;
-  --syn-var: #ff8e8e; --syn-fn: #52e5ff; --syn-def: #8affb8; --syn-type: #ffd166;
-  --syn-prop: #7ee8fa; --syn-op: #39ff88; --syn-punct: #a3d9b8; --syn-tag: #ff757a; --syn-attr: #ffb833;
-}
-
-/* ---------- 18. 赛博朋克：夜之城 · 电光黄（深色） ---------- */
-body.theme-cyber-nightcity {
-  --bg: #131926; --bg-tabbar: #111622; --bg-panel: #0f131d; --bg-title: #090b10;
-  --bg-hover: #212b40; --bg-selected: #1c273b; --bg-input: #0b0e15;
-  --border: rgba(0, 240, 255, 0.24); --border-mid: #00f0ff;
-  --text: #c2cce0; --text-bright: #f0f4ff; --text-dim: #7987a3;
-  --accent: #fcee0a; --on-accent: #090b10; --cyber-edge: #00f0ff;
-  --cyber-glow: rgba(0, 240, 255, 0.18); --cyber-accent-glow: rgba(252, 238, 10, 0.28);
-  --green: #3be898; --red: #ff2a6d; --yellow: #fcee0a;
-  --btn-bg: #1a2233; --btn-border: rgba(0, 240, 255, 0.34); --btn-hover: #212b40;
-  --panel-strong: #0f131d; --menu-border: #00f0ff;
-  --code-bg: #0b0e15; --code-text: #00f0ff; --editor-text: #e6eefc; --num-dim: #6c7b99;
-  --md-title: #f0f4ff; --md-table-head: #1a2233;
-  --syn-kw: #ff2a6d; --syn-str: #3be898; --syn-num: #fcee0a; --syn-com: #6c7b99;
-  --syn-var: #ff8fb3; --syn-fn: #00f0ff; --syn-def: #fcee0a; --syn-type: #70f3ff;
-  --syn-prop: #a8b8e0; --syn-op: #00f0ff; --syn-punct: #9fb0cf; --syn-tag: #ff2a6d; --syn-attr: #fcee0a;
-}
-
-/* ---------- 19. 赛博朋克：攻壳 · 光学青（深色） ---------- */
-body.theme-cyber-ghost {
-  --bg: #132229; --bg-tabbar: #111e24; --bg-panel: #0f1a1f; --bg-title: #0a1114;
-  --bg-hover: #203742; --bg-selected: #1a333c; --bg-input: #0b1418;
-  --border: rgba(0, 229, 195, 0.24); --border-mid: #00e5c3;
-  --text: #bdd6d2; --text-bright: #ebfbf8; --text-dim: #759994;
-  --accent: #00e5c3; --on-accent: #081317; --cyber-edge: #00e5c3;
-  --cyber-glow: rgba(0, 229, 195, 0.18); --cyber-accent-glow: rgba(0, 229, 195, 0.28);
-  --green: #45e89a; --red: #ff4d6a; --yellow: #ffb020;
-  --btn-bg: #1a2d36; --btn-border: rgba(0, 229, 195, 0.34); --btn-hover: #203742;
-  --panel-strong: #0f1a1f; --menu-border: #00e5c3;
-  --code-bg: #0b1418; --code-text: #00e5c3; --editor-text: #def7f3; --num-dim: #678b86;
-  --md-title: #ebfbf8; --md-table-head: #1a2d36;
-  --syn-kw: #00e5c3; --syn-str: #74f0b5; --syn-num: #ffb020; --syn-com: #61827d;
-  --syn-var: #ff8e9e; --syn-fn: #5de8ff; --syn-def: #2ff5d7; --syn-type: #ffd166;
-  --syn-prop: #99e2d8; --syn-op: #00e5c3; --syn-punct: #9bc0ba; --syn-tag: #ff5c7a; --syn-attr: #ffb020;
-}
-
-/* ---------- 20. 赛博朋克：2049 · 全息橘（深色） ---------- */
-body.theme-cyber-2049 {
-  --bg: #201815; --bg-tabbar: #1c1512; --bg-panel: #181210; --bg-title: #110d0c;
-  --bg-hover: #342823; --bg-selected: #33221a; --bg-input: #140f0d;
-  --border: rgba(255, 107, 43, 0.26); --border-mid: #ff6b2b;
-  --text: #dec7ba; --text-bright: #fdf2eb; --text-dim: #9c8274;
-  --accent: #ff6b2b; --on-accent: #110d0c; --cyber-edge: #5ce1e6;
-  --cyber-glow: rgba(92, 225, 230, 0.16); --cyber-accent-glow: rgba(255, 107, 43, 0.30);
-  --green: #4ade80; --red: #ff3b5c; --yellow: #fbbf24;
-  --btn-bg: #2a201c; --btn-border: rgba(255, 107, 43, 0.36); --btn-hover: #342823;
-  --panel-strong: #181210; --menu-border: #ff6b2b;
-  --code-bg: #140f0d; --code-text: #5ce1e6; --editor-text: #fae8dd; --num-dim: #8a7063;
-  --md-title: #fdf2eb; --md-table-head: #2a201c;
-  --syn-kw: #ff6b2b; --syn-str: #6ee7b7; --syn-num: #fbbf24; --syn-com: #856b5e;
-  --syn-var: #ffa882; --syn-fn: #5ce1e6; --syn-def: #ff8e5c; --syn-type: #fcd34d;
-  --syn-prop: #9be8ec; --syn-op: #ff824d; --syn-punct: #bfa79b; --syn-tag: #ff4f6e; --syn-attr: #fbbf24;
-}
-
-/* ==========================================================================
-   新增 6 大风格家族色板（战术机能 / 星穹魔导 / 晴空物语 / 魅影剧场 / 千禧电子萌 / 和风纸墨）
-   色板取自 D:\document\obsidian工作区\个人仓库\提示词\ui设计\风格预设\ 对应风格提示词。
-   浅色主题一律用「低眩光灰阶外底 + 深墨字」而非纯白，避免亮底刺眼；
-   亮强调（如 tactical-light 的机能黄 #f5d000、sora-night 的冰蓝 #6cb4ff）必须配深 `--on-accent`，
-   否则按钮白字对比度不足（规格里的反模式禁令）。
-   ========================================================================== */
-
-/* ---------- 6. 战术机能：冷白机能（浅色 · 冷钢灰阶 + 机能黄主行动 + 信号蓝遥测） ---------- */
-body.theme-tactical-light {
-  --bg: #f4f7fb; --bg-tabbar: #e9eef5; --bg-panel: #edf1f7; --bg-title: #dfe5ee;
-  --bg-hover: #edf2f8; --bg-selected: #e4edf8; --bg-input: #ffffff;
-  --border: rgba(135, 150, 173, 0.48); --border-mid: #6b7d99;
-  --text: #273142; --text-bright: #141923; --text-dim: #58667d;
-  --accent: #f5d000; --on-accent: #141923; --style-btn-lo: #c9ab00;
-  --tactical-signal: #0088ff; --tactical-hi: rgba(255, 255, 255, 0.92);
-  --ui-slider-track: #dae1ec;
-  --green: #12995a; --red: #dc2645; --yellow: #d99b00;
-  --btn-bg: #e9eef5; --btn-border: rgba(135, 150, 173, 0.52); --btn-hover: #edf2f8;
-  --panel-strong: #f4f7fb; --menu-border: #6b7d99;
-  --code-bg: #e9eef5; --code-text: #0066cc; --editor-text: #141923; --num-dim: #6d7b91;
-  --md-title: #141923; --md-table-head: #e9eef5;
-  --syn-kw: #0066cc; --syn-str: #0e7a48; --syn-num: #b86800; --syn-com: #76859c;
-  --syn-var: #b82246; --syn-fn: #0b5ed7; --syn-def: #8a5600; --syn-type: #00778a;
-  --syn-prop: #2b4c7e; --syn-op: #4a5970; --syn-punct: #61718a; --syn-tag: #c42348; --syn-attr: #9c6500;
-}
-
-/* ---------- 7. 战术机能：暗影终端（深色 · 低眩光冷钢深底 + 机能黄高亮） ---------- */
-body.theme-tactical-dark {
-  --bg: #171f2c; --bg-tabbar: #121822; --bg-panel: #121822; --bg-title: #0c1016;
-  --bg-hover: #263245; --bg-selected: #1c2c42; --bg-input: #0e131b;
-  --border: rgba(83, 100, 128, 0.44); --border-mid: #5c7296;
-  --text: #c6d1e3; --text-bright: #edf2f8; --text-dim: #8494ad;
-  --accent: #f5df2e; --on-accent: #0f131a; --style-btn-lo: #b9a613;
-  --tactical-signal: #2eb8ff; --tactical-hi: rgba(255, 255, 255, 0.08);
-  --green: #38d98a; --red: #ff4769; --yellow: #f5df2e;
-  --btn-bg: #1f2838; --btn-border: rgba(83, 100, 128, 0.52); --btn-hover: #263245;
-  --panel-strong: #121822; --menu-border: #5c7296;
-  --code-bg: #0e131b; --code-text: #2eb8ff; --editor-text: #edf2f8; --num-dim: #6d7f9c;
-  --md-title: #edf2f8; --md-table-head: #1f2838;
-  --syn-kw: #ff5c7c; --syn-str: #4be39b; --syn-num: #f5df2e; --syn-com: #6d7f9c;
-  --syn-var: #ff94a8; --syn-fn: #2eb8ff; --syn-def: #ffe66d; --syn-type: #6ae2f2;
-  --syn-prop: #9ad0ff; --syn-op: #ff7993; --syn-punct: #a6b7d1; --syn-tag: #ff5c7c; --syn-attr: #f5df2e;
-}
-
-/* ---------- 8. 战术机能：极地蓝灰（浅色 · 极地冰蓝灰阶 + 信号橘主行动） ---------- */
-body.theme-tactical-arctic {
-  --bg: #eef4fa; --bg-tabbar: #e3ecf5; --bg-panel: #e3ecf5; --bg-title: #d7e3ee;
-  --bg-hover: #e5eff9; --bg-selected: #d9e9fb; --bg-input: #ffffff;
-  --border: rgba(102, 132, 166, 0.46); --border-mid: #4d729c;
-  --text: #22364d; --text-bright: #111e2e; --text-dim: #526c87;
-  --accent: #ff6b1a; --on-accent: #ffffff; --style-btn-lo: #d24f04;
-  --tactical-signal: #1a6fd4; --tactical-hi: rgba(255, 255, 255, 0.94);
-  --ui-slider-track: #d3e1f0;
-  --green: #0f8f63; --red: #d92b4b; --yellow: #cc7a00;
-  --btn-bg: #e3ecf5; --btn-border: rgba(102, 132, 166, 0.5); --btn-hover: #e5eff9;
-  --panel-strong: #eef4fa; --menu-border: #4d729c;
-  --code-bg: #e3ecf5; --code-text: #1a6fd4; --editor-text: #111e2e; --num-dim: #61798f;
-  --md-title: #111e2e; --md-table-head: #e3ecf5;
-  --syn-kw: #c94700; --syn-str: #0c7852; --syn-num: #1a6fd4; --syn-com: #6a829c;
-  --syn-var: #b32645; --syn-fn: #0d5bb5; --syn-def: #944e00; --syn-type: #006d80;
-  --syn-prop: #274d78; --syn-op: #45607d; --syn-punct: #5d7894; --syn-tag: #c94700; --syn-attr: #1a6fd4;
-}
-
-/* ---------- 9. 星穹魔导：星海深靛（深色 · 子夜靛蓝 + 香槟金 + 羊皮白字） ---------- */
-body.theme-arcana-dark {
-  --bg: #121b38; --bg-tabbar: #0d142b; --bg-panel: #0d142b; --bg-title: #080d1d;
-  --bg-hover: #21305e; --bg-selected: #1c2c57; --bg-input: #0a1022;
-  --border: rgba(223, 190, 120, 0.34); --border-mid: #dfbe78;
-  --text: #ddd5c3; --text-bright: #f8f2e4; --text-dim: #9aaad0;
-  --accent: #dfbe78; --on-accent: #0d1326; --style-btn-lo: #9c7938;
-  --green: #58d6a3; --red: #eb6379; --yellow: #f0c96e;
-  --btn-bg: #19254a; --btn-border: rgba(223, 190, 120, 0.42); --btn-hover: #21305e;
-  --panel-strong: #0d142b; --menu-border: #dfbe78;
-  --code-bg: #0a1022; --code-text: #f7e4b2; --editor-text: #f8f2e4; --num-dim: #6d7ea6;
-  --md-title: #f8f2e4; --md-table-head: #19254a;
-  --syn-kw: #f0c96e; --syn-str: #78e0b8; --syn-num: #9dc4ff; --syn-com: #6d7ea6;
-  --syn-var: #f29ca8; --syn-fn: #f7e4b2; --syn-def: #c4a7ff; --syn-type: #7ad7f0;
-  --syn-prop: #b6c8ed; --syn-op: #dfbe78; --syn-punct: #9aaad0; --syn-tag: #eb7a8d; --syn-attr: #f0c96e;
-}
-
-/* ---------- 10. 星穹魔导：象牙星图（浅色 · 暖象牙羊皮 + 古铜金描边，禁纯白刺眼） ---------- */
-body.theme-arcana-light {
-  --bg: #faf6ec; --bg-tabbar: #f2ecde; --bg-panel: #f2ecde; --bg-title: #ebe4d4;
-  --bg-hover: #efe8d8; --bg-selected: #e9dfc8; --bg-input: #fffdf8;
-  --border: rgba(166, 128, 52, 0.38); --border-mid: #9c7528;
-  --text: #313b52; --text-bright: #1c253a; --text-dim: #6c624d;
-  --accent: #a68034; --on-accent: #fcf9f2; --style-btn-lo: #7a5a1c;
-  --ui-slider-track: #e2d9c4;
-  --green: #1d7f5c; --red: #b83248; --yellow: #9e6f14;
-  --btn-bg: #f2ecde; --btn-border: rgba(166, 128, 52, 0.44); --btn-hover: #efe8d8;
-  --panel-strong: #faf6ec; --menu-border: #9c7528;
-  --code-bg: #f2ecde; --code-text: #8f5b12; --editor-text: #1c253a; --num-dim: #857b66;
-  --md-title: #1c253a; --md-table-head: #f2ecde;
-  --syn-kw: #8f5b12; --syn-str: #1a6e50; --syn-num: #2c559c; --syn-com: #857b66;
-  --syn-var: #a32c44; --syn-fn: #6e4e10; --syn-def: #5b3f8c; --syn-type: #1c657a;
-  --syn-prop: #364c73; --syn-op: #8f6b24; --syn-punct: #6c624d; --syn-tag: #9c2b40; --syn-attr: #8f5b12;
-}
-
-/* ---------- 11. 晴空物语：晴空水蓝（浅色 · 晴雾云白 + 湛蓝主强调） ---------- */
-body.theme-sora-day {
-  --bg: #f5faff; --bg-tabbar: #eaf5ff; --bg-panel: #eaf5ff; --bg-title: #dceeff;
-  --bg-hover: #dff0ff; --bg-selected: #d6ebff; --bg-input: #e6f1fc;
-  --border: #c2dff7; --border-mid: #1a7fe8;
-  --text: #315070; --text-bright: #142f4d; --text-dim: #5d7c9c;
-  --accent: #1a7fe8; --on-accent: #f8fcff; --style-btn-lo: #136bc9;
-  --ui-slider-track: #d8e9fb;
-  --green: #168262; --red: #cf4560; --yellow: #b07214;
-  --btn-bg: #eaf5ff; --btn-border: #c2dff7; --btn-hover: #dff0ff;
-  --panel-strong: #f5faff; --menu-border: #b3d5f4;
-  --code-bg: #eaf5ff; --code-text: #1769c2; --editor-text: #142f4d; --num-dim: #6583a1;
-  --md-title: #142f4d; --md-table-head: #e6f1fc;
-  --syn-kw: #6b48b0; --syn-str: #168262; --syn-num: #c46218; --syn-com: #6583a1;
-  --syn-var: #bd3b63; --syn-fn: #1769c2; --syn-def: #8f6314; --syn-type: #1b7e8a;
-  --syn-prop: #2c5875; --syn-op: #136bc9; --syn-punct: #5d7c9c; --syn-tag: #bd3b63; --syn-attr: #1769c2;
-}
-
-/* ---------- 12. 晴空物语：暮色樱粉（浅色 · 暖樱云纸 + 暮色樱红） ---------- */
-body.theme-sora-dusk {
-  --bg: #fcf6f4; --bg-tabbar: #f8ecea; --bg-panel: #f8ecea; --bg-title: #f4e1df;
-  --bg-hover: #f3dfdd; --bg-selected: #f7d9df; --bg-input: #f3e4e1;
-  --border: #e6c8c6; --border-mid: #d64d71;
-  --text: #613a51; --text-bright: #411e33; --text-dim: #8c637a;
-  --accent: #d64d71; --on-accent: #fffaf9; --style-btn-lo: #bd3c5e;
-  --ui-slider-track: #eed6d3;
-  --green: #1f8062; --red: #c93b52; --yellow: #b36b19;
-  --btn-bg: #f8ecea; --btn-border: #e6c8c6; --btn-hover: #f3dfdd;
-  --panel-strong: #fcf6f4; --menu-border: #ddbcba;
-  --code-bg: #f8ecea; --code-text: #396a9e; --editor-text: #411e33; --num-dim: #966d84;
-  --md-title: #411e33; --md-table-head: #f3e4e1;
-  --syn-kw: #7449a8; --syn-str: #1f8062; --syn-num: #c95628; --syn-com: #8c637a;
-  --syn-var: #bd355a; --syn-fn: #396a9e; --syn-def: #9c6218; --syn-type: #2c7872;
-  --syn-prop: #5e4270; --syn-op: #bd3c5e; --syn-punct: #8c637a; --syn-tag: #bd355a; --syn-attr: #9c6218;
-}
-
-/* ---------- 13. 晴空物语：星夜物语（深色 · 深海靛 + 冰蓝，亮蓝底必须配深海靛字） ---------- */
-body.theme-sora-night {
-  --bg: #152548; --bg-tabbar: #101d3b; --bg-panel: #101d3b; --bg-title: #0a142a;
-  --bg-hover: #22396b; --bg-selected: #254078; --bg-input: #0f1b36;
-  --border: #2b4475; --border-mid: #6cb4ff;
-  --text: #c6d7f0; --text-bright: #eef5ff; --text-dim: #8da9d4;
-  --accent: #6cb4ff; --on-accent: #071329; --style-btn-lo: #3f8fd8;
-  --green: #64d1a3; --red: #f58295; --yellow: #ffd275;
-  --btn-bg: #1c305c; --btn-border: #33507f; --btn-hover: #22396b;
-  --panel-strong: #101d3b; --menu-border: #6cb4ff;
-  --code-bg: #0f1b36; --code-text: #6cb4ff; --editor-text: #eef5ff; --num-dim: #7693bf;
-  --md-title: #eef5ff; --md-table-head: #1c305c;
-  --syn-kw: #b99cff; --syn-str: #64d1a3; --syn-num: #ffb870; --syn-com: #7693bf;
-  --syn-var: #f0f6ff; --syn-fn: #6cb4ff; --syn-def: #ffd275; --syn-type: #7be0e8;
-  --syn-prop: #a5d4ff; --syn-op: #89c4ff; --syn-punct: #b9cdec; --syn-tag: #f58295; --syn-attr: #f5c978;
-}
-
-/* ---------- 14. 魅影剧场：魅影红黑（深色 · 炭黑画布 + 剧场猩红硬边） ---------- */
-body.theme-phantom-dark {
-  --bg: #17171d; --bg-tabbar: #141318; --bg-panel: #141318; --bg-title: #120608;
-  --bg-hover: #292933; --bg-selected: #331018; --bg-input: #0f0f14;
-  --border: #3f3f4e; --border-mid: #e60023;
-  --text: #d6d6e0; --text-bright: #f8f8fa; --text-dim: #9898a8;
-  --accent: #e60023; --on-accent: #ffffff; --style-btn-lo: #a30019;
-  --green: #34d399; --red: #ff3355; --yellow: #f5c400;
-  --btn-bg: #202028; --btn-border: #4a4a5c; --btn-hover: #292933;
-  --panel-strong: #141318; --menu-border: #e60023;
-  --code-bg: #0f0f14; --code-text: #38bdf8; --editor-text: #f8f8fa; --num-dim: #7f7f94;
-  --md-title: #f8f8fa; --md-table-head: #202028;
-  --syn-kw: #ff4769; --syn-str: #4ade80; --syn-num: #f5c400; --syn-com: #7f7f94;
-  --syn-var: #f4f4f8; --syn-fn: #38bdf8; --syn-def: #fb923c; --syn-type: #c084fc;
-  --syn-prop: #a5b4fc; --syn-op: #ff1e42; --syn-punct: #b5b5c6; --syn-tag: #ff3355; --syn-attr: #f5c400;
-}
-
-/* ---------- 15. 魅影剧场：涂鸦潮白（浅色 · 暖雾漫画纸 + 炭黑硬框 + 猩红点睛） ---------- */
-body.theme-phantom-light {
-  --bg: #f7f5f0; --bg-tabbar: #efece6; --bg-panel: #efece6; --bg-title: #e8e5de;
-  --bg-hover: #e5e1d8; --bg-selected: #f9dce1; --bg-input: #ece8e0;
-  --border: #c9c3b6; --border-mid: #141418;
-  --text: #2e2e36; --text-bright: #141418; --text-dim: #5e5e6c;
-  --accent: #e60023; --on-accent: #ffffff; --style-btn-lo: #c9001f;
-  --ui-slider-track: #ded8cb;
-  --green: #167a50; --red: #cc0022; --yellow: #9e6b00;
-  --btn-bg: #efece6; --btn-border: #b8b2a4; --btn-hover: #e5e1d8;
-  --panel-strong: #f7f5f0; --menu-border: #141418;
-  --code-bg: #efebe4; --code-text: #0e6ca3; --editor-text: #141418; --num-dim: #686876;
-  --md-title: #141418; --md-table-head: #eeebe4;
-  --syn-kw: #cc0022; --syn-str: #167a50; --syn-num: #b86200; --syn-com: #686876;
-  --syn-var: #1c1c24; --syn-fn: #0e6ca3; --syn-def: #8c48a8; --syn-type: #0d7a78;
-  --syn-prop: #3a3a46; --syn-op: #c9001f; --syn-punct: #5e5e6c; --syn-tag: #cc0022; --syn-attr: #8c6a00;
-}
-
-/* ---------- 16. 千禧电子萌：初音葱绿（浅色 · 柔雾薄荷青 + 葱绿糖果亮面） ---------- */
-body.theme-y2k-miku {
-  --bg: #f3fbfb; --bg-tabbar: #e7f6f6; --bg-panel: #e7f6f6; --bg-title: #d8ecee;
-  --bg-hover: #d8f2f0; --bg-selected: #cdeee9; --bg-input: #fcffff;
-  --border: #bfe3e4; --border-mid: #149e94;
-  --text: #17494b; --text-bright: #0d3134; --text-dim: #54797d;
-  --accent: #0f9b90; --on-accent: #ffffff; --style-btn-lo: #0b7a72;
-  --ui-slider-track: #d2ecec;
-  --green: #15803d; --red: #d12f53; --yellow: #b45309;
-  --btn-bg: #e7f6f6; --btn-border: #bfe3e4; --btn-hover: #d8f2f0;
-  --panel-strong: #f3fbfb; --menu-border: #a9d9da;
-  --code-bg: #e7f6f6; --code-text: #0369a1; --editor-text: #0d3134; --num-dim: #54797d;
-  --md-title: #0d3134; --md-table-head: #e3f4f3;
-  --syn-kw: #7c3aed; --syn-str: #0f766e; --syn-num: #c2410c; --syn-com: #54797d;
-  --syn-var: #be185d; --syn-fn: #0369a1; --syn-def: #0b7a72; --syn-type: #0d9488;
-  --syn-prop: #155e75; --syn-op: #d12f53; --syn-punct: #54797d; --syn-tag: #be185d; --syn-attr: #0b7a72;
-}
-
-/* ---------- 17. 千禧电子萌：樱粉甜心（浅色 · 柔樱粉底 + 莓粉亮面） ---------- */
-body.theme-y2k-sakura {
-  --bg: #fff6fa; --bg-tabbar: #fcebf3; --bg-panel: #fcebf3; --bg-title: #f5e2eb;
-  --bg-hover: #f8d8e8; --bg-selected: #f7d2e4; --bg-input: #fffcfe;
-  --border: #f0cbdd; --border-mid: #cf347d;
-  --text: #5b293f; --text-bright: #3d1226; --text-dim: #87556f;
-  --accent: #cf347d; --on-accent: #ffffff; --style-btn-lo: #a62261;
-  --ui-slider-track: #f4d5e4;
-  --green: #0f766e; --red: #c92646; --yellow: #b45309;
-  --btn-bg: #fcebf3; --btn-border: #f0cbdd; --btn-hover: #f8d8e8;
-  --panel-strong: #fff6fa; --menu-border: #e6b9d0;
-  --code-bg: #fcebf3; --code-text: #1d4ed8; --editor-text: #3d1226; --num-dim: #87556f;
-  --md-title: #3d1226; --md-table-head: #fae5ef;
-  --syn-kw: #7e22ce; --syn-str: #0e7490; --syn-num: #b45309; --syn-com: #87556f;
-  --syn-var: #be185d; --syn-fn: #1d4ed8; --syn-def: #a62261; --syn-type: #0f766e;
-  --syn-prop: #6b2c4d; --syn-op: #c92646; --syn-punct: #87556f; --syn-tag: #be185d; --syn-attr: #a62261;
-}
-
-/* ---------- 18. 和风纸墨：宣纸朱砂（浅色 · 古宣暖纸 + 阳刻朱砂印红 + 雅金线） ---------- */
-body.theme-washi-light {
-  --bg: #faf6ec; --bg-tabbar: #f2ebdc; --bg-panel: #f2ebdc; --bg-title: #e9e2d2;
-  --bg-hover: #e8dec9; --bg-selected: #f3e3dd; --bg-input: #fdfbf6;
-  --border: rgba(179, 142, 70, 0.42); --border-mid: #b38e46;
-  --text: #2e2721; --text-bright: #241e19; --text-dim: #6a5f52;
-  --accent: #b8291f; --on-accent: #fcf8f0; --style-btn-lo: #8f1d15;
-  --ui-slider-track: #e3dac6;
-  --green: #2f6e49; --red: #b8291f; --yellow: #a66c14;
-  --btn-bg: #f2ebdc; --btn-border: rgba(179, 142, 70, 0.46); --btn-hover: #e8dec9;
-  --panel-strong: #faf6ec; --menu-border: #b38e46;
-  --code-bg: #f2ebdc; --code-text: #26547c; --editor-text: #241e19; --num-dim: #786e61;
-  --md-title: #241e19; --md-table-head: #f2ebdc;
-  --syn-kw: #9b2226; --syn-str: #2f6e49; --syn-num: #9a6314; --syn-com: #786e61;
-  --syn-var: #7f2f54; --syn-fn: #26547c; --syn-def: #6b4e16; --syn-type: #2c5875;
-  --syn-prop: #3c4c60; --syn-op: #b8291f; --syn-punct: #6a5f52; --syn-tag: #9b2226; --syn-attr: #9a6314;
-}
-
-/* ---------- 19. 和风纸墨：绀青墨夜（深色 · 深夜绀青 + 印泥朱砂 + 金箔月白） ---------- */
-body.theme-washi-dark {
-  --bg: #162236; --bg-tabbar: #131e31; --bg-panel: #131e31; --bg-title: #0c1421;
-  --bg-hover: #243554; --bg-selected: #1d2b44; --bg-input: #101929;
-  --border: rgba(217, 184, 108, 0.34); --border-mid: #d9b86c;
-  --text: #e6dfd0; --text-bright: #f1eadb; --text-dim: #98a5ba;
-  --accent: #dc3b2f; --on-accent: #fdf8ee; --style-btn-lo: #a6261d;
-  --green: #5ec48e; --red: #ef5348; --yellow: #e0b050;
-  --btn-bg: #1d2b44; --btn-border: rgba(217, 184, 108, 0.4); --btn-hover: #243554;
-  --panel-strong: #131e31; --menu-border: #d9b86c;
-  --code-bg: #101929; --code-text: #7cb7f0; --editor-text: #f1eadb; --num-dim: #7c8ca6;
-  --md-title: #f1eadb; --md-table-head: #1d2b44;
-  --syn-kw: #f07167; --syn-str: #6fd09b; --syn-num: #e9c46a; --syn-com: #7c8ca6;
-  --syn-var: #f4a261; --syn-fn: #7cb7f0; --syn-def: #d9b86c; --syn-type: #6ba3d6;
-  --syn-prop: #a8bfd8; --syn-op: #ef6351; --syn-punct: #98a5ba; --syn-tag: #f07167; --syn-attr: #e9c46a;
-}
+/* Theme palette definitions (daylight & 27 style-family themes) moved to themes/palettes.css */
 
 /* ---------- 内置浏览器面板 ---------- */
 #browser-panel {
@@ -9580,6 +8966,77 @@ body[data-workbench-layout="study-right"] #sidebar { order: 4; }
 }
 .ai-code-act:hover { color: var(--accent); border-color: var(--accent); }
 
+/* 统一代码块卡片（header 语言标签 + 常驻操作栏 + 无缝 code body） */
+.ai-md .ai-code-block {
+  margin: 8px 0;
+  border: 1px solid color-mix(in srgb, var(--text) 12%, var(--border));
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--code-bg, color-mix(in srgb, var(--text) 5%, var(--bg-panel)));
+}
+.ai-md .ai-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 3px 6px 3px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 9%, var(--border));
+  background: color-mix(in srgb, var(--text) 4%, var(--code-bg, var(--bg-panel)));
+}
+.ai-md .ai-code-lang {
+  font-family: var(--font-mono, Consolas, 'Courier New', monospace);
+  font-size: 0.8em;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  text-transform: lowercase;
+  color: var(--text-dim);
+  user-select: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-md .ai-code-head .ai-code-acts {
+  position: static;
+  opacity: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  transition: none;
+}
+.ai-md .ai-code-head .ai-code-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  line-height: 1.2;
+  border-radius: 5px;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+}
+.ai-md .ai-code-head .ai-code-act:hover {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.ai-md .ai-code-block > pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+/* 兼容回退：未经过 AiCodeBlocks 包装的 pre > .ai-code-acts 仍保持可用 */
+.ai-md pre > .ai-code-acts {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.ai-md pre:focus-within > .ai-code-acts { opacity: 1; }
+
 /* 贴图：气泡里显示发出去的图，输入区显示待发送的缩略图 */
 .ai-msg-img { display: block; max-width: 200px; max-height: 160px; margin-top: 6px; border-radius: 6px; border: 1px solid var(--border-mid); }
 #ai-images { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 100%; padding-top: 2px; }
@@ -9892,12 +9349,10 @@ body.theme-light-family .er-tooltip {
 #ai-chips {
   display: flex; flex-wrap: nowrap; gap: 5px;
   flex: 1 1 100%; overflow-x: auto; overflow-y: hidden;
-  padding: 2px 0 0; scrollbar-width: thin; scrollbar-color: var(--border-mid) transparent;
+  padding: 2px 0 0; scrollbar-width: none;
 }
 #ai-chips.hidden { display: none; }
-#ai-chips::-webkit-scrollbar { height: 4px; }
-#ai-chips::-webkit-scrollbar-thumb { background: var(--border-mid); border-radius: 2px; }
-#ai-chips::-webkit-scrollbar-track { background: transparent; }
+#ai-chips::-webkit-scrollbar { display: none; }
 /* 底部一套刻度：chip 24（胶囊 12）/ 输入框与发送按钮 38 / 圆角 8。
    之前 chip 是 21px、字号 .8em（≈10.4px），跟 13px 的输入框差一大截，看着就是"高度不齐"。 */
 .ai-ctx-chip {
@@ -12000,8 +11455,9 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
 .ai-input-bar { display: flex; flex-wrap: wrap; padding: 10px var(--ai-chat-inset) 8px; gap: 6px; border-top: 0; }
 #ai-background-status {
   display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
-  overflow-x: auto; scrollbar-width: thin;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
+#ai-background-status::-webkit-scrollbar { display: none; }
 #ai-background-status > .tb-btn {
   display: inline-flex; flex: none; max-width: min(14rem, 100%);
   align-items: center; white-space: nowrap;
@@ -12149,7 +11605,8 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
 .editor-pane-tabs .tab{min-width:0;max-width:210px}
 #tabbar.split-layout{display:none}
 #tabbar.split-layout>#tab-scroll{display:none}
-.editor-pane-head>.pane-tab-actions{min-width:0;max-width:65%;flex-shrink:1;overflow-x:auto;scrollbar-width:none;padding:0 4px;gap:3px}
+.editor-pane-head>.pane-tab-actions{min-width:0;max-width:65%;flex-shrink:1;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:0 4px;gap:3px}
+.editor-pane-head>.pane-tab-actions::-webkit-scrollbar{display:none}
 .editor-pane-head>.vt-btn{flex-shrink:0}
 .editor-tab-drop{position:fixed;pointer-events:none;z-index:99990;border:2px solid var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent);box-sizing:border-box}
 .editor-pane-view{min-width:0}

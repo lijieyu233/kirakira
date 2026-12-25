@@ -2642,6 +2642,132 @@ async function test(name, fn) {
     }
   });
 
+  await test('17. 普通助手待发队列支持「立即发送」：移出队列并中止当前轮，随后发出且保留输入框新草稿', async () => {
+    const f = createPanelFixture();
+    try {
+      await f.w.AiPanel.setConfig({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-chat' });
+      const doc = f.w.document;
+      const input = doc.getElementById('ai-input');
+      input.value = '慢任务';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 1);
+      const sid = f.state.runs[0].sessionId;
+      const tid = f.state.runs[0].turnId;
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_sn', turnId: tid });
+      await tick();
+
+      // 排队一条待发消息
+      input.value = '立即打断并追问';
+      input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      doc.getElementById('ai-queue-submit').click();
+      await until(() => doc.querySelectorAll('#ai-input-queue .ai-queue-item').length === 1);
+      const sendNowBtn = doc.querySelector('#ai-input-queue [data-queue-action="sendNow"]');
+      assert(sendNowBtn && sendNowBtn.textContent.includes('立即发送'), '普通助手待发队列应显示立即发送按钮');
+      assert(sendNowBtn.classList.contains('ai-queue-send-now'));
+
+      // 用户在输入框里继续输入新草稿，然后点立即发送
+      input.value = '输入框保留的新草稿';
+      input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      sendNowBtn.click();
+
+      await until(() => f.state.dequeues.length === 1 && f.state.aborts.length === 1);
+      // 模拟主进程中止后派发 run_end(aborted)
+      f.state.onEvent({ type: 'run_end', sessionId: sid, turnId: tid, status: 'aborted' });
+      await until(() => f.state.runs.length === 2);
+
+      assert.equal(f.state.runs[1].prompt, '立即打断并追问');
+      assert.equal(input.value, '输入框保留的新草稿');
+      assert.equal(f.state.dequeues.length, 1);
+
+      // 校验 Alt+Enter 也能直接触发 steer 插入
+      const tid2 = f.state.runs[1].turnId;
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_sn2', turnId: tid2 });
+      await tick();
+      input.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true }));
+      await until(() => f.state.steers.length === 1);
+      assert.equal(f.state.steers[0].input.text, '输入框保留的新草稿');
+
+      f.state.onEvent({ type: 'run_end', sessionId: sid, turnId: tid2, status: 'done', text: '完成' });
+      await tick();
+    } finally {
+      f.close();
+    }
+  });
+
+  await test('18. AiCodeBlocks 封装代码块头部/语言/复制(1.2s 已复制)/插入到编辑器，并跳过已封装块与 Mermaid', async () => {
+    const codeBlocksSource = fs.readFileSync(path.join(__dirname, '../renderer/ai-code-blocks.js'), 'utf8');
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { runScripts: 'outside-only' });
+    const w = dom.window;
+    w.eval(codeBlocksSource);
+    const root = w.document.getElementById('root');
+    root.innerHTML = [
+      '<pre><code class="language-javascript">const x = 1;</code></pre>',
+      '<pre><code class="language-mermaid">flowchart LR\nA-->B</code></pre>',
+    ].join('');
+
+    const copied = [];
+    const inserted = [];
+    const toasts = [];
+    const mountedMermaid = [];
+    const opts = {
+      copyText: async txt => { copied.push(txt); return true; },
+      toast: (msg, type) => toasts.push({ msg, type }),
+      insertIntoEditor: txt => inserted.push(txt),
+      detectMermaid: pre => {
+        const c = pre.querySelector('code');
+        return c && c.classList.contains('language-mermaid') ? c.textContent : null;
+      },
+      mountMermaid: (pre, code, bar) => mountedMermaid.push({ pre, code, bar }),
+    };
+
+    w.AiCodeBlocks.decorate(root, opts);
+    // 重复调用不应二次包裹
+    w.AiCodeBlocks.decorate(root, opts);
+
+    const blocks = root.querySelectorAll('.ai-code-block');
+    assert.equal(blocks.length, 1, '普通代码块包裹 1 个，Mermaid 不包裹');
+    const block = blocks[0];
+    assert.equal(block.querySelector('.ai-code-lang').textContent, 'javascript');
+    const copyBtn = block.querySelector('[data-action="copy"]');
+    const insertBtn = block.querySelector('[data-action="insert"]');
+    assert(copyBtn && insertBtn, '头部应包含复制与插入到编辑器按钮');
+    assert.equal(copyBtn.getAttribute('type'), 'button');
+    assert.equal(insertBtn.getAttribute('type'), 'button');
+    assert.equal(mountedMermaid.length, 1, 'Mermaid 走 mountMermaid 回调');
+    assert(mountedMermaid[0].bar.classList.contains('ai-code-acts'));
+
+    // 插入到编辑器
+    insertBtn.click();
+    assert.deepEqual(inserted, ['const x = 1;']);
+
+    // 复制并验证 1.2s 内显示「已复制」，超时恢复为「复制」
+    copyBtn.click();
+    await until(() => copyBtn.textContent === '已复制');
+    assert.deepEqual(copied, ['const x = 1;']);
+    assert(copyBtn.classList.contains('is-copied'));
+    await new Promise(r => setTimeout(r, 1300));
+    assert.equal(copyBtn.textContent, '复制');
+    assert(!copyBtn.classList.contains('is-copied'));
+    assert.equal(toasts.length, 0);
+
+    // 验证复制失败时弹 toast 且不变为「已复制」
+    root.insertAdjacentHTML('beforeend', '<pre><code>plain snippet</code></pre>');
+    w.AiCodeBlocks.decorate(root, {
+      ...opts,
+      copyText: async () => { throw new Error('clipboard denied'); },
+    });
+    const plainBlock = root.querySelectorAll('.ai-code-block')[1];
+    assert.equal(plainBlock.querySelector('.ai-code-lang').textContent, 'text');
+    const plainCopy = plainBlock.querySelector('[data-action="copy"]');
+    plainCopy.click();
+    await until(() => toasts.length === 1);
+    assert.equal(plainCopy.textContent, '复制');
+    assert.equal(toasts[0].msg, '复制失败');
+    assert.equal(toasts[0].type, 'err');
+
+    dom.window.close();
+  });
+
   console.log(`ai-standard-ui: ${passed} 通过 / 0 失败`);
 })().catch(err => {
   console.error(err.stack || err);

@@ -5,6 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data: blob: file: https: http:; media-src 'self' data: blob: file: https: http:; frame-src 'self' data: about: file: http: https: myide-preview:;">
 <title>KiraKira</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="themes/palettes.css">
 <link rel="stylesheet" href="session.css">
 <link rel="stylesheet" href="tree-search.css">
 <link rel="stylesheet" href="preview-location.css">
@@ -14,9 +15,7 @@
 <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
 <!-- 必须排在 atom-one-dark 之后：同特异性靠顺序覆盖它的固定 hex，见 code-theme.css 顶部说明 -->
 <link rel="stylesheet" href="code-theme.css">
-<link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
 <link rel="stylesheet" href="reader.css">
-<link rel="stylesheet" href="pdf-reader.css">
 <link rel="stylesheet" href="reader-plus.css">
 <link rel="stylesheet" href="study.css">
 <link rel="stylesheet" href="bili-purify.css">
@@ -849,6 +848,7 @@
 <!-- 容错层必须排在最前：它在加载期就把「镜像里有、本地没有」的设置补回 localStorage，
      晚于 theme.js/tree.js 等就会读到空值（表现为主题/侧栏宽度先闪默认值再变）-->
 <script src="settings-store.js"></script>
+<script src="theme-bus.js"></script>
 <script src="theme.js"></script>
 <script src="themes/theme-fx.js"></script>
 <script src="themes/fx-geometric.js"></script>
@@ -867,7 +867,6 @@
 <script src="vendor/highlight.min.js"></script>
 <script src="vendor-loader.js"></script>
 <script src="reader-plus.js"></script>
-<script src="pdf-reader.js"></script>
 <script src="plugin-loader.js"></script>
 <script src="mermaid-interactive.js"></script>
 <script src="preview-location.js"></script>
@@ -882,12 +881,6 @@
 <script src="bookshelf.js"></script>
 <script src="reading-space.js"></script>
 <script src="editor-panes.js"></script>
-<script src="drawio-canvas-document.js"></script>
-<script src="drawio-canvas-menu.js"></script>
-<script src="drawio-color-picker.js"></script>
-<script src="drawio-canvas-assets.js"></script>
-<script src="drawio-canvas.js"></script>
-<script src="drawio-editor.js"></script>
 <script src="dir-grid.js"></script>
 <script src="viewer.js"></script>
 <script src="tab-picker.js"></script>
@@ -907,8 +900,6 @@
 <script src="browser.js"></script>
 <script src="study-prompts.js"></script>
 <script src="study.js"></script>
-<script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
-<script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
 <script src="remote-terminal-plus.js"></script>
 <script src="remote-panel.js"></script>
 <script src="md-paste-image.js"></script>
@@ -929,6 +920,7 @@
 <script src="ai-settings-registry.js"></script>
 <script src="ai-workbench-settings.js"></script>
 <script src="ai-workbench-ai.js"></script>
+<script src="ai-code-blocks.js"></script>
   <script src="ai-panel.js"></script>
 <script src="launch-panel.js"></script>
 <script src="quick-launch.js"></script>

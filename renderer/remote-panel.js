@@ -752,9 +752,31 @@ window.RemotePanel = (() => {
     for (const type of ['keydown', 'keyup']) container.addEventListener(type, event => event.stopPropagation());
     return t;
   }
+  let xtermLoading = null;
+  function ensureXtermLoaded() {
+    if (window.Terminal && window.FitAddon) return Promise.resolve();
+    if (!window.VendorLoader?.loadGroup) return Promise.reject(Error('终端组件未加载，请检查依赖'));
+    if (xtermLoading) return xtermLoading;
+    const host = q('remote-terminal-empty');
+    const showHint = host && !activeTerm && !host.hidden;
+    const prevHtml = showHint ? host.innerHTML : null;
+    if (showHint) host.innerHTML = '<div class="remote-empty">正在加载终端组件…</div>';
+    xtermLoading = window.VendorLoader.loadGroup('xterm').then(() => {
+      if (!window.Terminal || !window.FitAddon) throw Error('终端组件初始化失败，请检查依赖');
+    }).finally(() => {
+      xtermLoading = null;
+      if (showHint && !activeTerm && prevHtml !== null && !window.Terminal) host.innerHTML = prevHtml;
+    });
+    return xtermLoading;
+  }
   async function newTerminal(){
     if(!connected())return;
-    const id=crypto.randomUUID(),t=mountTerminal(id,sid),term=t.term;selectTerminal(id);fit(t);
+    const targetSid = sid;
+    if (!window.Terminal || !window.FitAddon) {
+      await ensureXtermLoaded();
+      if (!visible || !connected() || sid !== targetSid || !sessions.has(targetSid)) return;
+    }
+    const id=crypto.randomUUID(),t=mountTerminal(id,targetSid),term=t.term;selectTerminal(id);fit(t);
     try { const cols = term.cols, rows = term.rows; await call('openTerminal', t.sid, id, cols, rows); t.remoteSize = cols + ':' + rows; t.opened = true; fit(t); if (visible && mode === 'terminal' && activeTerm === id && !Modal.stack.length) term.focus(); }
     catch (error) { t.closed = true; term.writeln('\r\n连接终端失败：' + error.message); renderTerminals(); throw error; }
   }
@@ -4390,7 +4412,17 @@ window.RemotePanel = (() => {
     }
     if (event.type === 'session-disconnected' && event.unexpected) { plus?.reconnect.handleUnexpectedDisconnect(event); }
     if (event.type === 'tunnels') { tunnelsBySession.set(event.sessionId, event.tunnels || []); if (event.sessionId === sid) { renderTunnelBadge(); if (tunnelPopover) renderTunnelPopover(); } }
-    if(event.type==='terminal-open'){try{const t=mountTerminal(event.terminalId,event.sessionId,true);t.opened=true;}catch(error){notify(error.message,true);}}
+    if (event.type === 'terminal-open') {
+      if (window.Terminal && window.FitAddon) {
+        try { const t = mountTerminal(event.terminalId, event.sessionId, true); t.opened = true; } catch (error) { notify(error.message, true); }
+      } else {
+        void ensureXtermLoaded().then(() => {
+          if (!sessions.has(event.sessionId)) return;
+          const t = mountTerminal(event.terminalId, event.sessionId, true);
+          t.opened = true;
+        }).catch(error => notify(error.message, true));
+      }
+    }
     if (event.type === 'terminal-data') { const t = terminals.get(event.terminalId); if (t) t.term.write(event.data, () => { void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }); else void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }
     if (event.type === 'terminal-close') { const t = terminals.get(event.terminalId); if (t) { t.closed = true; t.term.writeln('\r\n[终端已关闭]'); plus?.workspace.syncBroadcast(terminals); renderTerminals(); } }
     if (event.type === 'terminal-error') notify(event.error, true);

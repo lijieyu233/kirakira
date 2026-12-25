@@ -338,6 +338,7 @@ window.DbPanel = (() => {
     schema = { tables: [], cols: {} };
     if (erOnMove) { window.removeEventListener('mousemove', erOnMove); erOnMove = null; }
     if (erOnUp) { window.removeEventListener('mouseup', erOnUp); erOnUp = null; }
+    if (erFontUnsub) { erFontUnsub(); erFontUnsub = null; }
     if (erFontObserver) { erFontObserver.disconnect(); erFontObserver = null; }
     document.getElementById('db-tables').innerHTML = dbEmptyHtml('尚未连接数据库', '连接数据库后此处显示表列表');
     document.getElementById('db-data').innerHTML = '<div class="db-hint">选择左侧表查看数据</div>';
@@ -1812,7 +1813,7 @@ window.DbPanel = (() => {
     expanded: new Set(), // 已内联展开全部列的表名
     hideInternal: true, // 默认隐藏 SQLite FTS 影子表
   };
-  let erOnMove = null, erOnUp = null, erFontObserver = null, erMeasureCtx = null;
+  let erOnMove = null, erOnUp = null, erFontObserver = null, erFontUnsub = null, erMeasureCtx = null;
 
   function erReadUiFontPx(el) {
     try {
@@ -2817,17 +2818,21 @@ window.DbPanel = (() => {
     };
 
     // 监听 --ui-font-size 变化并实时重绘 ER 节点字体与行高
+    if (erFontUnsub) { erFontUnsub(); erFontUnsub = null; }
     if (erFontObserver) { erFontObserver.disconnect(); erFontObserver = null; }
     let lastFontPx = erReadUiFontPx(el);
-    if (typeof MutationObserver === 'function' && document.documentElement) {
-      erFontObserver = new MutationObserver(() => {
-        if (!el.isConnected || el.classList.contains('hidden')) return;
-        const curFontPx = erReadUiFontPx(el);
-        if (curFontPx !== lastFontPx) {
-          lastFontPx = curFontPx;
-          draw();
-        }
-      });
+    const onErFontChange = () => {
+      if (!el.isConnected || el.classList.contains('hidden')) return;
+      const curFontPx = erReadUiFontPx(el);
+      if (curFontPx !== lastFontPx) {
+        lastFontPx = curFontPx;
+        draw();
+      }
+    };
+    if (window.ThemeBus?.onFontChange) {
+      erFontUnsub = window.ThemeBus.onFontChange(onErFontChange);
+    } else if (typeof MutationObserver === 'function' && document.documentElement) {
+      erFontObserver = new MutationObserver(onErFontChange);
       erFontObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
     }
 

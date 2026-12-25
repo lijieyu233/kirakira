@@ -1914,9 +1914,10 @@ window.Reader=(()=>{
     window.ReaderPlus?.applyArticleTransforms?.(view.article,{scriptMode:pref.scriptMode||'off',bionic:!!pref.bionic});
     view.scroll.scrollTop=0;view.scroll.scrollLeft=0;view.loading=false;updateFooterScrubber(view,index,count);view.parallel?.notifyPrimaryProgress?.({index,total:count});window.ReaderNotes?.painted(view.notes);requestAnimationFrame(()=>{if(alive()&&at&&!view.userScrolled)restore(at);});renderCurrentOutline();highlightTtsPara();notifyReaderLocation(tab);void applyGlossaryMarks(view);if(bilingualState.enabled)void applyBilingual(view);
   }
-  if(typeof MutationObserver!=='undefined'&&document.body){
-    let lastLight=document.body.classList.contains('theme-light-family');
-    new MutationObserver(()=>{
+  {
+    let lastLight=!!document.body?.classList?.contains('theme-light-family');
+    const onReaderThemeChange=()=>{
+      if(!document.body)return;
       const nextLight=document.body.classList.contains('theme-light-family');
       if(nextLight===lastLight)return;
       lastLight=nextLight;
@@ -1926,7 +1927,12 @@ window.Reader=(()=>{
           void renderReaderMermaidBox(box,box.dataset.mermaidSource,live.tab,live);
         }
       }
-    }).observe(document.body,{attributes:true,attributeFilter:['class']});
+    };
+    if(window.ThemeBus?.onThemeChange){
+      window.ThemeBus.onThemeChange(onReaderThemeChange);
+    }else if(typeof MutationObserver!=='undefined'&&document.body){
+      new MutationObserver(onReaderThemeChange).observe(document.body,{attributes:true,attributeFilter:['class']});
+    }
   }
   async function goto(index,at=null,opts={}){const view=live,tab=view?.tab,active=currentTab();if(!tab?.readerInfo&&active&&/\.pdf$/i.test(active.path||'')){return gotoPdfPage(active.path,index);}if(!window.ReadingSpace?.isActive?.()&&window.App?.getTool()==='bookshelf')App.showTool('outline');if(!tab?.readerInfo)throw Error('请先打开阅读标签');if(!Number.isSafeInteger(index)||index<0||index>=tab.readerInfo.chapters.length)throw Error('已到书籍边界');
     if(tab.readerInfo.kind==='comic'&&comicLayout==='strip'&&view.article?.classList.contains('is-comic-strip')){

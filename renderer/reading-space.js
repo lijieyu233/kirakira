@@ -1204,7 +1204,12 @@ window.ReadingSpace = (() => {
 
   function mountPdfBook(tab, container) {
     if (!tab || !container) return;
-    if (!tab.pdfShell) {
+    if (tab.pdfShell) {
+      tab.domEl = tab.pdfShell;
+      container.replaceChildren(tab.pdfShell);
+      return;
+    }
+    const createAndAttachPdfShell = () => {
       const existingPdf = window.Reader?.getPdfState?.(tab.path);
       if (Number.isSafeInteger(existingPdf?.index) && existingPdf.index > 0) {
         window.Reader?.setPendingPdfPage?.(tab.path, existingPdf.index);
@@ -1215,9 +1220,57 @@ window.ReadingSpace = (() => {
         shell.previewDispose = () => {};
       }
       tab.pdfShell = shell;
+      return shell;
+    };
+    if (window.PdfReader?.mount) {
+      const shell = createAndAttachPdfShell();
+      tab.domEl = shell;
+      container.replaceChildren(shell);
+      return;
     }
-    tab.domEl = tab.pdfShell;
-    container.replaceChildren(tab.pdfShell);
+    const placeholder = document.createElement('div');
+    placeholder.className = 'pdf-reader-shell';
+    placeholder.dataset.pdfPath = tab.path;
+    let disposed = false;
+    placeholder.previewDispose = () => { disposed = true; };
+    tab.domEl = placeholder;
+    container.replaceChildren(placeholder);
+    const isStillWaiting = () => !disposed && !tab.pdfShell && container.contains(placeholder);
+    const load = () => {
+      if (!window.VendorLoader?.loadGroup) {
+        const msg = document.createElement('div');
+        msg.className = 'rs-loading';
+        msg.textContent = 'PDF 阅读器模块未加载';
+        placeholder.replaceChildren(msg);
+        return;
+      }
+      const loading = document.createElement('div');
+      loading.className = 'rs-loading';
+      loading.setAttribute('role', 'status');
+      loading.textContent = '正在加载 PDF 阅读器…';
+      placeholder.replaceChildren(loading);
+      window.VendorLoader.loadGroup('pdfReader').then(() => {
+        if (!isStillWaiting()) return;
+        if (!window.PdfReader?.mount) throw Error('PDF 阅读器初始化失败');
+        const shell = createAndAttachPdfShell();
+        tab.domEl = shell;
+        container.replaceChildren(shell);
+      }).catch((err) => {
+        if (!isStillWaiting()) return;
+        const box = document.createElement('div');
+        box.className = 'rs-loading';
+        const text = document.createElement('div');
+        text.textContent = 'PDF 阅读器加载失败：' + (err?.message || String(err));
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'vt-btn';
+        retry.textContent = '重试';
+        retry.onclick = () => { if (isStillWaiting()) load(); };
+        box.append(text, retry);
+        placeholder.replaceChildren(box);
+      });
+    };
+    load();
   }
 
   function mountDocxBook(tab, container) {

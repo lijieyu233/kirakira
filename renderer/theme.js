@@ -224,6 +224,7 @@ const Theme = (() => {
         window.dispatchEvent(new CustomEvent('myide:theme-change', { detail }));
       }
     } catch {}
+    try { window.ThemeBus?.notifyTheme?.(); } catch {}
   }
 
   function onChange(fn) {
@@ -306,6 +307,7 @@ const Theme = (() => {
   function applyCustom() {
     const c = loadCustom();
     const host = document.body;
+    let changed = false;
     for (const k in FIELDS) {
       const v = c[k];
       const css = FIELDS[k].css;
@@ -314,10 +316,17 @@ const Theme = (() => {
       // 先读现有 inline 值再写：内置主题互切时自定义覆盖层通常为空，逐项 removeProperty 也是无谓的样式失效。
       const current = host.style.getPropertyValue(css).trim();
       if (valid) {
-        if (current !== target) host.style.setProperty(css, target);
+        if (current !== target) {
+          host.style.setProperty(css, target);
+          changed = true;
+        }
       } else if (current !== '') {
         host.style.removeProperty(css);
+        changed = true;
       }
+    }
+    if (changed) {
+      try { window.ThemeBus?.notifyTheme?.(); } catch {}
     }
   }
   // 设置单项（color 为空 = 该项恢复预设）

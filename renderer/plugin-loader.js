@@ -3424,7 +3424,29 @@ MI.registerRenderer(['pdf'], ({ path, buffer }) => {
   const shell = document.createElement('div');
   shell.className = 'pdf-reader-shell';
   shell.dataset.pdfPath = path;
-  shell.textContent = 'PDF 阅读器模块未加载';
+  if (!window.VendorLoader?.loadGroup) {
+    shell.textContent = 'PDF 阅读器模块未加载';
+    return shell;
+  }
+  let current = shell;
+  const load = () => {
+    const status = document.createElement('div');
+    status.className = 'office-status';
+    status.textContent = '正在加载 PDF 阅读器…';
+    current.textContent = '';
+    current.appendChild(status);
+    window.VendorLoader.loadGroup('pdfReader').then(() => {
+      if (!current.parentNode) return;
+      if (!window.PdfReader?.mount) throw Error('PDF 阅读器初始化失败');
+      const mounted = window.PdfReader.mount({ path, buffer, quickPreview: !window.ReadingSpace?.isActive?.() });
+      current.replaceWith(mounted);
+      current = mounted;
+    }).catch(error => {
+      if (!current.parentNode) return;
+      officeFail(status, error?.message || String(error), load);
+    });
+  };
+  load();
   return shell;
 });
 

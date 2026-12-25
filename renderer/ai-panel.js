@@ -2015,6 +2015,14 @@ const AiPanel = (() => {
         queueMicrotask(() => { void dispatchDshSendNow(dshSendNow); });
       }
     }
+    const stdSendNow = run.standardRuntime ? run.standardSendNowDraft : null;
+    if (stdSendNow) {
+      run.standardSendNowDraft = null;
+      if (standardPendingSendNow?.itemId === stdSendNow.itemId) standardPendingSendNow = null;
+      if (!backgroundView && inputViewKey() === stdSendNow.key) {
+        queueMicrotask(() => { void dispatchStandardSendNow(stdSendNow); });
+      }
+    }
     if(run.engine==='antigravity'&&(status==='completed'||(agySendNowId&&['cancelled','incomplete','failed'].includes(status)&&!run.antigravityUnknown))){
       if(agySendNowId)run.antigravityPendingSendNowId=agySendNowId;
       queueMicrotask(()=>dispatchAntigravityQueue(run,agySendNowId));
@@ -6598,6 +6606,17 @@ const AiPanel = (() => {
 
   function decorateCodeBlocks(root) {
     if (!root || !root.querySelectorAll) return;
+    if (window.AiCodeBlocks && typeof window.AiCodeBlocks.decorate === 'function') {
+      window.AiCodeBlocks.decorate(root, {
+        copyText: (text) => MI.copyText(text),
+        toast: (msg, type) => MI.toast(msg, type),
+        insertIntoEditor,
+        detectMermaid: detectAiMermaidCode,
+        mountMermaid: mountAiMermaid,
+      });
+      linkifyInlineFileCodes(root);
+      return;
+    }
     root.querySelectorAll('pre').forEach((pre) => {
       if (pre.dataset.acts) return;
       pre.dataset.acts = '1';
@@ -6607,6 +6626,7 @@ const AiPanel = (() => {
       bar.className = 'ai-code-acts';
       const mk = (label, title, fn) => {
         const bt = document.createElement('button');
+        bt.type = 'button';
         bt.className = 'ai-code-act';
         bt.textContent = label;
         bt.title = title;
@@ -7630,7 +7650,18 @@ const AiPanel = (() => {
             text.textContent = item.text || '（图片或附件）';
             text.title = text.textContent;
             const sid = currentRun.identity.sessionId;
+            const viewKey = inputViewKey();
+            const isSendingThis = standardPendingSendNow?.key === viewKey && standardPendingSendNow?.itemId === item.id;
             const btns = [];
+            const sendNowBtn = document.createElement('button');
+            sendNowBtn.type = 'button';
+            sendNowBtn.className = 'ai-queue-action ai-queue-send-now';
+            sendNowBtn.dataset.queueAction = 'sendNow';
+            sendNowBtn.textContent = isSendingThis ? '发送中…' : '立即发送';
+            sendNowBtn.title = '停止当前轮次并立即发送这条消息';
+            sendNowBtn.disabled = nativeInputPending || !!(standardPendingSendNow && standardPendingSendNow.key === viewKey);
+            sendNowBtn.onclick = () => { void sendStandardQueueNow(item); };
+            btns.push(sendNowBtn);
             if (typeof window.myIDE?.ai?.standard?.editQueue === 'function') {
               const editBtn = document.createElement('button');
               editBtn.type = 'button';
@@ -7938,6 +7969,65 @@ const AiPanel = (() => {
       if (dshPendingSendNow?.itemId === item.id) dshPendingSendNow = null;
       renderNativeInputUI();
       await dispatchDshSendNow(draft);
+    }
+  }
+  let standardPendingSendNow = null;
+  async function dispatchStandardSendNow(draft) {
+    if (!draft || !isStandardEngine() || inputViewKey() !== draft.key || busy) return;
+    await send({ directDraft: draft });
+  }
+  async function sendStandardQueueNow(item) {
+    const run = currentRun;
+    const key = inputViewKey();
+    if (!run?.standardRuntime || !item || nativeInputPending || (standardPendingSendNow && standardPendingSendNow.key === key)) return;
+    const sid = run.identity.sessionId;
+    const rawAtts = Array.isArray(item.attachments) ? item.attachments : [];
+    const imgs = rawAtts.filter(a => a && a.type === 'image' && a.dataUrl).map(a => a.dataUrl);
+    const attachments = rawAtts
+      .filter(a => a && a.type === 'text' && (a.path || a.name))
+      .map(a => ({ path: a.path || a.name, content: a.text || '', kind: 'file' }));
+    const text = String(item.text || '');
+    if (!text.trim() && !imgs.length) { MI.toast('待发消息为空', 'err'); return; }
+    const draft = { key, itemId: item.id, text, imgs, attachments };
+    let shouldStop = false;
+    let shouldDispatchIdle = false;
+    nativeInputPending = true;
+    standardPendingSendNow = { key, itemId: item.id };
+    renderNativeInputUI();
+    try {
+      const api = window.myIDE?.ai?.standard;
+      const res = item.mode === 'steer'
+        ? await api?.removeSteer?.(sid, item.id)
+        : await api?.dequeue?.(sid, item.id);
+      if (!res?.ok) throw Error(res?.error || '无法取出待发消息');
+      if (item.mode === 'steer' && !Array.isArray(res?.steers)) {
+        run.standardSteers = (run.standardSteers || []).filter(s => s.id !== item.id);
+      }
+      if (Array.isArray(res?.queue)) run.standardQueue = res.queue;
+      if (Array.isArray(res?.steers)) run.standardSteers = res.steers;
+      if (key !== inputViewKey()) {
+        if (standardPendingSendNow?.itemId === item.id) standardPendingSendNow = null;
+        return;
+      }
+      if (runIsCurrent(run) && ['active', 'max_rounds'].includes(run.status)) {
+        run.standardSendNowDraft = draft;
+        shouldStop = true;
+      } else {
+        shouldDispatchIdle = true;
+      }
+    } catch (err) {
+      if (standardPendingSendNow?.itemId === item.id) standardPendingSendNow = null;
+      if (key === inputViewKey()) MI.toast('立即发送失败：' + (err?.message || err), 'err');
+    } finally {
+      nativeInputPending = false;
+      renderNativeInputUI();
+    }
+    if (shouldStop) {
+      stopRun();
+    } else if (shouldDispatchIdle) {
+      if (standardPendingSendNow?.itemId === item.id) standardPendingSendNow = null;
+      renderNativeInputUI();
+      await dispatchStandardSendNow(draft);
     }
   }
   async function submitCodexInput(mode) {
@@ -9474,8 +9564,9 @@ const AiPanel = (() => {
       && (!msgs.length || (sameMsg(prevMsgs[0], msgs[0]) && sameMsg(prevMsgs[prevMsgs.length - 1], msgs[msgs.length - 1])));
     const preserveTs = !!previous && sameMsgs && previous.ts !== undefined;
     const codexProjectId = isCodex() && codexDraftProjectId();
+    const dshHostId = isDsh() ? (((!dshSessionAccess?.sessionId || dshSessionAccess.sessionId === curSessionId) ? dshSessionAccess?.hostId : '') || previous?.hostId || '') : '';
     const antigravityFields=getConfig().engine==='antigravity'?{nativeSessionId:dshSessionAccess?.hostId || previous?.nativeSessionId,antigravityProjectId:antigravityDraftProjectId() || previous?.antigravityProjectId}:{};
-    const nextEntry = { ...previous, ...antigravityFields, ...(codexProjectId ? { codexProjectId } : {}), id: curSessionId,
+    const nextEntry = { ...previous, ...antigravityFields, ...(dshHostId ? { hostId: dshHostId } : {}), ...(codexProjectId ? { codexProjectId } : {}), id: curSessionId,
       ts: preserveTs ? toEpochMs(previous.ts) : Date.now(),
       title: ((previous?.renamed || nativeEngine()) && previous?.title) || sessTitle(msgs),
       msgs: msgs.slice(), usage: { ...usageSum } };
@@ -15216,8 +15307,8 @@ const AiPanel = (() => {
         onInputMention();             // 否则看是不是 @ 引用
       });
       inputEl.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229 || e.metaKey || e.altKey&&getConfig().engine!=='antigravity')) return;
-        const insert = e.key === 'Enter' && (e.ctrlKey || e.altKey&&getConfig().engine==='antigravity') && !e.shiftKey;
+        if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229 || e.metaKey)) return;
+        const insert = e.key === 'Enter' && (e.ctrlKey || e.altKey) && !e.shiftKey;
         if (!insert && !e.isComposing && e.keyCode !== 229 && (onKeydownSkill(e) || onKeydownSlash(e) || onKeydownMention(e))) return;
         if (e.key !== 'Enter' || e.shiftKey) return;
         e.preventDefault();

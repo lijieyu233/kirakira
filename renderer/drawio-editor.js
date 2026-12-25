@@ -3841,9 +3841,10 @@ window.DrawioEditor = (() => {
     }
 
     let themeObserver = null;
-    if (typeof MutationObserver === 'function' && document.body) {
+    let themeUnsub = null;
+    {
       let lastDark = detectThemeDark();
-      themeObserver = new MutationObserver(() => {
+      const onThemeChange = () => {
         const nextDark = detectThemeDark();
         if (nextDark !== lastDark) {
           lastDark = nextDark;
@@ -3855,8 +3856,13 @@ window.DrawioEditor = (() => {
             });
           }
         }
-      });
-      themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+      };
+      if (window.ThemeBus?.onThemeChange) {
+        themeUnsub = window.ThemeBus.onThemeChange(onThemeChange);
+      } else if (typeof MutationObserver === 'function' && document.body) {
+        themeObserver = new MutationObserver(onThemeChange);
+        themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+      }
     }
 
     window.addEventListener('blur', frameFocus);
@@ -3876,6 +3882,7 @@ window.DrawioEditor = (() => {
       closeContextMenu();
       resetFrame();
       resizeObserver?.disconnect();
+      themeUnsub?.();
       themeObserver?.disconnect();
       window.removeEventListener('message', receive);
       window.removeEventListener('blur', frameFocus);

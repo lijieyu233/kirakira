@@ -289,6 +289,30 @@ window.MdEditor = (() => {
       borderBottom: '1px solid color-mix(in srgb, var(--text) 11%, transparent)',
       borderBottomLeftRadius: '8px', borderBottomRightRadius: '8px',
     },
+    // 非 CM6 语言围栏代码高亮（diff / shell / powershell / sql / yaml / toml / ini）
+    // 背景色画在 ::before(z:-3)，继承 .cm-md-fence-line 边框与圆角，选区依然可见
+    '.cm-line.cm-md-fence-line.cm-md-diff-add::before': {
+      backgroundColor: 'color-mix(in srgb, var(--green) 16%, var(--code-bg))',
+      boxShadow: 'inset 3px 0 0 var(--green)',
+    },
+    '.cm-line.cm-md-fence-line.cm-md-diff-del::before': {
+      backgroundColor: 'color-mix(in srgb, var(--red) 16%, var(--code-bg))',
+      boxShadow: 'inset 3px 0 0 var(--red)',
+    },
+    '.cm-line.cm-md-fence-line.cm-md-diff-hunk::before': {
+      backgroundColor: 'color-mix(in srgb, var(--accent) 12%, var(--code-bg))',
+    },
+    '.cm-line.cm-md-diff-add, .cm-line.cm-md-diff-add span': { color: 'var(--add-text)' },
+    '.cm-line.cm-md-diff-del, .cm-line.cm-md-diff-del span': { color: 'var(--del-text)' },
+    '.cm-line.cm-md-diff-hunk, .cm-line.cm-md-diff-hunk span': { color: 'var(--accent)', fontWeight: '600' },
+    '.cm-line.cm-md-diff-meta, .cm-line.cm-md-diff-meta span': { color: 'var(--text-dim)', fontWeight: '600' },
+    '.cm-md-tok-com, .cm-md-tok-com span': { color: 'var(--syn-com)', fontStyle: 'italic' },
+    '.cm-md-tok-str, .cm-md-tok-str span': { color: 'var(--syn-str)' },
+    '.cm-md-tok-kw, .cm-md-tok-kw span': { color: 'var(--syn-kw)' },
+    '.cm-md-tok-var, .cm-md-tok-var span': { color: 'var(--syn-var)' },
+    '.cm-md-tok-prop, .cm-md-tok-prop span': { color: 'var(--syn-prop)' },
+    '.cm-md-tok-num, .cm-md-tok-num span': { color: 'var(--syn-num)' },
+    '.cm-md-tok-flag, .cm-md-tok-flag span': { color: 'var(--syn-attr)' },
     // 分隔线 ---：文本替换为 1px 线 widget（行高不变 —— 行高压 0 会让 CM6 高度
     // 模型错位导致点击偏移），间距用行 padding 表达（.md-view hr margin 1.38em 同源）
     '.cm-line.cm-md-hr-line': { paddingTop: '0.69em', paddingBottom: '0.69em' },
@@ -2099,6 +2123,286 @@ window.MdEditor = (() => {
     return [rFrom, rTo];
   }
 
+  // ---------- 非 CM6 围栏语言轻量高亮（单遍线性扫描，严格不重叠） ----------
+  const EXTRA_FENCE_MAX_LINE_LEN = 2000;
+  const EXTRA_DIFF_META_RE = /^(?:diff --git |index |new file mode |deleted file mode |old mode |new mode |similarity index |rename from |rename to |Binary files |(?:\+\+\+|---)\s)/;
+  const EXTRA_DIFF_HUNK_RE = /^@@\s.*@@/;
+  const EXTRA_SHELL_KW = new Set([
+    'if', 'then', 'else', 'elif', 'fi', 'for', 'in', 'do', 'done', 'while', 'until',
+    'case', 'esac', 'function', 'return', 'exit', 'local', 'export', 'readonly', 'unset',
+    'source', 'shift', 'set', 'eval', 'exec', 'trap', 'break', 'continue', 'select',
+    'echo', 'printf', 'read', 'test', 'true', 'false', 'sudo',
+  ]);
+  const EXTRA_PS_KW = new Set([
+    'if', 'else', 'elseif', 'switch', 'for', 'foreach', 'in', 'while', 'do', 'until',
+    'try', 'catch', 'finally', 'throw', 'trap', 'function', 'filter', 'param', 'begin',
+    'process', 'end', 'return', 'break', 'continue', 'exit', 'class', 'enum', 'using',
+    'where', 'and', 'or', 'not', 'true', 'false', 'null',
+  ]);
+  const EXTRA_SQL_KW = new Set([
+    'select', 'from', 'where', 'insert', 'into', 'values', 'update', 'set', 'delete',
+    'create', 'table', 'index', 'view', 'database', 'schema', 'alter', 'drop', 'truncate',
+    'join', 'inner', 'left', 'right', 'full', 'outer', 'cross', 'on', 'as', 'and', 'or',
+    'not', 'in', 'is', 'null', 'like', 'ilike', 'between', 'exists', 'case', 'when', 'then',
+    'else', 'end', 'group', 'by', 'order', 'having', 'limit', 'offset', 'union', 'all',
+    'distinct', 'asc', 'desc', 'primary', 'key', 'foreign', 'references', 'unique',
+    'default', 'constraint', 'check', 'begin', 'commit', 'rollback', 'transaction',
+    'with', 'recursive', 'returning', 'conflict', 'count', 'sum', 'avg', 'min', 'max',
+    'true', 'false', 'cast', 'coalesce',
+  ]);
+  const EXTRA_CFG_BOOL = new Set(['true', 'false', 'null', 'yes', 'no', 'on', 'off', 'nil', 'none']);
+  const isWordStart = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_';
+  const isWordChar = (c) => isWordStart(c) || (c >= '0' && c <= '9');
+  const isDigit = (c) => c >= '0' && c <= '9';
+
+  function readQuoted(text, i, quote, escapeChar, allowDoubled) {
+    let j = i + 1;
+    const n = text.length;
+    while (j < n) {
+      const ch = text[j];
+      if (escapeChar && ch === escapeChar) { j += 2; continue; }
+      if (ch === quote) {
+        if (allowDoubled && text[j + 1] === quote) { j += 2; continue; }
+        return j + 1;
+      }
+      j++;
+    }
+    return n;
+  }
+
+  function decorateExtraFenceLine(lang, line, decos) {
+    if (!lang || !line || !decos) return;
+    const text = line.text;
+    if (!text || text.length > EXTRA_FENCE_MAX_LINE_LEN) return;
+    const fam = String(lang).trim().toLowerCase();
+    const base = line.from;
+    const n = text.length;
+    const mark = (s, e, cls) => {
+      if (s < 0 || e > n || s >= e) return;
+      decos.push(Decoration.mark({ class: cls }).range(base + s, base + e));
+    };
+
+    if (fam === 'diff' || fam === 'patch') {
+      if (EXTRA_DIFF_META_RE.test(text)) decos.push(Decoration.line({ class: 'cm-md-diff-meta' }).range(base));
+      else if (EXTRA_DIFF_HUNK_RE.test(text)) decos.push(Decoration.line({ class: 'cm-md-diff-hunk' }).range(base));
+      else if (text[0] === '+') decos.push(Decoration.line({ class: 'cm-md-diff-add' }).range(base));
+      else if (text[0] === '-') decos.push(Decoration.line({ class: 'cm-md-diff-del' }).range(base));
+      return;
+    }
+
+    if (fam === 'bash' || fam === 'sh' || fam === 'shell' || fam === 'zsh') {
+      let i = 0;
+      while (i < n) {
+        const ch = text[i];
+        if (ch === '#' && (i === 0 || /[\s;|&(]/.test(text[i - 1]))) {
+          mark(i, n, 'cm-md-tok-com');
+          break;
+        }
+        if (ch === '"' || ch === "'") {
+          const end = readQuoted(text, i, ch, ch === '"' ? '\\' : '', false);
+          mark(i, end, 'cm-md-tok-str');
+          i = end; continue;
+        }
+        if (ch === '$') {
+          let end = i + 1;
+          if (text[end] === '{') {
+            const close = text.indexOf('}', end + 1);
+            end = close >= 0 ? close + 1 : n;
+          } else if (end < n && isWordStart(text[end])) {
+            while (end < n && isWordChar(text[end])) end++;
+          } else if (end < n && /[0-9@*#?$!-]/.test(text[end])) {
+            end++;
+          }
+          if (end > i + 1) { mark(i, end, 'cm-md-tok-var'); i = end; continue; }
+        }
+        if (ch === '-' && (i === 0 || /[\s(]/.test(text[i - 1]))) {
+          let end = i + 1;
+          if (text[end] === '-') end++;
+          if (end < n && /[A-Za-z]/.test(text[end])) {
+            while (end < n && /[A-Za-z0-9_-]/.test(text[end])) end++;
+            mark(i, end, 'cm-md-tok-flag');
+            i = end; continue;
+          }
+        }
+        if (isDigit(ch) && (i === 0 || !isWordChar(text[i - 1]))) {
+          let end = i + 1;
+          while (end < n && (isDigit(text[end]) || text[end] === '.')) end++;
+          if (end === n || !isWordChar(text[end])) mark(i, end, 'cm-md-tok-num');
+          i = end; continue;
+        }
+        if (isWordStart(ch)) {
+          let end = i + 1;
+          while (end < n && isWordChar(text[end])) end++;
+          if (EXTRA_SHELL_KW.has(text.slice(i, end))) mark(i, end, 'cm-md-tok-kw');
+          i = end; continue;
+        }
+        i++;
+      }
+      return;
+    }
+
+    if (fam === 'powershell' || fam === 'ps1' || fam === 'pwsh') {
+      let i = 0;
+      while (i < n) {
+        const ch = text[i];
+        if (ch === '#' && (i === 0 || /[\s;|{(]/.test(text[i - 1]))) {
+          mark(i, n, 'cm-md-tok-com');
+          break;
+        }
+        if (ch === '"' || ch === "'") {
+          const end = readQuoted(text, i, ch, ch === '"' ? '`' : '', ch === "'");
+          mark(i, end, 'cm-md-tok-str');
+          i = end; continue;
+        }
+        if (ch === '$') {
+          let end = i + 1;
+          if (end < n && isWordStart(text[end])) {
+            while (end < n && (isWordChar(text[end]) || text[end] === ':')) end++;
+            mark(i, end, 'cm-md-tok-var');
+            i = end; continue;
+          }
+          if (end < n && /[?^$!_]/.test(text[end])) {
+            mark(i, end + 1, 'cm-md-tok-var');
+            i = end + 1; continue;
+          }
+        }
+        if (ch === '-' && (i === 0 || /[\s(]/.test(text[i - 1]))) {
+          let end = i + 1;
+          if (end < n && /[A-Za-z]/.test(text[end])) {
+            while (end < n && /[A-Za-z0-9_-]/.test(text[end])) end++;
+            mark(i, end, 'cm-md-tok-flag');
+            i = end; continue;
+          }
+        }
+        if (isDigit(ch) && (i === 0 || !isWordChar(text[i - 1]))) {
+          let end = i + 1;
+          while (end < n && (isDigit(text[end]) || text[end] === '.')) end++;
+          if (end === n || !isWordChar(text[end])) mark(i, end, 'cm-md-tok-num');
+          i = end; continue;
+        }
+        if (isWordStart(ch)) {
+          let end = i + 1;
+          while (end < n && (isWordChar(text[end]) || text[end] === '-')) end++;
+          const word = text.slice(i, end);
+          if (EXTRA_PS_KW.has(word.toLowerCase()) || /^[A-Z][a-z]+-[A-Z][A-Za-z0-9]*$/.test(word)) {
+            mark(i, end, 'cm-md-tok-kw');
+          }
+          i = end; continue;
+        }
+        i++;
+      }
+      return;
+    }
+
+    if (fam === 'sql') {
+      let i = 0;
+      while (i < n) {
+        const ch = text[i];
+        if ((ch === '-' && text[i + 1] === '-') || (ch === '#' && (i === 0 || /\s/.test(text[i - 1])))) {
+          mark(i, n, 'cm-md-tok-com');
+          break;
+        }
+        if (ch === '/' && text[i + 1] === '*') {
+          const close = text.indexOf('*/', i + 2);
+          const end = close >= 0 ? close + 2 : n;
+          mark(i, end, 'cm-md-tok-com');
+          i = end; continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+          const end = readQuoted(text, i, ch, ch === '`' ? '' : '\\', true);
+          mark(i, end, ch === '`' ? 'cm-md-tok-prop' : 'cm-md-tok-str');
+          i = end; continue;
+        }
+        if (isDigit(ch) && (i === 0 || !isWordChar(text[i - 1]))) {
+          let end = i + 1;
+          while (end < n && (isDigit(text[end]) || text[end] === '.')) end++;
+          if (end === n || !isWordChar(text[end])) mark(i, end, 'cm-md-tok-num');
+          i = end; continue;
+        }
+        if (isWordStart(ch)) {
+          let end = i + 1;
+          while (end < n && isWordChar(text[end])) end++;
+          if (EXTRA_SQL_KW.has(text.slice(i, end).toLowerCase())) mark(i, end, 'cm-md-tok-kw');
+          i = end; continue;
+        }
+        i++;
+      }
+      return;
+    }
+
+    if (fam === 'yaml' || fam === 'yml' || fam === 'toml' || fam === 'ini') {
+      const lead = /^(\s*)/.exec(text)[1].length;
+      const isIni = fam === 'ini';
+      const isYaml = fam === 'yaml' || fam === 'yml';
+      const first = text[lead];
+      if (first === '#' || (isIni && first === ';')) {
+        mark(lead, n, 'cm-md-tok-com');
+        return;
+      }
+      if ((fam === 'toml' || isIni) && first === '[') {
+        const sec = /^\s*(\[{1,2}[^\]]+\]{1,2})\s*(?:[#;].*)?$/.exec(text);
+        if (sec) {
+          const end = lead + sec[1].length;
+          mark(lead, end, 'cm-md-tok-kw');
+          const comAt = text.indexOf('#', end);
+          if (comAt >= 0) mark(comAt, n, 'cm-md-tok-com');
+          else if (isIni) {
+            const semiAt = text.indexOf(';', end);
+            if (semiAt >= 0) mark(semiAt, n, 'cm-md-tok-com');
+          }
+          return;
+        }
+      }
+      let i = lead;
+      let keyStart = lead;
+      if (isYaml && text[keyStart] === '-' && (text[keyStart + 1] === ' ' || text[keyStart + 1] === '\t')) {
+        keyStart++;
+        while (keyStart < n && (text[keyStart] === ' ' || text[keyStart] === '\t')) keyStart++;
+      }
+      const sepRe = isYaml
+        ? /^([A-Za-z0-9_.-]+|"[^"]*"|'[^']*')(\s*:)(?=\s|$)/
+        : /^([A-Za-z0-9_.-]+|"[^"]*"|'[^']*')(\s*=)/;
+      const km = sepRe.exec(text.slice(keyStart));
+      if (km) {
+        mark(keyStart, keyStart + km[1].length, 'cm-md-tok-prop');
+        i = keyStart + km[0].length;
+      }
+      while (i < n) {
+        const ch = text[i];
+        if ((ch === '#' || (isIni && ch === ';')) && (i === 0 || /\s/.test(text[i - 1]))) {
+          mark(i, n, 'cm-md-tok-com');
+          break;
+        }
+        if (ch === '"' || ch === "'") {
+          const end = readQuoted(text, i, ch, ch === '"' ? '\\' : '', false);
+          mark(i, end, 'cm-md-tok-str');
+          i = end; continue;
+        }
+        if (ch === '-' && isDigit(text[i + 1]) && (i === 0 || /[\s:,[\]=]/.test(text[i - 1]))) {
+          let end = i + 2;
+          while (end < n && (isDigit(text[end]) || text[end] === '.')) end++;
+          if (end === n || !isWordChar(text[end])) mark(i, end, 'cm-md-tok-num');
+          i = end; continue;
+        }
+        if (isDigit(ch) && (i === 0 || /[\s:,[\]=]/.test(text[i - 1]))) {
+          let end = i + 1;
+          while (end < n && (isDigit(text[end]) || text[end] === '.' || text[end] === '-')) end++;
+          if (end === n || !isWordChar(text[end])) mark(i, end, 'cm-md-tok-num');
+          i = end; continue;
+        }
+        if (isWordStart(ch) && (i === 0 || !isWordChar(text[i - 1]))) {
+          let end = i + 1;
+          while (end < n && isWordChar(text[end])) end++;
+          if (EXTRA_CFG_BOOL.has(text.slice(i, end).toLowerCase()) && (end === n || /[\s,\]}#;]/.test(text[end]))) {
+            mark(i, end, 'cm-md-tok-kw');
+          }
+          i = end; continue;
+        }
+        i++;
+      }
+    }
+  }
+
   const INTERACTIVE_NODE_NAMES = new Set([
     'FencedCode', 'Table', 'HorizontalRule', 'Blockquote', 'Image', 'Escape',
     'HeaderMark', 'QuoteMark', 'EmphasisMark', 'StrikethroughMark', 'CodeMark', 'LinkMark', 'URL',
@@ -2353,6 +2657,7 @@ window.MdEditor = (() => {
                   if (!firstContent) firstContent = l;
                   lastContent = l;
                   decos.push(Decoration.line({ class: 'cm-md-fence-line' }).range(l.from));
+                  if (lang) decorateExtraFenceLine(lang, l, decos);
                 }
                 const code = firstContent && lastContent ? doc.sliceString(firstContent.from, lastContent.to) : '';
                 decos.push(Decoration.replace({ block: true, widget: new CopyBtnWidget(code, lang, !firstContent) }).range(first.from, first.to));
@@ -2362,11 +2667,13 @@ window.MdEditor = (() => {
               } else {
                 for (let n = first.number; n <= last.number; n++) {
                   const l = doc.line(n);
+                  const isDelim = n === first.number || (hasClosingFence && n === last.number);
                   const cls = ['cm-md-fence-line'];
-                  if (n === first.number || (hasClosingFence && n === last.number)) cls.push('cm-md-fence-delim');
+                  if (isDelim) cls.push('cm-md-fence-delim');
                   if (n === first.number) cls.push('cm-md-fence-first');
                   if (n === last.number) cls.push('cm-md-fence-last');
                   decos.push(Decoration.line({ class: cls.join(' ') }).range(l.from));
+                  if (!isDelim && lang) decorateExtraFenceLine(lang, l, decos);
                 }
               }
               return;

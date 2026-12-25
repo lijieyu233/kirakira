@@ -18,8 +18,22 @@ runtimeFiles.push('src/main/search/search-service.js', 'src/main/ai/ai-runs.js',
 runtimeFiles.push('src/main/ai/ai-tool-authority.js', 'src/main/ai/ai-permission-store.js', 'src/main/ai/ai-permission-bridge.js', 'src/main/ai/ai-approval-ui.js', 'src/main/ai/ai-approval-preload.js');
 runtimeFiles.push('src/main/browser/bili-purify.js');
 runtimeFiles.push('src/main/study/study-transcribe.js');
+runtimeFiles.push('src/main/antigravity/antigravity-host-daemon.js', 'src/main/study/study-popout-preload.js');
 resources.push('src/main/dsh/dsh-native-plugin.cjs', 'renderer/ai-approval.html', 'renderer/ai-approval.js', 'renderer/ai-approval.css');
 resources.push('src/main/codex/codex-desktop-bridge.cs');
+resources.push(
+  'renderer/pdf-reader.css',
+  'renderer/pdf-reader.js',
+  'node_modules/@xterm/xterm/css/xterm.css',
+  'node_modules/@xterm/xterm/lib/xterm.js',
+  'node_modules/@xterm/addon-fit/lib/addon-fit.js',
+  'renderer/drawio-canvas-document.js',
+  'renderer/drawio-canvas-menu.js',
+  'renderer/drawio-color-picker.js',
+  'renderer/drawio-canvas-assets.js',
+  'renderer/drawio-canvas.js',
+  'renderer/drawio-editor.js'
+);
 
 function checkPackage(archive, arch = process.arch) {
   if (!fs.existsSync(archive)) throw Error('打包校验失败：找不到 ' + archive);

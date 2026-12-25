@@ -121,24 +121,26 @@ const NEW_THEMES = {
     } finally { w.close(); }
   });
 
-  await test('4. styles.css：8 套旧主题零残留，14 套新主题三类钩子齐全', async () => {
-    const css = read('renderer/styles.css');
+  await test('4. styles.css + themes/palettes.css：8 套旧主题零残留，14 套新主题三类钩子齐全', async () => {
+    const stylesCss = read('renderer/styles.css');
+    const palettesCss = read('renderer/themes/palettes.css');
+    const allThemeCss = stylesCss + '\n' + palettesCss;
     for (const dead of REMOVED) {
-      assert.equal(css.includes('theme-' + dead), false, 'styles.css 不应残留旧主题类 theme-' + dead);
+      assert.equal(allThemeCss.includes('theme-' + dead), false, 'styles.css / palettes.css 不应残留旧主题类 theme-' + dead);
     }
     for (const id of Object.keys(NEW_THEMES)) {
-      assert.ok(new RegExp('body\\.theme-' + id + '\\s*\\{').test(css),
-        'styles.css 应含 body.theme-' + id + ' 主题块');
-      assert.ok(css.includes('.set-mini-ide[data-theme-base="' + id + '"]'),
+      assert.ok(new RegExp('body\\.theme-' + id + '\\s*\\{').test(palettesCss),
+        'themes/palettes.css 应含 body.theme-' + id + ' 主题块');
+      assert.ok(stylesCss.includes('.set-mini-ide[data-theme-base="' + id + '"]'),
         'styles.css 应含 .set-mini-ide[data-theme-base="' + id + '"]');
-      assert.ok(css.includes('.set-theme-swatch[data-theme-base="' + id + '"]'),
+      assert.ok(stylesCss.includes('.set-theme-swatch[data-theme-base="' + id + '"]'),
         'styles.css 应含 .set-theme-swatch[data-theme-base="' + id + '"]');
     }
     // 内置浅色工作台 daylight：同样是三类钩子齐全（变量块 + 设置页小窗 + 色卡）
-    assert.ok(/body\.theme-daylight\s*\{/.test(css), 'styles.css 应含 body.theme-daylight 主题块');
-    assert.ok(css.includes('.set-mini-ide[data-theme-base="daylight"]'),
+    assert.ok(/body\.theme-daylight\s*\{/.test(palettesCss), 'themes/palettes.css 应含 body.theme-daylight 主题块');
+    assert.ok(stylesCss.includes('.set-mini-ide[data-theme-base="daylight"]'),
       'styles.css 应含 .set-mini-ide[data-theme-base="daylight"]');
-    assert.ok(css.includes('.set-theme-swatch[data-theme-base="daylight"]'),
+    assert.ok(stylesCss.includes('.set-theme-swatch[data-theme-base="daylight"]'),
       'styles.css 应含 .set-theme-swatch[data-theme-base="daylight"]');
   });
 

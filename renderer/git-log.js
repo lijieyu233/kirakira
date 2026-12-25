@@ -939,14 +939,19 @@ const GitLog = (() => {
     try { target.scrollIntoView({ block: 'nearest' }); } catch {}
   });
 
-  if (typeof MutationObserver === 'function' && document.documentElement) {
+  {
     let lastFontPx = currentMetrics().px;
-    new MutationObserver(() => {
+    const onFontChange = () => {
       const nextPx = currentMetrics().px;
       if (nextPx === lastFontPx) return;
       lastFontPx = nextPx;
       if (opened && !cmp && graph) renderList();
-    }).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+    };
+    if (window.ThemeBus?.onFontChange) {
+      window.ThemeBus.onFontChange(onFontChange);
+    } else if (typeof MutationObserver === 'function' && document.documentElement) {
+      new MutationObserver(onFontChange).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+    }
   }
 
   return { open, hide, toggle, isOpen, refresh, setRoot, buildGraph, showFileHistory, selectCommit:select };

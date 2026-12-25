@@ -3360,68 +3360,114 @@ const Viewer = (() => {
 
   function renderDrawio(tab) {
     const host = viewer, root = MI.activeRoot, path = tab.path;
-    let panel;
-    const ownsDiagram = () => MI.activeRoot === root && tabs.includes(tab) && tab.path === path &&
-      host.contains(panel) && tab.diagramView === panel;
-    let canvasXml = tab.content;
-    const onDispose = state => {
-      if (tab.diagramView !== panel) return;
-      if (state && canvasXml === tab.content) tab.diagramCanvasView = { xml: canvasXml, ...state };
-      else delete tab.diagramCanvasView;
-      delete tab.diagramView;
-    };
-    const storeXml = xml => {
-      if (xml === tab.content) return;
-      tab.content = xml;
-      markEdited(tab);
-      scheduleAutosave();
-    };
-    const canvas = DrawioCanvas.read(tab.content);
-    if (canvas) {
-      if (!canvas.items) {
-        const message = document.createElement('div');
-        message.className = 'viewer-msg';
-        message.textContent = '图文画布包含无法读取的内容。可通过「查看源码」检查原文件。';
-        host.append(message);
+    const mountDiagram = () => {
+      let panel;
+      const ownsDiagram = () => MI.activeRoot === root && tabs.includes(tab) && tab.path === path &&
+        host.contains(panel) && tab.diagramView === panel;
+      let canvasXml = tab.content;
+      const onDispose = state => {
+        if (tab.diagramView !== panel) return;
+        if (state && canvasXml === tab.content) tab.diagramCanvasView = { xml: canvasXml, ...state };
+        else delete tab.diagramCanvasView;
+        delete tab.diagramView;
+      };
+      const storeXml = xml => {
+        if (xml === tab.content) return;
+        tab.content = xml;
+        markEdited(tab);
+        scheduleAutosave();
+      };
+      const canvas = window.DrawioCanvas.read(tab.content);
+      if (canvas) {
+        if (!canvas.items) {
+          const message = document.createElement('div');
+          message.className = 'viewer-msg';
+          message.textContent = '图文画布包含无法读取的内容。可通过「查看源码」检查原文件。';
+          host.append(message);
+          return;
+        }
+        panel = window.DrawioCanvas.mount(host, {
+          canvas,
+          viewState: tab.diagramCanvasView?.xml === tab.content ? tab.diagramCanvasView : null,
+          isCurrent: ownsDiagram,
+          onChange: (xml, limit) => {
+            const bytes = tab.encoding.startsWith('utf16') ? xml.length * 2 + 2 : new Blob([xml]).size + 3;
+            if (bytes > limit) return false;
+            canvasXml = xml;
+            storeXml(xml);
+            return true;
+          },
+          onSave: () => { if (ownsDiagram()) void saveSnapshot(tab, false); },
+          onDispose,
+        });
+        tab.diagramView = panel;
+        const origin = document.activeElement;
+        setTimeout(() => {
+          if (ownsDiagram() && currentTab() === tab && !window.Modal?.stack?.length &&
+            (document.activeElement === origin || document.activeElement === document.body)) panel.focusEditor();
+        }, 0);
         return;
       }
-      panel = DrawioCanvas.mount(host, {
-        canvas,
-        viewState: tab.diagramCanvasView?.xml === tab.content ? tab.diagramCanvasView : null,
-        isCurrent: ownsDiagram,
-        onChange: (xml, limit) => {
-          const bytes = tab.encoding.startsWith('utf16') ? xml.length * 2 + 2 : new Blob([xml]).size + 3;
-          if (bytes > limit) return false;
-          canvasXml = xml;
-          storeXml(xml);
-          return true;
+      panel = window.DrawioEditor.mount(host, {
+        getXml: () => tab.content,
+        title: tab.name,
+        onFocus: () => {
+          const group = paneLayout?.groups.find(group => group.view === host);
+          if (group && ownsDiagram()) focusPane(group);
         },
-        onSave: () => { if (ownsDiagram()) void saveSnapshot(tab, false); },
+        onChange: (xml, save) => {
+          if (!ownsDiagram()) return;
+          storeXml(xml);
+          if (save) void saveSnapshot(tab, false);
+        },
         onDispose,
       });
       tab.diagramView = panel;
-      const origin = document.activeElement;
-      setTimeout(() => {
-        if (ownsDiagram() && currentTab() === tab && !window.Modal?.stack?.length &&
-          (document.activeElement === origin || document.activeElement === document.body)) panel.focusEditor();
-      }, 0);
+    };
+    if (window.DrawioCanvas && window.DrawioEditor) {
+      mountDiagram();
       return;
     }
-    panel = DrawioEditor.mount(host, {
-      getXml: () => tab.content,
-      title: tab.name,
-      onFocus: () => {
-        const group = paneLayout?.groups.find(group => group.view === host);
-        if (group && ownsDiagram()) focusPane(group);
-      },
-      onChange: (xml, save) => {
-        if (!ownsDiagram()) return;
-        storeXml(xml);
-        if (save) void saveSnapshot(tab, false);
-      },
-      onDispose,
-    });
-    tab.diagramView = panel;
+    const status = document.createElement('div');
+    status.className = 'viewer-msg';
+    host.appendChild(status);
+    let disposed = false;
+    status.previewDispose = () => { disposed = true; };
+    const isStillWaiting = () => !disposed && MI.activeRoot === root && tabs.includes(tab) &&
+      tab.path === path && currentTab() === tab && tab.mode === 'drawio' && host.contains(status);
+    const load = () => {
+      if (!window.VendorLoader?.loadGroup) {
+        status.removeAttribute('role');
+        status.textContent = '绘图模块未加载';
+        return;
+      }
+      status.setAttribute('role', 'status');
+      status.textContent = '正在加载绘图组件…';
+      window.VendorLoader.loadGroup('drawio').then(() => {
+        if (!isStillWaiting()) return;
+        if (!window.DrawioCanvas || !window.DrawioEditor) throw Error('绘图组件初始化失败');
+        status.remove();
+        try {
+          mountDiagram();
+        } catch (mountErr) {
+          if (!host.contains(status)) host.appendChild(status);
+          throw mountErr;
+        }
+      }).catch(err => {
+        if (!isStillWaiting()) return;
+        status.removeAttribute('role');
+        status.textContent = '';
+        const text = document.createElement('div');
+        text.textContent = '绘图组件加载失败：' + (err?.message || String(err));
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'vt-btn';
+        retry.textContent = '重试';
+        retry.onclick = () => { if (isStillWaiting()) load(); };
+        status.append(text, retry);
+      });
+    };
+    load();
   }
 
   // ---------- 代码文件编辑（CodeMirror 6 + 语法高亮） ----------

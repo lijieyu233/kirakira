@@ -158,6 +158,7 @@ function makeDom() {
   const st = w.document.createElement('style');
   st.textContent = [
     'styles.css',
+    'themes/palettes.css',
     'themes/base-controls.css',
     'themes/family-geometric.css',
     'themes/family-artistic.css',
@@ -167,6 +168,86 @@ function makeDom() {
   const petSt = w.document.createElement('style');
   petSt.textContent = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'pet.css'), 'utf8');
   w.document.head.appendChild(petSt);
+  // 桩化 VendorLoader：兼容 W2-A 懒加载分组（drawio / pdfReader / xterm）及原有 load(name)
+  const rendererDir = path.join(__dirname, '..', 'renderer');
+  const loadedCss = new Set();
+  const loadedScripts = new Set();
+  const vendorSources = {
+    mermaid: ['vendor/mermaid.min.js', 'mermaid'],
+    mermaidElk: ['vendor/mermaid-layout-elk.min.js', 'mermaidLayoutElk'],
+    docx: ['vendor/docx-preview.min.js', 'docxPreview'],
+    xlsx: ['vendor/xlsx.min.js', 'XLSX'],
+    pptx: ['vendor/pptx-preview.min.js', 'pptxPreview'],
+    pdfjs: ['vendor/pdf.min.js', 'pdfjsLib'],
+  };
+  const vendorGroups = {
+    drawio: {
+      global: 'DrawioEditor',
+      css: [],
+      scripts: [
+        'drawio-canvas-document.js',
+        'drawio-canvas-menu.js',
+        'drawio-color-picker.js',
+        'drawio-canvas-assets.js',
+        'drawio-canvas.js',
+        'drawio-editor.js',
+      ],
+    },
+    pdfReader: {
+      global: 'PdfReader',
+      css: ['pdf-reader.css'],
+      scripts: ['pdf-reader.js'],
+    },
+    xterm: {
+      global: 'Terminal',
+      css: ['../node_modules/@xterm/xterm/css/xterm.css'],
+      scripts: ['../node_modules/@xterm/xterm/lib/xterm.js', '../node_modules/@xterm/addon-fit/lib/addon-fit.js'],
+    },
+  };
+  const loadCss = (href) => {
+    const key = String(href || '').replace(/\\/g, '/');
+    if (!key || loadedCss.has(key)) return Promise.resolve();
+    const full = path.resolve(rendererDir, key);
+    if (fs.existsSync(full)) {
+      const el = w.document.createElement('style');
+      el.setAttribute('data-vendor-href', key);
+      el.textContent = fs.readFileSync(full, 'utf8');
+      w.document.head.appendChild(el);
+    }
+    loadedCss.add(key);
+    return Promise.resolve();
+  };
+  const loadScript = (src) => {
+    const key = String(src || '').replace(/\\/g, '/');
+    if (!key || loadedScripts.has(key)) return Promise.resolve();
+    const full = path.resolve(rendererDir, key);
+    if (fs.existsSync(full)) {
+      w.eval(fs.readFileSync(full, 'utf8'));
+    }
+    loadedScripts.add(key);
+    return Promise.resolve();
+  };
+  const loadGroup = (name) => {
+    const grp = vendorGroups[name];
+    if (!grp) return Promise.reject(Error('未知懒加载分组：' + name));
+    if (grp.global && w[grp.global]) return Promise.resolve(w[grp.global]);
+    for (const href of grp.css || []) loadCss(href);
+    for (const src of grp.scripts || []) loadScript(src);
+    return Promise.resolve(grp.global ? w[grp.global] : undefined);
+  };
+  w.VendorLoader = {
+    load: (name) => {
+      const src = vendorSources[name];
+      if (!src) return Promise.reject(Error('未知预览库：' + name));
+      if (w[src[1]]) return Promise.resolve(w[src[1]]);
+      loadScript(src[0]);
+      return Promise.resolve(w[src[1]]);
+    },
+    loadCss,
+    loadScript,
+    loadGroup,
+    prefetchIdle: () => {},
+  };
   w.myIDE = {
     htmlPreview:{open:async request=>{const id="preview"+((calls.htmlPreviews||=[]).push(request));return {ok:true,id,url:"myide-preview://"+id+"/page.html"};},close:async id=>{(calls.htmlPreviewClosed||=[]).push(id);}},
     // 翻译插件走 llm:chat：桩直接回 "译:<最后一条 user 内容>"，断言可以精确比对
@@ -608,6 +689,8 @@ async function loadApp(dom) {
   const w = dom.window;
   const evalFile = (f) => w.eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', f), 'utf8'));
   w.eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'settings-store.js'), 'utf8'));
+  const themeBusPath = path.join(__dirname, '..', 'renderer', 'theme-bus.js');
+  if (fs.existsSync(themeBusPath)) w.eval(fs.readFileSync(themeBusPath, 'utf8'));
   w.eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'theme.js'), 'utf8'));
   try {
     w.eval(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'vendor', 'cm6-bundle.min.js'), 'utf8'));
@@ -645,6 +728,7 @@ async function loadApp(dom) {
   evalFile('browser-tabs.js');
   evalFile('browser.js');
   evalFile('db-panel.js');
+  evalFile('ai-code-blocks.js');
   evalFile('ai-panel.js');
   evalFile('translate.js');   // 翻译插件（Ctrl+Alt+T）：依赖 Modal/Shortcuts，需在 app.js 之前
   evalFile('file-locks.js');  // 文件占用检测（方案 A）：依赖 Modal/Shortcuts
@@ -2111,7 +2195,9 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
     assert_(img, 'img 元素出现');
     assert_(img.src.includes('pic.png'), 'src 指向图片文件, got: ' + img.src);
     assert_($(dom, '#tab-actions .file-actions-path').title === P + '/pic.png', '图片显示当前文件路径');
-    assert_(!$(dom, '#tab-actions .ed-actions'), '图片无专属栏按钮');
+    const edActs = $(dom, '#tab-actions .ed-actions');
+    assert_(edActs && edActs.childElementCount === 1 && !!edActs.querySelector('.media-meta-trigger'), '图片专属栏仅保留元数据属性触发器');
+    assert_(!edActs.querySelector('.md-mode-seg') && !$allIn(edActs, 'button').some((b) => b.textContent.includes('源码')), '图片无源码/模式按钮');
     assert_($(dom, '#tab-common-actions .tab-locate'), '图片仍可从通用操作定位');
   });
 
@@ -3397,12 +3483,13 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
     assert_(after > before, '行号随行数增加: ' + before + ' -> ' + after);
   });
 
-  await okAsync('PDF 预览：iframe 加载 file:// 路径', async () => {
+  await okAsync('PDF 预览：自研阅读器挂载（.pdf-reader-shell）', async () => {
     await g(dom, 'Viewer.openFile("' + P + '/manual.pdf")');
     await tick(); await tick();
-    const frame = $(dom, 'iframe.html-frame');
-    assert_(frame, 'PDF iframe 出现');
-    assert_(frame.src.includes('manual.pdf'), 'src 指向 PDF: ' + frame.src);
+    const shell = $(dom, '.pdf-reader-shell');
+    assert_(shell, 'PDF 阅读器容器出现');
+    assert_((shell.dataset.pdfPath || '').includes('manual.pdf'), 'data-pdf-path 指向 PDF: ' + shell.dataset.pdfPath);
+    assert_(shell.querySelector('.pdf-reader-bar'), 'PDF 阅读器工具栏出现');
   });
 
   await okAsync('diff hunk 导航：按钮 + 循环切换', async () => {
@@ -5547,8 +5634,8 @@ assert_(panel, 'CM6 搜索面板出现');
     calls.openExternal = [];
     await g(dom, 'Viewer.openFile("' + P + '/page.html")');
     await tick(); await tick();
-    const btn = $allIn($(dom, '#tab-actions'), 'button').find((b) => b.textContent.includes('浏览器打开'));
-    assert_(btn, '浏览器打开按钮存在');
+    const btn = $allIn($(dom, '#tab-actions'), 'button').find((b) => b.dataset.editorShortcut === 'external-browser');
+    assert_(btn && btn.textContent.includes('系统打开') && btn.title.includes('默认浏览器'), '系统默认浏览器打开按钮存在');
     click(btn);
     await tick();
     assert_((calls.openExternal || []).some((u) => u.includes('page.html')), '调用 openExternal, got: ' + JSON.stringify(calls.openExternal));
@@ -6216,10 +6303,17 @@ assert_(panel, 'CM6 搜索面板出现');
     for (const t of ['C:/tsA', 'C:/tsB']) {
       if (!(await g(dom, 'App.getProjects()')).some((x) => x.path === t)) continue;
       await g(dom, 'App.setRoot("' + t + '")');
-      await tick();
+      await waitProject(dom, t);
       const btn = $allIn($(dom, '#project-bar'), '.proj-btn').find((b) => b.dataset.path === t);
-      if (btn) { click(btn.querySelector('.proj-close')); await tick(); await tick(); }
+      if (btn) {
+        click(btn.querySelector('.proj-close'));
+        for (let i = 0; i < 100 && (await g(dom, 'App.getProjects()')).some((x) => x.path === t); i++) await tick();
+        await waitProject(dom, await g(dom, 'App.root'));
+      }
     }
+    await g(dom, 'App.setRoot("' + P + '")');
+    await waitProject(dom, P);
+    await g(dom, 'App.switchTool("project")');
     try {
       const rec = JSON.parse(dom.window.localStorage.getItem('myide-recent-projects') || '[]')
         .filter((x) => x !== 'C:/tsA' && x !== 'C:/tsB');
@@ -6228,7 +6322,17 @@ assert_(panel, 'CM6 搜索面板出现');
   });
 
   await okAsync('Harness侧栏模式保留当前页面与编辑区，已有文件标签仍可操作',async()=>{
-    const w=dom.window,cfg=w.AiPanel.getConfig();await w.AiPanel.setConfig({engine:'dsh'});w.App.showTool('project');const page=w.App.getTool();w.App.showAi();await tick();assert_(w.App.getTool()===page,'AI入口不切换当前页面');assert_(!w.document.getElementById('ai-panel').classList.contains('hidden'),'右侧对话框打开');assert_(!w.document.getElementById('harness-main'),'主区没有原生页面覆盖');await w.Viewer.openFile(P+'/notes.txt');await tick();assert_(w.Viewer.activeTab.path===P+'/notes.txt','侧栏打开仍可切文件');await w.AiPanel.setConfig({engine:cfg.engine||'standard'});w.App.setAiOpen(false);w.App.showTool('project');w.App.switchTool('project');
+    const w=dom.window,cfg=w.AiPanel.getConfig();
+    try{
+      await w.AiPanel.setConfig({engine:'dsh'});w.App.showTool('project');const page=w.App.getTool();w.App.showAi();await tick();
+      assert_(w.App.getTool()===page,'AI入口不切换当前页面');
+      assert_(!w.document.getElementById('ai-panel').classList.contains('hidden'),'右侧对话框打开');
+      assert_(!w.document.getElementById('harness-main'),'主区没有原生页面覆盖');
+      await w.Viewer.openFile(P+'/notes.txt');await tick();
+      assert_(w.Viewer.activeTab.path===P+'/notes.txt','侧栏打开仍可切文件');
+    }finally{
+      await w.AiPanel.setConfig({engine:cfg.engine||'standard'});w.App.setAiOpen(false);w.App.showTool('project');w.App.switchTool('project');
+    }
   });
 
   await okAsync('内置浏览器：HTML入口同步页面，文件切换让位，关闭恢复来源页面',async()=>{
@@ -6414,33 +6518,35 @@ assert_(panel, 'CM6 搜索面板出现');
     // 打开设置
     key(dom, 's', { ctrl: true, alt: true });
     await tick();
-    const box = $(dom, '#set-box');
-    assert_(box, '设置面板打开');
-    const activeCat = () => $allIn(box, '.set-cat').find((c) => c.classList.contains('active'));
-    assert_(activeCat() && activeCat().dataset.cat === 'keys', '默认快捷键分类');
-    // 按 ↓：先进入Markdown快捷键，目录树不接管弹窗方向键
-    key(dom, 'ArrowDown');
-    await tick();
-    assert_(activeCat() && activeCat().dataset.cat === 'markdown', '↓ 切到Markdown快捷键分类');
-    assert_(box.querySelector('[data-key-action=md-task]') && box.querySelector('[data-key-action=md-table]'), '专用页面包含待办和表格动作');
-    key(dom, 'ArrowDown'); await tick();
-    assert_(activeCat() && activeCat().dataset.cat === 'font', '↓ 再切到外观分类');
-    key(dom, 'ArrowDown');
-    await tick();
-    assert_(activeCat() && activeCat().dataset.cat === 'editor', '↓ 再切到编辑器分类');
-    key(dom, 'ArrowDown');
-    await tick();
-    assert_(activeCat() && activeCat().dataset.cat === 'git', '↓ 再切到 Git 分类');
-    key(dom, 'ArrowUp');
-    await tick();
-    assert_(activeCat() && activeCat().dataset.cat === 'editor', '↑ 切回编辑器分类');
-    key(dom, 'ArrowUp');
-    await tick();
-    assert_(activeCat() && activeCat().dataset.cat === 'font', '↑ 切回外观分类');
-    // 关闭设置
-    key(dom, 'Escape');
-    await tick();
-    assert_(!$(dom, '#set-box'), '设置已关闭');
+    try {
+      const box = $(dom, '#set-box');
+      assert_(box, '设置面板打开');
+      const activeCat = () => $allIn(box, '.set-cat').find((c) => c.classList.contains('active'));
+      assert_(activeCat() && activeCat().dataset.cat === 'keys', '默认快捷键分类');
+      assert_(box.querySelector('[data-key-action=md-task]') && box.querySelector('[data-key-action=md-table]'), '快捷键页面包含待办和表格动作');
+      // 按 ↓：进入外观分类，目录树不接管弹窗方向键
+      key(dom, 'ArrowDown'); await tick();
+      assert_(activeCat() && activeCat().dataset.cat === 'font', '↓ 切到外观分类');
+      key(dom, 'ArrowDown');
+      await tick();
+      assert_(activeCat() && activeCat().dataset.cat === 'editor', '↓ 切到编辑器分类');
+      key(dom, 'ArrowDown');
+      await tick();
+      assert_(activeCat() && activeCat().dataset.cat === 'git', '↓ 切到 Git 分类');
+      key(dom, 'ArrowUp');
+      await tick();
+      assert_(activeCat() && activeCat().dataset.cat === 'editor', '↑ 切回编辑器分类');
+      key(dom, 'ArrowUp');
+      await tick();
+      assert_(activeCat() && activeCat().dataset.cat === 'font', '↑ 切回外观分类');
+      // 关闭设置
+      key(dom, 'Escape');
+      await tick();
+      assert_(!$(dom, '#set-box'), '设置已关闭');
+    } finally {
+      while (dom.window.Modal.stack.length) dom.window.Modal.hide();
+      await tick();
+    }
   });
 
   await okAsync('数据库工具双区布局：连接/表在侧栏，数据/SQL 在右侧', async () => {
@@ -8134,48 +8240,54 @@ assert_(panel, 'CM6 搜索面板出现');
 
   await okAsync('切项目保留会话栏与 AI 对话，新建时才使用新项目', async () => {
     const P2 = P + '_proj2';
-    await g(dom, 'AiPanel.setConfig({ baseUrl: "http://x/v1", model: "m" })');
-    key(dom, '8', { ctrl: true });
-    await tick();
-    click($(dom, '#ai-new'));
-    await tick();
-    aiScript = [{ ok: true, text: '记住了' }];
-    $(dom, '#ai-input').value = 'A 项目的私事';
-    click($(dom, '#ai-send'));
-    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 15));
-    assert_($allIn($(dom, '#ai-msgs'), '.ai-msg').length >= 2, 'A 项目里聊了一轮');
-    const keyA = await g(dom, 'localStorage.getItem("myide-ai-sessions:" + App.root)');
-    assert_(!!keyA && String(keyA).includes('A 项目的私事'), 'A 项目的会话存在自己项目的 key 下');
+    try {
+      await g(dom, 'AiPanel.setConfig({ baseUrl: "http://x/v1", model: "m" })');
+      key(dom, '8', { ctrl: true });
+      await tick();
+      click($(dom, '#ai-new'));
+      await tick();
+      aiScript = [{ ok: true, text: '记住了' }];
+      $(dom, '#ai-input').value = 'A 项目的私事';
+      click($(dom, '#ai-send'));
+      for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 15));
+      assert_($allIn($(dom, '#ai-msgs'), '.ai-msg').length >= 2, 'A 项目里聊了一轮');
+      const keyA = await g(dom, 'localStorage.getItem("myide-ai-sessions:" + App.root)');
+      assert_(!!keyA && String(keyA).includes('A 项目的私事'), 'A 项目的会话存在自己项目的 key 下');
 
-    await g(dom, 'App.showTool("sessions")');
-    const dock = $(dom, '.ai-hist-dock');
-    const row = $(dom, '#ai-msgs .ai-user');
-    const sessionId = g(dom, 'AiPanel.dshView().sessionId');
-    const draft = $(dom, '#ai-input');
-    draft.value = 'A 的草稿';
-    draft.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      await g(dom, 'App.showTool("sessions")');
+      const dock = $(dom, '.ai-hist-dock');
+      const row = $(dom, '#ai-msgs .ai-user');
+      const sessionId = g(dom, 'AiPanel.dshView().sessionId');
+      const draft = $(dom, '#ai-input');
+      draft.value = 'A 的草稿';
+      draft.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
 
-    FAKE_FS[P2] = { type: 'dir', children: [] };
-    await g(dom, 'App.openProject(' + JSON.stringify(P2) + ')');
-    await tick(); await tick();
-    assert_(g(dom, 'App.root') === P2, '顶部已切到项目 B');
-    assert_(dock === $(dom, '.ai-hist-dock') && !$(dom, '#panel-sessions').classList.contains('hidden'), '会话栏保持打开');
-    assert_(row === $(dom, '#ai-msgs .ai-user') && draft.value === 'A 的草稿', '保留原消息节点和输入');
-    assert_(g(dom, 'AiPanel.dshView().sessionId') === sessionId && g(dom, 'AiPanel.dshView().rootId') === P, '仍是 A 的同一会话');
-    assert_(!g(dom, 'AiPanel.dshView().page.projectContext'), '续聊不读取 B 的编辑器上下文');
+      FAKE_FS[P2] = { type: 'dir', children: [] };
+      await g(dom, 'App.openProject(' + JSON.stringify(P2) + ')');
+      await tick(); await tick();
+      assert_(g(dom, 'App.root') === P2, '顶部已切到项目 B');
+      assert_(dock === $(dom, '.ai-hist-dock') && !$(dom, '#panel-sessions').classList.contains('hidden'), '会话栏保持打开');
+      assert_(row === $(dom, '#ai-msgs .ai-user') && draft.value === 'A 的草稿', '保留原消息节点和输入');
+      const viewAfterSwitch = g(dom, 'AiPanel.dshView()');
+      assert_(viewAfterSwitch.sessionId === sessionId && viewAfterSwitch.rootId === P, '仍是 A 的同一会话');
+      // c8c5969 起：普通/Antigravity 模式保留绑定项目会话的 projectContext:true，且 rootId 仍锁定在原项目 A（不切换到 B）
+      assert_(viewAfterSwitch.page.id === 'project' && viewAfterSwitch.page.projectContext === true && viewAfterSwitch.rootId !== P2, '续聊保持绑定 A 的项目上下文而不切到 B');
 
-    click($(dom, '#ai-new'));
-    await tick();
-    assert_(g(dom, 'AiPanel.dshView().rootId') === P2 && !$(dom, '#ai-msgs').textContent.includes('A 项目的私事'), '新对话才使用项目 B');
-    click($(dom, '#tool-sessions'));
-    await g(dom, 'App.openProject(' + JSON.stringify(P) + ')');
-    await tick(); await tick();
-    assert_($(dom, '#panel-sessions').classList.contains('hidden'), '手动收起会话栏后，切项目不会展开');
-    assert_(g(dom, 'AiPanel.dshView().rootId') === P2, '切回 A 也保留 B 的新会话');
-    click($(dom, '#ai-new'));
-    await g(dom, 'App.showTool("project")');
-    await g(dom, 'AiPanel.setConfig({ baseUrl: "", model: "" })');
-    aiScript = [];
+      click($(dom, '#ai-new'));
+      await tick();
+      assert_(g(dom, 'AiPanel.dshView().rootId') === P2 && !$(dom, '#ai-msgs').textContent.includes('A 项目的私事'), '新对话才使用项目 B');
+      click($(dom, '#tool-sessions'));
+      await g(dom, 'App.openProject(' + JSON.stringify(P) + ')');
+      await tick(); await tick();
+      assert_($(dom, '#panel-sessions').classList.contains('hidden'), '手动收起会话栏后，切项目不会展开');
+      assert_(g(dom, 'AiPanel.dshView().rootId') === P2, '切回 A 也保留 B 的新会话');
+      click($(dom, '#ai-new'));
+    } finally {
+      if (g(dom, 'App.root') !== P) { await g(dom, 'App.openProject(' + JSON.stringify(P) + ')'); await waitProject(dom, P); }
+      await g(dom, 'App.showTool("project")');
+      await g(dom, 'AiPanel.setConfig({ baseUrl: "", model: "" })');
+      aiScript = [];
+    }
   });
 
   await okAsync('文件名中段省略 + 标签页类型图标（一排 tab 不再长得一样）', async () => {
@@ -8290,7 +8402,10 @@ assert_(panel, 'CM6 搜索面板出现');
     assert_(commonActions.querySelectorAll('.tab-locate').length === 1, '定位仍在顶行且没有重复');
     await g(dom, 'Viewer.openFile("' + P + '/pic.png")');
     await tick(); await tick();
-    assert_(fileActions.childElementCount === 1 && fileActions.firstElementChild.title === P + '/pic.png', '切到图片时更新地址并收起专属操作');
+    assert_(fileActions.firstElementChild.title === P + '/pic.png', '切到图片时更新地址');
+    assert_(!fileActions.querySelector('.md-mode-seg'), '切到图片时收起 Markdown 专属操作');
+    const imgActs = fileActions.querySelector('.ed-actions');
+    assert_(imgActs && imgActs.childElementCount === 1 && !!imgActs.querySelector('.media-meta-trigger'), '切到图片时仅保留媒体元数据触发器');
     await g(dom, 'Viewer.closeAll()');
     await tick();
     assert_(fileActions.childElementCount === 0, '关闭最后一个文件后不留旧地址');

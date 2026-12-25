@@ -856,30 +856,75 @@ window.ReaderPlus = (() => {
       disposeSecondary();
       if (!filePath || !stage) return;
       secondaryPath = filePath;
-      if (/\.pdf$/i.test(filePath) && window.PdfReader?.mount) {
-        const subShell = window.PdfReader.mount({ path: filePath, embedded: true });
-        stage.replaceChildren(subShell);
-        secondaryHandle = {
-          syncTo({ ratio, delta }) {
-            const api = subShell.__pdfApi;
-            if (!api) return;
-            const total = api.getTotalPages();
-            if (!total) return;
-            if (Number.isFinite(delta) && delta !== 0) {
-              api.gotoPage(Math.max(0, Math.min(total - 1, api.getCurrentPage() + delta)));
-            } else if (Number.isFinite(ratio)) {
-              api.gotoPage(Math.round(Math.max(0, Math.min(1, ratio)) * Math.max(0, total - 1)));
-            }
-          },
-          dispose() { try { subShell.previewDispose?.(); } catch {} },
+      if (/\.pdf$/i.test(filePath)) {
+        const mountPdfSecondary = () => {
+          const subShell = window.PdfReader.mount({ path: filePath, embedded: true });
+          stage.replaceChildren(subShell);
+          secondaryHandle = {
+            syncTo({ ratio, delta }) {
+              const api = subShell.__pdfApi;
+              if (!api) return;
+              const total = api.getTotalPages();
+              if (!total) return;
+              if (Number.isFinite(delta) && delta !== 0) {
+                api.gotoPage(Math.max(0, Math.min(total - 1, api.getCurrentPage() + delta)));
+              } else if (Number.isFinite(ratio)) {
+                api.gotoPage(Math.round(Math.max(0, Math.min(1, ratio)) * Math.max(0, total - 1)));
+              }
+            },
+            dispose() { try { subShell.previewDispose?.(); } catch {} },
+          };
         };
-      } else {
-        secondaryHandle = mountParallelTextPane(stage, filePath, (prog) => {
-          if (!syncLocked || syncing) return;
-          syncing = true;
-          try { syncPrimary?.(prog); } finally { setTimeout(() => { syncing = false; }, 120); }
-        });
+        if (window.PdfReader?.mount) {
+          mountPdfSecondary();
+          return;
+        }
+        let cancelled = false;
+        const placeholder = document.createElement('div');
+        placeholder.className = 'rp-parallel-empty';
+        const isStillWaiting = () => !cancelled && open && secondaryPath === filePath && !!stage?.contains(placeholder);
+        const showError = (msg, canRetry) => {
+          placeholder.replaceChildren();
+          const p = document.createElement('div');
+          p.textContent = 'PDF 阅读器加载失败：' + msg;
+          placeholder.appendChild(p);
+          if (canRetry) {
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'rp-parallel-btn';
+            retryBtn.textContent = '重试';
+            retryBtn.onclick = () => { if (isStillWaiting()) startLoad(); };
+            placeholder.appendChild(retryBtn);
+          }
+        };
+        const startLoad = () => {
+          if (!window.VendorLoader?.loadGroup) {
+            showError('PDF 阅读器模块未加载', false);
+            return;
+          }
+          placeholder.textContent = '正在加载 PDF 阅读器…';
+          window.VendorLoader.loadGroup('pdfReader').then(() => {
+            if (!isStillWaiting()) return;
+            if (!window.PdfReader?.mount) throw Error('PDF 阅读器初始化失败');
+            mountPdfSecondary();
+          }).catch((err) => {
+            if (!isStillWaiting()) return;
+            showError(err?.message || String(err), true);
+          });
+        };
+        stage.replaceChildren(placeholder);
+        secondaryHandle = {
+          syncTo() {},
+          dispose() { cancelled = true; },
+        };
+        startLoad();
+        return;
       }
+      secondaryHandle = mountParallelTextPane(stage, filePath, (prog) => {
+        if (!syncLocked || syncing) return;
+        syncing = true;
+        try { syncPrimary?.(prog); } finally { setTimeout(() => { syncing = false; }, 120); }
+      });
     };
 
     const openSplit = (initialPath = '') => {

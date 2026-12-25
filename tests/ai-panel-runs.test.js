@@ -2224,5 +2224,47 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     assert.equal(f.watches[0].sessionId,local);assert.equal(f.watches[0].hostId,'myide-real-native');assert.equal(f.binds?.length||0,0);
     f.watchPush({running:true,preview:{text:'DSH又发起后的实时输出'}});assert(f.text().includes('DSH又发起后的实时输出'));
   });
+  await test('DSH persistSession 在 hostId 非空时写入本地历史，为空时不写入',async()=>{
+    const f=fixture();
+    f.w.App.showAi();
+    f.w.myIDE.ai.dshOptions=async()=>({ok:true,sessionId:'session-persist-host',configOptions:[]});
+    await f.w.AiPanel.setConfig({engine:'dsh'});
+    f.hold=true;
+    f.send('测试 hostId 持久化');
+    await until(()=>f.calls.length===1);
+    // beginRun 建立 dshSessionAccess 后，刷新选项带回 sessionId 会写入 dshSessionAccess.hostId
+    f.w.App.showTool('db');
+    await until(()=>f.w.AiPanel.aiState().dshSession?.hostId==='session-persist-host');
+    f.done(0,{ok:true,text:'已回复'});
+    await until(()=>f.element('#ai-send').textContent==='➤');
+    const saved=JSON.parse(f.w.localStorage.getItem('myide-ai-sessions:'+f.A+':dsh'))[0];
+    assert.equal(saved.hostId,'session-persist-host');
+
+    const f2=fixture();
+    f2.w.App.showAi();
+    f2.w.myIDE.ai.dshOptions=async()=>({ok:true,configOptions:[]});
+    await f2.w.AiPanel.setConfig({engine:'dsh'});
+    f2.hold=true;
+    f2.send('无 hostId 会话');
+    await until(()=>f2.calls.length===1);
+    f2.done(0,{ok:true,text:'已回复'});
+    await until(()=>f2.element('#ai-send').textContent==='➤');
+    const savedEmpty=JSON.parse(f2.w.localStorage.getItem('myide-ai-sessions:'+f2.A+':dsh'))[0];
+    assert.equal('hostId' in savedEmpty,false);
+  });
+  await test('Alt+Enter 与 Ctrl+Enter 一致触发 steer 插入，Shift+Enter 不提交',async()=>{
+    const f=fixture();f.enableInputs();await f.w.AiPanel.setConfig({engine:'dsh'});f.hold=true;f.send('运行中任务');await until(()=>f.calls.length===1);await f.inputState();
+    f.type('Alt 插入要求');
+    f.element('#ai-input').dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'Enter',altKey:true,bubbles:true}));
+    await until(()=>f.inputs.length===1);
+    assert.equal(f.inputs[0].input.mode,'steer');
+    assert.equal(f.inputs[0].input.messages[0].content,'Alt 插入要求');
+    f.type('Shift 换行');
+    f.element('#ai-input').dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true}));
+    await tick();
+    assert.equal(f.inputs.length,1);
+    f.done(0,{ok:true,text:'结束'});
+    await until(()=>f.element('#ai-send').textContent==='➤');
+  });
   console.log('结果: ' + passed + ' 通过, 0 失败');
 })().catch(e => { console.error(e.stack); process.exitCode = 1; }).finally(async () => { for(const f of fixtures)await f.close(); });

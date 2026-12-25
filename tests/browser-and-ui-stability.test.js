@@ -269,6 +269,30 @@ test('U12 openFavBarFolderMenu 原生菜单优先，且该分支不摘视图/不
   assert.ok(/bw-fav-menu/.test(fallback), '无 popupFavFolder 时保留 HTML 浮层降级');
 });
 
+test('U13 浮层选择器清单（OVERLAY_SELECTORS / GEOM_OVERLAY_SELECTORS / overlayMo）覆盖新增浮层', () => {
+  const ovStart = browserSrc.indexOf('const OVERLAY_SELECTORS = [');
+  const ovEnd = browserSrc.indexOf('];', ovStart);
+  assert.ok(ovStart > 0 && ovEnd > ovStart, '应能定位 OVERLAY_SELECTORS');
+  const ovBlock = browserSrc.slice(ovStart, ovEnd);
+
+  const geomStart = browserSrc.indexOf('const GEOM_OVERLAY_SELECTORS = new Set([');
+  const geomEnd = browserSrc.indexOf(']);', geomStart);
+  assert.ok(geomStart > 0 && geomEnd > geomStart, '应能定位 GEOM_OVERLAY_SELECTORS');
+  const geomBlock = browserSrc.slice(geomStart, geomEnd);
+
+  const moStart = browserSrc.indexOf('const overlayMo = new MutationObserver');
+  const moEnd = browserSrc.indexOf('const observeOverlayAttr', moStart);
+  assert.ok(moStart > 0 && moEnd > moStart, '应能定位 overlayMo');
+  const moBlock = browserSrc.slice(moStart, moEnd);
+
+  for (const cls of ['.media-inspector-popover', '.ai-queue-editor', '.bw-dl-pop']) {
+    const sel = cls + ':not([hidden]):not(.hidden)';
+    assert.ok(ovBlock.includes(`'${sel}'`), 'OVERLAY_SELECTORS 应包含 ' + sel);
+    assert.ok(geomBlock.includes(`'${sel}'`), 'GEOM_OVERLAY_SELECTORS 应包含 ' + sel);
+    assert.ok(moBlock.includes(cls), 'overlayMo node.matches 应包含 ' + cls);
+  }
+});
+
 // ───────────────────────────── 汇总 ─────────────────────────────
 (async () => {
   for (const { name, run } of cases) {

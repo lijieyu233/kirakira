@@ -2038,6 +2038,9 @@ const BrowserPanel = (() => {
     '.remote-ops-menu:not(.hidden):not([hidden])',
     '.remote-ops-dlg-mask:not(.hidden)',
     '.remote-drawer-mask:not(.hidden)',
+    '.media-inspector-popover:not([hidden]):not(.hidden)',
+    '.ai-queue-editor:not([hidden]):not(.hidden)',
+    '.bw-dl-pop:not([hidden]):not(.hidden)',
     '#statusbar.sb-fonts-open',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-top.chrome-peek-top #toolbar',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-left.chrome-peek-left #tool-strip',
@@ -2066,6 +2069,9 @@ const BrowserPanel = (() => {
     '.remote-file-menu:not([hidden]):not(.hidden)',
     '.remote-ops-menu:not(.hidden):not([hidden])',
     '.remote-drawer-mask:not(.hidden)',
+    '.media-inspector-popover:not([hidden]):not(.hidden)',
+    '.ai-queue-editor:not([hidden]):not(.hidden)',
+    '.bw-dl-pop:not([hidden]):not(.hidden)',
     '#statusbar.sb-fonts-open',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-top.chrome-peek-top #toolbar',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-left.chrome-peek-left #tool-strip',
@@ -5146,7 +5152,7 @@ const BrowserPanel = (() => {
           if (node.nodeType !== 1) continue;
           if (node.tagName === 'DIALOG' || node.id === 'ctx-submenu' || node.id === 'theme-menu' ||
             node.id === 'space-switcher-menu' || node.id === 'space-switcher-overlay' || node.id === 'toolbar-more-pop' || node.id === 'tree-hide-menu' ||
-            node.matches?.('.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay')) {
+            node.matches?.('.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .media-inspector-popover, .ai-queue-editor, .bw-dl-pop, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay')) {
             overlayMo.observe(node, { attributes: true, attributeFilter: ['open', 'class', 'hidden', 'style'] });
           }
         }
