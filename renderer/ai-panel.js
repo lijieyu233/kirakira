@@ -2021,6 +2021,8 @@ const AiPanel = (() => {
       if (standardPendingSendNow?.itemId === stdSendNow.itemId) standardPendingSendNow = null;
       if (!backgroundView && inputViewKey() === stdSendNow.key) {
         queueMicrotask(() => { void dispatchStandardSendNow(stdSendNow); });
+      } else {
+        queueMicrotask(() => { void recoverStandardSendNowDraft(run, stdSendNow); });
       }
     }
     if(run.engine==='antigravity'&&(status==='completed'||(agySendNowId&&['cancelled','incomplete','failed'].includes(status)&&!run.antigravityUnknown))){
@@ -7580,6 +7582,7 @@ const AiPanel = (() => {
     }
   }
   function renderNativeInputUI(b = busy){
+    if (standardRecoveredDrafts.size && typeof inputViewKey === 'function') flushRecoveredStandardDraft();
     if(backgroundView)return;
     renderSendButton(b);
     if(getConfig().engine==='antigravity')return renderAntigravityInputUI(b);
@@ -7972,6 +7975,51 @@ const AiPanel = (() => {
     }
   }
   let standardPendingSendNow = null;
+  const standardRecoveredDrafts = new Map();
+  function flushRecoveredStandardDraft() {
+    const key = inputViewKey();
+    const draft = standardRecoveredDrafts.get(key);
+    if (!draft) return;
+    standardRecoveredDrafts.delete(key);
+    if (inputEl && draft.text) {
+      inputEl.value = inputEl.value.trim() ? `${inputEl.value.trim()}\n${draft.text}` : draft.text;
+      if (typeof autoGrowInput === 'function') autoGrowInput();
+    }
+    if (Array.isArray(draft.imgs) && draft.imgs.length && Array.isArray(pendingImages)) {
+      pendingImages.push(...draft.imgs);
+      if (typeof renderImages === 'function') renderImages();
+    }
+    MI.toast('已为你恢复切换会话时未发出的立即发送内容', 'ok');
+  }
+  async function recoverStandardSendNowDraft(run, draft) {
+    if (!draft || !run?.identity?.sessionId) return;
+    const sid = run.identity.sessionId;
+    const api = window.myIDE?.ai?.standard;
+    const payload = {
+      text: draft.text,
+      attachments: Array.isArray(draft.rawAttachments) ? draft.rawAttachments : [],
+    };
+    try {
+      const canSteer = draft.mode === 'steer' && ['active', 'max_rounds'].includes(run.status) && typeof api?.steer === 'function';
+      const canQueue = ['active', 'max_rounds'].includes(run.status) && typeof api?.queue === 'function';
+      const res = canSteer
+        ? await api.steer(sid, payload)
+        : (canQueue ? await api.queue(sid, payload) : null);
+      if (res?.ok) {
+        if (Array.isArray(res.queue)) run.standardQueue = res.queue;
+        if (Array.isArray(res.steers)) run.standardSteers = res.steers;
+        renderNativeInputUI();
+        MI.toast('已切换会话，立即发送消息已放回原会话队列', 'ok');
+        return;
+      }
+    } catch {}
+    standardRecoveredDrafts.set(draft.key, draft);
+    if (inputViewKey() === draft.key) {
+      flushRecoveredStandardDraft();
+    } else {
+      MI.toast('已切换会话，立即发送内容已暂存，切回原会话后自动恢复', 'err');
+    }
+  }
   async function dispatchStandardSendNow(draft) {
     if (!draft || !isStandardEngine() || inputViewKey() !== draft.key || busy) return;
     await send({ directDraft: draft });
@@ -7987,8 +8035,8 @@ const AiPanel = (() => {
       .filter(a => a && a.type === 'text' && (a.path || a.name))
       .map(a => ({ path: a.path || a.name, content: a.text || '', kind: 'file' }));
     const text = String(item.text || '');
-    if (!text.trim() && !imgs.length) { MI.toast('待发消息为空', 'err'); return; }
-    const draft = { key, itemId: item.id, text, imgs, attachments };
+    if (!text.trim() && !imgs.length && !attachments.length) { MI.toast('待发消息为空', 'err'); return; }
+    const draft = { key, itemId: item.id, mode: item.mode || 'queue', text, imgs, attachments, rawAttachments: rawAtts };
     let shouldStop = false;
     let shouldDispatchIdle = false;
     nativeInputPending = true;
@@ -8007,6 +8055,7 @@ const AiPanel = (() => {
       if (Array.isArray(res?.steers)) run.standardSteers = res.steers;
       if (key !== inputViewKey()) {
         if (standardPendingSendNow?.itemId === item.id) standardPendingSendNow = null;
+        await recoverStandardSendNowDraft(run, draft);
         return;
       }
       if (runIsCurrent(run) && ['active', 'max_rounds'].includes(run.status)) {

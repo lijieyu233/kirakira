@@ -753,19 +753,19 @@ window.RemotePanel = (() => {
     return t;
   }
   let xtermLoading = null;
+  const pendingTerminals = new Map();
   function ensureXtermLoaded() {
     if (window.Terminal && window.FitAddon) return Promise.resolve();
     if (!window.VendorLoader?.loadGroup) return Promise.reject(Error('终端组件未加载，请检查依赖'));
     if (xtermLoading) return xtermLoading;
     const host = q('remote-terminal-empty');
     const showHint = host && !activeTerm && !host.hidden;
-    const prevHtml = showHint ? host.innerHTML : null;
     if (showHint) host.innerHTML = '<div class="remote-empty">正在加载终端组件…</div>';
     xtermLoading = window.VendorLoader.loadGroup('xterm').then(() => {
       if (!window.Terminal || !window.FitAddon) throw Error('终端组件初始化失败，请检查依赖');
     }).finally(() => {
       xtermLoading = null;
-      if (showHint && !activeTerm && prevHtml !== null && !window.Terminal) host.innerHTML = prevHtml;
+      if (!activeTerm) renderEmptyTerminal();
     });
     return xtermLoading;
   }
@@ -782,6 +782,8 @@ window.RemotePanel = (() => {
   }
 
   function showTerminal(sessionId,id){
+    const pending = pendingTerminals.get(id);
+    if (pending && pending.sessionId === sessionId) { pending.pendingShow = true; return; }
     const t=terminals.get(id);if(!t||t.sid!==sessionId)throw Error('终端尚未显示，请在远程服务器页面查看');selectTerminal(id);
   }
   function renderEmptyTerminal() {
@@ -4416,15 +4418,57 @@ window.RemotePanel = (() => {
       if (window.Terminal && window.FitAddon) {
         try { const t = mountTerminal(event.terminalId, event.sessionId, true); t.opened = true; } catch (error) { notify(error.message, true); }
       } else {
+        const pending = pendingTerminals.get(event.terminalId) || { sessionId: event.sessionId, data: [], closed: false, pendingShow: false };
+        pending.sessionId = event.sessionId;
+        pendingTerminals.set(event.terminalId, pending);
         void ensureXtermLoaded().then(() => {
-          if (!sessions.has(event.sessionId)) return;
+          const entry = pendingTerminals.get(event.terminalId);
+          pendingTerminals.delete(event.terminalId);
+          if (!entry) return;
+          if (!sessions.has(event.sessionId)) {
+            for (const chunk of entry.data) void call('ack', chunk.sessionId, event.terminalId, chunk.seq).catch(() => {});
+            return;
+          }
           const t = mountTerminal(event.terminalId, event.sessionId, true);
           t.opened = true;
-        }).catch(error => notify(error.message, true));
+          for (const chunk of entry.data) {
+            t.term.write(chunk.data, () => { void call('ack', chunk.sessionId, event.terminalId, chunk.seq).catch(() => {}); });
+          }
+          if (entry.closed) {
+            t.closed = true;
+            t.term.writeln('\r\n[终端已关闭]');
+            plus?.workspace.syncBroadcast(terminals);
+            renderTerminals();
+          }
+          if (entry.pendingShow) selectTerminal(event.terminalId);
+        }).catch(error => {
+          const entry = pendingTerminals.get(event.terminalId);
+          pendingTerminals.delete(event.terminalId);
+          if (entry) {
+            for (const chunk of entry.data) void call('ack', chunk.sessionId, event.terminalId, chunk.seq).catch(() => {});
+          }
+          notify(error.message, true);
+        });
       }
     }
-    if (event.type === 'terminal-data') { const t = terminals.get(event.terminalId); if (t) t.term.write(event.data, () => { void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }); else void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); }
-    if (event.type === 'terminal-close') { const t = terminals.get(event.terminalId); if (t) { t.closed = true; t.term.writeln('\r\n[终端已关闭]'); plus?.workspace.syncBroadcast(terminals); renderTerminals(); } }
+    if (event.type === 'terminal-data') {
+      const t = terminals.get(event.terminalId);
+      if (t) {
+        t.term.write(event.data, () => { void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {}); });
+      } else {
+        const pending = pendingTerminals.get(event.terminalId);
+        if (pending) pending.data.push({ sessionId: event.sessionId, seq: event.seq, data: event.data });
+        else void call('ack', event.sessionId, event.terminalId, event.seq).catch(() => {});
+      }
+    }
+    if (event.type === 'terminal-close') {
+      const t = terminals.get(event.terminalId);
+      if (t) { t.closed = true; t.term.writeln('\r\n[终端已关闭]'); plus?.workspace.syncBroadcast(terminals); renderTerminals(); }
+      else {
+        const pending = pendingTerminals.get(event.terminalId);
+        if (pending) pending.closed = true;
+      }
+    }
     if (event.type === 'terminal-error') notify(event.error, true);
     if (event.type === 'transfer') {
       jobs.set(event.job.id, event.job);

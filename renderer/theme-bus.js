@@ -172,7 +172,7 @@
     }
     if (body && !bodyObserved) {
       try {
-        observer.observe(body, { attributes: true, attributeFilter: ['class', 'style'] });
+        observer.observe(body, { attributes: true, attributeFilter: ['class', 'style', 'data-style-level'] });
         bodyObserved = true;
         lastThemeSig = readThemeSig();
       } catch {}

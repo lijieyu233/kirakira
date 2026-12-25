@@ -3428,21 +3428,36 @@ MI.registerRenderer(['pdf'], ({ path, buffer }) => {
     shell.textContent = 'PDF 阅读器模块未加载';
     return shell;
   }
-  let current = shell;
+  let disposed = false;
+  let mounted = null;
+  shell.previewDispose = () => {
+    disposed = true;
+    const prev = mounted;
+    mounted = null;
+    if (prev) {
+      try { prev.previewDispose?.(); } catch {}
+    }
+  };
   const load = () => {
+    if (disposed) return;
     const status = document.createElement('div');
     status.className = 'office-status';
     status.textContent = '正在加载 PDF 阅读器…';
-    current.textContent = '';
-    current.appendChild(status);
+    shell.replaceChildren(status);
     window.VendorLoader.loadGroup('pdfReader').then(() => {
-      if (!current.parentNode) return;
+      if (disposed) return;
       if (!window.PdfReader?.mount) throw Error('PDF 阅读器初始化失败');
-      const mounted = window.PdfReader.mount({ path, buffer, quickPreview: !window.ReadingSpace?.isActive?.() });
-      current.replaceWith(mounted);
-      current = mounted;
+      const next = window.PdfReader.mount({ path, buffer, quickPreview: !window.ReadingSpace?.isActive?.() });
+      if (disposed) {
+        try { next?.previewDispose?.(); } catch {}
+        return;
+      }
+      mounted = next;
+      // Keep outer `shell` reference stable so offscreen staging (`candidate.preparedPreview`)
+      // and the gap between `stage.remove()` and `viewer.appendChild()` never strand the mount.
+      shell.replaceChildren(next);
     }).catch(error => {
-      if (!current.parentNode) return;
+      if (disposed) return;
       officeFail(status, error?.message || String(error), load);
     });
   };

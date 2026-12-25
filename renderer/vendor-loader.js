@@ -22,6 +22,7 @@ window.VendorLoader = (() => {
     },
     pdfReader: {
       css: ['pdf-reader.css'],
+      cssBefore: { 'pdf-reader.css': 'reader-plus.css' },
       js: ['pdf-reader.js'],
     },
     xterm: {
@@ -49,7 +50,7 @@ window.VendorLoader = (() => {
     }
   }
 
-  function loadCss(href) {
+  function loadCss(href, options) {
     if (typeof href !== 'string' || !href) return Promise.reject(Error('无效样式路径：' + href));
     if (loadedCss.has(href)) return Promise.resolve(href);
     const existing = [...document.querySelectorAll('link[rel="stylesheet"]')].find(el =>
@@ -80,7 +81,16 @@ window.VendorLoader = (() => {
       const timer = setTimeout(() => finish(Error('样式加载超时：' + href)), 30000);
       link.onload = () => finish(null);
       link.onerror = () => finish(Error('样式加载失败：' + href));
-      document.head.appendChild(link);
+      const beforeHref = options && typeof options.before === 'string' ? options.before : '';
+      const anchor = beforeHref
+        ? [...document.querySelectorAll('link[rel="stylesheet"]')].find(el =>
+            matchesAssetUrl(el.getAttribute('href'), el.href, beforeHref))
+        : null;
+      if (anchor && anchor.parentNode === document.head) {
+        document.head.insertBefore(link, anchor);
+      } else {
+        document.head.appendChild(link);
+      }
     });
     pendingCss.set(href, promise);
     return promise;
@@ -127,7 +137,8 @@ window.VendorLoader = (() => {
     if (!Object.hasOwn(groups, name)) return Promise.reject(Error('未知资源组：' + name));
     if (pendingGroups.has(name)) return pendingGroups.get(name);
     const group = groups[name];
-    const cssTask = Promise.all((group.css || []).map(loadCss));
+    const cssBefore = group.cssBefore || {};
+    const cssTask = Promise.all((group.css || []).map(href => loadCss(href, cssBefore[href] ? { before: cssBefore[href] } : undefined)));
     let jsTask = Promise.resolve();
     for (const src of (group.js || [])) {
       jsTask = jsTask.then(() => loadScript(src));
