@@ -2851,7 +2851,9 @@ ipcMain.handle('fs:openFolder', async (_event, purpose) => {
     ? '选择新项目的上级文件夹'
     : purpose === 'study'
       ? '选择独立学习库文件夹'
-      : '打开文件夹';
+      : purpose === 'project-hub-dir'
+        ? '选择项目或扫描目录'
+        : '打开文件夹';
   const r = await dialog.showOpenDialog(mainWindow, { title, properties: ['openDirectory'] });
   if (r.canceled || !r.filePaths.length) return null;
   const p = path.normalize(r.filePaths[0]);
