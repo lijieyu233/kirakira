@@ -815,6 +815,7 @@ const DB = require('./src/main/db/db-service');
 const AI = require('./src/main/ai/ai-service');
 const dshHomeDir=()=>UI_CHECK?path.join(app.getPath('userData'),'harness-home'):(process.env.DSH_HOME||path.join(os.homedir(),'.dsh'));
 const DSH=require('./src/main/dsh/ai-dsh').createService({homeDir:()=>UI_CHECK?path.join(app.getPath('userData'),'harness-home'):undefined,mappingFile:()=>path.join(app.getPath('userData'),'dsh-native-sessions.json')});
+const DSH_SETTINGS=require('./src/main/dsh/dsh-settings').createService({homeDir:dshHomeDir});
 const dshCliHost = require('./src/main/dsh/dsh-cli-host').createCliHost({
   stateDirectory: () => path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'MyIDE', 'dsh-cli'),
   homeDir: () => dshHomeDir(),
@@ -5307,6 +5308,19 @@ ipcMain.handle('ai:dsh-status',async(event,launcher,engine)=>{
     return {ok:true,launcher:runtime.launcher,source:runtime.source};
   }catch(error){return {ok:false,error:error.message};}
 });
+// DSH 桌面端配置：与宿主原生设置页同源读写（settings 文档 + 凭据 + 插件启停）。
+// 结果统一 {ok, ...} 返回，渲染层不需要区分 IPC 异常与业务拒绝。
+const dshSettingsCall = async (event, task) => {
+  try { aiSender(event); return { ok: true, ...await task() }; }
+  catch (error) { return { ok: false, error: error.message || String(error), errorCode: error.code }; }
+};
+ipcMain.handle('ai:dsh-settings-describe', event => dshSettingsCall(event, () => DSH_SETTINGS.describe()));
+ipcMain.handle('ai:dsh-settings-mutate', (event, ns, ops, expectedRevision) => dshSettingsCall(event, () => DSH_SETTINGS.mutate(ns, ops, expectedRevision)));
+ipcMain.handle('ai:dsh-settings-replace', (event, ns, section, expectedRevision) => dshSettingsCall(event, () => DSH_SETTINGS.replace(ns, section, expectedRevision)));
+ipcMain.handle('ai:dsh-settings-credentials', (event, refs) => dshSettingsCall(event, async () => ({ credentials: await DSH_SETTINGS.credentials(refs) })));
+ipcMain.handle('ai:dsh-settings-credential', (event, ref, value) => dshSettingsCall(event, () => DSH_SETTINGS.credential(ref, value)));
+ipcMain.handle('ai:dsh-settings-plugin', (event, kind, id, enabled) => dshSettingsCall(event, () => DSH_SETTINGS.plugin(kind, id, enabled)));
+ipcMain.handle('ai:dsh-settings-open-document', event => dshSettingsCall(event, () => DSH_SETTINGS.openDocument()));
 ipcMain.handle('ai:dsh-lifecycle', async (event, action) => {
   try {
     aiSender(event);

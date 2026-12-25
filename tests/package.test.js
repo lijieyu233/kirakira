@@ -56,6 +56,7 @@ async function test(name, fn) {
     production.push('src/main/app/window-toggle.js', 'src/main/browser/browser-favicon.js', 'src/main/files/clipboard-win.js', 'src/main/git/git-ignore.js', 'src/main/study/study-cache.js', 'src/main/study/study-popout.js', 'src/main/study/study-transcribe.js');
     production.push(
       'src/main/dsh/dsh-cli-host.js',
+      'src/main/dsh/dsh-settings.js',
       'src/main/ai/ai-edit-diagnostics.js',
       'src/main/ai/ai-tool-router.js',
       'src/main/ai/ai-compaction.js',

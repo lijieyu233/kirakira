@@ -117,6 +117,7 @@ const Settings = (() => {
           <button type="button" class="set-cat" data-cat="translate">${icon('M2 3h8M6 2v1M4 3c0 4 2 5 5 6M8 3c0 4-2 5-6 6m7 4 2.5-7L14 13m-4-2h3')} 翻译</button>
           <button type="button" class="set-cat" data-cat="asr">${icon('M8 2a2.5 2.5 0 0 1 2.5 2.5v3a2.5 2.5 0 0 1-5 0v-3A2.5 2.5 0 0 1 8 2zM4 7.5a4 4 0 0 0 8 0M8 11.5V14M5.5 14h5')} 语音转写</button>
           <button type="button" class="set-cat" data-cat="ai">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z')} AI 助手</button>
+          <button type="button" class="set-cat" data-cat="dsh">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z M5.5 8h5')} DSH 配置</button>
           <button type="button" class="set-cat" data-cat="storage">${icon('M3 2h8l2 2v10H3zM5 2v4h5V2M5 14v-4h6v4')} 本地设置</button>
           <div class="set-side-foot" id="set-side-storage">${storageDotHtml()}</div>
         </nav>
@@ -182,6 +183,7 @@ const Settings = (() => {
       else if (cat.dataset.cat === 'translate') renderTranslate();
       else if (cat.dataset.cat === 'asr') renderAsr();
       else if (cat.dataset.cat === 'ai') renderAi();
+      else if (cat.dataset.cat === 'dsh') renderDsh();
       else if (cat.dataset.cat === 'storage') renderStorage();
     };
     const category = initCat === 'theme' ? 'font' : initCat;
@@ -1897,6 +1899,27 @@ const Settings = (() => {
   }
 
   // ---------- AI 助手视图（Hero 主卡 + 胶囊直切 + 分组微面卡片） ----------
+  // ---------- DSH 桌面端配置（schema 驱动，见 renderer/dsh-settings.js） ----------
+  function renderDsh() {
+    clearKeysFilter();
+    const hostBox = activeBox;
+    const epoch = renderEpoch;
+    const alive = () => isCurrentEpoch(hostBox, epoch, 'dsh');
+    if (!window.DshSettings) {
+      document.getElementById('set-title').textContent = 'DSH 配置';
+      document.getElementById('set-list').innerHTML = '<div class="dsh-empty">DSH 配置模块未加载</div>';
+      return;
+    }
+    void window.DshSettings.render({
+      box: hostBox,
+      list: document.getElementById('set-list'),
+      alive,
+      setTitle: text => { const el = document.getElementById('set-title'); if (el) el.textContent = text; },
+      setSub,
+      setHint,
+    });
+  }
+
   function renderAi() {
     clearKeysFilter();
     const hostBox = activeBox;
@@ -2043,6 +2066,7 @@ const Settings = (() => {
             </div>
           </details>
         </div>
+        <div class="set-note">外观、模型、工具权限、MCP 与插件等全部桌面端配置，在左侧「DSH 配置」页维护。</div>
       </div>
 
       <div id="ai-cfg-codex-wrap" class="set-group hidden">
