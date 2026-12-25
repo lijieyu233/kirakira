@@ -13037,6 +13037,11 @@ const AiPanel = (() => {
       || !Number.isFinite(state.revision) || state.revision <= watch.revision) return;
     state=mergeDshWatchHistory(watch,state);if(!state)return;
     watch.revision = state.revision; watch.state = state;
+    if (state.usage?.sessionUpdate === 'usage_update' && Number.isFinite(state.usage.used) && Number.isFinite(state.usage.size) && state.usage.used >= 0 && state.usage.size > 0) {
+      usageSum.dshUsed = state.usage.used;
+      usageSum.dshSize = state.usage.size;
+      renderUsage();
+    }
     if (catalogUsable()) { const item = dshCatalog.items.find(item => item.sessionId === watch.hostId); if (item) { if (state.connected !== false) item.running = state.running; if (state.title&&item.title!==state.title) {item.title=state.title;renderCurrentSessionTitle();} } }
     refreshHistInPlace();
     if (watch.needsSync && !dshOwnRun() && state.connected !== false) { updateDshWatchStatus(watch);syncDshWatch(watch);return; }
@@ -13053,7 +13058,14 @@ const AiPanel = (() => {
       if (!result?.ok || !state || state.watchId !== watch.watchId || state.sessionId !== watch.sessionId || state.hostId !== watch.hostId
         || pathKey(state.rootId) !== pathKey(watch.rootId) || state.scope !== watch.scope || !Number.isFinite(state.revision)) {watch.syncError=result?.error||'未取得有效会话同步快照';updateDshWatchStatus(watch);return;}
       state=mergeDshWatchHistory(watch,state);if(!state)return;
-      if (state.revision >= watch.revision) { watch.revision = state.revision; watch.state = state; }
+      if (state.revision >= watch.revision) {
+        watch.revision = state.revision; watch.state = state;
+        if (state.usage?.sessionUpdate === 'usage_update' && Number.isFinite(state.usage.used) && Number.isFinite(state.usage.size) && state.usage.used >= 0 && state.usage.size > 0) {
+          usageSum.dshUsed = state.usage.used;
+          usageSum.dshSize = state.usage.size;
+          renderUsage();
+        }
+      }
       if (watch.state.connected === false) { renderDshWatch(watch); return; }
       watch.needsSync = false;watch.syncError=''; watch.renderKey = null; renderDshWatch(watch); refreshHistInPlace();
     })();

@@ -138,10 +138,10 @@ function createProjectMcp({ projectTree, extraTools = [], maxCalls } = {}) {
       headers: [{ name: 'Authorization', value: 'Bearer ' + entry.token }] }];
   }
 
-  function activate(scope, generation) {
+  function activate(scope, generation, { fullAccess = false } = {}) {
     const entry = sessions.get(scopeKey(scope));
     if (!entry || entry.generation !== generation || entry.active) return false;
-    entry.active = { scope: Object.freeze({ ...scope }), permits: 0, calls: 0 };
+    entry.active = { scope: Object.freeze({ ...scope }), permits: fullAccess === true ? callLimit : 0, calls: 0 };
     return true;
   }
 

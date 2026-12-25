@@ -51,7 +51,7 @@ const sandbox={manualCodexLifecycle:()=>true,cliCodexLifecycle:()=>true,sharedCo
   aiOwners:require('../src/main/ai/ai-owner-router').createRouter(),aiRuns:require('../src/main/ai/ai-runs').createRegistry(),CODEX:codex,CODEX_CLI:codexCli,
   DSH:{abort(){},hasRun:()=>false,chat:async(cfg,messages,tools,context)=>({ok:true,context})},
   AI:{abortChat(){},chatStream:async(cfg,messages,onChunk,tools,context)=>({ok:true,context})},aiTools:{bind(){}},
-  aiPermissionsBridge:{initialize:async()=>{},codexPermission:()=> 'read-only',cancel(){},newSession(){},authority:{revoke(){}}},cancelAiSearch(){},require:createRequire(path.join(__dirname,'../main.js')),AbortController,console};
+  aiPermissionsBridge:{initialize:async()=>{},codexPermission:()=> 'read-only',cancel(){},newSession(){},authority:{revoke(){}}},cancelAiSearch(){},nativeEnginesSetHas:eng=>['dsh','dsh-cli','codex','codex-cli','antigravity'].includes(eng),standardAuthGenBySender:new Map(),require:createRequire(path.join(__dirname,'../main.js')),AbortController,console};
 vm.runInNewContext(source.slice(source.indexOf('// AI 助手：流式对话'),source.indexOf("ipcMain.handle('ai:validateTool'")),sandbox);
 const invoke=(name,...args)=>handlers.get(name)(event,...args),cfg={codexPermission:'danger-full-access',engine:'codex',codexPath:'fixture.cmd'};
 const context=(id,generation=1)=>({requestId:id,rootId:root,sessionId:state.sessionId,generation,round:0});

@@ -1413,7 +1413,7 @@ function createWindow() {
   launchExit.bindWindow(mainWindow);
   const aiHost = mainWindow.webContents;
   const aiHostId = aiHost.id;
-  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} antigravityQueueReady.clear(); standardRunAuthMap.clear(); standardAuthGenBySender.delete(aiHostId); };
+  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} if(typeof dshWatches!=='undefined'){for(const [key,slot] of [...dshWatches]){let parsed;try{parsed=JSON.parse(key);}catch{continue;}if(parsed?.[0]===aiHostId)slot?.close?.();}} antigravityQueueReady.clear(); standardRunAuthMap.clear(); standardAuthGenBySender.delete(aiHostId); };
   // ── 宿主窗口不许被导航走（2026-10-29）────────────────────────────────
   // 事故：用户点击 AI 回复里的普通 <a href="..."> 链接，整个窗口从
   // file:///.../index.html 导航到外网地址 —— 应用界面全消失，只剩一片空白，
@@ -4999,7 +4999,7 @@ ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
       if (start.previous && start.previous.context.requestId !== context.requestId) aiPermissionsBridge.cancel(owner);
       aiPermissionsBridge.newSession(owner, context);
     }
-    if (start.previous) { AI.abortChat(start.previous.context.requestId);DSH.abort(start.previous.context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(start.previous.context.requestId);CODEX.abort(start.previous.context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(start.previous.context.requestId); cancelAiSearch(start.previous.context.requestId); }
+    if (start.previous) { AI.abortChat(start.previous.context.requestId);DSH.abort(start.previous.context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(start.previous.context.requestId);CODEX.abort(start.previous.context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(start.previous.context.requestId);if(typeof ANTIGRAVITY!=='undefined')ANTIGRAVITY?.abort(start.previous.context.requestId); cancelAiSearch(start.previous.context.requestId); }
   } catch (error) { if(dshAdmission)dshChatAdmissions.delete(dshAdmission);
     if (antigravityAdmission) antigravityAdmissions.delete(antigravityAdmission);
     return { ...(cfg?.engine === 'antigravity' ? antigravityIpc.failure(error) : { error: error.message, errorCode: error.code }), context }; }
@@ -5651,7 +5651,7 @@ ipcMain.handle('ai:standard:run', async (e, params) => {
         round: 0,
       };
       try {
-        const owner = aiOwners.register(e.sender.id, authContext, 'standard');
+        const owner = aiOwners.register(e.sender.id, authContext, 'standard-runtime');
         const started = aiRuns.begin(owner, authContext);
         authContext = started.record.context;
         aiTools.bind(owner, authContext);

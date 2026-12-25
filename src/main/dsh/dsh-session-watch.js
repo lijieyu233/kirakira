@@ -19,7 +19,11 @@ async function observe(rpc,params,onState,signal,foldHistory){
   const controller=new AbortController(),abort=()=>{controller.abort();readyReject?.(Error('DSH 实时订阅已解除'));};
   signal?.addEventListener('abort',abort,{once:true});
   const records=new Map(),waiters=new Set();let cursor=-1,revision=0,connected=false,running=false,runId='',title='',questions=[],permissions=[],interactionNotice='',attempt=null,turns=[],dirty=true,timer=null,closed=false,failure='';
-  let inputQueue=null,runStartedAt=null,hostRunning=null;
+  let inputQueue=null,runStartedAt=null,hostRunning=null,usage=null,usageSeq=-1;
+  const parseUsage=data=>{
+    const used=Number(data?.inputTokens||0),size=Number(data?.contextWindow||0);
+    return Number.isFinite(used)&&used>=0&&Number.isFinite(size)&&size>0?{sessionUpdate:'usage_update',used,size}:null;
+  };
   const eventTime=event=>typeof event?.time==='number'&&Number.isFinite(event.time)&&event.time>=0?event.time:null;
   const queueView=()=>require('./dsh-native').inputQueueView({inputQueue});
   function setQueue(inbox,asOfSeq){
@@ -33,7 +37,7 @@ async function observe(rpc,params,onState,signal,foldHistory){
   const readyTimer=setTimeout(()=>{readyReject(Error('DSH 实时订阅未返回快照'));controller.abort();},15000);readyTimer.unref?.();
   function view(){
     if(dirty){turns=foldHistory([...records.values()].sort((a,b)=>a.event.seq-b.event.seq));dirty=false;}
-    return {cursor,revision:++revision,connected,running,runId,runStartedAt,title,turns,queue:queueView(),preview:attempt?{text:attempt.text,thinking:attempt.thinking}:null,questions,permissions,interactionNotice,...failure?{error:failure}:{}};
+    return {cursor,revision:++revision,connected,running,runId,runStartedAt,title,turns,queue:queueView(),preview:attempt?{text:attempt.text,thinking:attempt.thinking}:null,questions,permissions,interactionNotice,...usage?{usage}:{},...failure?{error:failure}:{}};
   }
   function publish(){
     clearTimeout(timer);timer=null;if(closed)return;
@@ -61,13 +65,17 @@ async function observe(rpc,params,onState,signal,foldHistory){
         else{items.splice(data.start,removedCount,...data.inserted);inputQueue.asOfSeq=event.seq;}
       }
     }
+    if(event.type==='request/context'){
+      const parsed=parseUsage(event.data);
+      if(parsed&&event.seq>=usageSeq){usage=parsed;usageSeq=event.seq;}
+    }
     if(event.type==='assistant/message'&&attempt&&event.data?.turn===attempt.turn&&event.data?.step===attempt.step)attempt=null;
     settleWaiters();
   }
   function chunk(value){if(!attempt||!value)return;if(value.type==='text-delta')attempt.text+=String(value.text||'');else if(value.type==='reasoning-delta')attempt.thinking+=String(value.text||'');}
   function session(item){
     if(item.type==='snapshot'){
-      records.clear();dirty=true;for(const record of item.records||[])add(record,true);cursor=Math.max(cursor,Number(item.cursor)||0);
+      records.clear();dirty=true;usage=null;usageSeq=-1;for(const record of item.records||[])add(record,true);cursor=Math.max(cursor,Number(item.cursor)||0);
       title=item.projections?.values?.title||title;
       inputQueue=null;setQueue(item.projections?.values?.inbox,item.projections?.asOfSeq??item.cursor);
       let lastStart=null;
@@ -81,7 +89,7 @@ async function observe(rpc,params,onState,signal,foldHistory){
       if(opening)for(const value of compactChunks(opening.stream))chunk(value);
       connected=true;failure='';clearTimeout(readyTimer);settleWaiters();publish();readyResolve();return;
     }
-    if(item.type==='event'){if(item.event.seq<=cursor&&records.has(item.event.seq))return;add(item);changed(item.event.type==='turn/end'||item.event.type==='turn/start');return;}
+    if(item.type==='event'){if(item.event.seq<=cursor&&records.has(item.event.seq))return;add(item);changed(item.event.type==='turn/end'||item.event.type==='turn/start'||item.event.type==='request/context');return;}
     if(item.type==='assistant-stream'){
       const frame=item.frame;
       if(frame.type==='start')attempt={id:frame.attemptId,nextIndex:0,turn:frame.turn,step:frame.step,text:'',thinking:''};

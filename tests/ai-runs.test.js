@@ -66,9 +66,12 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       const r = await feed(frame({ choices: [{ delta: writeDelta(), finish_reason: reason }] }) + 'data: [DONE]\n\n');
       assert.equal(r.status, 'incomplete'); assert.equal(r.complete, false); assert.equal(r.text, '可读部分'); assert.deepEqual(r.toolCalls, []);
     }
-    for (const suffix of ['', 'data: [DONE]', 'data: [DONE]\n']) {
+    // 缺 [DONE] 必须拒绝并报 AI_UNEXPECTED_EOF；带 [DONE]（即使缺尾随空行）应正常刷出完成
+    const missingDone = await feed(frame({ choices: [{ delta: writeDelta(), finish_reason: 'tool_calls' }] }));
+    assert.equal(missingDone.errorCode, 'AI_UNEXPECTED_EOF'); assert.deepEqual(missingDone.toolCalls, []); assert.equal(missingDone.text, '可读部分');
+    for (const suffix of ['data: [DONE]', 'data: [DONE]\n']) {
       const r = await feed(frame({ choices: [{ delta: writeDelta(), finish_reason: 'tool_calls' }] }) + suffix);
-      assert.equal(r.errorCode, 'AI_UNEXPECTED_EOF'); assert.deepEqual(r.toolCalls, []); assert.equal(r.text, '可读部分');
+      assert.equal(r.status, 'completed'); assert.equal(r.toolCalls[0].args.content, 'MODEL');
     }
   });
   await test('正常stop文本与tool_calls须同时收到完整结束事件', async () => {

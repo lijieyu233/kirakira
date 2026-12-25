@@ -61,7 +61,7 @@ async function test(name, fn) {
       assert.equal(AI.getModelContextWindow('gemini-2.5-pro'), 1000000);
       assert.equal(AI.getModelContextWindow('gemini-1.5-pro'), 1000000);
       assert.equal(AI.getModelContextWindow('gpt-4o'), 128000);
-      assert.equal(AI.getModelContextWindow('o3-mini'), 128000);
+      assert.equal(AI.getModelContextWindow('o3-mini'), 200000);
       assert.equal(AI.getModelContextWindow('deepseek-chat'), 128000);
       assert.equal(AI.getModelContextWindow('qwen-max'), 128000);
       assert.equal(AI.getModelContextWindow('glm-4-plus'), 128000);

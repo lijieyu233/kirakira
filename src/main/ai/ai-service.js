@@ -15,12 +15,12 @@ const VALID_REASONING_EFFORTS = new Set(['off', 'none', 'low', 'medium', 'high',
 // 常见模型上下文窗口匹配表（有序：越具体越靠前）
 const MODEL_CONTEXT_RULES = [
   [/gpt-4\.1|gemini-3|gemini-2|gemini-1\.5/i, 1000000],
-  [/claude-sonnet-4|claude-opus-4|claude-haiku-4|claude-3[.-]7|claude-3[.-]5|claude/i, 200000],
-  [/gpt-4o|gpt-4-turbo|(?:^|\/)o[134](?:$|[-._])|deepseek|qwen|glm-4|moonshot|kimi/i, 128000],
+  [/gpt-5|claude-sonnet-4|claude-opus-4|claude-haiku-4|claude-3[.-]7|claude-3[.-]5|claude|(?:^|\/)o[134](?:$|[-._])/i, 200000],
+  [/gpt-4o|gpt-4-turbo|deepseek|qwen|glm-4|moonshot|kimi/i, 128000],
 ];
 
 function getModelContextWindow(model, customWindow) {
-  if (Number.isSafeInteger(customWindow) && customWindow > 0) return customWindow;
+  if (Number.isSafeInteger(customWindow) && customWindow >= 4096) return customWindow;
   const name = String(model || '').trim().toLowerCase();
   if (!name) return 64000;
   for (const [pattern, size] of MODEL_CONTEXT_RULES) {
@@ -166,12 +166,18 @@ function normalizeEffort(cfg) {
 
 function resolveModelContextWindow(cfg, explicitCustom) {
   const model = String((cfg && cfg.model) || '').trim();
-  const perModel = Number(model && cfg?.modelSettings?.[model]?.contextWindow || 0);
-  if (Number.isFinite(perModel) && perModel >= 4096) return Math.floor(perModel);
-  const direct = Number(explicitCustom || cfg?.customContextWindow || cfg?.customWindow || cfg?.contextWindow || 0);
-  if (Number.isFinite(direct) && direct >= 4096) return Math.floor(direct);
-  const cat = Number(model && cfg?.modelCatalog?.[model]?.contextWindow || 0);
-  if (Number.isFinite(cat) && cat >= 4096) return Math.floor(cat);
+  const candidates = [
+    model && cfg?.modelSettings?.[model]?.contextWindow,
+    explicitCustom,
+    cfg?.customContextWindow,
+    cfg?.customWindow,
+    cfg?.contextWindow,
+    model && cfg?.modelCatalog?.[model]?.contextWindow,
+  ];
+  for (const raw of candidates) {
+    const n = Number(raw || 0);
+    if (Number.isFinite(n) && n >= 4096) return Math.floor(n);
+  }
   return getModelContextWindow(model);
 }
 
@@ -896,6 +902,24 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
         collect(j);
       };
 
+      const completeStream = () => {
+        if (buf.trim() || data.length) fail('AI_TERMINAL_CONFLICT', 'AI流结束标记后仍返回数据');
+        if (!['stop', 'tool_calls'].includes(finishReason)) {
+          const reason = finishReason === 'length' ? '达到长度限制' : finishReason === 'content_filter' ? '被服务过滤' : '缺少有效完成原因';
+          return result('incomplete', { errorCode: 'AI_INCOMPLETE_RESPONSE', message: '回复未完整完成（' + reason + '），未执行工具' });
+        }
+        if (tc.size && finishReason !== 'tool_calls' || !tc.size && finishReason === 'tool_calls') fail('AI_TERMINAL_CONFLICT', 'AI完成原因与工具调用不一致');
+        const toolCalls = packToolCalls(tc, true);
+        if (reasoning && !reasoningBlocks.length) {
+          reasoningBlocks = [{ type: 'thinking', thinking: reasoning }];
+        }
+        return result('completed', {
+          toolCalls,
+          endpoint: scrub(endpoint),
+          resolvedBaseUrl: deriveBaseUrlFromEndpoint(endpoint, protocol, 'chat'),
+        });
+      };
+
       for (;;) {
         let chunk;
         try {
@@ -917,7 +941,14 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
         if (controller.signal.aborted) throw Object.assign(Error('请求已停止'), { name: 'AbortError' });
         if (done) {
           dec.decode();
+          if (buf.trim() || data.length) {
+            const trimmedBuf = buf.trim();
+            if (trimmedBuf.startsWith('data:')) data.push(trimmedBuf.slice(5).replace(/^ /, ''));
+            buf = '';
+            event();
+          }
           releaseReader();
+          if (ended) return completeStream();
           if (!hasEmittedOutput && retryCount < maxRetries) {
             retryCount++;
             capabilities.retries = retryCount;
@@ -958,21 +989,7 @@ async function stream(cfg, messages, onDelta, tools, controller, policy) {
         }
         if (eventBytes + Buffer.byteLength(buf) > eventLimit) fail('AI_RESPONSE_LIMIT', 'AI流事件超过1MiB预算');
         if (ended) {
-          if (buf.trim() || data.length) fail('AI_TERMINAL_CONFLICT', 'AI流结束标记后仍返回数据');
-          if (!['stop', 'tool_calls'].includes(finishReason)) {
-            const reason = finishReason === 'length' ? '达到长度限制' : finishReason === 'content_filter' ? '被服务过滤' : '缺少有效完成原因';
-            return result('incomplete', { errorCode: 'AI_INCOMPLETE_RESPONSE', message: '回复未完整完成（' + reason + '），未执行工具' });
-          }
-          if (tc.size && finishReason !== 'tool_calls' || !tc.size && finishReason === 'tool_calls') fail('AI_TERMINAL_CONFLICT', 'AI完成原因与工具调用不一致');
-          const toolCalls = packToolCalls(tc, true);
-          if (reasoning && !reasoningBlocks.length) {
-            reasoningBlocks = [{ type: 'thinking', thinking: reasoning }];
-          }
-          return result('completed', {
-            toolCalls,
-            endpoint: scrub(endpoint),
-            resolvedBaseUrl: deriveBaseUrlFromEndpoint(endpoint, protocol, 'chat'),
-          });
+          return completeStream();
         }
       }
     }

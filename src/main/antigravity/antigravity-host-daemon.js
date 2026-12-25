@@ -15,6 +15,7 @@ const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const MAX_TURN_UPDATES_BYTES = 16 * 1024 * 1024;
 const MAX_COMPLETED_TURNS = 64;
 const COMPLETED_TTL_MS = 30 * 60 * 1000;
+const INIT_TIMEOUT_MS = 25000;
 
 function compactUpdateForTurnBuffer(update) {
   if (!update || typeof update !== 'object') return update;
@@ -110,8 +111,10 @@ async function createDaemonServer({
   stateDir,
   spawnAgyImpl = spawnAgy,
   permissionsImpl = antigravityPermissions,
+  initTimeoutMs = INIT_TIMEOUT_MS,
   onShutdown,
 } = {}) {
+  const resolvedInitTimeoutMs = Number.isFinite(initTimeoutMs) && initTimeoutMs > 0 ? initTimeoutMs : INIT_TIMEOUT_MS;
   if (!stateDir || typeof stateDir !== 'string') throw new TypeError('stateDir is required');
   await fsPromises.mkdir(stateDir, { recursive: true });
   const tokenFile = path.join(stateDir, 'capability');
@@ -158,6 +161,10 @@ async function createDaemonServer({
     if (worker.closed) return;
     worker.closed = true;
     if (workers.get(worker.root) === worker) workers.delete(worker.root);
+    if (worker.initTimer) {
+      clearTimeout(worker.initTimer);
+      worker.initTimer = null;
+    }
     if (worker.initReject) {
       worker.initReject(Object.assign(new Error(causeMessage), { code: 'AGY_DISCONNECTED' }));
       worker.initResolve = null;
@@ -228,6 +235,7 @@ async function createDaemonServer({
       initPromise: null,
       initResolve: null,
       initReject: null,
+      initTimer: null,
       pendingDaemon: new Map(),
       activeTurns: new Map(),
       completedTurns: new Map(),
@@ -242,6 +250,15 @@ async function createDaemonServer({
       worker.initResolve = resolve;
       worker.initReject = reject;
     });
+    worker.initTimer = setTimeout(() => {
+      worker.initTimer = null;
+      const reject = worker.initReject;
+      worker.initResolve = null;
+      worker.initReject = null;
+      reject?.(Object.assign(new Error('Antigravity 初始化超时'), { code: 'AGY_INIT_TIMEOUT' }));
+      void closeWorker(worker);
+    }, resolvedInitTimeoutMs);
+    worker.initTimer.unref?.();
 
     const initId = 'daemon-init-1';
     const onStdout = chunk => {
@@ -285,6 +302,10 @@ async function createDaemonServer({
       if (!msg || typeof msg !== 'object') return;
       // Init response
       if (!msg.method && msg.id === initId) {
+        if (w.initTimer) {
+          clearTimeout(w.initTimer);
+          w.initTimer = null;
+        }
         const resolve = w.initResolve, reject = w.initReject;
         w.initResolve = null; w.initReject = null;
         if (msg.error) {

@@ -24,6 +24,7 @@ const {
   getToolkit,
 } = require('./ai-tool-router');
 const {
+  estimateTokens,
   sanitizeHistory,
   pruneOversizedToolResults,
   shouldCompact,
@@ -373,6 +374,13 @@ function buildUserMessage(text, attachments) {
   return { role: 'user', content: blocks };
 }
 
+function pickMonotonicUsage(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const score = u => Number(u.totalTokens ?? ((Number(u.promptTokens ?? u.prompt_tokens ?? 0) || 0) + (Number(u.completionTokens ?? u.completion_tokens ?? 0) || 0))) || 0;
+  return score(b) >= score(a) ? b : a;
+}
+
 function accumulateUsage(total, usage) {
   if (!usage || typeof usage !== 'object') return;
   const p = Number(usage.promptTokens ?? usage.prompt_tokens ?? 0) || 0;
@@ -645,16 +653,10 @@ function createStandardAgentRuntime(deps = {}) {
   }
 
   function formatContextWindow(run) {
-    const modelId = String(run.cfg?.model || '').trim();
-    const effectiveWin = Number(run.cfg?.modelSettings?.[modelId]?.contextWindow || 0)
-      || Number(run.cfg?.customContextWindow || 0)
-      || Number(run.cfg?.modelCatalog?.[modelId]?.contextWindow || 0)
-      || Number(run.cfg?.contextWindow || 0)
-      || undefined;
-    if (typeof aiService.getModelContextWindow === 'function') {
-      return aiService.getModelContextWindow(run.cfg?.model, effectiveWin);
+    if (typeof aiService.resolveModelContextWindow === 'function') {
+      return aiService.resolveModelContextWindow(run.cfg);
     }
-    return 64000;
+    return defaultAiService.resolveModelContextWindow(run.cfg);
   }
 
   // ── 审批等待与提问等待 ─────────────────────────────────────────────────
@@ -2306,31 +2308,35 @@ function createStandardAgentRuntime(deps = {}) {
         // 3. 历史清洗 + 轻度工具输出裁剪 + 上下文阈值自动压缩（避免刚压缩过且消息未增长时反复触发）
         run.messages = sanitizeHistory(run.messages);
         const canAutoCompact = run.messages.length >= run.lastCompactedMsgCount + 2 || run.lastCompactedMsgCount === 0;
+        const effectiveWindow = formatContextWindow(run);
+        const rawLastPromptTokens = run.lastUsage?.promptTokens || run.lastUsage?.prompt_tokens || 0;
         const softCheck = shouldCompact({
           messages: run.messages,
           model: run.cfg?.model,
-          customWindow: Number(run.cfg?.modelSettings?.[run.cfg?.model]?.contextWindow || 0)
-            || Number(run.cfg?.customContextWindow || 0)
-            || Number(run.cfg?.modelCatalog?.[run.cfg?.model]?.contextWindow || 0)
-            || Number(run.cfg?.contextWindow || 0)
-            || undefined,
+          customWindow: effectiveWindow,
           threshold: 0.65,
-          lastPromptTokens: run.lastUsage?.promptTokens || run.lastUsage?.prompt_tokens || 0,
+          lastPromptTokens: rawLastPromptTokens,
         });
+        let adjustedLastPromptTokens = rawLastPromptTokens;
         if (softCheck.needed && typeof pruneOversizedToolResults === 'function') {
-          run.messages = pruneOversizedToolResults(run.messages, { maxToolChars: 6000, keepTailTools: 4 });
+          const prevMessages = run.messages;
+          const prunedMessages = pruneOversizedToolResults(prevMessages, { maxToolChars: 6000, keepTailTools: 4 });
+          if (prunedMessages !== prevMessages) {
+            const afterPruneTokens = estimateTokens(prunedMessages);
+            const freedTokens = Math.max(0, softCheck.estimatedTokens - afterPruneTokens);
+            run.messages = prunedMessages;
+            adjustedLastPromptTokens = freedTokens > 0
+              ? Math.max(0, rawLastPromptTokens - freedTokens)
+              : 0;
+          }
         }
         if (canAutoCompact) {
           const check = shouldCompact({
             messages: run.messages,
             model: run.cfg?.model,
-            customWindow: Number(run.cfg?.modelSettings?.[run.cfg?.model]?.contextWindow || 0)
-              || Number(run.cfg?.customContextWindow || 0)
-              || Number(run.cfg?.modelCatalog?.[run.cfg?.model]?.contextWindow || 0)
-              || Number(run.cfg?.contextWindow || 0)
-              || undefined,
+            customWindow: effectiveWindow,
             threshold: run.cfg?.compactThreshold ?? 0.78,
-            lastPromptTokens: run.lastUsage?.promptTokens || run.lastUsage?.prompt_tokens || 0,
+            lastPromptTokens: adjustedLastPromptTokens,
           });
           if (check.needed) {
             await performCompaction(run, { reason: 'auto', check });
@@ -2363,88 +2369,105 @@ function createStandardAgentRuntime(deps = {}) {
 
         // 5. 流式调用模型
         const requestId = `${run.runId}-r${run.round}`;
+        const prevLastUsage = run.lastUsage;
         let sawTextDelta = false;
         let sawUsageEvent = false;
+        let lastPreviewUsage = null;
         const contextWindow = formatContextWindow(run);
 
-        const streamRes = await aiService.chatStream(
-          run.cfg,
-          run.messages,
-          null,
-          tools,
-          { requestId, sessionId: run.sessionId, runId: run.runId, turnId: run.turnId },
-          {
-            retry: true,
-            signal: run.abortController.signal,
-            onEvent: ev => {
-              if (!ev || run.abortController.signal.aborted) return;
-              if (ev.type === 'text_delta') {
-                sawTextDelta = true;
-                emit({
-                  type: 'text_delta',
-                  sessionId: run.sessionId,
-                  runId: run.runId,
-                  turnId: run.turnId,
-                  round: run.round,
-                  delta: ev.delta,
-                });
-              } else if (ev.type === 'thinking_delta') {
-                emit({
-                  type: 'thinking_delta',
-                  sessionId: run.sessionId,
-                  runId: run.runId,
-                  turnId: run.turnId,
-                  round: run.round,
-                  delta: ev.delta,
-                });
-              } else if (ev.type === 'tool_call_delta') {
-                emit({
-                  type: 'tool_call_delta',
-                  sessionId: run.sessionId,
-                  runId: run.runId,
-                  turnId: run.turnId,
-                  round: run.round,
-                  index: ev.index,
-                  id: ev.id,
-                  name: ev.name,
-                  argsDelta: ev.argsDelta,
-                });
-              } else if (ev.type === 'usage') {
-                sawUsageEvent = true;
-                run.lastUsage = ev.usage;
-                const previewTotal = { ...run.totalUsage };
-                accumulateUsage(previewTotal, ev.usage);
-                emit({
-                  type: 'usage',
-                  sessionId: run.sessionId,
-                  runId: run.runId,
-                  turnId: run.turnId,
-                  round: run.round,
-                  usage: ev.usage,
-                  totalUsage: previewTotal,
-                  contextWindow,
-                });
-              } else if (ev.type === 'retry') {
-                emit({
-                  type: 'retry',
-                  sessionId: run.sessionId,
-                  runId: run.runId,
-                  turnId: run.turnId,
-                  round: run.round,
-                  attempt: ev.attempt,
-                  maxRetries: ev.maxRetries,
-                  delayMs: ev.delayMs,
-                  reason: ev.reason,
-                });
-              }
-            },
+        let streamRes;
+        try {
+          streamRes = await aiService.chatStream(
+            run.cfg,
+            run.messages,
+            null,
+            tools,
+            { requestId, sessionId: run.sessionId, runId: run.runId, turnId: run.turnId },
+            {
+              retry: true,
+              signal: run.abortController.signal,
+              onEvent: ev => {
+                if (!ev || run.abortController.signal.aborted) return;
+                if (ev.type === 'text_delta') {
+                  sawTextDelta = true;
+                  emit({
+                    type: 'text_delta',
+                    sessionId: run.sessionId,
+                    runId: run.runId,
+                    turnId: run.turnId,
+                    round: run.round,
+                    delta: ev.delta,
+                  });
+                } else if (ev.type === 'thinking_delta') {
+                  emit({
+                    type: 'thinking_delta',
+                    sessionId: run.sessionId,
+                    runId: run.runId,
+                    turnId: run.turnId,
+                    round: run.round,
+                    delta: ev.delta,
+                  });
+                } else if (ev.type === 'tool_call_delta') {
+                  emit({
+                    type: 'tool_call_delta',
+                    sessionId: run.sessionId,
+                    runId: run.runId,
+                    turnId: run.turnId,
+                    round: run.round,
+                    index: ev.index,
+                    id: ev.id,
+                    name: ev.name,
+                    argsDelta: ev.argsDelta,
+                  });
+                } else if (ev.type === 'usage') {
+                  sawUsageEvent = true;
+                  lastPreviewUsage = ev.usage;
+                  const previewTotal = { ...run.totalUsage };
+                  accumulateUsage(previewTotal, ev.usage);
+                  emit({
+                    type: 'usage',
+                    sessionId: run.sessionId,
+                    runId: run.runId,
+                    turnId: run.turnId,
+                    round: run.round,
+                    usage: ev.usage,
+                    totalUsage: previewTotal,
+                    contextWindow,
+                  });
+                } else if (ev.type === 'retry') {
+                  emit({
+                    type: 'retry',
+                    sessionId: run.sessionId,
+                    runId: run.runId,
+                    turnId: run.turnId,
+                    round: run.round,
+                    attempt: ev.attempt,
+                    maxRetries: ev.maxRetries,
+                    delayMs: ev.delayMs,
+                    reason: ev.reason,
+                  });
+                }
+              },
+            }
+          );
+        } catch (streamErr) {
+          if (lastPreviewUsage) {
+            accumulateUsage(run.totalUsage, lastPreviewUsage);
           }
-        );
+          run.lastUsage = prevLastUsage;
+          throw streamErr;
+        }
 
         if (run.abortController.signal.aborted || streamRes?.aborted || streamRes?.status === 'aborted') {
+          const partialUsage = pickMonotonicUsage(lastPreviewUsage, streamRes?.usage);
+          if (partialUsage) accumulateUsage(run.totalUsage, partialUsage);
+          run.lastUsage = prevLastUsage;
           return finalizeRun(run, 'aborted');
         }
         if (!streamRes || !streamRes.ok) {
+          const partialUsage = pickMonotonicUsage(lastPreviewUsage, streamRes?.usage);
+          if (partialUsage) accumulateUsage(run.totalUsage, partialUsage);
+          run.lastUsage = prevLastUsage;
           const errMsg = streamRes?.error || streamRes?.message || 'AI 请求失败';
           return finalizeRun(run, 'error', errMsg, streamRes?.errorCode || 'AI_ERROR');
         }
@@ -2460,9 +2483,10 @@ function createStandardAgentRuntime(deps = {}) {
             delta: replyText,
           });
         }
-        if (streamRes.usage) {
-          run.lastUsage = streamRes.usage;
-          accumulateUsage(run.totalUsage, streamRes.usage);
+        const finalUsage = pickMonotonicUsage(lastPreviewUsage, streamRes.usage);
+        if (finalUsage) {
+          run.lastUsage = finalUsage;
+          accumulateUsage(run.totalUsage, finalUsage);
           if (!sawUsageEvent) {
             emit({
               type: 'usage',
@@ -2470,7 +2494,7 @@ function createStandardAgentRuntime(deps = {}) {
               runId: run.runId,
               turnId: run.turnId,
               round: run.round,
-              usage: streamRes.usage,
+              usage: finalUsage,
               totalUsage: { ...run.totalUsage },
               contextWindow,
             });
@@ -2945,6 +2969,14 @@ function createStandardAgentRuntime(deps = {}) {
   async function compactSession(sessionId, opts = {}) {
     const run = runs.get(sessionId);
     if (run) {
+      if (isActiveStatus(run.status)) {
+        return {
+          ok: false,
+          sessionId,
+          code: 'SESSION_BUSY',
+          error: '当前会话正在运行，请停止后再压缩上下文',
+        };
+      }
       const res = await performCompaction(run, {
         reason: 'manual',
         cfgOverride: opts.cfg,

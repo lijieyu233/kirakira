@@ -362,7 +362,7 @@ function makeFakeAttachedHost({ initialCompleted = [], getRemoteTurn }) {
     try {
       const info = await svcStale.inspect({ antigravityPath: env.exePath }, ctx);
       assert.equal(info.unknown, true, 'stale receipt must NOT clear record.unknown');
-      assert.equal(staleHost.consumed.length, 0, 'stale receipt must NOT be consumed');
+      assert.equal(staleHost.consumed.length, 1, 'stale remote receipt must be purged from daemon');
       assert.equal(staleHost.promptCalls.length, 0, 'queued input must NOT be dispatched on stale receipt');
 
       const outbox = await svcStale.changeInput({ antigravityPath: env.exePath }, ctx, { kind: 'list' });
@@ -383,7 +383,7 @@ function makeFakeAttachedHost({ initialCompleted = [], getRemoteTurn }) {
     try {
       const info = await svcMissingTs.inspect({ antigravityPath: env.exePath }, ctx);
       assert.equal(info.unknown, true, 'receipt without finite finishedAt must NOT clear record.unknown');
-      assert.equal(missingTsHost.consumed.length, 0);
+      assert.equal(missingTsHost.consumed.length, 1, 'timestamp-less stale receipt must be purged from daemon');
       assert.equal(missingTsHost.promptCalls.length, 0);
     } finally {
       await svcMissingTs.dispose();

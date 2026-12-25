@@ -479,6 +479,17 @@ function createCliTranscriptWatcher({
     ensureTimer();
   }
 
+  function markForegroundEnd(sessionId, meta = {}) {
+    if (disposed || !cliDataDir || !isSafeSessionId(sessionId)) return;
+    const entry = watched.get(sessionId);
+    if (!entry) return;
+    if (meta.root) entry.root = meta.root;
+    if (meta.cwd) entry.cwd = meta.cwd;
+    entry.foregroundActive = false;
+    entry.lastActivityAt = Date.now();
+    ensureTimer();
+  }
+
   async function syncAfterForeground(sessionId, meta = {}) {
     if (disposed || !cliDataDir || !isSafeSessionId(sessionId)) return;
     const entry = upsertEntry(sessionId, meta);
@@ -722,7 +733,7 @@ function createCliTranscriptWatcher({
     clear();
   }
 
-  return { watch, unwatch, clear, markForegroundStart, syncAfterForeground, pollAll, dispose };
+  return { watch, unwatch, clear, markForegroundStart, markForegroundEnd, syncAfterForeground, pollAll, dispose };
 }
 
 module.exports = {

@@ -38,6 +38,12 @@ function compactTurnUpdate(update) {
   }
   return out;
 }
+function extractValidUsage(update) {
+  if (!update || update.sessionUpdate !== 'usage_update') return null;
+  if (!Number.isFinite(update.used) || !Number.isFinite(update.size)) return null;
+  if (update.used < 0 || update.size <= 0) return null;
+  return { sessionUpdate: 'usage_update', used: update.used, size: update.size };
+}
 const browserAuthMethods = ['oauth-personal', 'oauth-business'];
 const error = (message, code, extra = {}) => Object.assign(Error(message), { code, ...extra });
 const norm = value => process.platform === 'win32' ? path.normalize(value).replace(/^\\\\\?\\/, '').toLowerCase() : path.normalize(value);
@@ -355,6 +361,27 @@ function createService(options = {}) {
     conn.bgTools?.clear();
   }
   function handleUnsolicitedUpdate(conn, id, update) {
+    const usage = extractValidUsage(update);
+    if (usage) {
+      const key = nativeKey(conn, id);
+      const matches = findStoreEntriesByNativeId(conn.root, id);
+      if (!attached.has(key) && !matches.length) return;
+      if (matches.length) {
+        void store.transaction(data => {
+          for (const [storeKey] of matches) {
+            if (data.sessions?.[storeKey]) data.sessions[storeKey].lastUsage = usage;
+          }
+        }).catch(() => {});
+      }
+      emitBackgroundEvent({
+        type: 'backgroundUpdate',
+        cwd: conn.cwd,
+        root: conn.root,
+        nativeSessionId: id,
+        update: usage,
+      });
+      return;
+    }
     if (!['agent_thought_chunk', 'tool_call', 'tool_call_update', 'agent_message_chunk'].includes(update.sessionUpdate)) return;
     const key = nativeKey(conn, id);
     if (!attached.has(key) && !findStoreEntriesByNativeId(conn.root, id).length) return;
@@ -640,6 +667,11 @@ function createService(options = {}) {
     const key = nativeKey(conn, id), loading = replay.get(key);
     if (loading) {
       if (loading.error) return;
+      const usage = extractValidUsage(update);
+      if (usage) {
+        loading.lastUsage = usage;
+        return;
+      }
       // historyMessages() only renders user/assistant text; skip bulky tool_call/thought replay frames
       // so long sessions don't hit AGY_HISTORY_LIMIT and deadlock unknown-submission reconciliation.
       if (!['user_message_chunk', 'agent_message_chunk'].includes(update.sessionUpdate)) return;
@@ -652,6 +684,17 @@ function createService(options = {}) {
     if (!run || run.conn !== conn || run.finished || run.stopping) {
       const dt = conn.daemonActiveTurns?.get(id);
       if (dt) {
+        const usage = extractValidUsage(update);
+        if (usage) {
+          const matches = findStoreEntriesByNativeId(conn.root, id);
+          if (matches.length) {
+            void store.transaction(data => {
+              for (const [storeKey] of matches) {
+                if (data.sessions?.[storeKey]) data.sessions[storeKey].lastUsage = usage;
+              }
+            }).catch(() => {});
+          }
+        }
         const storedUpdate = compactTurnUpdate(update);
         const size = Buffer.byteLength(JSON.stringify(storedUpdate));
         dt.updates ||= [];
@@ -671,10 +714,15 @@ function createService(options = {}) {
       }
       return;
     }
+    const validUsage = extractValidUsage(update);
     if (run.outputTruncated) {
       if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
         run.configOptions = clone(update.configOptions);
         emit(run, { type: 'config', configOptions: run.configOptions });
+      }
+      if (validUsage) {
+        run.lastUsage = validUsage;
+        emit(run, { type: 'native', update: validUsage });
       }
       if (opaqueId(update.toolCallId) && (run.tools.has(update.toolCallId) || run.tools.size < (options.maxToolEntries || 512))) {
         run.tools.set(update.toolCallId, { ...(run.tools.get(update.toolCallId) || {}), ...clone(update) });
@@ -687,11 +735,16 @@ function createService(options = {}) {
     const bytes = Buffer.byteLength(JSON.stringify(storedUpdate));
     if (run.updateBytes + bytes > (options.maxTurnBytes || 16 * 1024 * 1024)) {
       run.outputTruncated = true;
+      if (validUsage) {
+        run.lastUsage = validUsage;
+        emit(run, { type: 'native', update: validUsage });
+      }
       phase(run, 'content_limit', 'Antigravity 本轮显示内容已达本地上限，已保留收到的内容并等待原生终态');
       touch(run);
       return;
     }
     run.updateBytes += bytes;
+    if (validUsage) run.lastUsage = validUsage;
     if (update.sessionUpdate === 'config_option_update') {
       if (Array.isArray(update.configOptions)) { run.configOptions = clone(update.configOptions); emit(run, { type: 'config', configOptions: run.configOptions }); }
     } else if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
@@ -1143,6 +1196,11 @@ function createService(options = {}) {
         conn.daemonActiveTurns?.set(record.id, remote.active);
       }
       receipt = remote?.completed || null;
+      if (receipt && !isFreshReceipt(receipt)) {
+        conn.daemonCompletedTurns?.delete(record.id);
+        await host.collectTurn(conn.root, record.id, true).catch(() => {});
+        receipt = null;
+      }
     }
     if (!isFreshReceipt(receipt)) return record;
     const reason = receipt.result?.stopReason;
@@ -1188,7 +1246,7 @@ function createService(options = {}) {
     const canResume = !forceLoad && record.clean === true && !record.unknown && !record.historyCacheFull && !record.outputTruncated && Array.isArray(record.history) && conn.capabilities.sessionCapabilities?.resume;
     const method = canResume ? 'session/resume' : 'session/load';
     if (method === 'session/load' && conn.capabilities.loadSession !== true) throw error('Antigravity 不支持所需的会话历史恢复', 'AGY_UNSUPPORTED');
-    const updates = [], loading = { updates, bytes: 0, error: null };
+    const updates = [], loading = { updates, bytes: 0, error: null, lastUsage: null };
     if (replay.has(key)) throw error('Antigravity 会话正在恢复', 'AGY_BUSY');
     replay.set(key, loading);
     const storeKey = resolveStoreKey(info);
@@ -1196,7 +1254,7 @@ function createService(options = {}) {
       const response = await conn.rpc.request(method, { sessionId: record.id, cwd: info.cwd, mcpServers: await mcpServers(conn, info, record.localSessionId || JSON.parse(storeKey)[3], record.external) }, { timeoutMs: options.historyTimeoutMs || 30000 });
       if (loading.error) throw loading.error;
       if (response?.sessionId && response.sessionId !== record.id || response?.cwd && norm(await canonical(reportedWorkspacePath(response.cwd))) !== info.root) throw error('Antigravity 恢复了另一条会话', 'AGY_IDENTITY');
-      const next = { ...record, configOptions: clone(response?.configOptions || record.configOptions || []), ...(Array.isArray(response?.configOptions) ? { configUnknown: false } : {}), ...(canResume ? {} : { history: updates, lastHistoryLoadedAt: Date.now() }), lastLoadedAt: Date.now() };
+      const next = { ...record, configOptions: clone(response?.configOptions || record.configOptions || []), ...(Array.isArray(response?.configOptions) ? { configUnknown: false } : {}), ...(canResume ? {} : { history: updates, lastHistoryLoadedAt: Date.now() }), ...(loading.lastUsage ? { lastUsage: loading.lastUsage } : {}), lastLoadedAt: Date.now() };
       if (!canResume) { next.historyCacheFull = false; next.outputTruncated = false; delete next.latestTurn; }
       await store.transaction(data => {
         data.sessions[storeKey] = next;
@@ -1391,6 +1449,7 @@ function createService(options = {}) {
           unknown: false,
           backgroundRunning: true,
           backgroundUpdates: clone(active.updates || []),
+          lastUsage: record.lastUsage ? clone(record.lastUsage) : null,
           availableCommands: record.external === true ? [] : clone(conn.sessionCommands?.get(record.id) || []),
         };
       }
@@ -1400,11 +1459,11 @@ function createService(options = {}) {
         const configOptions = clone(next.configOptions?.length ? next.configOptions : cachedConfigOptions(info.root, storeKey));
         void cliWatcher?.watch(next.id, { root: info.root, cwd: info.cwd });
         const messages = await hydrateHistoryImagesFromTranscript(next.id, historyMessages(next.history));
-        return { ok: true, sessionId: next.id, nativeSessionId: next.id, localSessionId: next.localSessionId, history: clone(next.history || []), messages, configOptions, readOnly: next.external === true, unknown: next.unknown === true, backgroundRunning: false, availableCommands: next.external === true ? [] : clone(conn.sessionCommands?.get(next.id) || []) };
+        return { ok: true, sessionId: next.id, nativeSessionId: next.id, localSessionId: next.localSessionId, history: clone(next.history || []), messages, configOptions, readOnly: next.external === true, unknown: next.unknown === true, backgroundRunning: false, lastUsage: next.lastUsage ? clone(next.lastUsage) : null, availableCommands: next.external === true ? [] : clone(conn.sessionCommands?.get(next.id) || []) };
       }
       catch (cause) {
         const messages = await hydrateHistoryImagesFromTranscript(record.id, historyMessages(old));
-        return { ok: false, error: cause.message, errorCode: cause.code, history: clone(old), messages, historyIncomplete: record.historyCacheFull === true || record.outputTruncated === true, latestTurn: clone(record.latestTurn || []), readOnly: record.external === true };
+        return { ok: false, error: cause.message, errorCode: cause.code, history: clone(old), messages, historyIncomplete: record.historyCacheFull === true || record.outputTruncated === true, latestTurn: clone(record.latestTurn || []), lastUsage: record.lastUsage ? clone(record.lastUsage) : null, readOnly: record.external === true };
       }
     });
   }
@@ -1430,6 +1489,7 @@ function createService(options = {}) {
       readOnly: record.external === true,
       unknown: active ? false : record.unknown === true,
       backgroundRunning: Boolean(active),
+      lastUsage: record.lastUsage ? clone(record.lastUsage) : null,
       ...(active ? { backgroundUpdates: clone(active.updates || []) } : {}),
       ...featureFlags(info, conn, record.external === true, !!active),
     };
@@ -1457,6 +1517,7 @@ function createService(options = {}) {
       const config = record.configOptions?.find(option => option.id === choice?.configId);
       if (!config || !['model', 'thought_level'].includes(config.category) || config.type !== 'select') throw error('Antigravity 首版仅允许修改服务确认的模型和思考强度', 'AGY_CONFIG_RESTRICTED');
       if (!config || !(config.options || []).flatMap(option => option.options || [option]).some(option => option.value === choice.value)) throw error('Antigravity 配置值不在本会话可用范围内', 'AGY_CONFIG');
+      const prevValue = config.currentValue;
       let response;
       try { response = await conn.rpc.request('session/set_config_option', { sessionId: record.id, configId: choice.configId, value: choice.value }); }
       catch (cause) {
@@ -1471,8 +1532,14 @@ function createService(options = {}) {
         attached.delete(nativeKey(conn, record.id));
         throw error('Antigravity 未确认配置结果', 'AGY_CONFIG');
       }
-      await store.transaction(data => { data.sessions[storeKey].configOptions = clone(response.configOptions); });
-      if (response.configOptions.find(option => option.id === choice.configId)?.currentValue !== choice.value) throw error('Antigravity 配置未生效', 'AGY_CONFIG');
+      const nextValue = response.configOptions.find(option => option.id === choice.configId)?.currentValue;
+      const isModelChange = (config.category === 'model' || choice.configId === 'model') && nextValue === choice.value && prevValue !== nextValue;
+      await store.transaction(data => {
+        const own = data.sessions[storeKey];
+        own.configOptions = clone(response.configOptions);
+        if (isModelChange) own.lastUsage = null;
+      });
+      if (nextValue !== choice.value) throw error('Antigravity 配置未生效', 'AGY_CONFIG');
       return { ok: true, configOptions: clone(response.configOptions) };
     });
   }
@@ -1531,7 +1598,7 @@ function createService(options = {}) {
   }
   async function chat(cfg = {}, messages, tools, context, onEvent = () => {}) {
     if (!opaqueId(context?.requestId) || runs.has(context.requestId)) throw error('Antigravity 请求身份无效或重复', 'AGY_IDENTITY');
-    const run = { context: freeze(clone(context)), onEvent, text: '', updates: [], updateBytes: 0, outputTruncated: false, tools: new Map(), pending: new Map(), stopping: false, finished: false, writeState: 'not_written', transportController: new AbortController() };
+    const run = { context: freeze(clone(context)), onEvent, text: '', updates: [], updateBytes: 0, outputTruncated: false, lastUsage: null, tools: new Map(), pending: new Map(), stopping: false, finished: false, writeState: 'not_written', transportController: new AbortController() };
     runs.set(context.requestId, run);
     let detachedTerminal = null;
     const result = (status, extra = {}) => ({ ok: status === 'completed', status, complete: status === 'completed', aborted: status === 'aborted', finishReason: status === 'completed' ? 'stop' : null, engine: 'antigravity', text: run.text, context: run.context, toolCalls: [], outputTruncated: run.outputTruncated, ...(run.outputTruncated ? { localStatus: 'content_limit', warning: '本轮本地显示内容已达上限，原生终态仍按真实回执记录' } : {}), ...extra });
@@ -1545,7 +1612,7 @@ function createService(options = {}) {
       await store.transaction(data => { data.sessions[storeKey].clean = false; data.sessions[storeKey].unknown = true; data.sessions[storeKey].unknownSince = Date.now(); data.sessions[storeKey].pendingInput = input; });
       if (run.stopping) throw error('Antigravity 请求已停止', 'AGY_CANCELLED', { writeState: 'not_written' });
       if (conn.projectMcp && cfg.antigravityProjectMcpEnabled === true && context.page?.projectContext !== false) {
-        run.projectMcpActive = options.projectMcp.activate(run.context, conn.generation);
+        run.projectMcpActive = options.projectMcp.activate(run.context, conn.generation, { fullAccess: conn.skipPermissions === true });
       }
       phase(run, 'submitting', '正在提交 Antigravity，等待代理响应'); touch(run);
       const response = await conn.rpc.request('session/prompt', { sessionId: record.id, prompt: input }, { timeoutMs: options.promptTimeoutMs || 0, signal: run.transportController.signal, onWriteState: state => { run.writeState = typeof state === 'string' ? state : state.writeState; } });
@@ -1562,6 +1629,7 @@ function createService(options = {}) {
         else { own.historyCacheFull = true; own.latestTurn = latestTurn; }
         own.outputTruncated = run.outputTruncated;
         own.lastStopReason = reason; if (run.configOptions) own.configOptions = run.configOptions;
+        if (run.lastUsage) own.lastUsage = clone(run.lastUsage);
         if (conn.lastKnownCommands?.length) data.availableCommands = clone(conn.lastKnownCommands);
         const queue = data.outbox[storeKey]; if (queue && status !== 'completed') queue.paused = true;
       });
@@ -1574,7 +1642,7 @@ function createService(options = {}) {
       const state = cause.writeState || run.writeState;
       const unknown = cause.submissionUnknown === true || !!(run.conn && run.record && (!cause.rpcResponseReceived && (run.disconnected || state !== 'not_written') || cause.code === 'AGY_STORE_WRITE' && run.phase !== 'connecting'));
       if (run.info && run.record && storeKey) {
-        try { await store.transaction(data => { const record = data.sessions[storeKey]; if (record) { record.unknown = !!unknown; record.clean = !unknown; if (unknown) { if (!Number.isFinite(record.unknownSince)) record.unknownSince = Date.now(); record.unconfirmedUpdates = run.updates; } else { delete record.unknownSince; delete record.pendingInput; delete record.unconfirmedUpdates; } } if (data.outbox[storeKey]) data.outbox[storeKey].paused = true; }); }
+        try { await store.transaction(data => { const record = data.sessions[storeKey]; if (record) { record.unknown = !!unknown; record.clean = !unknown; if (run.lastUsage) record.lastUsage = clone(run.lastUsage); if (unknown) { if (!Number.isFinite(record.unknownSince)) record.unknownSince = Date.now(); record.unconfirmedUpdates = run.updates; } else { delete record.unknownSince; delete record.pendingInput; delete record.unconfirmedUpdates; } } if (data.outbox[storeKey]) data.outbox[storeKey].paused = true; }); }
         catch { blocked.set(storeKey, run.record); }
       }
       if (run.conn?.daemonActiveTurns && run.record?.id) run.conn.daemonActiveTurns.delete(run.record.id);
@@ -1601,8 +1669,12 @@ function createService(options = {}) {
           });
         } catch {}
       }
-      if (run.normalEnd && !run.detached && run.record?.id && run.info) {
-        void cliWatcher?.syncAfterForeground(run.record.id, { root: run.info.root, cwd: run.info.cwd, foregroundText: run.text });
+      if (!run.detached && run.record?.id && run.info) {
+        if (run.normalEnd) {
+          void cliWatcher?.syncAfterForeground(run.record.id, { root: run.info.root, cwd: run.info.cwd, foregroundText: run.text });
+        } else {
+          cliWatcher?.markForegroundEnd?.(run.record.id, { root: run.info.root, cwd: run.info.cwd });
+        }
       }
       if (run.normalEnd && run.info) queueReady(run.info, context).catch(cause => options.onDiagnostic?.({ code: cause.code, message: cause.message }));
     }

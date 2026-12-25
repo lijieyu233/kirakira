@@ -671,7 +671,7 @@ function waitForEvent(events, predicate, timeoutMs = 4000) {
       runtime.startRun({
         sessionId: 'sess-compact',
         projectRoot: ws,
-        cfg: { baseUrl: 'https://mock.local/v1', model: 'gpt-4o', customContextWindow: 2000, keepRecent: 4 },
+        cfg: { baseUrl: 'https://mock.local/v1', model: 'gpt-4o', customContextWindow: 4096, keepRecent: 4 },
         messages: history,
         prompt: '请继续总结',
       });

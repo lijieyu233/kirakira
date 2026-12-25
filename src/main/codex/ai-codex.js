@@ -259,6 +259,20 @@ function createService(options={}){
       }
       return;
     }
+    if (message.method === 'thread/tokenUsage/updated') {
+      if (run.aborted || (tid && tid !== run.turnId)) return;
+      const usage = p.tokenUsage;
+      const last = usage?.last || usage?.lastTokenUsage;
+      const total = usage?.total || usage?.totalTokenUsage;
+      const rawUsed = last?.totalTokens ?? last?.inputTokens ?? total?.totalTokens ?? total?.inputTokens ?? usage?.used;
+      const rawSize = usage?.modelContextWindow ?? p.modelContextWindow ?? usage?.size;
+      const used = rawUsed === null || rawUsed === undefined || rawUsed === '' ? NaN : Number(rawUsed);
+      const size = rawSize === null || rawSize === undefined || rawSize === '' ? NaN : Number(rawSize);
+      if (Number.isFinite(used) && used >= 0 && Number.isFinite(size) && size > 0) {
+        emit(run, { type: 'native', update: { sessionUpdate: 'usage_update', used, size } });
+      }
+      return;
+    }
     if(tid!==run.turnId)return;
     activity(run);
     if(message.method==='turn/completed'){finishTurn(run,p.turn);return;}

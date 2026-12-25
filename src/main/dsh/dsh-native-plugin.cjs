@@ -265,7 +265,7 @@ class MyIdeNativeBridge {
     ctx.connection.fetch.register({path:'/api/myide/answer',methods:['POST'],requestBody:'buffered',fetch:async input=>{
       try{const {sessionId,id,value}=await input.json(),agent=owned(sessionId),item=pending.get(id);if(!item||item.agent!==agent)throw Error('此交互已结束');
         if(item.kind==='permission'&&!['allowed-once','rejected'].includes(value))throw Error('权限结果无效');
-        if(item.kind==='question'&&(!Array.isArray(value?.answers)||value.answers.length!==item.questions.length||new Set(value.answers.map(answer=>answer.id)).size!==value.answers.length||value.answers.some(answer=>{
+        if(item.kind==='question'&&value!==null&&(!Array.isArray(value?.answers)||value.answers.length!==item.questions.length||new Set(value.answers.map(answer=>answer.id)).size!==value.answers.length||value.answers.some(answer=>{
           const question=item.questions.find(q=>q.id===answer.id);return !question||!Array.isArray(answer.selected)||answer.selected.some(x=>typeof x!=='string'||!question.options?.some(option=>option.label===x))||!question.multiSelect&&answer.selected.length>1||answer.custom!=null&&(typeof answer.custom!=='string'||answer.custom.length>8192)||!answer.selected.length&&!answer.custom?.trim();
         })))throw Error('问题答案无效');
         item.finish(value);return Response.json({ok:true});
