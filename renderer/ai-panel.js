@@ -7989,6 +7989,23 @@ const AiPanel = (() => {
       pendingImages.push(...draft.imgs);
       if (typeof renderImages === 'function') renderImages();
     }
+    if (Array.isArray(draft.attachments) && draft.attachments.length && Array.isArray(ctxFiles)) {
+      let added = false;
+      for (const f of draft.attachments) {
+        if (!f?.path || ctxFiles.some(x => x.path === f.path)) continue;
+        ctxFiles.push({
+          path: f.path,
+          content: f.content || '',
+          special: f.kind === 'clipboard' ? 'clip' : undefined,
+          isDir: f.kind === 'directory',
+        });
+        added = true;
+      }
+      if (added) {
+        if (typeof renderChips === 'function') renderChips();
+        if (typeof renderUsage === 'function') renderUsage();
+      }
+    }
     MI.toast('已为你恢复切换会话时未发出的立即发送内容', 'ok');
   }
   async function recoverStandardSendNowDraft(run, draft) {

@@ -48,6 +48,7 @@ async function run() {
               const el = w.document.createElement('div');
               el.className = 'pdf-reader-shell mounted-inner';
               el.dataset.pdfPath = p;
+              el.__pdfApi = { getPageText: () => 'ok:' + p };
               el.textContent = 'PDF:' + p;
               el.previewDispose = () => { mountedLog.push('dispose:' + p); };
               mountedLog.push('mount:' + p);
@@ -77,6 +78,10 @@ async function run() {
     stage.remove();
     const viewer = w.document.getElementById('viewer');
     viewer.appendChild(preparedRef);
+    const pdfShells = viewer.querySelectorAll('.pdf-reader-shell');
+    assert.equal(pdfShells.length, 1, 'viewer must contain exactly one .pdf-reader-shell (no nested wrapper)');
+    assert.equal(pdfShells[0].dataset.pdfPath, 'C:/a.pdf');
+    assert.equal(pdfShells[0].__pdfApi?.getPageText?.(), 'ok:C:/a.pdf');
     assert.equal(preparedRef.querySelector('.mounted-inner')?.textContent, 'PDF:C:/a.pdf');
     assert.equal(mountedLog.includes('dispose:C:/a.pdf'), false);
     preparedRef.previewDispose();
@@ -248,14 +253,18 @@ async function run() {
       standardSteers: [],
       standardSendNowDraft: null,
     };
+    let chipsRendered = 0;
     const ctx = {
       currentRun: run,
       nativeInputPending: false,
       busy: false,
       inputEl: { value: '' },
       pendingImages: [],
+      ctxFiles: [],
       autoGrowInput: () => {},
       renderImages: () => {},
+      renderChips: () => { chipsRendered++; },
+      renderUsage: () => {},
       MI: { toast: (msg, kind) => toasts.push({ msg, kind }) },
       window: {
         myIDE: {
@@ -299,15 +308,25 @@ async function run() {
     assert.equal(reQueued[0].payload.attachments[0].path, 'notes.md');
     assert.equal(toasts.some(t => /放回原会话队列/.test(t.msg)), true);
 
-    // Switching away after run already ended stashes draft and restores it on return
+    // Switching away after run already ended stashes draft (including pure file attachments) and restores on return
     run.status = 'cancelled';
     await api.recoverStandardSendNowDraft(run, {
-      key: 'view-A', itemId: 'q2', mode: 'queue', text: 'keep me', imgs: [], attachments: [], rawAttachments: [],
+      key: 'view-A',
+      itemId: 'q2',
+      mode: 'queue',
+      text: 'keep me',
+      imgs: [],
+      attachments: [{ path: 'restored.md', content: 'body', kind: 'file' }],
+      rawAttachments: [{ type: 'text', path: 'restored.md', text: 'body' }],
     });
     assert.equal(toasts.some(t => /已暂存/.test(t.msg)), true);
     currentKey = 'view-A';
     api.flushRecoveredStandardDraft();
     assert.equal(ctx.inputEl.value, 'keep me');
+    assert.equal(ctx.ctxFiles.length, 1);
+    assert.equal(ctx.ctxFiles[0].path, 'restored.md');
+    assert.equal(ctx.ctxFiles[0].content, 'body');
+    assert.equal(chipsRendered, 1);
   });
 
   // ------------------------------------------------------------------

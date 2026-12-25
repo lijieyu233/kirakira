@@ -3422,8 +3422,9 @@ MI.registerRenderer(['pdf'], ({ path, buffer }) => {
     return window.PdfReader.mount({ path, buffer, quickPreview: !window.ReadingSpace?.isActive?.() });
   }
   const shell = document.createElement('div');
-  shell.className = 'pdf-reader-shell';
-  shell.dataset.pdfPath = path;
+  shell.className = 'pdf-lazy-host';
+  shell.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;min-height:0;';
+  shell.dataset.lazyPdfPath = path;
   if (!window.VendorLoader?.loadGroup) {
     shell.textContent = 'PDF 阅读器模块未加载';
     return shell;
