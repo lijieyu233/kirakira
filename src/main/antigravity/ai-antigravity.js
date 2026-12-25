@@ -603,6 +603,7 @@ function createService(options = {}) {
           sessionId: sid,
           result: event.params?.result || null,
           error: event.params?.error || null,
+          finishedAt: Number.isFinite(event.params?.finishedAt) ? event.params.finishedAt : Date.now(),
         });
         try {
           options.onBackgroundEvent?.({
@@ -1128,7 +1129,13 @@ function createService(options = {}) {
       }
       return record;
     }
+    const unknownSince = Number.isFinite(record.unknownSince) ? record.unknownSince : 0;
+    const isFreshReceipt = candidate => candidate && Number.isFinite(candidate.finishedAt) && candidate.finishedAt >= unknownSince;
     let receipt = conn.daemonCompletedTurns?.get(record.id);
+    if (receipt && !isFreshReceipt(receipt)) {
+      conn.daemonCompletedTurns.delete(record.id);
+      receipt = null;
+    }
     if (!receipt && host) {
       const remote = await host.collectTurn(conn.root, record.id, false).catch(() => null);
       if (remote && !remote.active) conn.daemonActiveTurns?.delete(record.id);
@@ -1137,7 +1144,7 @@ function createService(options = {}) {
       }
       receipt = remote?.completed || null;
     }
-    if (!receipt) return record;
+    if (!isFreshReceipt(receipt)) return record;
     const reason = receipt.result?.stopReason;
     const statuses = { end_turn: 'completed', cancelled: 'aborted', max_tokens: 'incomplete', max_turn_requests: 'incomplete', refusal: 'refused' };
     const status = statuses[reason];
@@ -1152,6 +1159,7 @@ function createService(options = {}) {
       own.unknown = false;
       own.clean = true;
       own.lastStopReason = reason;
+      delete own.unknownSince;
       delete own.pendingInput;
       delete own.unconfirmedUpdates;
       const queue = data.outbox[storeKey];
@@ -1546,7 +1554,7 @@ function createService(options = {}) {
       const status = statuses[reason];
       if (!status) throw error('Antigravity 轮次终态未知，需要核对原会话', 'AGY_TERMINAL_UNKNOWN', { submissionUnknown: true });
       await store.transaction(data => {
-        const own = data.sessions[storeKey]; own.unknown = false; own.clean = true; delete own.pendingInput; delete own.unconfirmedUpdates;
+        const own = data.sessions[storeKey]; own.unknown = false; own.clean = true; delete own.unknownSince; delete own.pendingInput; delete own.unconfirmedUpdates;
         const messageUpdates = run.updates.filter(u => ['user_message_chunk', 'agent_message_chunk'].includes(u?.sessionUpdate));
         const latestTurn = [...input.map(content => ({ sessionUpdate: 'user_message_chunk', content })), ...messageUpdates];
         const nextHistory = [...(own.history || []), ...latestTurn];
@@ -1566,7 +1574,7 @@ function createService(options = {}) {
       const state = cause.writeState || run.writeState;
       const unknown = cause.submissionUnknown === true || !!(run.conn && run.record && (!cause.rpcResponseReceived && (run.disconnected || state !== 'not_written') || cause.code === 'AGY_STORE_WRITE' && run.phase !== 'connecting'));
       if (run.info && run.record && storeKey) {
-        try { await store.transaction(data => { const record = data.sessions[storeKey]; if (record) { record.unknown = !!unknown; record.clean = !unknown; if (unknown) record.unconfirmedUpdates = run.updates; else { delete record.pendingInput; delete record.unconfirmedUpdates; } } if (data.outbox[storeKey]) data.outbox[storeKey].paused = true; }); }
+        try { await store.transaction(data => { const record = data.sessions[storeKey]; if (record) { record.unknown = !!unknown; record.clean = !unknown; if (unknown) { if (!Number.isFinite(record.unknownSince)) record.unknownSince = Date.now(); record.unconfirmedUpdates = run.updates; } else { delete record.unknownSince; delete record.pendingInput; delete record.unconfirmedUpdates; } } if (data.outbox[storeKey]) data.outbox[storeKey].paused = true; }); }
         catch { blocked.set(storeKey, run.record); }
       }
       if (run.conn?.daemonActiveTurns && run.record?.id) run.conn.daemonActiveTurns.delete(run.record.id);
@@ -1704,7 +1712,7 @@ function createService(options = {}) {
         if ((!record.unknown && !hasUnknownQueueItem) || activeNative || (record.unknown && (!record.lastHistoryLoadedAt || record.lastHistoryLoadedAt < (record.unknownSince || record.createdAt || 0)))) throw error('请先成功加载原会话历史并确认没有本地活动轮次', 'AGY_RECONCILE_HISTORY');
         if (record.unknown) {
           (record.abandonedReceipts ||= []).push({ input: record.pendingInput || [], updates: record.unconfirmedUpdates || [], at: Date.now() });
-          record.unknown = false; record.clean = true; delete record.pendingInput; delete record.unconfirmedUpdates;
+          record.unknown = false; record.clean = true; delete record.unknownSince; delete record.pendingInput; delete record.unconfirmedUpdates;
         }
         if (queue) {
           for (const item of queue.items) if (item.state === 'unknown') item.state = 'abandoned';

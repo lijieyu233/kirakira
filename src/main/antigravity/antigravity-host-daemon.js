@@ -368,7 +368,12 @@ async function createDaemonServer({
         if (entry.method === 'session/prompt' && entry.sessionId) {
           const turn = w.activeTurns.get(entry.sessionId);
           w.activeTurns.delete(entry.sessionId);
+          const delivered = w.client === entry.clientSocket && w.client && !w.client.destroyed
+            ? writeJsonLine(w.client, { ...msg, id: entry.clientId })
+            : false;
+          if (delivered) return;
           pruneCompleted(w);
+          const finishedAt = Date.now();
           w.completedTurns.set(entry.sessionId, {
             sessionId: entry.sessionId,
             result: msg.result || null,
@@ -376,17 +381,13 @@ async function createDaemonServer({
             updates: turn?.updates || [],
             outputTruncated: !!turn?.outputTruncated,
             startedAt: turn?.startedAt || 0,
-            finishedAt: Date.now(),
+            finishedAt,
           });
-          if (w.client === entry.clientSocket && w.client && !w.client.destroyed) {
-            writeJsonLine(w.client, { ...msg, id: entry.clientId });
-            return;
-          }
           if (w.client && !w.client.destroyed) {
             writeJsonLine(w.client, {
               jsonrpc: '2.0',
               method: 'myide/detached_turn_completed',
-              params: { sessionId: entry.sessionId, result: msg.result || null, error: msg.error || null },
+              params: { sessionId: entry.sessionId, result: msg.result || null, error: msg.error || null, finishedAt },
             });
           }
           return;
