@@ -43,8 +43,249 @@ const ProjectHub = (() => {
   function readSavedLayout() {
     try {
       const v = typeof localStorage !== 'undefined' ? localStorage.getItem(LAYOUT_KEY) : '';
-      return v === 'cards' ? 'cards' : 'list';
-    } catch { return 'list'; }
+      return v === 'list' ? 'list' : 'cards';
+    } catch { return 'cards'; }
+  }
+
+  /* ---------- Badge Presets (14 Layered Vector Artworks, Zero Hex) & 10 Tones ---------- */
+  const BADGE_TONES = [
+    { id: 'cyan', label: '青蓝' },
+    { id: 'amber', label: '琥珀' },
+    { id: 'orange', label: '暖橙' },
+    { id: 'violet', label: '鸢尾紫' },
+    { id: 'rose', label: '玫红' },
+    { id: 'coral', label: '珊瑚' },
+    { id: 'indigo', label: '靛蓝' },
+    { id: 'emerald', label: '翠绿' },
+    { id: 'sky', label: '天蓝' },
+    { id: 'slate', label: '岩灰' },
+  ];
+  const BADGE_TONE_IDS = new Set(BADGE_TONES.map((t) => t.id));
+  const PRESET_ARTWORKS = [
+    {
+      id: 'phone',
+      label: '手机投屏',
+      tone: 'cyan',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2.8" width="11" height="18.4" rx="2.6" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.7"/><rect x="8.8" y="6.2" width="6.4" height="9.2" rx="1" fill="currentColor" fill-opacity="0.28"/><circle cx="12" cy="18.1" r="1" fill="currentColor"/></svg>',
+    },
+    {
+      id: 'chip',
+      label: '硬件芯片',
+      tone: 'amber',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.7"/><rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="currentColor"/><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+    },
+    {
+      id: 'bridge',
+      label: '副屏桥接',
+      tone: 'orange',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.8" width="13" height="9.5" rx="2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6"/><rect x="12.5" y="10.2" width="8.5" height="9" rx="1.8" fill="currentColor" fill-opacity="0.34" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 17.8h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+    },
+    {
+      id: 'avatar-ai',
+      label: 'AI 数字人',
+      tone: 'violet',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.8" r="3.8" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.65"/><path d="M5.2 19.2c.6-3.4 3.4-5.4 6.8-5.4s6.2 2 6.8 5.4" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/><path d="M18.2 4.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>',
+    },
+    {
+      id: 'rhythm',
+      label: '音游节拍',
+      tone: 'rose',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="4.8" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.65"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>',
+    },
+    {
+      id: 'canvas',
+      label: '画板角色',
+      tone: 'coral',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.6" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 14.5c2-2.6 3.8-4.5 5.2-2.8s2.4 1.6 3.8-1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8.5" cy="9" r="1.4" fill="currentColor"/></svg>',
+    },
+    {
+      id: 'bolt',
+      label: '跑批调度',
+      tone: 'indigo',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.8L5.4 13.2h5.9l-.9 8 8.2-10.6h-6z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>',
+    },
+    {
+      id: 'voice',
+      label: '语音伴侣',
+      tone: 'emerald',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="2.6" height="6" rx="1.3" fill="currentColor" fill-opacity="0.6"/><rect x="8.2" y="5.5" width="2.6" height="13" rx="1.3" fill="currentColor"/><rect x="12.4" y="7.5" width="2.6" height="9" rx="1.3" fill="currentColor" fill-opacity="0.8"/><rect x="16.6" y="4.5" width="2.6" height="15" rx="1.3" fill="currentColor"/></svg>',
+    },
+    {
+      id: 'globe',
+      label: 'Web 服务',
+      tone: 'sky',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.65"/><ellipse cx="12" cy="12" rx="3.8" ry="8.2" stroke="currentColor" stroke-width="1.45" fill="none"/><path d="M4.2 12h15.6M5.8 8h12.4M5.8 16h12.4" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.8"/></svg>',
+    },
+    {
+      id: 'terminal',
+      label: '终端引擎',
+      tone: 'slate',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.8" width="17" height="14.4" rx="2.5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65"/><path d="M7.6 9.4l3.2 2.8-3.2 2.8M12.6 15h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>',
+    },
+    {
+      id: 'database',
+      label: '数据后端',
+      tone: 'indigo',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6.6" rx="6.8" ry="2.8" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="1.6"/><path d="M5.2 6.6v10.8c0 1.5 3 2.8 6.8 2.8s6.8-1.3 6.8-2.8V6.6" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.12"/><path d="M5.2 12c0 1.5 3 2.8 6.8 2.8s6.8-1.3 6.8-2.8" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>',
+    },
+    {
+      id: 'gamepad',
+      label: '游戏工具',
+      tone: 'rose',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.8 8.2h10.4a3.6 3.6 0 0 1 3.5 4.4l-.8 3.6a2.3 2.3 0 0 1-3.9 1.1l-1.9-1.9H9.9L8 17.3a2.3 2.3 0 0 1-3.9-1.1l-.8-3.6a3.6 3.6 0 0 1 3.5-4.4z" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.5 10.6v3.2M6.9 12.2h3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="15.4" cy="11.3" r="1" fill="currentColor"/><circle cx="17.3" cy="13" r="1" fill="currentColor"/></svg>',
+    },
+    {
+      id: 'music',
+      label: '音频媒体',
+      tone: 'violet',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.2 16.5V6.6l8-1.8v9.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="7.6" cy="16.8" r="2.7" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="1.6"/><circle cx="15.6" cy="14.9" r="2.7" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="1.6"/></svg>',
+    },
+    {
+      id: 'cube',
+      label: '通用服务',
+      tone: 'sky',
+      svg: '<svg class="ph-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l7.6 4.4v8.8L12 20.8l-7.6-4.4V7.6z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><path d="M12 12l7.6-4.4M12 12L4.4 7.6M12 12v8.8" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/></svg>',
+    },
+  ];
+  const PRESET_BY_ID = new Map(PRESET_ARTWORKS.map((p) => [p.id, p]));
+  const QUICK_EMOJIS = ['🚀', '⚡', '🤖', '🎮', '🎵', '📱', '🖥️', '🧠', '🔧', '🎨', '🌐', '📡'];
+  const SAFE_IMG_DATA_RE = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
+  const MAX_IMG_DATA_LEN = 180000;
+
+  function hashStr(str) {
+    let h = 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return Math.abs(h);
+  }
+
+  function appearanceKeyFor(project, entry) {
+    if (entry && entry.id) return String(entry.id);
+    if (project && project.id) return String(project.id);
+    return '';
+  }
+
+  function inferDefaultAppearance(project, entry) {
+    const idStr = String((entry && entry.id) || (project && project.id) || '').toLowerCase();
+    const nameStr = String((entry && entry.name) || (project && project.name) || '').toLowerCase();
+    const catStr = String((entry && entry.raw && entry.raw.category) || (project && project.category) || '').toLowerCase();
+    const cmdStr = String((entry && entry.command) || '').toLowerCase();
+    const text = `${idStr} ${nameStr} ${catStr} ${cmdStr}`;
+
+    if (/scrcpy|手机|投屏|android|phone|adb/.test(text)) return { kind: 'preset', presetId: 'phone', color: 'cyan' };
+    if (/bridge|副屏|桥接/.test(text)) return { kind: 'preset', presetId: 'bridge', color: 'orange' };
+    if (/xiaozhi|esp32|iot|硬件|小智/.test(text)) return { kind: 'preset', presetId: 'chip', color: 'amber' };
+    if (/ditto|talkinghead|数字人|avatar|whisper/.test(text)) return { kind: 'preset', presetId: 'avatar-ai', color: 'violet' };
+    if (/osu|beatmap|音游|节拍/.test(text)) return { kind: 'preset', presetId: 'rhythm', color: 'rose' };
+    if (/live2d|spine|画板|立绘|studio/.test(text)) return { kind: 'preset', presetId: 'canvas', color: 'coral' };
+    if (/agy|runner|跑批|批处理|queue|worker/.test(text)) return { kind: 'preset', presetId: 'bolt', color: 'indigo' };
+    if (/kirahud|hud|voice|语音|伴侣|tts|asr/.test(text)) return { kind: 'preset', presetId: 'voice', color: 'emerald' };
+    if (/postgres|mysql|mongo|redis|sql|db|database/.test(text)) return { kind: 'preset', presetId: 'database', color: 'indigo' };
+    if (/game|unity|godot|steam/.test(text)) return { kind: 'preset', presetId: 'gamepad', color: 'rose' };
+    if (/music|audio|player|音频/.test(text)) return { kind: 'preset', presetId: 'music', color: 'violet' };
+    if (/vite|next|nuxt|web|frontend|admin|html|dashboard/.test(text)) return { kind: 'preset', presetId: 'globe', color: 'sky' };
+    if (/uvicorn|fastapi|server|api|node|python|cargo|go run/.test(text)) return { kind: 'preset', presetId: 'terminal', color: 'slate' };
+
+    const tone = BADGE_TONES[hashStr(nameStr || idStr) % BADGE_TONES.length].id;
+    return { kind: 'preset', presetId: 'cube', color: tone };
+  }
+
+  function resolveAppearance(project, entry) {
+    const fallback = inferDefaultAppearance(project, entry);
+    const map = (state.hub && state.hub.appearances && typeof state.hub.appearances === 'object') ? state.hub.appearances : {};
+    const entryKey = entry && entry.id ? String(entry.id) : '';
+    const projKey = project && project.id ? String(project.id) : '';
+    const saved = (entryKey && map[entryKey]) || (projKey && map[projKey]) || null;
+    if (!saved || typeof saved !== 'object') return fallback;
+
+    const color = BADGE_TONE_IDS.has(saved.color) ? saved.color : fallback.color;
+    if (saved.kind === 'image' && typeof saved.imageData === 'string' && saved.imageData.length <= MAX_IMG_DATA_LEN && SAFE_IMG_DATA_RE.test(saved.imageData)) {
+      return { kind: 'image', imageData: saved.imageData, color };
+    }
+    if (saved.kind === 'emoji' && typeof saved.emoji === 'string' && saved.emoji.trim()) {
+      return { kind: 'emoji', emoji: saved.emoji.trim().slice(0, 12), color };
+    }
+    if (saved.kind === 'preset' && PRESET_BY_ID.has(saved.presetId)) {
+      return { kind: 'preset', presetId: saved.presetId, color };
+    }
+    return { ...fallback, color };
+  }
+
+  function renderBadgeInner(app) {
+    if (app.kind === 'image' && app.imageData) {
+      return `<img class="ph-badge-img" src="${esc(app.imageData)}" alt="" draggable="false">`;
+    }
+    if (app.kind === 'emoji' && app.emoji) {
+      return `<span class="ph-badge-emoji" aria-hidden="true">${esc(app.emoji)}</span>`;
+    }
+    const art = PRESET_BY_ID.get(app.presetId) || PRESET_BY_ID.get('cube');
+    return art.svg;
+  }
+
+  function renderBadgeHtml(project, entry, size = 'lg', statusKey = '') {
+    const app = resolveAppearance(project, entry);
+    const toneAttr = BADGE_TONE_IDS.has(app.color) ? app.color : 'sky';
+    const isImg = app.kind === 'image' && Boolean(app.imageData);
+    return `<span class="ph-badge ph-badge-${size} ${isImg ? 'is-img' : ''} ${statusKey ? esc(statusKey) : ''}" data-ph-tone="${esc(toneAttr)}" aria-hidden="true">${renderBadgeInner(app)}</span>`;
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function resizeImageFileToDataUrl(file, maxDim = 128) {
+    if (!file) throw new Error('未选择图片');
+    if (file.size > 5 * 1024 * 1024) throw new Error('图片体积不能超过 5 MB');
+    const rawUrl = await readFileAsDataUrl(file);
+    if (/^data:image\/svg\+xml;base64,/i.test(rawUrl)) {
+      if (rawUrl.length > MAX_IMG_DATA_LEN) throw new Error('SVG 图片体积过大，请换用更小的文件');
+      return rawUrl;
+    }
+    if (typeof Image === 'undefined' || typeof document === 'undefined') {
+      if (SAFE_IMG_DATA_RE.test(rawUrl) && rawUrl.length <= MAX_IMG_DATA_LEN) return rawUrl;
+      throw new Error('不支持的图片格式或体积过大');
+    }
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('无法解析该图片'));
+        el.src = rawUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = maxDim;
+      canvas.height = maxDim;
+      const ctx = canvas.getContext && canvas.getContext('2d');
+      if (!ctx || !img.naturalWidth || !img.naturalHeight) {
+        if (SAFE_IMG_DATA_RE.test(rawUrl) && rawUrl.length <= MAX_IMG_DATA_LEN) return rawUrl;
+        throw new Error('浏览器不支持缩放该图片');
+      }
+      const iw = img.naturalWidth;
+      const ih = img.naturalHeight;
+      const side = Math.min(iw, ih);
+      const sx = (iw - side) / 2;
+      const sy = (ih - side) / 2;
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, maxDim, maxDim);
+      let out = canvas.toDataURL('image/webp', 0.88);
+      if (!/^data:image\/webp;base64,/.test(out) || out.length > MAX_IMG_DATA_LEN) {
+        out = canvas.toDataURL('image/png');
+      }
+      if (!SAFE_IMG_DATA_RE.test(out) || out.length > MAX_IMG_DATA_LEN) {
+        out = canvas.toDataURL('image/jpeg', 0.84);
+      }
+      if (!SAFE_IMG_DATA_RE.test(out) || out.length > MAX_IMG_DATA_LEN) {
+        throw new Error('压缩后图片仍过大，请换一张');
+      }
+      return out;
+    } catch (err) {
+      if (SAFE_IMG_DATA_RE.test(rawUrl) && rawUrl.length <= MAX_IMG_DATA_LEN) return rawUrl;
+      throw err;
+    }
   }
 
   const state = {
@@ -57,7 +298,7 @@ const ProjectHub = (() => {
     layoutMode: readSavedLayout(), // 'list' | 'cards'
     drawerOpen: false,
     drawerExpanded: false,
-    scope: 'all', // 'all' | 'running' | 'groups'
+    scope: 'all', // 'all' | 'running'
     query: '',
     selectedId: null,
     selectedEntryId: null,
@@ -79,6 +320,7 @@ const ProjectHub = (() => {
       excludeRules: ['node_modules', '.git', 'target', '.venv', 'dist'],
       projects: [],
       groups: [],
+      appearances: {},
       updatedAt: 0,
     },
     launchCfg: { apiOrigins: [], entries: [], keepOnExit: true },
@@ -288,21 +530,32 @@ const ProjectHub = (() => {
   }
 
   /* ---------- Unified Project Data Layer ---------- */
+  function isDeepProjectPath(pNorm) {
+    return String(pNorm || '').split('/').filter(Boolean).length >= 2;
+  }
+
   function hubMatchesLaunchEntry(project, entry) {
     if (!project || !entry) return false;
     if (entry.projectId && entry.projectId === project.id) return true;
     const pNorm = normPath(project.path);
     const cNorm = normPath(entry.cwd);
     if (!pNorm || !cNorm) return false;
-    return cNorm === pNorm || cNorm.startsWith(pNorm + '/');
+    if (cNorm === pNorm) return true;
+    if (!isDeepProjectPath(pNorm) || !cNorm.startsWith(pNorm + '/')) return false;
+    const hubProjects = Array.isArray(state.hub.projects) ? state.hub.projects : [];
+    const hasDeeper = hubProjects.some((other) => {
+      if (!other || other.id === project.id) return false;
+      const oNorm = normPath(other.path);
+      return oNorm && oNorm.length > pNorm.length && isDeepProjectPath(oNorm) && (cNorm === oNorm || cNorm.startsWith(oNorm + '/'));
+    });
+    return !hasDeeper;
   }
 
   function getAllProjects() {
     const hubProjects = Array.isArray(state.hub.projects) ? state.hub.projects : [];
-    const seenPaths = new Set(hubProjects.map((p) => normPath(p.path)).filter(Boolean));
     const result = [...hubProjects];
 
-    // 1. Merge unmatched launch.json entries (keep note empty, never dump raw command!)
+    // Merge unmatched launch.json entries (keep note empty, never dump raw command or open IDE folders)
     const unmatchedByKey = new Map();
     for (const entry of state.launchCfg.entries) {
       if (!entry || !entry.id) continue;
@@ -315,36 +568,16 @@ const ProjectHub = (() => {
     for (const [key, list] of unmatchedByKey.entries()) {
       const first = list[0];
       const cwd = first.cwd || '';
-      const cNorm = normPath(cwd);
-      if (cNorm) seenPaths.add(cNorm);
       result.push({
         id: `launch:${key}`,
         name: list.length === 1 ? (first.name || baseNameOfPath(cwd) || '未命名服务') : (baseNameOfPath(cwd) || first.name || '未命名服务'),
         path: cwd,
         note: '',
-        category: String(first.category || '').trim() || '独立服务',
+        category: String(first.category || '').trim() || '未分类',
         stacks: [],
         candidates: [],
         isFromLaunchOnly: true,
         launchEntryIds: list.map((e) => e.id),
-      });
-    }
-
-    // 2. Auto-surface already-opened KiraKira dev projects
-    const openPaths = (APP() && typeof APP().getDevProjects === 'function') ? (APP().getDevProjects() || []) : [];
-    for (const rawPath of openPaths) {
-      const pNorm = normPath(rawPath);
-      if (!pNorm || seenPaths.has(pNorm)) continue;
-      seenPaths.add(pNorm);
-      result.push({
-        id: `open:${pNorm}`,
-        name: baseNameOfPath(rawPath),
-        path: rawPath,
-        note: '当前已打开项目',
-        category: '已打开',
-        stacks: [],
-        candidates: [],
-        isFromOpenProject: true,
       });
     }
 
@@ -508,14 +741,118 @@ const ProjectHub = (() => {
   function projectSubtitle(p, st) {
     if (!p) return '';
     if (p.note) return String(p.note).trim();
-    const stackText = Array.isArray(p.stacks) && p.stacks.length ? p.stacks[0] : '';
-    if (st && st.key === 'unconfigured') return `${stackText ? `${stackText} · ` : ''}未配置启动`;
+    if (st && st.key === 'unconfigured') return '未配置启动';
     if (st && st.key === 'ext') return '外部进程占用';
-    if (stackText) return stackText;
-    const cat = String(p.category || '').trim();
-    if (cat) return cat;
-    const primaryCwd = (st && st.entry && st.entry.cwd) || p.path || '';
-    return shortCwdLabel(primaryCwd) || '';
+    return '';
+  }
+
+  function categoryOfProject(p) {
+    const entries = entriesForProject(p);
+    const entryCat = entries.map((e) => String((e.raw && e.raw.category) || '').trim()).find(Boolean);
+    if (entryCat) return entryCat;
+    const projCat = String((p && p.category) || '').trim();
+    if (projCat) return projCat;
+    return '未分类';
+  }
+
+  function allKnownCategories() {
+    const set = new Set();
+    for (const g of state.hub.groups || []) {
+      const name = String((g && g.name) || '').trim();
+      if (name) set.add(name);
+    }
+    for (const e of state.launchCfg.entries || []) {
+      const cat = String((e && e.category) || '').trim();
+      if (cat) set.add(cat);
+    }
+    for (const p of state.hub.projects || []) {
+      const cat = String((p && p.category) || '').trim();
+      if (cat) set.add(cat);
+    }
+    return Array.from(set);
+  }
+
+  function buildUnifiedSections(projectList) {
+    const list = Array.isArray(projectList) ? projectList : visibleProjects();
+    const isRunningScope = state.scope === 'running';
+    const byId = new Map(list.map((p) => [p.id, p]));
+    const assignedProjIds = new Set();
+    const sections = [];
+    const customByName = new Map();
+
+    // 1. Custom groups from hub.groups (include both entry members and project members)
+    for (const g of state.hub.groups || []) {
+      const name = String((g && g.name) || '').trim();
+      if (!name) continue;
+      const members = groupMembers(g);
+      const projSeen = new Set();
+      const projects = [];
+      for (const m of members) {
+        if (m.project && byId.has(m.project.id) && !projSeen.has(m.project.id)) {
+          projSeen.add(m.project.id);
+          assignedProjIds.add(m.project.id);
+          projects.push(byId.get(m.project.id));
+        }
+      }
+      if (Array.isArray(g.members)) {
+        for (const pid of g.members) {
+          if (byId.has(pid) && !projSeen.has(pid)) {
+            projSeen.add(pid);
+            assignedProjIds.add(pid);
+            projects.push(byId.get(pid));
+          }
+        }
+      }
+      const sec = {
+        id: g.id,
+        name,
+        isCustom: true,
+        groupRef: g,
+        projects,
+        entries: members.map((m) => m.entry),
+        runningCount: members.filter((m) => m.entry.status === 'running' || m.entry.status === 'starting').length,
+      };
+      sections.push(sec);
+      customByName.set(name, sec);
+    }
+
+    // 2. Remaining projects grouped by launch.json category / project.category
+    for (const p of list) {
+      if (assignedProjIds.has(p.id)) continue;
+      const cat = categoryOfProject(p);
+      let sec = customByName.get(cat);
+      if (!sec) {
+        sec = {
+          id: `cat:${cat}`,
+          name: cat,
+          isCustom: false,
+          groupRef: null,
+          projects: [],
+          entries: [],
+          runningCount: 0,
+        };
+        customByName.set(cat, sec);
+        sections.push(sec);
+      }
+      if (!sec.projects.some((x) => x.id === p.id)) {
+        sec.projects.push(p);
+        const ents = entriesForProject(p);
+        for (const e of ents) {
+          if (!sec.entries.some((x) => x.id === e.id)) {
+            sec.entries.push(e);
+            if (e.status === 'running' || e.status === 'starting') sec.runningCount += 1;
+          }
+        }
+      }
+    }
+
+    // Keep ordering consistent and hide empty sections under running/search filters
+    const hasQuery = Boolean(state.query.trim());
+    return sections.filter((s) => {
+      if (isRunningScope) return s.projects.length > 0;
+      if (hasQuery) return s.projects.length > 0 || s.name.toLowerCase().includes(state.query.trim().toLowerCase());
+      return s.isCustom || s.projects.length > 0;
+    });
   }
 
   function updateStripBadge() {
@@ -564,9 +901,8 @@ const ProjectHub = (() => {
     return orderedProjects().filter((p) => {
       const st = projectStatus(p);
       if (state.scope === 'running' && st.key !== 'run' && st.key !== 'ext' && st.key !== 'starting') return false;
-      if (!q) return true;
       const hay = [
-        p.name, p.note, p.path, ...(Array.isArray(p.stacks) ? p.stacks : []),
+        p.name, p.note, p.path, categoryOfProject(p), ...(Array.isArray(p.stacks) ? p.stacks : []),
         ...st.entries.flatMap((e) => [e.name, e.command, String(e.port || '')]),
       ].join(' ').toLowerCase();
       return hay.includes(q);
@@ -692,6 +1028,7 @@ const ProjectHub = (() => {
               excludeRules: Array.isArray(data.excludeRules) ? data.excludeRules : ['node_modules', '.git', 'target', '.venv', 'dist'],
               projects: Array.isArray(data.projects) ? data.projects : [],
               groups: Array.isArray(data.groups) ? data.groups : [],
+              appearances: (data.appearances && typeof data.appearances === 'object' && !Array.isArray(data.appearances)) ? data.appearances : {},
               updatedAt: Number(data.updatedAt || 0),
             };
           }
@@ -784,29 +1121,39 @@ const ProjectHub = (() => {
     await startEntry(entry);
   }
 
-  async function startGroup(group) {
-    const members = groupMembers(group);
-    for (const m of members) {
-      if (m.entry.status !== 'running') await startEntry(m.entry);
+  async function startSection(sec) {
+    if (!sec) return;
+    for (const e of sec.entries || []) {
+      if (e.status !== 'running') await startEntry(e);
     }
   }
 
-  async function stopGroup(group) {
-    const members = groupMembers(group);
+  async function stopSection(sec) {
+    if (!sec) return;
     let stopped = 0;
     let skipped = 0;
-    for (const m of members) {
-      if (m.entry.status !== 'running') continue;
-      if (m.entry.ownership === 'external') {
+    for (const e of sec.entries || []) {
+      if (e.status !== 'running') continue;
+      if (e.ownership === 'external') {
         skipped += 1;
         continue;
       }
-      const ok = await stopOwnedEntry(m.entry);
+      const ok = await stopOwnedEntry(e);
       if (ok) stopped += 1;
     }
     if (skipped > 0) {
       showToast(`已停止 ${stopped} 项，跳过 ${skipped} 项外部进程`, 'warn');
     }
+  }
+
+  async function startGroup(group) {
+    const members = groupMembers(group);
+    await startSection({ entries: members.map((m) => m.entry) });
+  }
+
+  async function stopGroup(group) {
+    const members = groupMembers(group);
+    await stopSection({ entries: members.map((m) => m.entry) });
   }
 
   async function adoptCandidate(project, idx, startNow = false) {
@@ -918,13 +1265,7 @@ const ProjectHub = (() => {
   }
 
   function ensureValidGroupSelection() {
-    if (state.scope !== 'groups') return;
-    if (state.selectedEntryId && groupOfEntry(state.selectedEntryId)) return;
-    const first = firstGroupMember();
-    if (first && first.project) {
-      state.selectedId = first.project.id;
-      state.selectedEntryId = first.entry.id;
-    }
+    if (state.scope !== 'running') state.scope = 'all';
   }
 
   function selectProject(projId, opts = {}) {
@@ -982,25 +1323,25 @@ const ProjectHub = (() => {
           <div class="ph-nav-search-row">
             <div class="ph-search-box">
               ${ICONS.search}
-              <input id="ph-search" class="ph-search-input" type="text" placeholder="搜索项目…" autocomplete="off">
+              <input id="ph-search" class="ph-search-input" type="text" placeholder="搜索服务…" autocomplete="off">
               <span id="ph-search-kbd" class="ph-kbd-hint">/</span>
               <button id="ph-search-clear" class="ph-search-clear" type="button" title="清空搜索" aria-label="清空搜索" hidden>${ICONS.close}</button>
             </div>
             <div class="ph-view-switch" role="group" aria-label="视图切换">
-              <button id="ph-mode-list" class="ph-view-switch-btn active" type="button" title="双栏列表" aria-label="双栏列表">${ICONS.listIcon}</button>
-              <button id="ph-mode-cards" class="ph-view-switch-btn" type="button" title="卡片总览" aria-label="卡片总览">${ICONS.gridIcon}</button>
+              <button id="ph-mode-list" class="ph-view-switch-btn" type="button" title="双栏列表" aria-label="双栏列表">${ICONS.listIcon}</button>
+              <button id="ph-mode-cards" class="ph-view-switch-btn active" type="button" title="卡片总览" aria-label="卡片总览">${ICONS.gridIcon}</button>
             </div>
           </div>
           <div class="ph-segmented" role="tablist" aria-label="列表筛选">
             <button class="ph-seg-btn active" type="button" role="tab" data-ph-scope="all">全部</button>
             <button class="ph-seg-btn" type="button" role="tab" data-ph-scope="running">运行中</button>
-            <button class="ph-seg-btn" type="button" role="tab" data-ph-scope="groups">项目组</button>
           </div>
         </div>
         <div id="ph-nav-scroll" class="ph-nav-scroll"></div>
         <div class="ph-nav-footer">
-          <button id="ph-btn-scan-settings" class="ph-nav-foot-btn" type="button" title="管理扫描目录与后台设置">${ICONS.folder}<span>添加目录</span></button>
-          <button id="ph-btn-add-service" class="ph-nav-foot-btn" type="button" title="新建服务">${ICONS.plus}<span>新建服务</span></button>
+          <button id="ph-btn-scan-settings" class="ph-nav-foot-btn" type="button" title="导入目录或当前已打开的项目">${ICONS.folder}<span>导入目录</span></button>
+          <button id="ph-btn-new-group-nav" class="ph-nav-foot-btn" type="button" title="新建分组">${ICONS.plus}<span>分组</span></button>
+          <button id="ph-btn-add-service" class="ph-nav-foot-btn ph-nav-foot-primary" type="button" title="新建服务">${ICONS.plus}<span>新建服务</span></button>
         </div>
       </aside>
       <main id="ph-main-island" class="ph-main-island"></main>`;
@@ -1019,22 +1360,17 @@ const ProjectHub = (() => {
     $('ph-mode-cards')?.addEventListener('click', () => setLayoutMode('cards'));
     root.querySelectorAll('[data-ph-scope]').forEach((b) => {
       b.addEventListener('click', () => {
-        state.scope = b.dataset.phScope;
-        ensureValidGroupSelection();
+        state.scope = b.dataset.phScope === 'running' ? 'running' : 'all';
         renderAll();
-        if (state.scope === 'groups' && state.selectedEntryId) {
-          refreshLogsFor(state.selectedEntryId).then(() => {
-            if (state.visible && state.layoutMode === 'list') renderMain();
-          });
-        }
       });
     });
     $('ph-btn-scan-settings')?.addEventListener('click', openRootsModal);
+    $('ph-btn-new-group-nav')?.addEventListener('click', () => openGroupModal(null));
     $('ph-btn-add-service')?.addEventListener('click', () => openNewServiceModal(null));
     state.shellBuilt = true;
   }
 
-  /* ---------- Render Left Flat Unified List ---------- */
+  /* ---------- Render Left Unified Grouped List ---------- */
   function renderNav() {
     const navIsland = $('ph-nav-island');
     if (navIsland) navIsland.hidden = state.layoutMode === 'cards';
@@ -1057,95 +1393,13 @@ const ProjectHub = (() => {
 
     const scroll = $('ph-nav-scroll');
     if (!scroll) return;
-    const q = state.query.trim().toLowerCase();
-
-    if (state.scope === 'groups') {
-      const groups = state.hub.groups;
-      let html = groups.map((g) => {
-        const allMembers = groupMembers(g);
-        const members = q ? allMembers.filter((m) => (
-          String(g.name || '').toLowerCase().includes(q) ||
-          groupMemberLabel(m).toLowerCase().includes(q) ||
-          String(m.entry.command || '').toLowerCase().includes(q) ||
-          String(m.entry.port || '').includes(q)
-        )) : allMembers;
-        if (q && !members.length && !String(g.name || '').toLowerCase().includes(q)) return '';
-        const run = allMembers.filter((m) => m.entry.status === 'running' || m.entry.status === 'starting').length;
-        const collapsed = state.collapsedGroups.has(g.id);
-        return `<div class="ph-tree-group ${collapsed ? 'collapsed' : ''}">
-          <div class="ph-tree-group-head" data-ph-toggle-grp="${esc(g.id)}">
-            <span class="ph-tree-chev">${ICONS.chevDown}</span>
-            <span class="ph-tree-group-name">${esc(g.name)}</span>
-            <span class="ph-tree-group-cnt ph-tnum ${run > 0 ? 'run' : ''}">${run}/${allMembers.length}</span>
-            <span class="ph-tree-group-acts">
-              <button class="ph-tree-mini-btn play" type="button" data-ph-grp-start="${esc(g.id)}" title="全部启动" aria-label="全部启动">${ICONS.play}</button>
-              <button class="ph-tree-mini-btn stop" type="button" data-ph-grp-stop="${esc(g.id)}" title="全部停止" aria-label="全部停止">${ICONS.stop}</button>
-              <button class="ph-tree-mini-btn" type="button" data-ph-grp-edit="${esc(g.id)}" title="编辑项目组" aria-label="编辑项目组">${ICONS.edit}</button>
-            </span>
-          </div>
-          <div class="ph-tree-children">
-            ${members.length ? members.map((m) => {
-              const isExt = m.entry.status === 'running' && m.entry.ownership === 'external';
-              const cls = m.entry.status === 'running' ? (isExt ? 'ext' : 'run') : m.entry.status === 'exited' ? 'err' : 'idle';
-              const active = state.selectedEntryId === m.entry.id;
-              return `<div class="ph-tree-child ${active ? 'active' : ''}" role="button" tabindex="0" data-ph-pick-member="${esc(m.project ? m.project.id : '')}|${esc(m.entry.id)}">
-                <span class="ph-status-dot ${cls}"></span>
-                <span class="ph-tree-child-name">${esc(groupMemberLabel(m))}</span>
-                ${m.entry.port ? `<span class="ph-nav-port ph-tnum ${cls}">:${m.entry.port}</span>` : ''}
-              </div>`;
-            }).join('') : '<div class="ph-tree-empty">暂无成员服务</div>'}
-          </div>
-        </div>`;
-      }).filter(Boolean).join('');
-      if (!groups.length || !html) {
-        html = `<div class="ph-nav-empty">${q ? '没有匹配的项目组' : '暂无项目组'}</div>`;
-      }
-      html += `<button id="ph-btn-new-group" class="ph-new-group-btn" type="button">${ICONS.plus}<span>新建项目组</span></button>`;
-      scroll.innerHTML = html;
-
-      scroll.querySelectorAll('[data-ph-toggle-grp]').forEach((el) => {
-        el.addEventListener('click', (ev) => {
-          if (ev.target.closest('[data-ph-grp-start],[data-ph-grp-stop],[data-ph-grp-edit]')) return;
-          const gid = el.dataset.phToggleGrp;
-          if (state.collapsedGroups.has(gid)) state.collapsedGroups.delete(gid);
-          else state.collapsedGroups.add(gid);
-          renderNav();
-        });
-      });
-      scroll.querySelectorAll('[data-ph-grp-start]').forEach((b) => b.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const g = state.hub.groups.find((x) => x.id === b.dataset.phGrpStart);
-        if (g) startGroup(g);
-      }));
-      scroll.querySelectorAll('[data-ph-grp-stop]').forEach((b) => b.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const g = state.hub.groups.find((x) => x.id === b.dataset.phGrpStop);
-        if (g) stopGroup(g);
-      }));
-      scroll.querySelectorAll('[data-ph-grp-edit]').forEach((b) => b.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const g = state.hub.groups.find((x) => x.id === b.dataset.phGrpEdit);
-        if (g) openGroupModal(g);
-      }));
-      scroll.querySelectorAll('[data-ph-pick-member]').forEach((el) => {
-        const pick = () => {
-          const [pid, eid] = el.dataset.phPickMember.split('|');
-          const hit = findEntryById(eid);
-          const targetPid = pid || (hit && hit.project && hit.project.id) || '';
-          if (targetPid) selectProject(targetPid, { entryId: eid });
-        };
-        el.addEventListener('click', pick);
-        el.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); }
-        });
-      });
-      $('ph-btn-new-group')?.addEventListener('click', () => openGroupModal(null));
-      return;
-    }
-
     const items = visibleProjects();
-    if (!items.length) {
-      const msg = state.scope === 'running' ? '当前没有运行中的服务' : (state.query ? '没有匹配的项目' : '尚未发现项目，可点击下方「添加目录」');
+    const sections = buildUnifiedSections(items);
+
+    if (!sections.length) {
+      const msg = state.scope === 'running'
+        ? '当前没有运行中的服务'
+        : (state.query ? '没有匹配的服务' : '尚未配置服务，可点击下方「新建服务」或「导入目录」');
       scroll.innerHTML = `<div class="ph-nav-empty">
         <span>${msg}</span>
         ${state.query ? '<button id="ph-empty-clear-btn" class="ph-btn ph-btn-subtle ph-btn-sm" type="button">清空筛选</button>' : ''}
@@ -1154,41 +1408,85 @@ const ProjectHub = (() => {
       return;
     }
 
-    scroll.innerHTML = items.map((p) => {
-      const st = projectStatus(p);
-      const active = state.selectedId === p.id;
-      const kb = state.kbId === p.id;
-      const primary = st.entry;
-      const runCnt = st.entries.filter((e) => e.status === 'running' || e.status === 'starting').length;
-      const rightText = st.entries.length > 1 ? `${runCnt}/${st.entries.length}` : (st.port ? `:${st.port}` : '');
-      const subLine = projectSubtitle(p, st);
-
-      let quick = '';
-      if (primary) {
-        if (primary.status === 'running' && primary.ownership === 'owned') {
-          quick = `<button class="ph-row-hover-act stop" type="button" data-ph-quick-stop="${esc(primary.id)}" title="停止">${ICONS.stop}</button>`;
-        } else if (primary.status === 'running' && primary.ownership === 'external') {
-          quick = `<button class="ph-row-hover-act view" type="button" data-ph-quick-view="${esc(p.id)}" title="查看外部进程">查看</button>`;
-        } else {
-          quick = `<button class="ph-row-hover-act play" type="button" data-ph-quick-start="${esc(primary.id)}" title="启动">${ICONS.play}</button>`;
-        }
-      }
-
-      return `<div class="ph-nav-item ${active ? 'active' : ''} ${kb ? 'ph-kb-focus' : ''} ${st.key} ${primary ? 'has-quick' : ''}" role="button" tabindex="0" data-ph-nav-proj="${esc(p.id)}">
-        <span class="ph-status-dot ${st.key}"></span>
-        <span class="ph-nav-item-body">
-          <span class="ph-nav-item-top">
-            <span class="ph-nav-item-title">${esc(p.name)}</span>
-            <span class="ph-nav-item-right">
-              ${rightText ? `<span class="ph-nav-port ph-tnum">${esc(rightText)}</span>` : ''}
-              ${quick}
-            </span>
+    const sectionMap = new Map(sections.map((s) => [s.id, s]));
+    scroll.innerHTML = sections.map((sec) => {
+      const collapsed = state.collapsedGroups.has(sec.id);
+      const totalCnt = sec.entries.length || sec.projects.length;
+      return `<div class="ph-tree-group ${collapsed ? 'collapsed' : ''}">
+        <div class="ph-tree-group-head" data-ph-toggle-grp="${esc(sec.id)}">
+          <span class="ph-tree-chev">${ICONS.chevDown}</span>
+          <span class="ph-tree-group-name">${esc(sec.name)}</span>
+          <span class="ph-tree-group-cnt ph-tnum ${sec.runningCount > 0 ? 'run' : ''}">${sec.runningCount}/${totalCnt}</span>
+          <span class="ph-tree-group-acts">
+            ${sec.entries.length ? `<button class="ph-tree-mini-btn play" type="button" data-ph-sec-start="${esc(sec.id)}" title="全部启动" aria-label="全部启动">${ICONS.play}</button>` : ''}
+            ${sec.entries.length ? `<button class="ph-tree-mini-btn stop" type="button" data-ph-sec-stop="${esc(sec.id)}" title="全部停止" aria-label="全部停止">${ICONS.stop}</button>` : ''}
+            <button class="ph-tree-mini-btn" type="button" data-ph-sec-edit="${esc(sec.id)}" title="编辑分组" aria-label="编辑分组">${ICONS.edit}</button>
           </span>
-          ${subLine ? `<span class="ph-nav-item-sub">${esc(subLine)}</span>` : ''}
-        </span>
+        </div>
+        <div class="ph-tree-children">
+          ${sec.projects.length ? sec.projects.map((p) => {
+            const st = projectStatus(p);
+            const active = state.selectedId === p.id;
+            const kb = state.kbId === p.id;
+            const primary = st.entry;
+            const runCnt = st.entries.filter((e) => e.status === 'running' || e.status === 'starting').length;
+            const rightText = st.entries.length > 1 ? `${runCnt}/${st.entries.length}` : (st.port ? `:${st.port}` : '');
+            const subLine = projectSubtitle(p, st);
+
+            let quick = '';
+            if (primary) {
+              if (primary.status === 'running' && primary.ownership === 'owned') {
+                quick = `<button class="ph-row-hover-act stop" type="button" data-ph-quick-stop="${esc(primary.id)}" title="停止">${ICONS.stop}</button>`;
+              } else if (primary.status === 'running' && primary.ownership === 'external') {
+                quick = `<button class="ph-row-hover-act view" type="button" data-ph-quick-view="${esc(p.id)}" title="查看外部进程">查看</button>`;
+              } else {
+                quick = `<button class="ph-row-hover-act play" type="button" data-ph-quick-start="${esc(primary.id)}" title="启动">${ICONS.play}</button>`;
+              }
+            }
+
+            return `<div class="ph-nav-item ${active ? 'active' : ''} ${kb ? 'ph-kb-focus' : ''} ${st.key} ${primary ? 'has-quick' : ''}" role="button" tabindex="0" data-ph-nav-proj="${esc(p.id)}">
+              ${renderBadgeHtml(p, primary, 'sm', st.key)}
+              <span class="ph-nav-item-body">
+                <span class="ph-nav-item-top">
+                  <span class="ph-nav-item-title">${esc(p.name)}</span>
+                  <span class="ph-nav-item-right">
+                    <span class="ph-status-dot ${st.key}"></span>
+                    ${rightText ? `<span class="ph-nav-port ph-tnum">${esc(rightText)}</span>` : ''}
+                    ${quick}
+                  </span>
+                </span>
+                ${subLine ? `<span class="ph-nav-item-sub">${esc(subLine)}</span>` : ''}
+              </span>
+            </div>`;
+          }).join('') : '<div class="ph-tree-empty">暂无成员服务</div>'}
+        </div>
       </div>`;
     }).join('');
 
+    scroll.querySelectorAll('[data-ph-toggle-grp]').forEach((el) => {
+      el.addEventListener('click', (ev) => {
+        if (ev.target.closest('[data-ph-sec-start],[data-ph-sec-stop],[data-ph-sec-edit]')) return;
+        const gid = el.dataset.phToggleGrp;
+        if (state.collapsedGroups.has(gid)) state.collapsedGroups.delete(gid);
+        else state.collapsedGroups.add(gid);
+        renderNav();
+      });
+    });
+    scroll.querySelectorAll('[data-ph-sec-start]').forEach((b) => b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const sec = sectionMap.get(b.dataset.phSecStart);
+      if (sec) startSection(sec);
+    }));
+    scroll.querySelectorAll('[data-ph-sec-stop]').forEach((b) => b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const sec = sectionMap.get(b.dataset.phSecStop);
+      if (sec) stopSection(sec);
+    }));
+    scroll.querySelectorAll('[data-ph-sec-edit]').forEach((b) => b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const sec = sectionMap.get(b.dataset.phSecEdit);
+      if (sec) openGroupModal(sec);
+    }));
     scroll.querySelectorAll('[data-ph-nav-proj]').forEach((el) => {
       el.addEventListener('click', (ev) => {
         if (ev.target.closest('[data-ph-quick-start],[data-ph-quick-stop],[data-ph-quick-view]')) return;
@@ -1279,7 +1577,8 @@ const ProjectHub = (() => {
     if (entry) state.selectedEntryId = entry.id;
     const isExt = entry ? (entry.status === 'running' && entry.ownership === 'external') : Boolean(st.extPort);
     const smCls = isDrawer ? ' ph-btn-sm' : '';
-    const grpTag = (!isDrawer && state.scope === 'groups' && entry) ? groupOfEntry(entry.id) : null;
+    const grpTagName = !isDrawer ? categoryOfProject(p) : '';
+    const grpTag = grpTagName && grpTagName !== '未分类' ? { name: grpTagName } : null;
 
     let actions = '';
     if (entry) {
@@ -1313,18 +1612,18 @@ const ProjectHub = (() => {
 
     const noteHtml = state.editingNote
       ? `<input id="ph-note-input" class="ph-note-input" value="${esc(p.note || '')}" placeholder="输入备注，回车保存">`
-      : `<button id="ph-note-btn" class="ph-note-btn ${p.note ? '' : 'empty'}" type="button" title="点击编辑备注">${p.note ? esc(p.note) : '点击添加备注…'}</button>`;
+      : (p.note ? `<button id="ph-note-btn" class="ph-note-btn" type="button" title="点击编辑备注">${esc(p.note)}</button>` : '');
 
-    const row2 = [noteHtml];
+    const compactMetaBtns = [];
     if (entry && entry.command) {
       const copied = state.copyFeedback === 'cmd';
-      row2.push('<span class="ph-row-sep">·</span>');
-      row2.push(`<button id="ph-act-copy-cmd" class="ph-cmd-chip ${copied ? 'copied' : ''}" type="button" title="点击复制启动命令"><span>${esc(entry.command)}</span>${copied ? ICONS.check : ICONS.copy}</button>`);
+      compactMetaBtns.push(`<button id="ph-act-copy-cmd" class="ph-icon-btn ${copied ? 'copied' : ''}" type="button" title="复制启动命令：${esc(entry.command)}" aria-label="复制启动命令">${copied ? ICONS.check : ICONS.term}</button>`);
     }
     if (p.path) {
       const copied = state.copyFeedback === 'path';
-      row2.push(`<button id="ph-act-copy-path" class="ph-icon-btn ${copied ? 'copied' : ''}" type="button" title="复制路径：${esc(p.path)}">${copied ? ICONS.check : ICONS.copy}</button>`);
+      compactMetaBtns.push(`<button id="ph-act-copy-path" class="ph-icon-btn ${copied ? 'copied' : ''}" type="button" title="复制目录路径：${esc(p.path)}" aria-label="复制目录路径">${copied ? ICONS.check : ICONS.copy}</button>`);
     }
+    const showRow2 = Boolean(state.editingNote || p.note);
 
     const multiBar = (entry && st.entries.length > 1) ? `<div class="ph-multi-svc-bar">
       ${st.entries.map((e) => `<button class="ph-svc-chip ${e.id === entry.id ? 'active' : ''}" type="button" data-ph-pick-entry="${esc(e.id)}">
@@ -1401,16 +1700,20 @@ const ProjectHub = (() => {
         <div class="ph-drawer-head">
           <div class="ph-drawer-row-1">
             <div class="ph-drawer-title-wrap">
-              <h2 class="ph-drawer-title">${esc(p.name)}</h2>
-              <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
+              ${renderBadgeHtml(p, entry, 'md', st.key)}
+              <div class="ph-detail-title-meta">
+                <h2 class="ph-drawer-title">${esc(p.name)}</h2>
+                <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
+              </div>
             </div>
             <div class="ph-drawer-tools-right">
+              ${compactMetaBtns.join('')}
               <button id="ph-drawer-expand" class="ph-icon-btn" type="button" title="${state.drawerExpanded ? '还原宽度' : '放大日志'}" aria-label="${state.drawerExpanded ? '还原宽度' : '放大日志'}">${state.drawerExpanded ? ICONS.shrink : ICONS.expand}</button>
               <button id="ph-drawer-close" class="ph-icon-btn" type="button" title="关闭" aria-label="关闭">${ICONS.close}</button>
             </div>
           </div>
           <div class="ph-drawer-row-2">${actions}</div>
-          <div class="ph-drawer-row-3">${row2.join('')}</div>
+          ${showRow2 ? `<div class="ph-drawer-row-3">${noteHtml}</div>` : ''}
         </div>
         ${multiBar}
         ${extStrip}
@@ -1420,13 +1723,18 @@ const ProjectHub = (() => {
         <div class="ph-compact-header">
           <div class="ph-header-row-1">
             <div class="ph-title-cluster">
-              <h1 class="ph-detail-title">${esc(p.name)}</h1>
-              ${grpTag ? `<span class="ph-detail-group-tag">${esc(grpTag.name)}</span>` : ''}
-              <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
+              ${renderBadgeHtml(p, entry, 'md', st.key)}
+              <div class="ph-detail-title-meta">
+                <h1 class="ph-detail-title">${esc(p.name)}</h1>
+                <div class="ph-detail-sub-row">
+                  <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
+                  ${grpTag ? `<span class="ph-detail-group-tag">${esc(grpTag.name)}</span>` : ''}
+                </div>
+              </div>
             </div>
-            <div class="ph-header-actions">${actions}</div>
+            <div class="ph-header-actions">${compactMetaBtns.join('')}${actions}</div>
           </div>
-          <div class="ph-header-row-2">${row2.join('')}</div>
+          ${showRow2 ? `<div class="ph-header-row-2">${noteHtml}</div>` : ''}
         </div>
         ${multiBar}
         ${extStrip}
@@ -1608,91 +1916,60 @@ const ProjectHub = (() => {
     return pName;
   }
 
-  /* ---------- Render Full-Width Card Grid Mode (Group Sections + Right Slide-In Drawer) ---------- */
+  /* ---------- Render Full-Width Card Grid Mode (Unified Sections + Right Slide-In Drawer) ---------- */
   function renderCardHtmlForProject(p) {
     const st = projectStatus(p);
     const primary = st.entry;
     const runCnt = st.entries.filter((e) => e.status === 'running' || e.status === 'starting').length;
-    const rightText = st.entries.length > 1 ? `${runCnt}/${st.entries.length}` : (st.port ? `:${st.port}` : '');
-    const noteText = projectSubtitle(p, st);
+    const portText = st.entries.length > 1 ? `${runCnt}/${st.entries.length}` : (st.port ? `:${st.port}` : '');
+    const statusLabel = st.key === 'run'
+      ? '运行中'
+      : st.key === 'ext'
+        ? '外部占用'
+        : st.key === 'starting'
+          ? '启动中'
+          : st.key === 'err'
+            ? '已退出'
+            : st.key === 'unconfigured'
+              ? '未配置'
+              : '未运行';
+    const noteText = p.note ? String(p.note).trim() : '';
     const selected = state.drawerOpen && state.selectedId === p.id;
 
-    let leftBtn = '';
+    let leftBtns = '';
     if (!primary && !st.extPort) {
-      leftBtn = `<button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-card-setup="${esc(p.id)}">去配置</button>`;
+      leftBtns = `<button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-card-setup="${esc(p.id)}">去配置</button>`;
     } else if (st.key === 'ext') {
-      leftBtn = `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-ports="1" style="color:var(--ph-warn)">查看端口</button>`;
+      leftBtns = `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-ports="1" style="color:var(--ph-warn)">查看端口</button>`;
     } else if (primary && primary.status === 'running' && primary.ownership === 'owned') {
-      leftBtn = `<button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-stop="${esc(primary.id)}">${ICONS.stop}<span>停止</span></button>`;
+      leftBtns = `<button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-stop="${esc(primary.id)}">${ICONS.stop}<span>停止</span></button>`;
+      if (primary.url) {
+        leftBtns += `<button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-open-url="${esc(primary.url)}">${ICONS.ext}<span>打开</span></button>`;
+      }
     } else if (primary) {
-      leftBtn = `<button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-start="${esc(primary.id)}">${ICONS.play}<span>${primary.status === 'exited' ? '重试' : '启动'}</span></button>`;
+      leftBtns = `<button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-start="${esc(primary.id)}">${ICONS.play}<span>${primary.status === 'exited' ? '重试' : '启动'}</span></button>`;
     }
 
     return `<div class="ph-proj-card ${st.key} ${state.kbId === p.id ? 'ph-kb-focus' : ''} ${selected ? 'selected' : ''}" data-ph-card="${esc(p.id)}" tabindex="0" role="button">
-      <div>
-        <div class="ph-card-head">
-          <div class="ph-card-title-wrap">
+      <div class="ph-card-top">
+        ${renderBadgeHtml(p, primary, 'lg', st.key)}
+        <div class="ph-card-meta">
+          <div class="ph-card-title" title="${esc(p.name)}">${esc(p.name)}</div>
+          <div class="ph-card-status-row">
             <span class="ph-status-dot ${st.key}"></span>
-            <span class="ph-card-title">${esc(p.name)}</span>
+            <span class="ph-card-status-text">${esc(statusLabel)}</span>
+            ${portText ? `<span class="ph-card-port ph-tnum">${esc(portText)}</span>` : ''}
           </div>
-          ${rightText ? `<span class="ph-card-port ph-tnum">${esc(rightText)}</span>` : ''}
-        </div>
-        <div class="ph-card-body">
-          ${noteText ? `<div class="ph-card-note">${esc(noteText)}</div>` : ''}
-          <div class="ph-card-cmd" title="${esc(primary ? primary.command : '')}">${esc(primary ? primary.command : '')}</div>
         </div>
       </div>
+      ${noteText ? `<div class="ph-card-note" title="${esc(noteText)}">${esc(noteText)}</div>` : ''}
       <div class="ph-card-foot">
-        <div>${leftBtn}</div>
+        <div class="ph-card-primary-acts">${leftBtns}</div>
         <div class="ph-card-foot-icons">
-          ${p.path ? `<button class="ph-icon-btn" type="button" data-ph-card-code="${esc(p.path)}" title="打开代码">${ICONS.code}</button>` : ''}
-          ${primary && primary.url ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(primary.url)}" title="打开页面">${ICONS.ext}</button>` : ''}
-          ${primary ? `<button class="ph-icon-btn" type="button" data-ph-card-edit="${esc(p.id)}|${esc(primary.id)}" title="编辑配置">${ICONS.edit}</button>` : ''}
-          <button class="ph-icon-btn ${selected ? 'active' : ''}" type="button" data-ph-card-logs="${esc(p.id)}" title="查看日志">${ICONS.term}</button>
-        </div>
-      </div>
-    </div>`;
-  }
-
-  function renderCardHtmlForMember(m) {
-    const e = m.entry;
-    const p = m.project;
-    const isExt = e.status === 'running' && e.ownership === 'external';
-    const cls = e.status === 'running' ? (isExt ? 'ext' : 'run') : e.status === 'exited' ? 'err' : e.status === 'starting' ? 'starting' : 'idle';
-    const pid = (p && p.id) || '';
-    const selected = state.drawerOpen && state.selectedEntryId === e.id;
-    const noteText = (p && p.note) ? String(p.note).trim() : shortCwdLabel(e.cwd);
-
-    let leftBtn = '';
-    if (isExt) {
-      leftBtn = `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-ports="1" style="color:var(--ph-warn)">查看端口</button>`;
-    } else if (e.status === 'running' && e.ownership === 'owned') {
-      leftBtn = `<button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-stop="${esc(e.id)}">${ICONS.stop}<span>停止</span></button>`;
-    } else {
-      leftBtn = `<button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-start="${esc(e.id)}">${ICONS.play}<span>${e.status === 'exited' ? '重试' : '启动'}</span></button>`;
-    }
-
-    return `<div class="ph-proj-card ${cls} ${selected ? 'selected' : ''}" data-ph-card-member="${esc(pid)}|${esc(e.id)}" tabindex="0" role="button">
-      <div>
-        <div class="ph-card-head">
-          <div class="ph-card-title-wrap">
-            <span class="ph-status-dot ${cls}"></span>
-            <span class="ph-card-title">${esc(groupMemberLabel(m))}</span>
-          </div>
-          ${e.port ? `<span class="ph-card-port ph-tnum">:${esc(e.port)}</span>` : ''}
-        </div>
-        <div class="ph-card-body">
-          ${noteText ? `<div class="ph-card-note">${esc(noteText)}</div>` : ''}
-          <div class="ph-card-cmd" title="${esc(e.command || '')}">${esc(e.command || '')}</div>
-        </div>
-      </div>
-      <div class="ph-card-foot">
-        <div>${leftBtn}</div>
-        <div class="ph-card-foot-icons">
-          ${p && p.path ? `<button class="ph-icon-btn" type="button" data-ph-card-code="${esc(p.path)}" title="打开代码">${ICONS.code}</button>` : ''}
-          ${e.url ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(e.url)}" title="打开页面">${ICONS.ext}</button>` : ''}
-          ${p ? `<button class="ph-icon-btn" type="button" data-ph-card-edit="${esc(p.id)}|${esc(e.id)}" title="编辑配置">${ICONS.edit}</button>` : ''}
-          <button class="ph-icon-btn ${selected ? 'active' : ''}" type="button" data-ph-card-member-logs="${esc(pid)}|${esc(e.id)}" title="查看日志">${ICONS.term}</button>
+          ${p.path ? `<button class="ph-icon-btn" type="button" data-ph-card-code="${esc(p.path)}" title="打开代码" aria-label="打开代码">${ICONS.code}</button>` : ''}
+          ${primary && primary.url && !(primary.status === 'running' && primary.ownership === 'owned') ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(primary.url)}" title="打开页面" aria-label="打开页面">${ICONS.ext}</button>` : ''}
+          ${primary ? `<button class="ph-icon-btn" type="button" data-ph-card-edit="${esc(p.id)}|${esc(primary.id)}" title="编辑与外观" aria-label="编辑与外观">${ICONS.edit}</button>` : ''}
+          <button class="ph-icon-btn ${selected ? 'active' : ''}" type="button" data-ph-card-logs="${esc(p.id)}" title="查看日志" aria-label="查看日志">${ICONS.term}</button>
         </div>
       </div>
     </div>`;
@@ -1705,7 +1982,7 @@ const ProjectHub = (() => {
           <div class="ph-cards-toolbar-left">
             <div class="ph-search-box">
               ${ICONS.search}
-              <input id="ph-card-search" class="ph-search-input" type="text" placeholder="搜索项目…" value="${esc(state.query)}" autocomplete="off">
+              <input id="ph-card-search" class="ph-search-input" type="text" placeholder="搜索服务…" value="${esc(state.query)}" autocomplete="off">
               <span id="ph-card-search-kbd" class="ph-kbd-hint">/</span>
               <button id="ph-card-search-clear" class="ph-search-clear" type="button" title="清空搜索" aria-label="清空搜索">${ICONS.close}</button>
             </div>
@@ -1716,12 +1993,11 @@ const ProjectHub = (() => {
             <div class="ph-segmented" role="tablist" aria-label="列表筛选">
               <button class="ph-seg-btn" type="button" role="tab" data-ph-card-scope="all">全部</button>
               <button class="ph-seg-btn" type="button" role="tab" data-ph-card-scope="running">运行中</button>
-              <button class="ph-seg-btn" type="button" role="tab" data-ph-card-scope="groups">项目组</button>
             </div>
           </div>
           <div class="ph-cards-toolbar-right">
-            <button id="ph-card-new-group" class="ph-btn ph-btn-subtle" type="button" hidden>${ICONS.plus}<span>新建项目组</span></button>
-            <button id="ph-card-add-root" class="ph-btn ph-btn-subtle" type="button">${ICONS.folder}<span>添加目录</span></button>
+            <button id="ph-card-new-group" class="ph-btn ph-btn-subtle" type="button">${ICONS.plus}<span>新建分组</span></button>
+            <button id="ph-card-add-root" class="ph-btn ph-btn-subtle" type="button">${ICONS.folder}<span>导入目录</span></button>
             <button id="ph-card-new-svc" class="ph-btn ph-btn-primary" type="button">${ICONS.plus}<span>新建服务</span></button>
           </div>
         </div>
@@ -1745,9 +2021,8 @@ const ProjectHub = (() => {
       $('ph-card-mode-list')?.addEventListener('click', () => setLayoutMode('list'));
       $('ph-card-mode-cards')?.addEventListener('click', () => setLayoutMode('cards'));
       $('ph-cards-pane')?.querySelectorAll('[data-ph-card-scope]').forEach((b) => b.addEventListener('click', () => {
-        state.scope = b.dataset.phCardScope;
+        state.scope = b.dataset.phCardScope === 'running' ? 'running' : 'all';
         state.drawerExpanded = false;
-        ensureValidGroupSelection();
         renderAll();
       }));
       $('ph-card-add-root')?.addEventListener('click', openRootsModal);
@@ -1795,47 +2070,52 @@ const ProjectHub = (() => {
     pane.querySelectorAll('[data-ph-card-scope]').forEach((b) => {
       b.classList.toggle('active', b.dataset.phCardScope === state.scope);
     });
-    const newGrpBtn = $('ph-card-new-group');
-    if (newGrpBtn) newGrpBtn.hidden = state.scope !== 'groups';
 
     const q = state.query.trim().toLowerCase();
-    if (state.scope === 'groups') {
-      const sectionsHtml = state.hub.groups.map((g) => {
-        const allMembers = groupMembers(g);
-        const members = q ? allMembers.filter((m) => (
-          String(g.name || '').toLowerCase().includes(q) ||
-          groupMemberLabel(m).toLowerCase().includes(q) ||
-          String(m.entry.command || '').toLowerCase().includes(q) ||
-          String(m.entry.port || '').includes(q)
-        )) : allMembers;
-        if (q && !members.length && !String(g.name || '').toLowerCase().includes(q)) return '';
-        const run = allMembers.filter((m) => m.entry.status === 'running' || m.entry.status === 'starting').length;
-        const collapsed = state.collapsedGroups.has(g.id);
-        return `<section class="ph-group-section ${collapsed ? 'collapsed' : ''}" data-ph-group-section="${esc(g.id)}">
-          <div class="ph-group-section-head">
-            <div class="ph-group-section-title-wrap" data-ph-toggle-grp="${esc(g.id)}">
-              <span class="ph-tree-chev">${ICONS.chevDown}</span>
-              <h2 class="ph-group-section-title">${esc(g.name)}</h2>
-              <span class="ph-status-inline ${run > 0 ? 'run' : ''}"><span class="ph-status-dot ${run > 0 ? 'run' : 'idle'}"></span><span class="ph-tnum">${run}/${allMembers.length} 运行中</span></span>
-            </div>
-            <div class="ph-group-section-actions">
-              <button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-card-grp-start="${esc(g.id)}">${ICONS.play}<span>全部启动</span></button>
-              <button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-card-grp-stop="${esc(g.id)}">${ICONS.stop}<span>全部停止</span></button>
-              <button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-card-grp-edit="${esc(g.id)}">${ICONS.edit}<span>编辑</span></button>
-            </div>
-          </div>
-          ${members.length
-            ? `<div class="ph-cards-grid">${members.map(renderCardHtmlForMember).join('')}</div>`
-            : `<div class="ph-group-section-empty"><span>${q ? '没有匹配的成员服务' : '此项目组暂未添加成员服务'}</span><button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-card-grp-edit="${esc(g.id)}">编辑成员</button></div>`}
-        </section>`;
-      }).filter(Boolean).join('');
-      scrollEl.innerHTML = sectionsHtml || `<div class="ph-nav-empty">${q ? '没有匹配的项目组或服务' : '暂无项目组'}</div>`;
-    } else {
-      const items = visibleProjects();
-      scrollEl.innerHTML = items.length
-        ? `<div id="ph-cards-grid" class="ph-cards-grid">${items.map(renderCardHtmlForProject).join('')}</div>`
-        : `<div class="ph-nav-empty">${state.scope === 'running' ? '当前没有运行中的服务' : '没有匹配的项目'}</div>`;
+    const items = visibleProjects();
+    const sections = buildUnifiedSections(items);
+    const sectionMap = new Map(sections.map((s) => [s.id, s]));
+
+    if (!sections.length) {
+      const msg = state.scope === 'running'
+        ? '当前没有运行中的服务'
+        : (q ? '没有匹配的服务' : '尚未配置任何服务，点击右上角「新建服务」或「导入目录」开始');
+      scrollEl.innerHTML = `<div class="ph-cards-empty">
+        <div class="ph-cards-empty-text">${esc(msg)}</div>
+        ${!q && state.scope !== 'running' ? `<div style="display:flex;gap:8px;justify-content:center;margin-top:12px">
+          <button id="ph-cards-empty-import" class="ph-btn ph-btn-subtle" type="button">${ICONS.folder}<span>导入目录</span></button>
+          <button id="ph-cards-empty-new" class="ph-btn ph-btn-primary" type="button">${ICONS.plus}<span>新建服务</span></button>
+        </div>` : ''}
+      </div>`;
+      $('ph-cards-empty-import')?.addEventListener('click', openRootsModal);
+      $('ph-cards-empty-new')?.addEventListener('click', () => openNewServiceModal(null));
+      return;
     }
+
+    scrollEl.innerHTML = sections.map((sec) => {
+      const collapsed = state.collapsedGroups.has(sec.id);
+      const totalCnt = sec.entries.length || sec.projects.length;
+      const runBadge = sec.runningCount > 0
+        ? `<span class="ph-status-inline run"><span class="ph-status-dot run"></span><span class="ph-tnum">${sec.runningCount}/${totalCnt} 运行中</span></span>`
+        : `<span class="ph-group-count-dim ph-tnum">${totalCnt}</span>`;
+      return `<section class="ph-group-section ${collapsed ? 'collapsed' : ''}" data-ph-group-section="${esc(sec.id)}">
+        <div class="ph-group-section-head">
+          <div class="ph-group-section-title-wrap" data-ph-toggle-grp="${esc(sec.id)}">
+            <span class="ph-tree-chev">${ICONS.chevDown}</span>
+            <h2 class="ph-group-section-title">${esc(sec.name)}</h2>
+            ${runBadge}
+          </div>
+          <div class="ph-group-section-actions">
+            ${sec.entries.length ? `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-sec-start="${esc(sec.id)}" title="全部启动">${ICONS.play}<span>全部启动</span></button>` : ''}
+            ${sec.entries.length ? `<button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-sec-stop="${esc(sec.id)}" title="全部停止">${ICONS.stop}<span>全部停止</span></button>` : ''}
+            <button class="ph-btn ph-btn-ghost ph-btn-sm" type="button" data-ph-sec-edit="${esc(sec.id)}" title="编辑分组">${ICONS.edit}<span>编辑</span></button>
+          </div>
+        </div>
+        ${sec.projects.length
+          ? `<div class="ph-cards-grid">${sec.projects.map(renderCardHtmlForProject).join('')}</div>`
+          : `<div class="ph-group-section-empty"><span>${q ? '没有匹配的服务' : '此分组暂未添加服务'}</span><button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-sec-edit="${esc(sec.id)}">编辑成员</button></div>`}
+      </section>`;
+    }).join('');
 
     scrollEl.querySelectorAll('[data-ph-toggle-grp]').forEach((el) => {
       el.addEventListener('click', (ev) => {
@@ -1855,28 +2135,6 @@ const ProjectHub = (() => {
         if (ev.key === 'Enter' && ev.target === card) selectProject(card.dataset.phCard, { openDrawer: true });
       });
     });
-    scrollEl.querySelectorAll('[data-ph-card-member]').forEach((card) => {
-      const open = () => {
-        const [pid, eid] = card.dataset.phCardMember.split('|');
-        const hit = findEntryById(eid);
-        const targetPid = pid || (hit && hit.project && hit.project.id) || '';
-        if (targetPid) selectProject(targetPid, { entryId: eid, openDrawer: true });
-      };
-      card.addEventListener('click', (ev) => {
-        if (ev.target.closest('button')) return;
-        open();
-      });
-      card.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' && ev.target === card) open();
-      });
-    });
-    scrollEl.querySelectorAll('[data-ph-card-member-logs]').forEach((b) => b.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const [pid, eid] = b.dataset.phCardMemberLogs.split('|');
-      const hit = findEntryById(eid);
-      const targetPid = pid || (hit && hit.project && hit.project.id) || '';
-      if (targetPid) selectProject(targetPid, { entryId: eid, openDrawer: true });
-    }));
     scrollEl.querySelectorAll('[data-ph-start]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const hit = findEntryById(b.dataset.phStart);
@@ -1902,20 +2160,20 @@ const ProjectHub = (() => {
       const e = p ? entriesForProject(p).find((x) => x.id === eid) : null;
       if (p && e) openEditServiceModal(p, e);
     }));
-    scrollEl.querySelectorAll('[data-ph-card-grp-start]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-sec-start]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      const g = state.hub.groups.find((x) => x.id === b.dataset.phCardGrpStart);
-      if (g) startGroup(g);
+      const sec = sectionMap.get(b.dataset.phSecStart);
+      if (sec) startSection(sec);
     }));
-    scrollEl.querySelectorAll('[data-ph-card-grp-stop]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-sec-stop]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      const g = state.hub.groups.find((x) => x.id === b.dataset.phCardGrpStop);
-      if (g) stopGroup(g);
+      const sec = sectionMap.get(b.dataset.phSecStop);
+      if (sec) stopSection(sec);
     }));
-    scrollEl.querySelectorAll('[data-ph-card-grp-edit]').forEach((b) => b.addEventListener('click', (ev) => {
+    scrollEl.querySelectorAll('[data-ph-sec-edit]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      const g = state.hub.groups.find((x) => x.id === b.dataset.phCardGrpEdit);
-      if (g) openGroupModal(g);
+      const sec = sectionMap.get(b.dataset.phSecEdit);
+      if (sec) openGroupModal(sec);
     }));
   }
 
@@ -2242,25 +2500,243 @@ const ProjectHub = (() => {
     });
   }
 
+  function buildAppearancePickerHtml(draft) {
+    const mode = draft.kind === 'image' ? 'image' : (draft.kind === 'emoji' ? 'emoji' : 'preset');
+    const previewApp = {
+      kind: mode,
+      presetId: draft.presetId || 'cube',
+      color: draft.color || 'sky',
+      emoji: draft.emoji || '',
+      imageData: draft.imageData || '',
+    };
+    return `<div class="ph-appearance-box">
+      <div class="ph-appearance-head">
+        <div class="ph-appearance-preview-wrap">
+          <span id="ph-ap-preview" class="ph-badge ph-badge-xl ${previewApp.kind === 'image' && previewApp.imageData ? 'is-img' : ''}" data-ph-tone="${esc(previewApp.color)}">${renderBadgeInner(previewApp)}</span>
+          <div class="ph-appearance-head-text">
+            <div class="ph-appearance-title">图标与外观</div>
+            <div class="ph-appearance-sub">支持预设图标、上传本地图片或 Emoji</div>
+          </div>
+        </div>
+        <button id="ph-ap-reset" class="ph-btn ph-btn-ghost ph-btn-sm" type="button">恢复默认</button>
+      </div>
+      <div class="ph-appearance-tabs" role="tablist">
+        <button type="button" class="ph-ap-tab ${mode === 'preset' ? 'active' : ''}" data-ph-ap-tab="preset">预设图片</button>
+        <button type="button" class="ph-ap-tab ${mode === 'image' ? 'active' : ''}" data-ph-ap-tab="image">上传图片</button>
+        <button type="button" class="ph-ap-tab ${mode === 'emoji' ? 'active' : ''}" data-ph-ap-tab="emoji">Emoji</button>
+      </div>
+      <div class="ph-ap-panel" data-ph-ap-panel="preset" ${mode !== 'preset' ? 'hidden' : ''}>
+        <div class="ph-preset-grid">
+          ${PRESET_ARTWORKS.map((art) => `<button type="button" class="ph-preset-cell ${mode === 'preset' && draft.presetId === art.id ? 'active' : ''}" data-ph-preset-pick="${esc(art.id)}" data-ph-tone="${esc(draft.color || art.tone)}" title="${esc(art.label)}" aria-label="${esc(art.label)}">${art.svg}</button>`).join('')}
+        </div>
+      </div>
+      <div class="ph-ap-panel" data-ph-ap-panel="image" ${mode !== 'image' ? 'hidden' : ''}>
+        <div id="ph-ap-dropzone" class="ph-upload-zone">
+          <input id="ph-ap-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/x-icon" hidden>
+          <div class="ph-upload-text">点击选择图片，或将图片拖到此处（自动居中裁切为高清方图）</div>
+          <div class="ph-upload-actions">
+            <button id="ph-ap-choose-btn" class="ph-btn ph-btn-subtle ph-btn-sm" type="button">选择本地图片…</button>
+            ${draft.imageData ? '<button id="ph-ap-clear-img" class="ph-btn ph-btn-ghost ph-btn-sm" type="button">清除图片</button>' : ''}
+          </div>
+          <div id="ph-ap-img-msg" class="ph-upload-msg"></div>
+        </div>
+      </div>
+      <div class="ph-ap-panel" data-ph-ap-panel="emoji" ${mode !== 'emoji' ? 'hidden' : ''}>
+        <div class="ph-emoji-row">
+          <input id="ph-ap-emoji-input" class="ph-input ph-emoji-input" value="${esc(draft.emoji || '')}" placeholder="输入 Emoji，如 🚀" maxlength="12">
+          <div class="ph-emoji-quick">
+            ${QUICK_EMOJIS.map((em) => `<button type="button" class="ph-emoji-btn" data-ph-emoji-pick="${esc(em)}">${esc(em)}</button>`).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="ph-tone-row" ${mode === 'image' ? 'hidden' : ''}>
+        <span class="ph-tone-label">识别色</span>
+        <div class="ph-tone-swatches">
+          ${BADGE_TONES.map((t) => `<button type="button" class="ph-tone-swatch ${draft.color === t.id ? 'active' : ''}" data-ph-tone-pick="${esc(t.id)}" data-ph-tone="${esc(t.id)}" title="${esc(t.label)}" aria-label="${esc(t.label)}"></button>`).join('')}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function wireAppearancePicker(draft, fallbackApp) {
+    const syncPreview = () => {
+      const pv = $('ph-ap-preview');
+      if (pv) {
+        const effective = {
+          kind: draft.kind,
+          presetId: draft.presetId || fallbackApp.presetId || 'cube',
+          color: draft.color || fallbackApp.color || 'sky',
+          emoji: draft.emoji || '',
+          imageData: draft.imageData || '',
+        };
+        pv.dataset.phTone = effective.color;
+        pv.classList.toggle('is-img', effective.kind === 'image' && Boolean(effective.imageData));
+        pv.innerHTML = renderBadgeInner(effective);
+      }
+      const root = $('ph-modal-root');
+      if (!root) return;
+      root.querySelectorAll('[data-ph-ap-tab]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.phApTab === draft.kind);
+      });
+      root.querySelectorAll('[data-ph-ap-panel]').forEach((p) => {
+        p.hidden = p.dataset.phApPanel !== draft.kind;
+      });
+      const toneRow = root.querySelector('.ph-tone-row');
+      if (toneRow) toneRow.hidden = draft.kind === 'image';
+      root.querySelectorAll('[data-ph-preset-pick]').forEach((b) => {
+        b.classList.toggle('active', draft.kind === 'preset' && b.dataset.phPresetPick === draft.presetId);
+        b.dataset.phTone = draft.color || fallbackApp.color || 'sky';
+      });
+      root.querySelectorAll('[data-ph-tone-pick]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.phTonePick === draft.color);
+      });
+    };
+
+    const root = $('ph-modal-root');
+    if (!root) return;
+    root.querySelectorAll('[data-ph-ap-tab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        draft.kind = b.dataset.phApTab;
+        if (draft.kind === 'preset' && !draft.presetId) draft.presetId = fallbackApp.presetId || 'cube';
+        syncPreview();
+      });
+    });
+    root.querySelectorAll('[data-ph-preset-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        draft.kind = 'preset';
+        draft.presetId = b.dataset.phPresetPick;
+        draft.dirty = true;
+        syncPreview();
+      });
+    });
+    root.querySelectorAll('[data-ph-tone-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        draft.color = b.dataset.phTonePick;
+        draft.dirty = true;
+        syncPreview();
+      });
+    });
+    root.querySelectorAll('[data-ph-emoji-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        draft.kind = 'emoji';
+        draft.emoji = b.dataset.phEmojiPick;
+        draft.dirty = true;
+        if ($('ph-ap-emoji-input')) $('ph-ap-emoji-input').value = draft.emoji;
+        syncPreview();
+      });
+    });
+    $('ph-ap-emoji-input')?.addEventListener('input', (ev) => {
+      draft.kind = 'emoji';
+      draft.emoji = ev.target.value.trim().slice(0, 12);
+      draft.dirty = true;
+      syncPreview();
+    });
+    $('ph-ap-reset')?.addEventListener('click', () => {
+      draft.kind = fallbackApp.kind || 'preset';
+      draft.presetId = fallbackApp.presetId || 'cube';
+      draft.color = fallbackApp.color || 'sky';
+      draft.emoji = '';
+      draft.imageData = '';
+      draft.resetToAuto = true;
+      draft.dirty = true;
+      if ($('ph-ap-img-msg')) $('ph-ap-img-msg').textContent = '已恢复默认图标';
+      syncPreview();
+    });
+
+    const handleFile = async (file) => {
+      const msgEl = $('ph-ap-img-msg');
+      if (!file) return;
+      if (msgEl) msgEl.textContent = '正在处理图片…';
+      try {
+        const dataUrl = await resizeImageFileToDataUrl(file, 128);
+        draft.kind = 'image';
+        draft.imageData = dataUrl;
+        draft.resetToAuto = false;
+        draft.dirty = true;
+        if (msgEl) msgEl.textContent = `已加载：${file.name || '自定义图片'}`;
+        syncPreview();
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `加载失败：${err && err.message || err}`;
+      }
+    };
+
+    $('ph-ap-choose-btn')?.addEventListener('click', () => $('ph-ap-file')?.click());
+    $('ph-ap-file')?.addEventListener('change', (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      if (f) handleFile(f);
+    });
+    $('ph-ap-clear-img')?.addEventListener('click', () => {
+      draft.imageData = '';
+      draft.kind = 'preset';
+      draft.presetId = draft.presetId || fallbackApp.presetId || 'cube';
+      draft.dirty = true;
+      draft.resetToAuto = false;
+      syncPreview();
+    });
+    const dz = $('ph-ap-dropzone');
+    if (dz) {
+      dz.addEventListener('dragover', (ev) => { ev.preventDefault(); dz.classList.add('dragover'); });
+      dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+      dz.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        dz.classList.remove('dragover');
+        const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (f) handleFile(f);
+      });
+    }
+  }
+
   function openEditServiceModal(project, entry) {
     if (!entry || !entry.raw) return;
     state.modal = { type: 'edit', entryId: entry.id };
     const extras = entry.extraUrls || [];
+    const fallbackApp = inferDefaultAppearance(project, entry);
+    const currentApp = resolveAppearance(project, entry);
+    const draft = {
+      kind: currentApp.kind || 'preset',
+      presetId: currentApp.presetId || fallbackApp.presetId || 'cube',
+      color: currentApp.color || fallbackApp.color || 'sky',
+      emoji: currentApp.emoji || '',
+      imageData: currentApp.imageData || '',
+      dirty: false,
+      resetToAuto: false,
+    };
+    const catList = allKnownCategories();
+    const curCat = String((entry.raw && entry.raw.category) || project.category || '').trim();
+
     openModal(`<div class="ph-modal">
       <div class="ph-modal-head">
-        <h3>编辑配置 · ${esc(project.name)}</h3>
+        <h3>编辑服务 · ${esc(project.name)}</h3>
         <button id="ph-m-close" class="ph-icon-btn" type="button" aria-label="关闭">${ICONS.close}</button>
       </div>
       <form id="ph-edit-form">
         <div class="ph-modal-body">
+          ${buildAppearancePickerHtml(draft)}
           <div class="ph-form-grid">
             <div class="ph-field">
               <label for="ph-ed-name">服务名称</label>
               <input id="ph-ed-name" class="ph-input" value="${esc(entry.name)}" required>
             </div>
             <div class="ph-field">
+              <label for="ph-ed-cat">所属分组 / 分类</label>
+              <input id="ph-ed-cat" class="ph-input" list="ph-cat-options" value="${esc(curCat)}" placeholder="如：自研工具">
+              <datalist id="ph-cat-options">${catList.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+            </div>
+            <div class="ph-field">
               <label for="ph-ed-port">监听端口</label>
               <input id="ph-ed-port" class="ph-input mono ph-tnum" type="number" value="${entry.port || ''}">
+            </div>
+            <div class="ph-field">
+              <label for="ph-ed-ready">就绪检测</label>
+              <select id="ph-ed-ready" class="ph-select">
+                <option value="port" ${entry.readiness === 'port' ? 'selected' : ''}>端口监听</option>
+                <option value="http" ${entry.readiness === 'http' ? 'selected' : ''}>HTTP 响应</option>
+                <option value="none" ${entry.readiness === 'none' ? 'selected' : ''}>不检测</option>
+              </select>
+            </div>
+            <div class="ph-field span-2">
+              <label for="ph-ed-note">简短备注（可选，显示在卡片上）</label>
+              <input id="ph-ed-note" class="ph-input" value="${esc(project.note || '')}" placeholder="留空则保持卡片简洁" maxlength="90">
             </div>
             <div class="ph-field span-2">
               <label for="ph-ed-cmd">启动命令</label>
@@ -2273,17 +2749,9 @@ const ProjectHub = (() => {
                 <button id="ph-ed-pick-dir" class="ph-btn ph-btn-subtle" type="button">${ICONS.folder}<span>选择文件夹…</span></button>
               </div>
             </div>
-            <div class="ph-field">
+            <div class="ph-field span-2">
               <label for="ph-ed-url">主访问地址</label>
               <input id="ph-ed-url" class="ph-input mono" value="${esc(entry.raw.openUrl || entry.raw.url || '')}">
-            </div>
-            <div class="ph-field">
-              <label for="ph-ed-ready">就绪检测</label>
-              <select id="ph-ed-ready" class="ph-select">
-                <option value="port" ${entry.readiness === 'port' ? 'selected' : ''}>端口监听</option>
-                <option value="http" ${entry.readiness === 'http' ? 'selected' : ''}>HTTP 响应</option>
-                <option value="none" ${entry.readiness === 'none' ? 'selected' : ''}>不检测</option>
-              </select>
             </div>
             <div class="ph-field span-2">
               <label>附加入口链接</label>
@@ -2311,6 +2779,8 @@ const ProjectHub = (() => {
         </div>
       </form>
     </div>`);
+
+    wireAppearancePicker(draft, fallbackApp);
 
     $('ph-m-close')?.addEventListener('click', closeModal);
     $('ph-m-cancel')?.addEventListener('click', closeModal);
@@ -2353,9 +2823,12 @@ const ProjectHub = (() => {
       const extraUrls = Array.from($('ph-ed-extras')?.querySelectorAll('.ph-extra-row') || [])
         .map((r) => ({ label: (r.querySelector('[data-ph-ex-label]')?.value || '').trim(), url: (r.querySelector('[data-ph-ex-url]')?.value || '').trim() }))
         .filter((x) => x.label && x.url);
+      const nextCat = ($('ph-ed-cat')?.value || '').trim();
+      const nextNote = ($('ph-ed-note')?.value || '').trim();
       const updated = {
         ...entry.raw,
         name: ($('ph-ed-name')?.value || '').trim() || entry.name,
+        category: nextCat,
         command: ($('ph-ed-cmd')?.value || '').trim() || entry.command,
         cwd: ($('ph-ed-cwd')?.value || '').trim(),
         port: Number($('ph-ed-port')?.value) || 0,
@@ -2367,6 +2840,30 @@ const ProjectHub = (() => {
       const nextEntries = state.launchCfg.entries.map((x) => (x.id === entry.id ? updated : x));
       const ok = await saveLaunchConfig({ ...state.launchCfg, entries: nextEntries });
       if (!ok) return;
+
+      let hubDirty = false;
+      if (nextNote !== String(project.note || '').trim()) {
+        const persisted = ensurePersistedProject(project);
+        if (persisted) { persisted.note = nextNote; hubDirty = true; }
+      }
+      const apKey = appearanceKeyFor(project, entry);
+      if (apKey && draft.dirty) {
+        if (!state.hub.appearances || typeof state.hub.appearances !== 'object') state.hub.appearances = {};
+        if (draft.resetToAuto) {
+          delete state.hub.appearances[apKey];
+          hubDirty = true;
+        } else if (draft.kind === 'image' && draft.imageData) {
+          state.hub.appearances[apKey] = { kind: 'image', imageData: draft.imageData, color: draft.color || fallbackApp.color };
+          hubDirty = true;
+        } else if (draft.kind === 'emoji' && draft.emoji) {
+          state.hub.appearances[apKey] = { kind: 'emoji', emoji: draft.emoji, color: draft.color || fallbackApp.color };
+          hubDirty = true;
+        } else if (draft.kind === 'preset') {
+          state.hub.appearances[apKey] = { kind: 'preset', presetId: draft.presetId || fallbackApp.presetId, color: draft.color || fallbackApp.color };
+          hubDirty = true;
+        }
+      }
+      if (hubDirty) await saveHub();
       closeModal();
       renderAll();
     });
@@ -2374,6 +2871,8 @@ const ProjectHub = (() => {
 
   function openNewServiceModal(targetProject) {
     state.modal = { type: 'new-service' };
+    const catList = allKnownCategories();
+    const defaultCat = (targetProject && targetProject.category) || '';
     openModal(`<div class="ph-modal">
       <div class="ph-modal-head">
         <h3>${targetProject ? `添加服务 · ${esc(targetProject.name)}` : '新建服务'}</h3>
@@ -2381,7 +2880,10 @@ const ProjectHub = (() => {
       </div>
       <form id="ph-new-svc-form">
         <div class="ph-modal-body">
-          <div class="ph-field"><label for="ph-add-name">服务名称</label><input id="ph-add-name" class="ph-input" placeholder="例如：管理端前端" required></div>
+          <div class="ph-form-grid">
+            <div class="ph-field"><label for="ph-add-name">服务名称</label><input id="ph-add-name" class="ph-input" placeholder="例如：管理端前端" required></div>
+            <div class="ph-field"><label for="ph-add-cat">所属分组（可选）</label><input id="ph-add-cat" class="ph-input" list="ph-new-cat-options" value="${esc(defaultCat)}" placeholder="如：自研工具"><datalist id="ph-new-cat-options">${catList.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist></div>
+          </div>
           <div class="ph-field"><label for="ph-add-cmd">启动命令</label><input id="ph-add-cmd" class="ph-input mono" placeholder="例如：pnpm dev --port 5173" required></div>
           <div class="ph-field"><label for="ph-add-cwd">工作目录（可选）</label><div class="ph-input-with-btn"><input id="ph-add-cwd" class="ph-input mono" value="${esc((targetProject && targetProject.path) || '')}" placeholder="留空则为独立服务"><button id="ph-add-pick-dir" class="ph-btn ph-btn-subtle" type="button">${ICONS.folder}<span>选择文件夹…</span></button></div></div>
           <div class="ph-form-grid">
@@ -2405,6 +2907,7 @@ const ProjectHub = (() => {
     $('ph-new-svc-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const name = ($('ph-add-name')?.value || '').trim();
+      const category = ($('ph-add-cat')?.value || '').trim();
       const command = ($('ph-add-cmd')?.value || '').trim();
       const cwd = ($('ph-add-cwd')?.value || '').trim();
       const port = Number($('ph-add-port')?.value) || 0;
@@ -2412,7 +2915,7 @@ const ProjectHub = (() => {
       if (!name || !command) return;
       const persisted = targetProject ? ensurePersistedProject(targetProject) : null;
       const id = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const entry = { id, projectId: persisted ? persisted.id : undefined, name, command, cwd, port, openUrl, readiness: port > 0 ? 'port' : 'none', autoOpen: false, extraUrls: [] };
+      const entry = { id, projectId: persisted ? persisted.id : undefined, name, category, command, cwd, port, openUrl, readiness: port > 0 ? 'port' : 'none', autoOpen: false, extraUrls: [] };
       const ok = await saveLaunchConfig({ ...state.launchCfg, entries: [...state.launchCfg.entries, entry] });
       if (!ok) return;
       if (persisted) await saveHub();
@@ -2426,16 +2929,44 @@ const ProjectHub = (() => {
 
   function openRootsModal() {
     state.modal = { type: 'roots' };
+    const getOpenCandidates = () => {
+      const openPaths = (APP() && typeof APP().getDevProjects === 'function') ? (APP().getDevProjects() || []) : [];
+      const existing = new Set([
+        ...(state.hub.projects || []).map((p) => normPath(p.path)),
+        ...(state.launchCfg.entries || []).map((e) => normPath(e.cwd)),
+      ].filter(Boolean));
+      const seen = new Set();
+      return openPaths.filter((p) => {
+        const k = normPath(p);
+        if (!k || existing.has(k) || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    };
+
     const render = () => {
+      const candidates = getOpenCandidates();
       openModal(`<div class="ph-modal">
         <div class="ph-modal-head">
-          <h3>扫描目录与设置</h3>
+          <h3>导入目录与设置</h3>
           <button id="ph-m-close" class="ph-icon-btn" type="button" aria-label="关闭">${ICONS.close}</button>
         </div>
         <div class="ph-modal-body">
+          ${candidates.length ? `<div class="ph-import-section">
+            <div class="ph-import-head">
+              <span class="ph-import-title">当前已打开的目录（勾选后加入服务台）</span>
+              <button id="ph-import-open-btn" class="ph-btn ph-btn-primary ph-btn-sm" type="button">导入所选</button>
+            </div>
+            <div class="ph-pick-list">
+              ${candidates.map((p) => `<label class="ph-pick-row">
+                <input type="checkbox" data-ph-open-cand value="${esc(p)}">
+                <span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p)}"><strong>${esc(baseNameOfPath(p))}</strong> <span style="color:var(--text-dim);font-size:11.5px">${esc(p)}</span></span>
+              </label>`).join('')}
+            </div>
+          </div>` : ''}
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
             <span style="font-size:12px;color:var(--text)">自动扫描目录下的本地项目与启动脚本</span>
-            <button id="ph-pick-root-btn" class="ph-btn ph-btn-primary ph-btn-sm" type="button">${ICONS.folder}<span>选择文件夹…</span></button>
+            <button id="ph-pick-root-btn" class="ph-btn ph-btn-subtle ph-btn-sm" type="button">${ICONS.folder}<span>选择文件夹…</span></button>
           </div>
           <div class="ph-input-with-btn">
             <input id="ph-scan-root-input" class="ph-input mono" placeholder="或直接输入目录路径后添加">
@@ -2461,6 +2992,30 @@ const ProjectHub = (() => {
       $('ph-m-close')?.addEventListener('click', closeModal);
       $('ph-m-done')?.addEventListener('click', closeModal);
       $('ph-m-rescan')?.addEventListener('click', async () => { closeModal(); await runScan(); });
+      $('ph-import-open-btn')?.addEventListener('click', async () => {
+        const checked = Array.from($('ph-modal-root')?.querySelectorAll('[data-ph-open-cand]:checked') || []).map((c) => c.value);
+        if (!checked.length) { showToast('请先勾选要导入的目录', 'warn'); return; }
+        let added = 0;
+        for (const rawPath of checked) {
+          if (state.hub.projects.some((p) => normPath(p.path) === normPath(rawPath))) continue;
+          state.hub.projects.push({
+            id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: baseNameOfPath(rawPath),
+            path: rawPath,
+            note: '',
+            category: '未分类',
+            stacks: [],
+            candidates: [],
+          });
+          added += 1;
+        }
+        if (added > 0) {
+          await saveHub();
+          recomputeOrder();
+          renderAll();
+          render();
+        }
+      });
       $('ph-pick-root-btn')?.addEventListener('click', async () => {
         const picked = await pickFolderNative();
         if (!picked) return;
@@ -2505,9 +3060,16 @@ const ProjectHub = (() => {
     render();
   }
 
-  function openGroupModal(grp) {
+  function openGroupModal(secOrGrp) {
     state.modal = { type: 'group' };
-    const picked = new Set((grp && Array.isArray(grp.entryIds)) ? grp.entryIds : []);
+    const isSection = secOrGrp && Array.isArray(secOrGrp.entries) && ('isCustom' in secOrGrp);
+    const grp = isSection ? secOrGrp.groupRef : (secOrGrp || null);
+    const origName = isSection ? secOrGrp.name : ((grp && grp.name) || '');
+    const picked = new Set(
+      isSection
+        ? secOrGrp.entries.map((e) => e.id)
+        : ((grp && Array.isArray(grp.entryIds)) ? grp.entryIds : [])
+    );
     const allEntries = state.launchCfg.entries.map((e) => ({
       entry: e,
       project: getAllProjects().find((p) => hubMatchesLaunchEntry(p, e) || (p.launchEntryIds && p.launchEntryIds.includes(e.id))) || null,
@@ -2515,22 +3077,22 @@ const ProjectHub = (() => {
 
     openModal(`<div class="ph-modal ph-modal-sm">
       <div class="ph-modal-head">
-        <h3>${grp ? '编辑项目组' : '新建项目组'}</h3>
+        <h3>${origName ? `编辑分组 · ${esc(origName)}` : '新建分组'}</h3>
         <button id="ph-m-close" class="ph-icon-btn" type="button" aria-label="关闭">${ICONS.close}</button>
       </div>
       <form id="ph-grp-form">
         <div class="ph-modal-body">
           <div class="ph-field">
             <label for="ph-grp-name">分组名称</label>
-            <input id="ph-grp-name" class="ph-input" value="${esc((grp && grp.name) || '')}" placeholder="例如：联调服务组" required>
+            <input id="ph-grp-name" class="ph-input" value="${esc(origName)}" placeholder="例如：自研工具 / 联调组" required>
           </div>
           <div class="ph-field">
             <label>成员服务</label>
             <div class="ph-pick-list">
               ${allEntries.map(({ project, entry }) => `<label class="ph-pick-row">
                 <input type="checkbox" value="${esc(entry.id)}" ${picked.has(entry.id) ? 'checked' : ''}>
-                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((project && project.name) || entry.name)} · <span style="color:var(--text-dim)">${esc(entry.name)}</span></span>
-              </label>`).join('')}
+                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(entry.name || (project && project.name) || '')}</span>
+              </label>`).join('') || '<div style="font-size:12px;color:var(--text-dim);padding:6px 0">暂无可选服务</div>'}
             </div>
           </div>
         </div>
@@ -2549,12 +3111,6 @@ const ProjectHub = (() => {
     $('ph-grp-del')?.addEventListener('click', async () => {
       state.hub.groups = state.hub.groups.filter((x) => x.id !== grp.id);
       await saveHub();
-      ensureValidGroupSelection();
-      if (!findProjectById(state.selectedId)) {
-        const first = orderedProjects()[0];
-        state.selectedId = first ? first.id : null;
-        state.selectedEntryId = first ? (entriesForProject(first)[0]?.id || null) : null;
-      }
       closeModal();
       renderAll();
     });
@@ -2563,20 +3119,24 @@ const ProjectHub = (() => {
       const name = ($('ph-grp-name')?.value || '').trim();
       const entryIds = Array.from($('ph-grp-form')?.querySelectorAll('input[type="checkbox"]:checked') || []).map((c) => c.value);
       if (!name) return;
+      const pickedSet = new Set(entryIds);
+
       if (grp) {
         grp.name = name;
         grp.entryIds = entryIds;
+        await saveHub();
+      } else if (isSection && !secOrGrp.isCustom) {
+        const nextEntries = state.launchCfg.entries.map((e) => {
+          if (pickedSet.has(e.id)) return { ...e, category: name };
+          if (String(e.category || '').trim() === origName && !pickedSet.has(e.id)) return { ...e, category: '' };
+          return e;
+        });
+        await saveLaunchConfig({ ...state.launchCfg, entries: nextEntries });
       } else {
         const created = { id: `grp-${Date.now()}`, name, entryIds };
         state.hub.groups.push(created);
-        state.scope = 'groups';
-        const firstHit = entryIds.length ? findEntryById(entryIds[0]) : null;
-        if (firstHit && firstHit.project) {
-          state.selectedId = firstHit.project.id;
-          state.selectedEntryId = firstHit.entry.id;
-        }
+        await saveHub();
       }
-      await saveHub();
       closeModal();
       renderAll();
     });
@@ -2659,7 +3219,7 @@ const ProjectHub = (() => {
         return;
       }
 
-      if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !typing && state.scope !== 'groups' && !(state.layoutMode === 'cards' && state.drawerExpanded)) {
+      if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !typing && !(state.layoutMode === 'cards' && state.drawerExpanded)) {
         const items = visibleProjects();
         if (!items.length) return;
         ev.preventDefault();
@@ -2671,7 +3231,7 @@ const ProjectHub = (() => {
         return;
       }
 
-      if (ev.key === 'Enter' && !typing && state.kbId && state.scope !== 'groups' && !(state.layoutMode === 'cards' && state.drawerExpanded)) {
+      if (ev.key === 'Enter' && !typing && state.kbId && !(state.layoutMode === 'cards' && state.drawerExpanded)) {
         ev.preventDefault();
         selectProject(state.kbId, state.layoutMode === 'cards' ? { openDrawer: true } : {});
       }

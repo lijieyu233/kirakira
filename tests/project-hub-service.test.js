@@ -447,6 +447,34 @@ function writeFile(filePath, content) {
       assert.equal(sysRes.errorCode, 'SELF_OR_SYSTEM_PROCESS');
       assert.deepEqual(killed, []);
     });
+
+    await test('save()/load() 保留 groups[].entryIds 并严格清洗 appearances（拦截非法/超长图片）', () => {
+      const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      const hugePng = 'data:image/png;base64,' + 'A'.repeat(180010);
+      const saved = hub.save({
+        version: 1,
+        groups: [
+          { id: 'grp-entry', name: '常用服务', members: ['proj-a'], entryIds: ['ent-1', 'ent-1', 'ent-2', ''] },
+        ],
+        appearances: {
+          'ent-preset': { kind: 'preset', presetId: 'phone', color: 'cyan' },
+          'ent-emoji': { kind: 'emoji', emoji: '🚀', color: 'orange' },
+          'ent-img-ok': { kind: 'image', imageData: tinyPng, color: 'violet' },
+          'ent-img-huge': { kind: 'image', imageData: hugePng, color: 'rose' },
+          'ent-img-bad': { kind: 'image', imageData: 'javascript:alert(1)', color: 'rose' },
+          'ent-empty': { kind: 'auto' },
+        },
+      });
+      assert.equal(saved.ok, true);
+      const loaded = hub.load().data;
+      assert.deepEqual(loaded.groups[0].entryIds, ['ent-1', 'ent-2']);
+      assert.deepEqual(loaded.appearances['ent-preset'], { kind: 'preset', presetId: 'phone', color: 'cyan' });
+      assert.deepEqual(loaded.appearances['ent-emoji'], { kind: 'emoji', emoji: '🚀', color: 'orange' });
+      assert.deepEqual(loaded.appearances['ent-img-ok'], { kind: 'image', imageData: tinyPng, color: 'violet' });
+      assert.equal(loaded.appearances['ent-img-huge'], undefined);
+      assert.equal(loaded.appearances['ent-img-bad'], undefined);
+      assert.equal(loaded.appearances['ent-empty'], undefined);
+    });
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

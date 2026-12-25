@@ -41,6 +41,12 @@ const MAX_NOTE_LEN = 90;
 const MAX_READ_BYTES = 16 * 1024;
 const MAX_PKG_BYTES = 64 * 1024;
 const GIT_CONCURRENCY = 4;
+const MAX_APPEARANCES = 500;
+const MAX_IMAGE_DATA_URL_LEN = 180000;
+const APPEARANCE_KINDS = new Set(['auto', 'preset', 'image', 'emoji']);
+const APPEARANCE_COLORS = new Set(['cyan', 'amber', 'orange', 'violet', 'rose', 'coral', 'indigo', 'emerald', 'sky', 'slate']);
+const APPEARANCE_PRESET_RE = /^[a-z0-9_-]{1,40}$/i;
+const APPEARANCE_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
 
 let configDir = path.join(os.homedir(), '.myide');
 let hubFile = path.join(configDir, 'project-hub.json');
@@ -119,6 +125,7 @@ function defaultHubData() {
     excludeRules: [...DEFAULT_EXCLUDE_RULES],
     projects: [],
     groups: [],
+    appearances: {},
     updatedAt: 0,
   };
 }
@@ -192,7 +199,69 @@ function sanitizeGroup(raw) {
       }
     }
   }
-  return { id, name, members };
+  const entryIds = [];
+  const entrySeen = new Set();
+  if (Array.isArray(raw.entryIds)) {
+    for (const eid of raw.entryIds) {
+      const val = String(eid || '').trim();
+      if (val && !entrySeen.has(val)) {
+        entrySeen.add(val);
+        entryIds.push(val);
+      }
+    }
+  }
+  const out = { id, name, members };
+  if (entryIds.length || Array.isArray(raw.entryIds)) out.entryIds = entryIds;
+  return out;
+}
+
+function sanitizeAppearances(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  let count = 0;
+  for (const [rawKey, val] of Object.entries(raw)) {
+    if (count >= MAX_APPEARANCES) break;
+    const key = String(rawKey || '').trim().slice(0, 160);
+    if (!key || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const rawKind = String(val.kind || '').trim();
+    const kind = APPEARANCE_KINDS.has(rawKind) ? rawKind : 'auto';
+    const cleaned = { kind };
+    let hasCustom = kind !== 'auto';
+    if (typeof val.presetId === 'string') {
+      const pid = val.presetId.trim();
+      if (APPEARANCE_PRESET_RE.test(pid)) {
+        cleaned.presetId = pid;
+        hasCustom = true;
+      }
+    }
+    if (typeof val.color === 'string') {
+      const col = val.color.trim().toLowerCase();
+      if (APPEARANCE_COLORS.has(col)) {
+        cleaned.color = col;
+        hasCustom = true;
+      }
+    }
+    if (typeof val.emoji === 'string') {
+      const em = val.emoji.trim().slice(0, 12);
+      if (em) {
+        cleaned.emoji = em;
+        hasCustom = true;
+      }
+    }
+    if (typeof val.imageData === 'string') {
+      const img = val.imageData.trim();
+      if (img.length <= MAX_IMAGE_DATA_URL_LEN && APPEARANCE_IMAGE_RE.test(img)) {
+        cleaned.imageData = img;
+        hasCustom = true;
+      }
+    }
+    if (kind === 'image' && !cleaned.imageData) continue;
+    if (kind === 'emoji' && !cleaned.emoji) continue;
+    if (!hasCustom) continue;
+    out[key] = cleaned;
+    count += 1;
+  }
+  return out;
 }
 
 function sanitizeHubData(raw) {
@@ -254,6 +323,7 @@ function sanitizeHubData(raw) {
     excludeRules,
     projects,
     groups,
+    appearances: sanitizeAppearances(raw.appearances),
     updatedAt: Number.isFinite(updatedNum) && updatedNum >= 0 ? Math.floor(updatedNum) : 0,
   };
 }
