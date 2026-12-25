@@ -522,11 +522,59 @@ const ProjectHub = (() => {
   function openExternalUrl(entry, url) {
     const target = String(url || entryUrl(entry) || '').trim();
     if (!target) return;
+    if (
+      entry &&
+      entry.openInInternalBrowser === true &&
+      typeof window !== 'undefined' &&
+      window.BrowserPanel &&
+      typeof window.BrowserPanel.newTab === 'function'
+    ) {
+      if (APP() && typeof APP().showTool === 'function') APP().showTool('browser');
+      else if (APP() && typeof APP().switchTool === 'function') APP().switchTool('browser');
+      window.BrowserPanel.newTab(target, entry.name || '');
+      return;
+    }
     if (L() && typeof L().openUrl === 'function') {
       L().openUrl(target);
       return;
     }
     try { window.open(target, '_blank', 'noopener'); } catch {}
+  }
+
+  function readinessModeOf(raw) {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const m = String(raw.mode || '').trim();
+      return ['none', 'port', 'http', 'output'].includes(m) ? m : 'none';
+    }
+    if (typeof raw === 'string') {
+      const m = raw.trim();
+      return ['none', 'port', 'http', 'output'].includes(m) ? m : 'none';
+    }
+    return 'none';
+  }
+
+  function buildReadinessObject(mode, prevRaw, fallbackUrl) {
+    const prev = (prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw)) ? prevRaw : {};
+    const m = ['none', 'port', 'http', 'output'].includes(mode) ? mode : 'none';
+    if (m === 'none') return { mode: 'none' };
+    if (m === 'port') {
+      const out = { mode: 'port' };
+      if (Number.isInteger(prev.timeoutSeconds) && prev.timeoutSeconds >= 1) out.timeoutSeconds = prev.timeoutSeconds;
+      return out;
+    }
+    if (m === 'http') {
+      const out = { mode: 'http' };
+      const url = String((prev.mode === 'http' && prev.url) || fallbackUrl || '').trim();
+      if (url) out.url = url;
+      if (Number.isInteger(prev.timeoutSeconds) && prev.timeoutSeconds >= 1) out.timeoutSeconds = prev.timeoutSeconds;
+      if (prev.expectReadyState === true) out.expectReadyState = true;
+      if (prev.expectJsonOk === true) out.expectJsonOk = true;
+      return out;
+    }
+    const out = { mode: 'output' };
+    if (typeof prev.text === 'string' && prev.text.trim()) out.text = prev.text;
+    if (Number.isInteger(prev.timeoutSeconds) && prev.timeoutSeconds >= 1) out.timeoutSeconds = prev.timeoutSeconds;
+    return out;
   }
 
   /* ---------- Unified Project Data Layer ---------- */
@@ -607,32 +655,95 @@ const ProjectHub = (() => {
   }
 
   function portRecordForEntry(entry, project) {
+    if (!entry) return null;
+    if (entry.id) {
+      const exact = state.ports.find((pt) => pt && pt.entryId === entry.id);
+      if (exact) return exact;
+    }
+    const port = Number(entry.port) || 0;
+    if (!port) return null;
+    // Never steal a port record that already explicitly belongs to a different service entry.
+    return state.ports.find((pt) => pt && Number(pt.port) === port && !pt.entryId) || null;
+  }
+
+  function hasOtherOwnedOnPort(entry) {
     const port = Number(entry && entry.port) || 0;
     if (!port) return null;
-    return state.ports.find((pt) => Number(pt.port) === port) || null;
+    for (const other of state.launchCfg.entries || []) {
+      if (!other || other.id === entry.id || Number(other.port) !== port) continue;
+      const ost = (state.launchStatus && state.launchStatus[other.id]) || {};
+      if (ost.ownership === 'owned' && ost.processAlive === true) return other;
+      if (state.pendingStarts.has(other.id)) return other;
+    }
+    const prOwned = state.ports.find((pt) => pt && Number(pt.port) === port && pt.ownership === 'owned' && pt.entryId && pt.entryId !== entry.id);
+    if (prOwned) return state.launchCfg.entries.find((e) => e && e.id === prOwned.entryId) || { id: prOwned.entryId, name: prOwned.projectName || '' };
+    return null;
   }
 
   function decorateEntry(entry, project) {
     const st = (state.launchStatus && state.launchStatus[entry.id]) || {};
     const pr = portRecordForEntry(entry, project);
+    const otherOwned = hasOtherOwnedOnPort(entry);
     const isPending = state.pendingStarts.has(entry.id);
+    const hasExplicitProcAlive = typeof st.processAlive === 'boolean';
     const isAlive = Boolean(st.alive || st.running || st.status === 'running');
     const rawStatus = String(st.status || (isAlive ? 'running' : 'stopped'));
+    const hasOwnedStop = st.canStop === true && (st.ownership === 'owned' || st.ownership === 'bridge' || isAlive);
+
     let status = 'stopped';
     let ownership = 'none';
     if (isPending || rawStatus === 'starting') {
       status = 'starting';
       ownership = 'owned';
-    } else if (isAlive) {
+    } else if (
+      (st.ownership === 'owned' && (st.processAlive === true || (!hasExplicitProcAlive && isAlive && st.canStop !== false))) ||
+      st.ownership === 'bridge' ||
+      hasOwnedStop
+    ) {
       status = 'running';
-      const extFlag = st.ownership === 'external' || st.by === 'port' || st.canStop === false;
-      ownership = extFlag ? 'external' : 'owned';
-    } else if (pr) {
+      ownership = 'owned';
+    } else if (st.ownership === 'external' && (st.processAlive !== false || isAlive)) {
       status = 'running';
-      ownership = pr.ownership === 'owned' ? 'owned' : 'external';
-    } else if (rawStatus === 'exited' || rawStatus === 'error' || rawStatus === 'failed') {
+      ownership = 'external';
+    } else if (otherOwned && st.processAlive !== true) {
+      // Same port is already occupied by another owned launch entry (e.g. xiaozhi01 vs osu-manager01 on :18765).
+      status = 'stopped';
+      ownership = 'none';
+    } else if (pr && pr.ownership !== 'owned') {
+      status = 'running';
+      ownership = 'external';
+    } else if (pr && pr.ownership === 'owned' && pr.entryId === entry.id) {
+      status = 'running';
+      ownership = 'owned';
+    } else if (!st.ownership && isAlive && st.processAlive !== false) {
+      status = 'running';
+      ownership = st.canStop === false ? 'external' : 'owned';
+    } else if (rawStatus === 'exited' || rawStatus === 'error' || rawStatus === 'failed' || st.phase === 'exited') {
       status = 'exited';
       ownership = 'owned';
+    }
+
+    // Keep kill-target identity fields strictly from a single live source so pid + creationTime + port never mismatch.
+    const extProc = (st.externalProcess && typeof st.externalProcess === 'object') ? st.externalProcess : null;
+    let pid = st.pid || 0;
+    let processName = st.processName || '';
+    let commandLine = st.commandLine || entry.command || entry.cmd || '';
+    let creationTime = st.creationTime || '';
+    let resolvedCwd = entry.cwd || (project && project.path) || '';
+    if (ownership === 'external' && pr) {
+      pid = pr.pid || 0;
+      processName = pr.processName || '';
+      commandLine = pr.commandLine || commandLine;
+      creationTime = pr.creationTime || '';
+      resolvedCwd = pr.cwd || resolvedCwd;
+    } else if (ownership === 'external' && extProc) {
+      pid = extProc.pid || pid;
+      creationTime = extProc.createdAt || extProc.creationTime || creationTime;
+    } else if (pr) {
+      pid = pid || pr.pid || 0;
+      processName = processName || pr.processName || '';
+      commandLine = pr.commandLine || commandLine;
+      creationTime = creationTime || pr.creationTime || '';
     }
 
     return {
@@ -640,18 +751,21 @@ const ProjectHub = (() => {
       id: entry.id,
       name: entry.name || '未命名服务',
       command: entry.command || entry.cmd || '',
-      cwd: entry.cwd || (project && project.path) || '',
+      cwd: resolvedCwd,
       port: Number(entry.port || (pr && pr.port) || 0),
       url: entryUrl(entry),
       extraUrls: entryExtraUrls(entry),
-      readiness: entry.readiness || 'port',
+      readiness: entry.readiness || { mode: 'none' },
+      readinessMode: readinessModeOf(entry.readiness),
       autoOpen: Boolean(entry.autoOpen),
+      openInInternalBrowser: entry.openInInternalBrowser === true,
       status,
       ownership,
-      pid: st.pid || (pr && pr.pid) || 0,
-      processName: st.processName || (pr && pr.processName) || '',
-      commandLine: st.commandLine || (pr && pr.commandLine) || entry.command || entry.cmd || '',
-      creationTime: st.creationTime || (pr && pr.creationTime) || '',
+      portConflictOwner: otherOwned ? (otherOwned.name || otherOwned.id || '') : '',
+      pid,
+      processName,
+      commandLine,
+      creationTime,
       exitCode: st.exitCode,
       canStop: status === 'running' && ownership === 'owned',
     };
@@ -709,11 +823,15 @@ const ProjectHub = (() => {
 
   function runningCount() {
     let n = 0;
+    const seenPidPorts = new Set();
     const seenPorts = new Set();
     for (const e of state.launchCfg.entries) {
       if (!e || !e.id) continue;
       const d = decorateEntry(e, null);
       if (d.status === 'running' || d.status === 'starting') {
+        const key = d.pid && d.port ? `${d.pid}:${d.port}` : (d.port ? `port:${d.port}` : `id:${d.id}`);
+        if (seenPidPorts.has(key)) continue;
+        seenPidPorts.add(key);
         n += 1;
         if (d.port) seenPorts.add(d.port);
       }
@@ -1170,7 +1288,7 @@ const ProjectHub = (() => {
       cwd: cand.cwd || persisted.path || '',
       port: Number(cand.port || 0),
       openUrl: cand.openUrl || (Number(cand.port) > 0 ? `http://127.0.0.1:${Number(cand.port)}` : ''),
-      readiness: Number(cand.port) > 0 ? 'port' : 'none',
+      readiness: Number(cand.port) > 0 ? { mode: 'port' } : { mode: 'none' },
       autoOpen: false,
       extraUrls: [],
     };
@@ -1773,10 +1891,22 @@ const ProjectHub = (() => {
     $('ph-act-ports')?.addEventListener('click', openPortsModal);
     $('ph-act-edit')?.addEventListener('click', () => openEditServiceModal(p, entry));
     $('ph-act-code')?.addEventListener('click', () => openProjectCode(p.path));
-    $('ph-act-ext-kill')?.addEventListener('click', () => {
-      const target = entry && entry.ownership === 'external'
-        ? { pid: entry.pid, processName: entry.processName, port: entry.port, commandLine: entry.commandLine, cwd: entry.cwd, creationTime: entry.creationTime }
-        : extPort;
+    $('ph-act-ext-kill')?.addEventListener('click', async () => {
+      let target = null;
+      if (entry && entry.ownership === 'external') {
+        let livePort = portRecordForEntry(entry.raw || entry, p);
+        if (!livePort && entry.port && PH() && typeof PH().ports === 'function') {
+          await refreshPorts();
+          livePort = portRecordForEntry(entry.raw || entry, p);
+        }
+        if (livePort && livePort.pid && livePort.creationTime) {
+          target = livePort;
+        } else {
+          target = { pid: entry.pid, processName: entry.processName, port: entry.port, commandLine: entry.commandLine, cwd: entry.cwd, creationTime: entry.creationTime };
+        }
+      } else {
+        target = extPort;
+      }
       if (target) openKillConfirmModal(target, false);
     });
     $('ph-btn-url-menu')?.addEventListener('click', (ev) => {
@@ -1887,7 +2017,7 @@ const ProjectHub = (() => {
         cwd: res.cwd || persisted.path || '',
         port: Number(res.port || 0),
         openUrl: res.openUrl || (Number(res.port) > 0 ? `http://127.0.0.1:${Number(res.port)}` : ''),
-        readiness: Number(res.port) > 0 ? 'port' : 'none',
+        readiness: Number(res.port) > 0 ? { mode: 'port' } : { mode: 'none' },
         autoOpen: false,
         extraUrls: [],
       };
@@ -1944,7 +2074,7 @@ const ProjectHub = (() => {
     } else if (primary && primary.status === 'running' && primary.ownership === 'owned') {
       leftBtns = `<button class="ph-btn ph-btn-danger-soft ph-btn-sm" type="button" data-ph-stop="${esc(primary.id)}">${ICONS.stop}<span>停止</span></button>`;
       if (primary.url) {
-        leftBtns += `<button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-open-url="${esc(primary.url)}">${ICONS.ext}<span>打开</span></button>`;
+        leftBtns += `<button class="ph-btn ph-btn-subtle ph-btn-sm" type="button" data-ph-open-url="${esc(primary.url)}" data-ph-open-entry="${esc(primary.id)}">${ICONS.ext}<span>打开</span></button>`;
       }
     } else if (primary) {
       leftBtns = `<button class="ph-btn ph-btn-ok ph-btn-sm" type="button" data-ph-start="${esc(primary.id)}">${ICONS.play}<span>${primary.status === 'exited' ? '重试' : '启动'}</span></button>`;
@@ -1967,7 +2097,7 @@ const ProjectHub = (() => {
         <div class="ph-card-primary-acts">${leftBtns}</div>
         <div class="ph-card-foot-icons">
           ${p.path ? `<button class="ph-icon-btn" type="button" data-ph-card-code="${esc(p.path)}" title="打开代码" aria-label="打开代码">${ICONS.code}</button>` : ''}
-          ${primary && primary.url && !(primary.status === 'running' && primary.ownership === 'owned') ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(primary.url)}" title="打开页面" aria-label="打开页面">${ICONS.ext}</button>` : ''}
+          ${primary && primary.url && !(primary.status === 'running' && primary.ownership === 'owned') ? `<button class="ph-icon-btn" type="button" data-ph-open-url="${esc(primary.url)}" data-ph-open-entry="${esc(primary.id)}" title="打开页面" aria-label="打开页面">${ICONS.ext}</button>` : ''}
           ${primary ? `<button class="ph-icon-btn" type="button" data-ph-card-edit="${esc(p.id)}|${esc(primary.id)}" title="编辑与外观" aria-label="编辑与外观">${ICONS.edit}</button>` : ''}
           <button class="ph-icon-btn ${selected ? 'active' : ''}" type="button" data-ph-card-logs="${esc(p.id)}" title="查看日志" aria-label="查看日志">${ICONS.term}</button>
         </div>
@@ -2152,7 +2282,12 @@ const ProjectHub = (() => {
       ev.stopPropagation();
       openProjectCode(b.dataset.phCardCode);
     }));
-    scrollEl.querySelectorAll('button[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openExternalUrl(null, b.dataset.phOpenUrl); }));
+    scrollEl.querySelectorAll('button[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const eid = b.dataset.phOpenEntry;
+      const hit = eid ? findEntryById(eid) : null;
+      openExternalUrl(hit && hit.entry && hit.entry.raw, b.dataset.phOpenUrl);
+    }));
     scrollEl.querySelectorAll('[data-ph-card-edit]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const [pid, eid] = b.dataset.phCardEdit.split('|');
@@ -2475,7 +2610,9 @@ const ProjectHub = (() => {
     $('ph-m-cancel')?.addEventListener('click', backOrClose);
     $('ph-m-ok')?.addEventListener('click', async () => {
       if (state.killBusy || !PH() || typeof PH().killExternal !== 'function') return;
+      const okBtn = $('ph-m-ok');
       state.killBusy = true;
+      if (okBtn) { okBtn.disabled = true; okBtn.textContent = '正在结束…'; }
       try {
         const res = await PH().killExternal({
           pid: Number(target.pid),
@@ -2484,6 +2621,14 @@ const ProjectHub = (() => {
         });
         if (res && res.ok === false) {
           showToast(res.error || '结束外部进程失败', 'err');
+          if (res.errorCode === 'EXTERNAL_PROCESS_MISMATCH') {
+            await refreshLaunchState();
+            await refreshPorts();
+            updateStripBadge();
+            renderAll();
+            if (fromPorts) { state.modal = { type: 'ports' }; renderPortsModal(); }
+            else closeModal();
+          }
         } else {
           await refreshLaunchState();
           await refreshPorts();
@@ -2496,6 +2641,7 @@ const ProjectHub = (() => {
         showToast(`结束外部进程失败：${err && err.message || err}`, 'err');
       } finally {
         state.killBusy = false;
+        if (okBtn && okBtn.isConnected) { okBtn.disabled = false; okBtn.textContent = '确认结束进程'; }
       }
     });
   }
@@ -2729,9 +2875,10 @@ const ProjectHub = (() => {
             <div class="ph-field">
               <label for="ph-ed-ready">就绪检测</label>
               <select id="ph-ed-ready" class="ph-select">
-                <option value="port" ${entry.readiness === 'port' ? 'selected' : ''}>端口监听</option>
-                <option value="http" ${entry.readiness === 'http' ? 'selected' : ''}>HTTP 响应</option>
-                <option value="none" ${entry.readiness === 'none' ? 'selected' : ''}>不检测</option>
+                <option value="port" ${entry.readinessMode === 'port' ? 'selected' : ''}>端口监听</option>
+                <option value="http" ${entry.readinessMode === 'http' ? 'selected' : ''}>HTTP 响应</option>
+                ${entry.readinessMode === 'output' ? '<option value="output" selected>输出匹配</option>' : ''}
+                <option value="none" ${entry.readinessMode === 'none' ? 'selected' : ''}>不检测</option>
               </select>
             </div>
             <div class="ph-field span-2">
@@ -2769,6 +2916,10 @@ const ProjectHub = (() => {
             <div><div class="ph-switch-label">启动就绪后自动打开页面</div><div class="ph-switch-sub">仅在填写主访问地址时生效</div></div>
             <button id="ph-ed-auto-open" class="ph-toggle ${entry.autoOpen ? 'on' : ''}" type="button" role="switch" aria-checked="${entry.autoOpen}"></button>
           </div>
+          <div class="ph-switch-row">
+            <div><div class="ph-switch-label">在内置浏览器中打开页面</div><div class="ph-switch-sub">开启后点击「打开」将切到 KiraKira 内置浏览器</div></div>
+            <button id="ph-ed-internal-browser" class="ph-toggle ${entry.openInInternalBrowser ? 'on' : ''}" type="button" role="switch" aria-checked="${entry.openInInternalBrowser}"></button>
+          </div>
         </div>
         <div class="ph-modal-foot">
           <button id="ph-ed-delete" class="ph-btn ph-btn-danger-soft" type="button">${ICONS.trash}<span>删除服务</span></button>
@@ -2789,6 +2940,10 @@ const ProjectHub = (() => {
       if (p && $('ph-ed-cwd')) $('ph-ed-cwd').value = p;
     });
     $('ph-ed-auto-open')?.addEventListener('click', (ev) => {
+      ev.currentTarget.classList.toggle('on');
+      ev.currentTarget.setAttribute('aria-checked', String(ev.currentTarget.classList.contains('on')));
+    });
+    $('ph-ed-internal-browser')?.addEventListener('click', (ev) => {
       ev.currentTarget.classList.toggle('on');
       ev.currentTarget.setAttribute('aria-checked', String(ev.currentTarget.classList.contains('on')));
     });
@@ -2825,6 +2980,8 @@ const ProjectHub = (() => {
         .filter((x) => x.label && x.url);
       const nextCat = ($('ph-ed-cat')?.value || '').trim();
       const nextNote = ($('ph-ed-note')?.value || '').trim();
+      const nextOpenUrl = ($('ph-ed-url')?.value || '').trim();
+      const nextReadyMode = $('ph-ed-ready')?.value || 'port';
       const updated = {
         ...entry.raw,
         name: ($('ph-ed-name')?.value || '').trim() || entry.name,
@@ -2832,11 +2989,13 @@ const ProjectHub = (() => {
         command: ($('ph-ed-cmd')?.value || '').trim() || entry.command,
         cwd: ($('ph-ed-cwd')?.value || '').trim(),
         port: Number($('ph-ed-port')?.value) || 0,
-        openUrl: ($('ph-ed-url')?.value || '').trim(),
-        readiness: $('ph-ed-ready')?.value || 'port',
+        openUrl: nextOpenUrl,
+        readiness: buildReadinessObject(nextReadyMode, entry.raw.readiness, nextOpenUrl),
         autoOpen: Boolean($('ph-ed-auto-open')?.classList.contains('on')),
         extraUrls,
       };
+      if ($('ph-ed-internal-browser')?.classList.contains('on')) updated.openInInternalBrowser = true;
+      else delete updated.openInInternalBrowser;
       const nextEntries = state.launchCfg.entries.map((x) => (x.id === entry.id ? updated : x));
       const ok = await saveLaunchConfig({ ...state.launchCfg, entries: nextEntries });
       if (!ok) return;
@@ -2915,7 +3074,7 @@ const ProjectHub = (() => {
       if (!name || !command) return;
       const persisted = targetProject ? ensurePersistedProject(targetProject) : null;
       const id = `ent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const entry = { id, projectId: persisted ? persisted.id : undefined, name, category, command, cwd, port, openUrl, readiness: port > 0 ? 'port' : 'none', autoOpen: false, extraUrls: [] };
+      const entry = { id, projectId: persisted ? persisted.id : undefined, name, category, command, cwd, port, openUrl, readiness: port > 0 ? { mode: 'port' } : { mode: 'none' }, autoOpen: false, extraUrls: [] };
       const ok = await saveLaunchConfig({ ...state.launchCfg, entries: [...state.launchCfg.entries, entry] });
       if (!ok) return;
       if (persisted) await saveHub();

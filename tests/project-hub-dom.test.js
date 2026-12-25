@@ -676,6 +676,111 @@ async function test(name, fn) {
     } finally { f.close(); }
   });
 
+  await test('全面排查回归：base-controls.css 含搜索栏单层框守卫', () => {
+    const baseControls = fs.readFileSync(path.join(rootDir, 'renderer/themes/base-controls.css'), 'utf8');
+    assert.match(baseControls, /\.ph-search-box\s+\.ph-search-input[\s\S]*border:\s*0\s*!important/);
+    assert.match(baseControls, /\.ph-search-box\s+\.ph-search-input[\s\S]*box-shadow:\s*none\s*!important/);
+  });
+
+  await test('全面排查回归：by=port 但 ownership=owned 必须识别为自有托管可停止；同端口共享服务不串台且计数精确', async () => {
+    const f = makeFixture({
+      hubData: { version: 1, scanRoots: [], maxDepth: 3, excludeRules: [], projects: [], groups: [], appearances: {}, updatedAt: 0 },
+      launchCfg: {
+        apiOrigins: [],
+        keepOnExit: true,
+        entries: [
+          { id: 'xiaozhi01', name: '小智桌面副屏桥接', category: '硬件工具', command: 'pwsh start.ps1', cwd: 'D:\\iot\\xiaozhi-pc-bridge', port: 18765, readiness: { mode: 'port', timeoutSeconds: 15 } },
+          { id: 'osu-manager01', name: 'osu!Manager', category: '自研工具', command: 'python -m backend.server', cwd: 'D:\\game\\osu-manager', port: 18765, openUrl: 'http://127.0.0.1:18765', openInInternalBrowser: true, readiness: { mode: 'http', url: 'http://127.0.0.1:18765/api/health', expectJsonOk: true, timeoutSeconds: 20 } },
+        ],
+      },
+      launchStatus: {
+        xiaozhi01: { alive: true, by: 'port', ownership: 'owned', processAlive: true, portResponding: true, canStop: true, pid: 27212 },
+        'osu-manager01': { alive: true, by: 'port', ownership: 'none', processAlive: false, portResponding: true, canStop: false, pid: 0 },
+      },
+      portsList: [
+        { port: 18765, pid: 20800, processName: 'python.exe', commandLine: 'python -m bridge', creationTime: '2026-12-25T17:22:27.5095230Z', cwd: 'D:\\iot\\xiaozhi-pc-bridge', entryId: 'xiaozhi01', projectName: '小智桌面副屏桥接', ownership: 'owned' },
+      ],
+    });
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => f.qa('.ph-proj-card').length === 2);
+      const xzCard = f.qa('.ph-proj-card').find((el) => el.textContent.includes('小智桌面副屏桥接'));
+      const osuCard = f.qa('.ph-proj-card').find((el) => el.textContent.includes('osu!Manager'));
+      assert.ok(xzCard && xzCard.classList.contains('run'), 'xiaozhi01 应显示为自有托管运行中');
+      assert.ok(xzCard.querySelector('[data-ph-stop="xiaozhi01"]'), 'xiaozhi01 应直接显示停止按钮，不得误判外部');
+      assert.ok(osuCard && osuCard.classList.contains('idle'), '共享端口已被 xiaozhi01 占用时 osu!Manager 不得误报运行中');
+      assert.equal(f.q('ph-strip-badge').textContent, '1', '角标运行计数必须严格为 1');
+    } finally { f.close(); }
+  });
+
+  await test('全面排查回归：外部进程强杀严格取同源 ports 快照字段，且编辑保存保留 readiness 对象与 stopCommand，openInInternalBrowser 走内置浏览器', async () => {
+    const f = makeFixture({
+      hubData: { version: 1, scanRoots: [], maxDepth: 3, excludeRules: [], projects: [], groups: [], appearances: {}, updatedAt: 0 },
+      launchCfg: {
+        apiOrigins: [],
+        keepOnExit: true,
+        entries: [
+          {
+            id: 'ditto-wsl',
+            name: 'Ditto 数字人',
+            category: '自研工具',
+            command: 'wsl.exe start',
+            stopCommand: 'wsl.exe stop',
+            cwd: 'D:\\ai\\ditto',
+            port: 8020,
+            openUrl: 'http://127.0.0.1:8020/client/preview',
+            openInInternalBrowser: true,
+            readiness: { mode: 'http', url: 'http://127.0.0.1:8020/healthz', expectReadyState: true, timeoutSeconds: 120 },
+          },
+        ],
+      },
+      launchStatus: {
+        'ditto-wsl': { alive: true, by: 'port', ownership: 'external', processAlive: true, portResponding: true, canStop: false, pid: 11111 },
+      },
+      portsList: [
+        { port: 8020, pid: 22222, processName: 'wslrelay.exe', commandLine: 'wslrelay --port 8020', creationTime: '2026-12-25T18:10:00.0000000Z', cwd: 'D:\\ai\\ditto', entryId: 'ditto-wsl', ownership: 'external' },
+      ],
+    });
+    const browserCalls = [];
+    const shownTools = [];
+    f.w.BrowserPanel = { newTab: (url, title) => browserCalls.push({ url, title }) };
+    f.w.App.showTool = (tool) => shownTools.push(tool);
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => f.qa('.ph-proj-card').length === 1);
+
+      // 1. 点击卡片打开页面应走内置浏览器
+      f.qa('[data-ph-open-url]')[0].click();
+      assert.deepEqual(shownTools, ['browser']);
+      assert.deepEqual(browserCalls, [{ url: 'http://127.0.0.1:8020/client/preview', title: 'Ditto 数字人' }]);
+
+      // 2. 编辑服务并保存应完整保留 readiness 对象与 stopCommand
+      f.qa('[data-ph-card-edit]')[0].click();
+      await wait(() => !!f.q('ph-ed-ready'));
+      assert.equal(f.q('ph-ed-ready').value, 'http', '编辑弹窗必须正确反显 http 就绪模式');
+      assert.equal(f.q('ph-ed-internal-browser').classList.contains('on'), true, '内置浏览器开关应反显开启');
+      f.q('ph-edit-form').dispatchEvent(new f.w.Event('submit', { bubbles: true, cancelable: true }));
+      await wait(() => f.calls.launchSave.length === 1);
+      const savedEntry = f.calls.launchSave[0].entries[0];
+      assert.deepEqual(savedEntry.readiness, { mode: 'http', url: 'http://127.0.0.1:8020/healthz', expectReadyState: true, timeoutSeconds: 120 });
+      assert.equal(savedEntry.stopCommand, 'wsl.exe stop');
+      assert.equal(savedEntry.openInInternalBrowser, true);
+
+      // 3. 切到抽屉点击「结束外部进程」，强杀参数 pid/creationTime/port 必须全部同源来自 ports 快照 (pid=22222, 而非 st.pid=11111)
+      f.qa('.ph-proj-card')[0].click();
+      await wait(() => !!f.q('ph-act-ext-kill'));
+      f.q('ph-act-ext-kill').click();
+      await wait(() => !!f.q('ph-m-ok'));
+      f.q('ph-m-ok').click();
+      await wait(() => f.calls.killExternal.length === 1);
+      assert.deepEqual({ ...f.calls.killExternal[0] }, {
+        pid: 22222,
+        creationTime: '2026-12-25T18:10:00.0000000Z',
+        port: 8020,
+      });
+    } finally { f.close(); }
+  });
+
   console.log(`\nproject-hub-dom.test.js: ${passed} passed`);
   process.exit(process.exitCode || 0);
 })();

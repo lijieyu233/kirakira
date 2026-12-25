@@ -989,6 +989,39 @@ function isProtectedProcessName(name) {
   return SYSTEM_CRITICAL_NAMES.has(String(name || '').trim().toLowerCase());
 }
 
+function pickMatchingEntryForProcess(candidates, proc) {
+  if (!Array.isArray(candidates) || !candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  const procCwd = proc && proc.cwd ? pathKey(proc.cwd) : '';
+  const cmdLower = String((proc && proc.commandLine) || '').toLowerCase();
+  const normalizedCmd = process.platform === 'win32' ? cmdLower.replace(/\//g, '\\') : cmdLower;
+
+  let best = null;
+  let bestScore = 0;
+  for (const entry of candidates) {
+    if (!entry) continue;
+    let score = 0;
+    const eCwd = entry.cwd ? pathKey(entry.cwd) : '';
+    if (eCwd) {
+      if (procCwd && (procCwd === eCwd || procCwd.startsWith(eCwd + path.sep))) {
+        score = Math.max(score, 100 + eCwd.length);
+      }
+      if (normalizedCmd && normalizedCmd.includes(eCwd)) {
+        score = Math.max(score, 80 + eCwd.length);
+      }
+    }
+    const idLow = String(entry.id || '').toLowerCase();
+    const nameLow = String(entry.name || '').toLowerCase();
+    if (idLow && idLow.length >= 4 && cmdLower.includes(idLow)) score = Math.max(score, 40);
+    if (nameLow && nameLow.length >= 4 && cmdLower.includes(nameLow)) score = Math.max(score, 35);
+    if (score > bestScore) {
+      bestScore = score;
+      best = entry;
+    }
+  }
+  return bestScore > 0 ? best : null;
+}
+
 async function ports() {
   const snapshot = await portSnapshotProviderImpl();
   const hubProjects = load().data.projects;
@@ -1012,19 +1045,23 @@ async function ports() {
   for (const st of Array.isArray(statuses) ? statuses : []) {
     if (st && st.id) statusById.set(st.id, st);
   }
-  const entryByPort = new Map();
+  const entriesByPort = new Map();
   const ownedByPid = new Map();
   const ownedByPort = new Map();
+  const externalByPid = new Map();
   for (const entry of entries) {
     if (!entry) continue;
     const p = Number(entry.port);
     const st = statusById.get(entry.id);
-    if (Number.isInteger(p) && p >= 1 && p <= 65535 && !entryByPort.has(p)) {
-      entryByPort.set(p, entry);
+    if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+      if (!entriesByPort.has(p)) entriesByPort.set(p, []);
+      entriesByPort.get(p).push(entry);
     }
     if (st && st.ownership === 'owned' && st.processAlive) {
       if (Number.isSafeInteger(st.pid) && st.pid > 0) ownedByPid.set(st.pid, entry);
       if (Number.isInteger(p) && p >= 1 && p <= 65535) ownedByPort.set(p, entry);
+    } else if (st && st.ownership === 'external' && st.externalProcess && Number.isSafeInteger(st.externalProcess.pid) && st.externalProcess.pid > 0) {
+      externalByPid.set(st.externalProcess.pid, entry);
     }
   }
 
@@ -1041,7 +1078,8 @@ async function ports() {
       seen.add(key);
 
       const ownedEntry = ownedByPid.get(proc.pid) || ownedByPort.get(port) || null;
-      const entry = ownedEntry || entryByPort.get(port) || null;
+      const candidates = entriesByPort.get(port) || [];
+      const entry = ownedEntry || externalByPid.get(proc.pid) || pickMatchingEntryForProcess(candidates, proc) || null;
       const ownership = ownedEntry ? 'owned' : 'external';
       const project = matchProjectByText(hubProjects, proc.cwd, proc.commandLine, entry && entry.cwd);
 

@@ -475,6 +475,51 @@ function writeFile(filePath, content) {
       assert.equal(loaded.appearances['ent-img-bad'], undefined);
       assert.equal(loaded.appearances['ent-empty'], undefined);
     });
+
+    await test('ports() 同端口多条目场景按 commandLine/cwd 精准归属，不错配给另一服务', async () => {
+      const cfg = {
+        entries: [
+          { id: 'xiaozhi01', name: '小智副屏桥接', cwd: 'D:\\document\\code\\my_project\\iot\\xiaozhi-pc-bridge', port: 18765 },
+          { id: 'osu-manager01', name: 'osu!Manager', cwd: 'D:\\document\\code\\my_project\\game\\osu\\osu-manager', port: 18765 },
+        ],
+      };
+      hub.setLaunchService({
+        loadConfig: () => cfg,
+        statusOf: async () => ([
+          { id: 'xiaozhi01', alive: true, by: 'port', ownership: 'external', processAlive: false, canStop: false },
+          { id: 'osu-manager01', alive: true, by: 'port', ownership: 'external', processAlive: false, canStop: false },
+        ]),
+      });
+      hub.setPortSnapshotProvider(async () => ([
+        {
+          pid: 20800,
+          processName: 'python.exe',
+          commandLine: 'python.exe -m bridge --config D:\\document\\code\\my_project\\iot\\xiaozhi-pc-bridge\\config.json',
+          creationTime: '2026-12-25T17:22:27.5095230Z',
+          cwd: '',
+          ports: [18765],
+        },
+      ]));
+      const res = await hub.ports();
+      assert.equal(res.ports.length, 1);
+      assert.equal(res.ports[0].entryId, 'xiaozhi01');
+      assert.equal(res.ports[0].projectName, '小智副屏桥接');
+
+      hub.setPortSnapshotProvider(async () => ([
+        {
+          pid: 30900,
+          processName: 'python.exe',
+          commandLine: 'python.exe -m backend.server --cwd D:\\document\\code\\my_project\\game\\osu\\osu-manager --port 18765',
+          creationTime: '2026-12-25T18:00:00.0000000Z',
+          cwd: 'D:\\document\\code\\my_project\\game\\osu\\osu-manager',
+          ports: [18765],
+        },
+      ]));
+      const res2 = await hub.ports();
+      assert.equal(res2.ports.length, 1);
+      assert.equal(res2.ports[0].entryId, 'osu-manager01');
+      assert.equal(res2.ports[0].projectName, 'osu!Manager');
+    });
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

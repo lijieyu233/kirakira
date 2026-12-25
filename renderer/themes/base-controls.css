@@ -326,3 +326,15 @@ body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom,
   outline: none !important;
   border-radius: 0 !important;
 }
+
+/* ---------- 搜索栏单层框守卫：外层 .ph-search-box 承载主题视觉，内层 .ph-search-input 永不再画第二层框 ---------- */
+.ph-search-box .ph-search-input,
+.ph-search-box .ph-search-input:focus,
+.ph-search-box .ph-search-input:focus-visible {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+}

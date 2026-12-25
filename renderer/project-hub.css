@@ -235,14 +235,19 @@ body.ph-active #content {
   color: var(--text-dim);
 }
 
-.ph-search-input {
+.ph-search-box .ph-search-input,
+.ph-search-box .ph-search-input:focus,
+.ph-search-box .ph-search-input:focus-visible {
   flex: 1;
   min-width: 0;
-  border: none;
-  background: transparent;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
   color: var(--text-bright, var(--text));
   font-size: 12.5px;
-  outline: none;
 }
 
 .ph-search-input::placeholder { color: var(--text-dim); }
@@ -1721,8 +1726,8 @@ body.ph-active #content {
   color: var(--text-bright, var(--text));
   font-family: var(--font-mono);
   font-size: 11.5px;
-  overflow-wrap: break-word;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .ph-kill-warn {
