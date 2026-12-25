@@ -636,14 +636,16 @@ const ProjectHub = (() => {
       }
       await Promise.all(jobs);
       recomputeOrder();
-      if (!state.selectedId) {
+      if (!findProjectById(state.selectedId)) {
         const first = orderedProjects()[0];
-        if (first) state.selectedId = first.id;
+        state.selectedId = first ? first.id : null;
       }
       const p = findProjectById(state.selectedId);
-      const e = p ? entriesForProject(p)[0] : null;
-      if (e) {
-        state.selectedEntryId = state.selectedEntryId || e.id;
+      const entries = p ? entriesForProject(p) : [];
+      if (!entries.some((x) => x.id === state.selectedEntryId)) {
+        state.selectedEntryId = entries[0] ? entries[0].id : null;
+      }
+      if (state.selectedEntryId) {
         await refreshLogsFor(state.selectedEntryId);
       }
     } finally {
@@ -1266,15 +1268,22 @@ const ProjectHub = (() => {
     bindDetailEvents(p, entry, st.extPort);
   }
 
+  async function openProjectCode(projectPath) {
+    const target = String(projectPath || '').trim();
+    if (!target || !APP() || typeof APP().openProject !== 'function') return;
+    const ok = await APP().openProject(target);
+    if (ok !== false && typeof APP().backToEditor === 'function') {
+      APP().backToEditor();
+    }
+  }
+
   function bindDetailEvents(p, entry, extPort) {
     $('ph-act-start')?.addEventListener('click', () => startEntry(entry));
     $('ph-act-stop')?.addEventListener('click', () => stopOwnedEntry(entry));
     $('ph-act-restart')?.addEventListener('click', () => restartEntry(entry));
     $('ph-act-ports')?.addEventListener('click', openPortsModal);
     $('ph-act-edit')?.addEventListener('click', () => openEditServiceModal(p, entry));
-    $('ph-act-code')?.addEventListener('click', () => {
-      if (p.path && APP() && typeof APP().openProject === 'function') APP().openProject(p.path);
-    });
+    $('ph-act-code')?.addEventListener('click', () => openProjectCode(p.path));
     $('ph-act-ext-kill')?.addEventListener('click', () => {
       const target = entry && entry.ownership === 'external'
         ? { pid: entry.pid, processName: entry.processName, port: entry.port, commandLine: entry.commandLine, cwd: entry.cwd, creationTime: entry.creationTime }
@@ -1538,34 +1547,80 @@ const ProjectHub = (() => {
     wireNonStealingLog('ph-grp-console-body', 'ph-grp-jump-bottom');
   }
 
-  /* ---------- Render Full-Width Card Grid Mode ---------- */
+  /* ---------- Render Full-Width Card Grid Mode (Persistent Toolbar / IME-safe Search) ---------- */
   function renderCardsView(host) {
-    const q = state.query.trim().toLowerCase();
-    const toolbar = `<div class="ph-cards-toolbar">
-      <div class="ph-cards-toolbar-left">
-        <div class="ph-search-box">
-          ${ICONS.search}
-          <input id="ph-card-search" class="ph-search-input" type="text" placeholder="搜索项目…" value="${esc(state.query)}" autocomplete="off">
-          <span class="ph-kbd-hint" ${state.query ? 'hidden' : ''}>/</span>
-          <button id="ph-card-search-clear" class="ph-search-clear" type="button" title="清空搜索" ${state.query ? '' : 'hidden'}>${ICONS.close}</button>
+    if (!$('ph-cards-pane') || !host.contains($('ph-cards-pane'))) {
+      host.innerHTML = `<div id="ph-cards-pane" class="ph-view-pane">
+        <div class="ph-cards-toolbar">
+          <div class="ph-cards-toolbar-left">
+            <div class="ph-search-box">
+              ${ICONS.search}
+              <input id="ph-card-search" class="ph-search-input" type="text" placeholder="搜索项目…" value="${esc(state.query)}" autocomplete="off">
+              <span id="ph-card-search-kbd" class="ph-kbd-hint">/</span>
+              <button id="ph-card-search-clear" class="ph-search-clear" type="button" title="清空搜索" aria-label="清空搜索">${ICONS.close}</button>
+            </div>
+            <div class="ph-view-switch" role="group" aria-label="视图切换">
+              <button id="ph-card-mode-list" class="ph-view-switch-btn" type="button" title="双栏列表" aria-label="双栏列表">${ICONS.listIcon}</button>
+              <button id="ph-card-mode-cards" class="ph-view-switch-btn active" type="button" title="卡片总览" aria-label="卡片总览">${ICONS.gridIcon}</button>
+            </div>
+            <div class="ph-segmented" role="tablist" aria-label="列表筛选">
+              <button class="ph-seg-btn" type="button" role="tab" data-ph-card-scope="all">全部</button>
+              <button class="ph-seg-btn" type="button" role="tab" data-ph-card-scope="running">运行中</button>
+              <button class="ph-seg-btn" type="button" role="tab" data-ph-card-scope="groups">项目组</button>
+            </div>
+          </div>
+          <div class="ph-cards-toolbar-right">
+            <button id="ph-card-new-group" class="ph-btn ph-btn-subtle" type="button" hidden>${ICONS.plus}<span>新建项目组</span></button>
+            <button id="ph-card-add-root" class="ph-btn ph-btn-subtle" type="button">${ICONS.folder}<span>添加目录</span></button>
+            <button id="ph-card-new-svc" class="ph-btn ph-btn-primary" type="button">${ICONS.plus}<span>新建服务</span></button>
+          </div>
         </div>
-        <div class="ph-view-switch" role="group" aria-label="视图切换">
-          <button id="ph-card-mode-list" class="ph-view-switch-btn" type="button" title="双栏列表" aria-label="双栏列表">${ICONS.listIcon}</button>
-          <button id="ph-card-mode-cards" class="ph-view-switch-btn active" type="button" title="卡片总览" aria-label="卡片总览">${ICONS.gridIcon}</button>
-        </div>
-        <div class="ph-segmented" role="tablist" aria-label="列表筛选">
-          <button class="ph-seg-btn ${state.scope === 'all' ? 'active' : ''}" type="button" role="tab" data-ph-card-scope="all">全部</button>
-          <button class="ph-seg-btn ${state.scope === 'running' ? 'active' : ''}" type="button" role="tab" data-ph-card-scope="running">运行中</button>
-          <button class="ph-seg-btn ${state.scope === 'groups' ? 'active' : ''}" type="button" role="tab" data-ph-card-scope="groups">项目组</button>
-        </div>
-      </div>
-      <div class="ph-cards-toolbar-right">
-        ${state.scope === 'groups' ? `<button id="ph-card-new-group" class="ph-btn ph-btn-subtle" type="button">${ICONS.plus}<span>新建项目组</span></button>` : ''}
-        <button id="ph-card-add-root" class="ph-btn ph-btn-subtle" type="button">${ICONS.folder}<span>添加目录</span></button>
-        <button id="ph-card-new-svc" class="ph-btn ph-btn-primary" type="button">${ICONS.plus}<span>新建服务</span></button>
-      </div>
-    </div>`;
+        <div class="ph-cards-scroll"><div id="ph-cards-grid" class="ph-cards-grid"></div></div>
+      </div>`;
 
+      const cs = $('ph-card-search');
+      cs?.addEventListener('input', (ev) => {
+        state.query = ev.target.value;
+        renderCardsGrid();
+      });
+      $('ph-card-search-clear')?.addEventListener('click', () => {
+        state.query = '';
+        const inp = $('ph-card-search');
+        if (inp) { inp.value = ''; inp.focus(); }
+        renderCardsGrid();
+      });
+      $('ph-card-mode-list')?.addEventListener('click', () => setLayoutMode('list'));
+      $('ph-card-mode-cards')?.addEventListener('click', () => setLayoutMode('cards'));
+      $('ph-cards-pane')?.querySelectorAll('[data-ph-card-scope]').forEach((b) => b.addEventListener('click', () => {
+        state.scope = b.dataset.phCardScope;
+        renderAll();
+      }));
+      $('ph-card-add-root')?.addEventListener('click', openRootsModal);
+      $('ph-card-new-svc')?.addEventListener('click', () => openNewServiceModal(null));
+      $('ph-card-new-group')?.addEventListener('click', () => openGroupModal(null));
+    }
+
+    renderCardsGrid();
+  }
+
+  function renderCardsGrid() {
+    const pane = $('ph-cards-pane');
+    const grid = $('ph-cards-grid');
+    if (!pane || !grid) return;
+
+    const cs = $('ph-card-search');
+    if (cs && document.activeElement !== cs && cs.value !== state.query) cs.value = state.query;
+    const kbd = $('ph-card-search-kbd');
+    const clr = $('ph-card-search-clear');
+    if (kbd) kbd.hidden = Boolean(state.query);
+    if (clr) clr.hidden = !state.query;
+    pane.querySelectorAll('[data-ph-card-scope]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.phCardScope === state.scope);
+    });
+    const newGrpBtn = $('ph-card-new-group');
+    if (newGrpBtn) newGrpBtn.hidden = state.scope !== 'groups';
+
+    const q = state.query.trim().toLowerCase();
     let gridHtml = '';
     if (state.scope === 'groups') {
       const groups = state.hub.groups.filter((g) => !q || String(g.name || '').toLowerCase().includes(q));
@@ -1649,27 +1704,9 @@ const ProjectHub = (() => {
       }).join('') : `<div class="ph-nav-empty" style="grid-column:1/-1">${state.scope === 'running' ? '当前没有运行中的服务' : '没有匹配的项目'}</div>`;
     }
 
-    host.innerHTML = `<div class="ph-view-pane">${toolbar}<div class="ph-cards-scroll"><div class="ph-cards-grid">${gridHtml}</div></div></div>`;
+    grid.innerHTML = gridHtml;
 
-    const cs = $('ph-card-search');
-    cs?.addEventListener('input', (ev) => {
-      state.query = ev.target.value;
-      renderMain();
-      const next = $('ph-card-search');
-      if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
-    });
-    $('ph-card-search-clear')?.addEventListener('click', () => { state.query = ''; renderMain(); $('ph-card-search')?.focus(); });
-    $('ph-card-mode-list')?.addEventListener('click', () => setLayoutMode('list'));
-    $('ph-card-mode-cards')?.addEventListener('click', () => setLayoutMode('cards'));
-    host.querySelectorAll('[data-ph-card-scope]').forEach((b) => b.addEventListener('click', () => {
-      state.scope = b.dataset.phCardScope;
-      renderAll();
-    }));
-    $('ph-card-add-root')?.addEventListener('click', openRootsModal);
-    $('ph-card-new-svc')?.addEventListener('click', () => openNewServiceModal(null));
-    $('ph-card-new-group')?.addEventListener('click', () => openGroupModal(null));
-
-    host.querySelectorAll('[data-ph-card]').forEach((card) => {
+    grid.querySelectorAll('[data-ph-card]').forEach((card) => {
       card.addEventListener('click', (ev) => {
         if (ev.target.closest('button')) return;
         selectProject(card.dataset.phCard, { openList: true });
@@ -1678,46 +1715,46 @@ const ProjectHub = (() => {
         if (ev.key === 'Enter' && ev.target === card) selectProject(card.dataset.phCard, { openList: true });
       });
     });
-    host.querySelectorAll('[data-ph-start]').forEach((b) => b.addEventListener('click', (ev) => {
+    grid.querySelectorAll('[data-ph-start]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const hit = findEntryById(b.dataset.phStart);
       if (hit) startEntry(hit.entry);
     }));
-    host.querySelectorAll('[data-ph-stop]').forEach((b) => b.addEventListener('click', (ev) => {
+    grid.querySelectorAll('[data-ph-stop]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const hit = findEntryById(b.dataset.phStop);
       if (hit) stopOwnedEntry(hit.entry);
     }));
-    host.querySelectorAll('[data-ph-card-ports]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openPortsModal(); }));
-    host.querySelectorAll('[data-ph-card-setup]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardSetup, { openList: true }); }));
-    host.querySelectorAll('[data-ph-card-logs]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardLogs, { openList: true }); }));
-    host.querySelectorAll('[data-ph-card-code]').forEach((b) => b.addEventListener('click', (ev) => {
+    grid.querySelectorAll('[data-ph-card-ports]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openPortsModal(); }));
+    grid.querySelectorAll('[data-ph-card-setup]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardSetup, { openList: true }); }));
+    grid.querySelectorAll('[data-ph-card-logs]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); selectProject(b.dataset.phCardLogs, { openList: true }); }));
+    grid.querySelectorAll('[data-ph-card-code]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      if (APP() && typeof APP().openProject === 'function') APP().openProject(b.dataset.phCardCode);
+      openProjectCode(b.dataset.phCardCode);
     }));
-    host.querySelectorAll('[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openExternalUrl(null, b.dataset.phOpenUrl); }));
-    host.querySelectorAll('[data-ph-card-edit]').forEach((b) => b.addEventListener('click', (ev) => {
+    grid.querySelectorAll('[data-ph-open-url]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); openExternalUrl(null, b.dataset.phOpenUrl); }));
+    grid.querySelectorAll('[data-ph-card-edit]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const [pid, eid] = b.dataset.phCardEdit.split('|');
       const p = findProjectById(pid);
       const e = p ? entriesForProject(p).find((x) => x.id === eid) : null;
       if (p && e) openEditServiceModal(p, e);
     }));
-    host.querySelectorAll('[data-ph-card-group]').forEach((card) => card.addEventListener('click', (ev) => {
+    grid.querySelectorAll('[data-ph-card-group]').forEach((card) => card.addEventListener('click', (ev) => {
       if (ev.target.closest('button')) return;
       selectGroup(card.dataset.phCardGroup, { openList: true });
     }));
-    host.querySelectorAll('[data-ph-card-grp-start]').forEach((b) => b.addEventListener('click', (ev) => {
+    grid.querySelectorAll('[data-ph-card-grp-start]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const g = state.hub.groups.find((x) => x.id === b.dataset.phCardGrpStart);
       if (g) startGroup(g);
     }));
-    host.querySelectorAll('[data-ph-card-grp-stop]').forEach((b) => b.addEventListener('click', (ev) => {
+    grid.querySelectorAll('[data-ph-card-grp-stop]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const g = state.hub.groups.find((x) => x.id === b.dataset.phCardGrpStop);
       if (g) stopGroup(g);
     }));
-    host.querySelectorAll('[data-ph-card-grp-logs]').forEach((b) => b.addEventListener('click', (ev) => {
+    grid.querySelectorAll('[data-ph-card-grp-logs]').forEach((b) => b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       selectGroup(b.dataset.phCardGrpLogs, { openList: true });
     }));
@@ -2422,8 +2459,9 @@ const ProjectHub = (() => {
 
     document.addEventListener('keydown', (ev) => {
       if (!state.visible && !state.svcPopoverOpen && !state.modal) return;
-      const tag = document.activeElement && document.activeElement.tagName;
-      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const activeEl = document.activeElement;
+      const tag = activeEl && activeEl.tagName;
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(activeEl && activeEl.isContentEditable);
 
       if (ev.key === 'Escape') {
         if (state.modal) { closeModal(); return; }
@@ -2438,7 +2476,7 @@ const ProjectHub = (() => {
         return;
       }
 
-      if (!state.visible) return;
+      if (!state.visible || state.modal) return;
 
       if (ev.key === '/' && !typing) {
         ev.preventDefault();

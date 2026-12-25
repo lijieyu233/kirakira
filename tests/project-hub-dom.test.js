@@ -100,6 +100,7 @@ function makeFixture(opts = {}) {
     openFolder: [],
     analyzeLaunch: [],
     openProject: [],
+    backToEditor: 0,
   };
 
   const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://myide.test' });
@@ -175,7 +176,11 @@ function makeFixture(opts = {}) {
 
   w.App = {
     getDevProjects: () => opts.openDevProjects || [],
-    openProject: (p) => calls.openProject.push(p),
+    openProject: async (p) => {
+      calls.openProject.push(p);
+      return opts.openProjectResult !== undefined ? opts.openProjectResult : true;
+    },
+    backToEditor: () => { calls.backToEditor += 1; },
   };
 
   w.eval(jsSource);
@@ -381,6 +386,85 @@ async function test(name, fn) {
     await wait(() => f.q('ph-code-log-drawer').hidden === false);
     assert.match(f.q('ph-code-log-drawer').textContent, /VITE ready in 400ms/);
     f.close();
+  });
+
+  await test('P0 回归：「打开代码」在列表与卡片模式均调用 openProject + backToEditor，失败时不退出总览', async () => {
+    const f = makeFixture();
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => !!f.q('ph-act-code'));
+      f.q('ph-act-code').click();
+      await wait(() => f.calls.openProject.length === 1 && f.calls.backToEditor === 1);
+      f.q('ph-mode-cards').click();
+      await wait(() => f.qa('[data-ph-card-code]').length >= 1);
+      f.qa('[data-ph-card-code]')[0].click();
+      await wait(() => f.calls.openProject.length === 2 && f.calls.backToEditor === 2);
+    } finally { f.close(); }
+
+    const f2 = makeFixture({ openProjectResult: false });
+    try {
+      await f2.w.ProjectHub.show();
+      await wait(() => !!f2.q('ph-act-code'));
+      f2.q('ph-act-code').click();
+      await tick(30);
+      assert.equal(f2.calls.openProject.length, 1);
+      assert.equal(f2.calls.backToEditor, 0, 'openProject 返回 false 时不得调 backToEditor');
+    } finally { f2.close(); }
+  });
+
+  await test('P1 回归：卡片模式搜索输入不重建 #ph-card-search 节点（保护 IME 组合态与光标）', async () => {
+    const f = makeFixture();
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => f.qa('.ph-nav-item').length === 3);
+      f.q('ph-mode-cards').click();
+      await wait(() => f.qa('.ph-proj-card').length === 3);
+      const inpBefore = f.q('ph-card-search');
+      inpBefore.focus();
+      inpBefore.value = 'server';
+      inpBefore.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      await wait(() => f.qa('.ph-proj-card').length === 1);
+      assert.equal(f.q('ph-card-search'), inpBefore, '输入过滤不得重建 input DOM 节点');
+      assert.equal(f.w.document.activeElement, inpBefore);
+    } finally { f.close(); }
+  });
+
+  await test('P1 回归：模态框打开及 contenteditable 聚焦时拦截 /、↑/↓、Enter 穿透', async () => {
+    const f = makeFixture();
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => f.qa('.ph-nav-item').length === 3);
+      const initialTitle = f.w.document.querySelector('.ph-detail-title').textContent;
+      f.q('ph-btn-ports').click();
+      await wait(() => f.q('ph-modal-root').hidden === false);
+      f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: '/' }));
+      f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Enter' }));
+      await tick(25);
+      assert.notEqual(f.w.document.activeElement && f.w.document.activeElement.id, 'ph-search', '弹窗打开时 / 不得抢焦点');
+      assert.equal(f.w.document.querySelector('.ph-detail-title').textContent, initialTitle, '弹窗打开时 ↓/Enter 不得切换背后项目');
+      f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape' }));
+      await wait(() => f.q('ph-modal-root').hidden === true);
+
+      const ce = f.w.document.createElement('div');
+      ce.setAttribute('contenteditable', 'true');
+      Object.defineProperty(ce, 'isContentEditable', { value: true });
+      f.w.document.body.appendChild(ce);
+      ce.focus();
+      f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: '/' }));
+      f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      assert.equal(f.w.document.activeElement, ce, 'contenteditable 聚焦时不得触发快捷键');
+      assert.equal(f.w.document.querySelector('.ph-detail-title').textContent, initialTitle);
+    } finally { f.close(); }
+  });
+
+  await test('P1 回归：首次 show() 校正 selectedEntryId 归属并在首屏渲染真实运行日志', async () => {
+    const f = makeFixture();
+    try {
+      await f.w.ProjectHub.show();
+      await wait(() => f.q('ph-console-body') && f.q('ph-console-body').textContent.includes('VITE ready in 400ms'));
+      assert.doesNotMatch(f.q('ph-main-island').textContent, /终端日志\s*0\s*行/, '首屏不得因 stale selectedEntryId 显示 0 行');
+    } finally { f.close(); }
   });
 
   console.log(`\nproject-hub-dom.test.js: ${passed} passed`);
