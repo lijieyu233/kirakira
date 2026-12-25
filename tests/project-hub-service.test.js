@@ -422,6 +422,31 @@ function writeFile(filePath, content) {
       const missingRes = hub.analyzeLaunch(path.join(tempRoot, 'does-not-exist'));
       assert.equal(missingRes.ok, false);
     });
+
+    await test('ports() 过滤自身/父/系统关键进程且 killExternal() 硬拦截 SELF_OR_SYSTEM_PROCESS', async () => {
+      const killed = [];
+      hub.setKillRunner(async (pid) => { killed.push(pid); return { ok: true }; });
+      hub.setPortSnapshotProvider(async () => [
+        { pid: process.pid, processName: 'node.exe', commandLine: 'self', creationTime: '2026-12-25T01:00:00Z', ports: [19001] },
+        { pid: process.ppid || 4, processName: 'cmd.exe', commandLine: 'parent', creationTime: '2026-12-25T01:00:00Z', ports: [19002] },
+        { pid: 4, processName: 'System', commandLine: '', creationTime: '2026-12-25T01:00:00Z', ports: [445] },
+        { pid: 888, processName: 'svchost.exe', commandLine: 'svchost -k netsvcs', creationTime: '2026-12-25T01:00:00Z', ports: [135] },
+        { pid: 999, processName: 'node.exe', commandLine: 'vite', creationTime: '2026-12-25T01:00:00Z', ports: [5199] },
+      ]);
+
+      const listed = await hub.ports();
+      assert.deepEqual(listed.ports.map((r) => r.pid), [999]);
+
+      for (const badPid of [process.pid, process.ppid || 4, 4]) {
+        const res = await hub.killExternal({ pid: badPid, creationTime: '2026-12-25T01:00:00Z', port: 19001 });
+        assert.equal(res.ok, false);
+        assert.equal(res.errorCode, 'SELF_OR_SYSTEM_PROCESS');
+      }
+      const sysRes = await hub.killExternal({ pid: 888, creationTime: '2026-12-25T01:00:00Z', port: 135 });
+      assert.equal(sysRes.ok, false);
+      assert.equal(sysRes.errorCode, 'SELF_OR_SYSTEM_PROCESS');
+      assert.deepEqual(killed, []);
+    });
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

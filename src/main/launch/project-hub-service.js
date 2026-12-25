@@ -901,6 +901,24 @@ function matchProjectByText(projects, cwd, commandLine, entryCwd) {
   return best;
 }
 
+const SYSTEM_CRITICAL_NAMES = new Set([
+  'system',
+  'svchost.exe',
+  'lsass.exe',
+  'services.exe',
+  'csrss.exe',
+  'wininit.exe',
+  'smss.exe',
+]);
+
+function isProtectedPid(pid) {
+  return !Number.isSafeInteger(pid) || pid <= 4 || pid === process.pid || (process.ppid > 0 && pid === process.ppid);
+}
+
+function isProtectedProcessName(name) {
+  return SYSTEM_CRITICAL_NAMES.has(String(name || '').trim().toLowerCase());
+}
+
 async function ports() {
   const snapshot = await portSnapshotProviderImpl();
   const hubProjects = load().data.projects;
@@ -943,7 +961,7 @@ async function ports() {
   const rows = [];
   const seen = new Set();
   for (const proc of Array.isArray(snapshot) ? snapshot : []) {
-    if (!proc || !Number.isSafeInteger(proc.pid) || proc.pid <= 0 || proc.pid === 4) continue;
+    if (!proc || isProtectedPid(proc.pid) || isProtectedProcessName(proc.processName)) continue;
     const procPorts = Array.isArray(proc.ports) ? proc.ports : [];
     for (const rawPort of procPorts) {
       const port = Number(rawPort);
@@ -1019,6 +1037,14 @@ async function killExternal(target) {
     };
   }
 
+  if (isProtectedPid(pid)) {
+    return {
+      ok: false,
+      errorCode: 'SELF_OR_SYSTEM_PROCESS',
+      error: '禁止结束 KiraKira 自身、父进程或系统关键进程',
+    };
+  }
+
   const snapshot = await portSnapshotProviderImpl();
   const live = Array.isArray(snapshot) ? snapshot.find(item => item && item.pid === pid) : null;
   if (
@@ -1032,6 +1058,14 @@ async function killExternal(target) {
       ok: false,
       errorCode: 'EXTERNAL_PROCESS_MISMATCH',
       error: '目标进程身份或端口已变化，已中止操作以防误杀',
+    };
+  }
+
+  if (isProtectedProcessName(live.processName)) {
+    return {
+      ok: false,
+      errorCode: 'SELF_OR_SYSTEM_PROCESS',
+      error: '禁止结束系统关键进程',
     };
   }
 

@@ -293,6 +293,21 @@ test('U13 浮层选择器清单（OVERLAY_SELECTORS / GEOM_OVERLAY_SELECTORS / o
   }
 });
 
+test('U10 项目中枢弹窗与顶栏服务浮层已登记 browser.js 遮挡让位白名单', () => {
+  const ovStart = browserSrc.indexOf('const OVERLAY_SELECTORS = [');
+  const geomStart = browserSrc.indexOf('const GEOM_OVERLAY_SELECTORS = new Set([');
+  const moStart = browserSrc.indexOf('const overlayMo = new MutationObserver');
+  const ovBlock = browserSrc.slice(ovStart, geomStart);
+  const geomBlock = browserSrc.slice(geomStart, browserSrc.indexOf(']);', geomStart));
+  const moBlock = browserSrc.slice(moStart, moStart + 2500);
+  for (const sel of ['#ph-modal-root:not([hidden]):not(.hidden)', '.ph-svc-popover:not([hidden]):not(.hidden)']) {
+    assert.ok(ovBlock.includes(`'${sel}'`), 'OVERLAY_SELECTORS 应包含 ' + sel);
+    assert.ok(geomBlock.includes(`'${sel}'`), 'GEOM_OVERLAY_SELECTORS 应包含 ' + sel);
+  }
+  assert.ok(moBlock.includes('ph-modal-root'), 'overlayMo 应监听 #ph-modal-root');
+  assert.ok(moBlock.includes('.ph-svc-popover'), 'overlayMo 应监听 .ph-svc-popover');
+});
+
 // ───────────────────────────── 汇总 ─────────────────────────────
 (async () => {
   for (const { name, run } of cases) {

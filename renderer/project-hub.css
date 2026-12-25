@@ -1122,7 +1122,7 @@
   display: flex;
   gap: 8px;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   word-break: normal;
 }
 

@@ -2041,6 +2041,8 @@ const BrowserPanel = (() => {
     '.media-inspector-popover:not([hidden]):not(.hidden)',
     '.ai-queue-editor:not([hidden]):not(.hidden)',
     '.bw-dl-pop:not([hidden]):not(.hidden)',
+    '#ph-modal-root:not([hidden]):not(.hidden)',
+    '.ph-svc-popover:not([hidden]):not(.hidden)',
     '#statusbar.sb-fonts-open',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-top.chrome-peek-top #toolbar',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-left.chrome-peek-left #tool-strip',
@@ -2072,6 +2074,8 @@ const BrowserPanel = (() => {
     '.media-inspector-popover:not([hidden]):not(.hidden)',
     '.ai-queue-editor:not([hidden]):not(.hidden)',
     '.bw-dl-pop:not([hidden]):not(.hidden)',
+    '#ph-modal-root:not([hidden]):not(.hidden)',
+    '.ph-svc-popover:not([hidden]):not(.hidden)',
     '#statusbar.sb-fonts-open',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-top.chrome-peek-top #toolbar',
     'body:not(.browser-fullscreen):not(.editor-fullscreen).chrome-autohide-left.chrome-peek-left #tool-strip',
@@ -5152,7 +5156,8 @@ const BrowserPanel = (() => {
           if (node.nodeType !== 1) continue;
           if (node.tagName === 'DIALOG' || node.id === 'ctx-submenu' || node.id === 'theme-menu' ||
             node.id === 'space-switcher-menu' || node.id === 'space-switcher-overlay' || node.id === 'toolbar-more-pop' || node.id === 'tree-hide-menu' ||
-            node.matches?.('.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .media-inspector-popover, .ai-queue-editor, .bw-dl-pop, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay')) {
+            node.matches?.('.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .media-inspector-popover, .ai-queue-editor, .bw-dl-pop, .ph-svc-popover, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay') ||
+            node.id === 'ph-modal-root') {
             overlayMo.observe(node, { attributes: true, attributeFilter: ['open', 'class', 'hidden', 'style'] });
           }
         }
@@ -5177,6 +5182,9 @@ const BrowserPanel = (() => {
     observeOverlayAttr(document.getElementById('tree-hide-menu'), ['hidden', 'class', 'style']);
     observeOverlayAttr(document.getElementById('statusbar'), ['class']);
     observeOverlayAttr(document.getElementById('ai-dsh-popover'), ['hidden', 'class']);
+    observeOverlayAttr(document.getElementById('ph-modal-root'), ['hidden', 'class', 'style']);
+    const phTopSvc = document.getElementById('ph-topbar-service');
+    if (phTopSvc) overlayMo.observe(phTopSvc, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class'] });
     for (const dlg of document.querySelectorAll('dialog')) {
       observeOverlayAttr(dlg, ['open', 'class', 'hidden']);
     }
