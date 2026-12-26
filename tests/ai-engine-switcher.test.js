@@ -90,6 +90,9 @@ function createFixture(storage = {}) {
       assert(pop, '点击下拉触发器应打开自定义弹出层');
       assert.equal(pop.dataset.view, 'pick');
       assert.equal(pop.querySelectorAll('.ai-engine-opt').length, 7);
+      assert.equal(pop.querySelectorAll('.ai-engine-opt-desc').length, 0, '模式弹层不应包含冗余副标题描述');
+      assert.equal(pop.querySelectorAll('.ai-engine-opt-badge').length, 0, '模式弹层不应包含冗余徽标');
+      assert.equal(pop.querySelectorAll('.ai-engine-mode-hint').length, 0, '模式弹层不应包含底部说明横幅');
       assert(syncOverlayCalls.length >= 1, '打开弹层应通知 BrowserPanel.syncOverlay');
 
       pop.querySelector('.ai-engine-opt[data-engine="antigravity"]').click();
@@ -110,6 +113,9 @@ function createFixture(storage = {}) {
       doc.getElementById('ai-engine-cfg-btn').click();
       const pop = doc.querySelector('.ai-engine-pop');
       assert.equal(pop.dataset.view, 'config');
+      assert.equal(pop.querySelectorAll('.ai-engine-opt-desc').length, 0);
+      assert.equal(pop.querySelectorAll('.ai-engine-opt-badge').length, 0);
+      assert.equal(pop.querySelectorAll('.ai-engine-mode-hint').length, 0);
       // 取消勾选 standard / dsh / dsh-cli / codex-cli / antigravity-desktop，仅留 codex + antigravity
       for (const id of ['standard', 'dsh', 'dsh-cli', 'codex-cli', 'antigravity-desktop']) {
         pop.querySelector(`.ai-engine-cfg-item[data-toggle-engine="${id}"]`).click();
@@ -170,6 +176,9 @@ function createFixture(storage = {}) {
       doc.getElementById('ai-engine-trigger').click();
       const pop = doc.querySelector('.ai-engine-pop');
       assert.equal(pop.dataset.view, 'config');
+      assert.equal(pop.querySelectorAll('.ai-engine-opt-desc').length, 0);
+      assert.equal(pop.querySelectorAll('.ai-engine-opt-badge').length, 0);
+      assert.equal(pop.querySelectorAll('.ai-engine-mode-hint').length, 0);
       const onlyRow = pop.querySelector('.ai-engine-cfg-item[data-toggle-engine="antigravity"]');
       assert(onlyRow.classList.contains('is-locked'));
       onlyRow.click();

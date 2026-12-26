@@ -1502,11 +1502,6 @@ const AiPanel = (() => {
     if (id === 'antigravity-desktop') return 'AGY 桌面';
     return ENGINE_BY_ID[id]?.name || id;
   }
-  function engineModeSummary(count) {
-    if (count <= 1) return '精简单项显示';
-    if (count <= 3) return '顶部快捷分段（一键切换）';
-    return '下拉菜单切换';
-  }
   function syncEnginePopExpanded() {
     const trigger = document.getElementById('ai-engine-trigger');
     const cfgBtn = document.getElementById('ai-engine-cfg-btn');
@@ -1562,19 +1557,19 @@ const AiPanel = (() => {
     if (enginePopMode === 'pick') {
       box.setAttribute('aria-label', '选择 AI 执行模式');
       box.innerHTML =
-        `<div class="ai-engine-pop-head"><strong>切换执行模式</strong><span class="ai-engine-pop-meta">${visibleIds.length}/${ENGINE_META.length}</span></div>` +
+        `<div class="ai-engine-pop-head"><strong>切换模式</strong></div>` +
         `<div class="ai-engine-opt-list" role="listbox" aria-label="AI 执行模式">` +
         displayIds.map(id => {
           const m = ENGINE_BY_ID[id];
           const active = id === cur;
           const temp = !visibleIds.includes(id);
           return `<button type="button" class="ai-engine-opt${active ? ' is-active' : ''}${temp ? ' is-temp' : ''}" role="option" aria-selected="${active}" data-engine="${id}">` +
-            `<span class="ai-engine-opt-main"><span class="ai-engine-opt-top"><span class="ai-engine-opt-name">${esc(m.name)}</span><span class="ai-engine-opt-badge">${esc(m.badge)}</span>${temp ? '<span class="ai-engine-opt-temp">临时</span>' : ''}</span><span class="ai-engine-opt-desc">${esc(m.desc)}</span></span>` +
+            `<span class="ai-engine-opt-name">${esc(m.name)}</span>${temp ? '<span class="ai-engine-opt-temp">临时</span>' : ''}` +
             `<span class="ai-engine-opt-check" aria-hidden="true">${active ? checkSvg : ''}</span>` +
           `</button>`;
         }).join('') +
         `</div>` +
-        `<div class="ai-engine-pop-foot"><button type="button" id="ai-engine-to-cfg" class="ai-engine-pop-action">${tuneSvg}<span>配置显示模式…</span><span class="ai-engine-pop-hint">≤3 个快捷切换</span></button></div>`;
+        `<div class="ai-engine-pop-foot"><button type="button" id="ai-engine-to-cfg" class="ai-engine-pop-action">${tuneSvg}<span>自定义显示</span></button></div>`;
       box.querySelectorAll('.ai-engine-opt').forEach(btn => {
         btn.onclick = () => { void selectEngineFromUI(btn.dataset.engine); };
       });
@@ -1589,10 +1584,9 @@ const AiPanel = (() => {
       box.setAttribute('aria-label', '配置显示的 AI 执行模式');
       const allSelected = visibleIds.length === ENGINE_META.length;
       const canBack = displayIds.length >= 4;
-      const isFast = visibleIds.length >= 2 && visibleIds.length <= 3;
       box.innerHTML =
         `<div class="ai-engine-pop-head">` +
-          `<div class="ai-engine-pop-title">${canBack ? `<button type="button" id="ai-engine-to-pick" class="ai-engine-back" title="返回选择列表" aria-label="返回选择列表">${backSvg}</button>` : ''}<strong>显示哪些模式</strong></div>` +
+          `<div class="ai-engine-pop-title">${canBack ? `<button type="button" id="ai-engine-to-pick" class="ai-engine-back" title="返回选择列表" aria-label="返回选择列表">${backSvg}</button>` : ''}<strong>显示模式</strong></div>` +
           `<button type="button" id="ai-engine-select-all" class="ai-engine-head-btn${allSelected ? ' is-muted' : ''}" ${allSelected ? 'disabled' : ''}>全选</button>` +
         `</div>` +
         `<div class="ai-engine-cfg-list" role="group" aria-label="勾选要显示的 AI 执行模式">` +
@@ -1602,13 +1596,9 @@ const AiPanel = (() => {
           const active = m.id === cur;
           return `<button type="button" class="ai-engine-cfg-item${checked ? ' is-checked' : ''}${locked ? ' is-locked' : ''}${active ? ' is-current' : ''}" role="checkbox" aria-checked="${checked}" ${locked ? 'aria-disabled="true"' : ''} data-toggle-engine="${m.id}" title="${locked ? '至少保留 1 个执行模式' : esc(m.name)}">` +
             `<span class="ai-engine-chk" aria-hidden="true">${checked ? checkSvg : ''}</span>` +
-            `<span class="ai-engine-opt-main"><span class="ai-engine-opt-top"><span class="ai-engine-opt-name">${esc(m.name)}</span><span class="ai-engine-opt-badge">${esc(m.badge)}</span></span><span class="ai-engine-opt-desc">${esc(m.desc)}</span></span>` +
+            `<span class="ai-engine-opt-name">${esc(m.name)}</span>` +
           `</button>`;
         }).join('') +
-        `</div>` +
-        `<div class="ai-engine-mode-hint" data-tone="${isFast ? 'fast' : 'normal'}">` +
-          `<span class="ai-engine-mode-dot" aria-hidden="true"></span>` +
-          `<span>已选 ${visibleIds.length}/${ENGINE_META.length} · ${engineModeSummary(visibleIds.length)}</span>` +
         `</div>`;
       const backBtn = box.querySelector('#ai-engine-to-pick');
       if (backBtn) backBtn.onclick = () => {
@@ -2296,7 +2286,7 @@ const AiPanel = (() => {
   function rejectDshSend(codexIdle = false) {
     if(isAgyDesktop()){
       if(!agyDesktopSending && !agyDesktopActiveId && agyDesktopBridgeStatus?.sidecarAlive === true)return false;
-      MI.toast(agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点右上角「+」新建桌面会话，或点「Remote Control」双向续聊' : agyDesktopBridgeStatus?.installed ? 'Sidecar 尚未激活，请重启一次 Antigravity 桌面端后再新建会话' : '请先点击左下角「桌面端只读」安装联动插件后再新建桌面会话','err');
+      MI.toast(agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点右上角「+」新建桌面会话' : agyDesktopBridgeStatus?.installed ? 'Sidecar 尚未激活，请重启一次 Antigravity 桌面端后再新建会话' : '请先点击左下角「桌面端只读」安装联动插件后再新建桌面会话','err');
       return true;
     }
     if(getConfig().engine==='antigravity'){if(antigravityCanSend())return false;MI.toast(!sessionRoot()?(isReaderMode()?'请先打开一本书籍或选择书库目录':'请先在左侧打开本地项目目录'):dshSessionAccess?.error || antigravityState().error || (antigravityState().executionAllowed===false?'当前页面无法发送 Antigravity 消息':'Antigravity 尚未确认连接和发送能力'),'err');return true;}
@@ -3060,7 +3050,7 @@ const AiPanel = (() => {
       const st=agyDesktopBridgeStatus||{};
       const text=st.sidecarAlive?'桌面联动运行中':st.installed?'桌面联动待重启':'桌面端只读';
       b.classList.toggle('on',!!st.sidecarAlive);
-      b.title=[text,formatAgyDesktopHook(agyDesktopLatestHook||st.latestEvent),'点击管理 Hooks/Sidecar 联动与 Remote Control'].filter(Boolean).join('\n');
+      b.title=[text,formatAgyDesktopHook(agyDesktopLatestHook||st.latestEvent),'点击管理 Hooks/Sidecar 联动'].filter(Boolean).join('\n');
       if(label)label.textContent=text;return;
     }
     if(getConfig().engine==='antigravity'){
@@ -3127,7 +3117,7 @@ const AiPanel = (() => {
       closeCtxPop();
       const st=agyDesktopBridgeStatus||{},pop=document.createElement('div');pop.className='ai-perm-pop ai-perm-pop--compact';pop.dataset.scope=inputViewKey();
       const notes=[
-        st.sidecarAlive?'Hooks & Sidecar 联动运行中（支持实时状态与新建会话）':st.installed?'联动插件已安装，重启一次 Antigravity 桌面端即可激活':'当前为只读跟看模式；续聊可点顶部 Remote Control',
+        st.sidecarAlive?'Hooks & Sidecar 联动运行中（支持实时状态与新建会话）':st.installed?'联动插件已安装，重启一次 Antigravity 桌面端即可激活':'当前为只读跟看模式',
         formatAgyDesktopHook(agyDesktopLatestHook||st.latestEvent),
       ].filter(Boolean);
       for(const text of notes){const row=document.createElement('div');row.className='ai-perm-note';row.textContent=text;pop.append(row);}
@@ -4277,7 +4267,7 @@ const AiPanel = (() => {
     const detail = (filtered.length ? filtered : lines.filter(line => line !== label)).slice(0, 3).join('\n');
     const hint = hintOverride || (
       engine === 'antigravity' && antigravityCliStopped ? '请点击右侧「启动 CLI」恢复'
-        : engine === 'antigravity' && antigravitySignedOut ? '请点击右侧「账号」登录'
+        : engine === 'antigravity' && antigravitySignedOut ? '请先完成 Antigravity 登录'
           : engine === 'antigravity' && !sessionRoot() ? '打开本地项目后自动连接'
             : isAgyDesktop(engine) ? '点击刷新状态'
               : tone === 'busy' ? '连接中…'
@@ -4618,8 +4608,7 @@ const AiPanel = (() => {
     renderUsage();refreshHistInPlace();void refreshAntigravityOptions();
   }
 
-  // Antigravity 桌面端原生融合：沿用左侧「会话」侧栏、右侧聊天区/输入框与内置浏览器 Remote Control。
-  const AGY_REMOTE_CONTROL_URL = 'https://antigravity.google.com';
+  // Antigravity 桌面端原生融合：沿用左侧「会话」侧栏与右侧聊天区/输入框。
   let agyDesktopCatalog = { items: [], projects: [], archivedCount: 0, archivedMode: 'active', fetchedAt: 0 }, agyDesktopCatalogRequest = null, agyDesktopArchiveOnly = false;
   let agyDesktopBridgeStatus = null, agyDesktopLatestHook = null;
   let agyDesktopActiveId = '', agyDesktopActiveData = null, agyDesktopSending = false, agyDesktopLoadTicket = 0;
@@ -4725,15 +4714,6 @@ const AiPanel = (() => {
     renderSendButton(false);
   }
 
-  function openAntigravityRemoteControl() {
-    if (window.BrowserPanel?.open) {
-      if (window.BrowserService?.open) void window.BrowserService.open(AGY_REMOTE_CONTROL_URL, { newTab: true });
-      else window.BrowserPanel.open(AGY_REMOTE_CONTROL_URL);
-      return true;
-    }
-    MI.toast('内置浏览器暂不可用，请访问 ' + AGY_REMOTE_CONTROL_URL, 'err');
-    return false;
-  }
   function formatAgyDesktopHook(ev) {
     if (!ev?.event) return '';
     const t = ev.ts ? new Date(ev.ts).toTimeString().slice(0, 5) : '';
@@ -4764,7 +4744,7 @@ const AiPanel = (() => {
     syncConnectionStatusUI(agyDesktopActiveId && liveRunning ? 'busy' : (agyDesktopActiveId || st.sidecarAlive) ? 'ok' : 'warn');
     if (inputEl) {
       inputEl.placeholder = agyDesktopActiveId
-        ? '桌面端已有会话仅支持只读跟看 · 点右上角「+」新建桌面会话，或点「Remote Control」双向续聊'
+        ? '桌面端已有会话仅支持只读跟看 · 点右上角「+」新建桌面会话'
         : st.sidecarAlive
           ? '输入内容在 Antigravity 桌面端当前工程新建会话（Enter 发送）'
           : '从左侧选桌面会话只读跟看，或点击左下角「桌面端只读」安装联动以新建桌面会话';
@@ -5206,128 +5186,8 @@ const AiPanel = (() => {
     const status = document.querySelector('.ai-dsh-status');
     const api = window.myIDE.ai;
     const lifecycleFor = engine => engine === 'antigravity' ? api.antigravityLifecycle : engine === 'dsh-cli' ? api.dshLifecycle : isCodex(engine) ? api.codexLifecycle : null;
-    if (!status || !(api.codexLifecycle || api.dshLifecycle || api.antigravityLifecycle || api.antigravityAccount)) return;
+    if (!status || !(api.codexLifecycle || api.dshLifecycle || api.antigravityLifecycle)) return;
 
-    const account = document.createElement('button');
-    account.id = 'ai-codex-account';
-    account.type = 'button';
-    account.className = 'vt-btn hidden';
-    account.textContent = '切换账号';
-    status.append(account);
-    let switching = false, loggingIn = false;
-    let operationEngine = '';
-    const current = engine => isCodex(engine) && getConfig().engine === engine && account.isConnected;
-    async function choose(cfg, key) {
-      if (switching) return;
-      switching = true;
-      operationEngine = cfg.engine;
-      loggingIn = key === null;
-      account.textContent = loggingIn ? '取消登录' : '切换中…';
-      account.disabled = !loggingIn;
-      try {
-        const result = await api.codexSwitchAccount(cfg, key);
-        if (result.added) return;
-        if (result.offline) { MI.toast('账号已保存，启动后台后生效'); return; }
-        if (current(cfg.engine) && !result.cancelled) {
-          await refreshCodexOptions();
-          await refreshCodexCatalog({ background: true });
-          if (result.peerFailed) MI.toast('当前账号已切换，另一后台同步失败，可重新选择账号重试', 'err');
-        }
-      } finally {
-        switching = loggingIn = account.disabled = false;
-        account.textContent = '切换账号';
-      }
-    }
-    async function menu() {
-      const cfg = getConfig();
-      if (!current(cfg.engine)) return;
-      if (switching) { if (loggingIn && cfg.engine === operationEngine) await api.codexCancelAccountLogin(cfg); return; }
-      const rows = await api.codexAccounts(cfg);
-      if (!current(cfg.engine)) return;
-      const actions = rows.map(row => ({ label: row.workspace ? row.email + ' · ' + row.workspace : row.email,
-        checked: row.current, run: () => choose(cfg, row.key) }));
-      async function importFrom(source) {
-        const result = await api.codexImportAccounts(cfg, source);
-        if (!result.cancelled && current(cfg.engine)) await menu();
-      }
-      actions.push({ key: 'account-login', label: '登录添加', separatorBefore: rows.length > 0, run: () => choose(cfg, null) },
-        { key: 'account-paste', label: '从剪贴板导入', run: () => importFrom('clipboard') },
-        { key: 'account-file', label: '从文件导入', run: () => importFrom('file') },
-        { key: 'account-export', label: '导出账号', disabled: !rows.length, run: async () => {
-          await api.codexExportAccounts(cfg);
-        } });
-      const rect = account.getBoundingClientRect();
-      showAiContextMenu(account, rect.right, rect.bottom, { kind: 'account', label: '切换账号',
-        isCurrent: () => current(cfg.engine), alignEnd: true, actions });
-    }
-    account.onclick = () => menu().catch(error => MI.toast(error.message, 'err'));
-    const agyAccount = document.createElement('button');
-    agyAccount.id = 'ai-antigravity-account';
-    agyAccount.type = 'button';
-    agyAccount.className = 'vt-btn hidden';
-    agyAccount.textContent = '账号';
-    status.append(agyAccount);
-    let agyOperation, agyMenuPending = false;
-    const agyViewCurrent = view => getConfig().engine === 'antigravity' && !panel?.classList.contains('hidden') &&
-      view.rootId === sessionRoot() && view.sessionId === curSessionId;
-    async function changeAgyAccount(action) {
-      if (antigravityAccountBusy) return;
-      agyOperation = action.kind;
-      antigravityAccountBusy = true;
-      dshOptionsTicket++;
-      syncAiLifecycle(); setBusyUI(busy);
-      try {
-        const result = await api.antigravityAccount(getConfig(), dshView(), action);
-        if (result?.signedOut) antigravitySignedOut = true;
-        else if (result?.ok && !result.cancelled) antigravitySignedOut = false;
-        if (!result?.ok) throw Error(result?.error || '账号操作失败');
-      } catch (error) { MI.toast(error.message, 'err'); }
-      finally {
-        agyOperation = null;
-        antigravityAccountBusy = false;
-        if (getConfig().engine === 'antigravity') {
-          if (antigravitySignedOut) {
-            dshOptionsState = 'idle';
-            dshConfigOptions = [];
-            antigravityConnectionInfo(); refreshModelSel(); setBusyUI(busy);
-          } else if (dshSessionAccess?.state === 'loading' && dshSessionAccess.hostId) {
-            void openAntigravitySession({id:curSessionId,nativeSessionId:dshSessionAccess.hostId});
-          } else void refreshAntigravityOptions();
-          void refreshAntigravityCatalog();
-          syncAiLifecycle(true);
-        }
-      }
-    }
-    agyAccount.onclick = async () => {
-      if (agyMenuPending) return;
-      const cfg = getConfig(), view = dshView();
-      if (!agyViewCurrent(view)) return;
-      agyMenuPending = true;
-      try {
-        if (antigravityAccountBusy) {
-          await api.antigravityAccount(cfg, view, { kind: 'cancel' });
-          return;
-        }
-        const result = await api.antigravityAccount(cfg, view, { kind: 'status' });
-        if (!agyViewCurrent(view)) return;
-        if (!result?.ok) throw Error(result?.error || '无法读取账号选项');
-        const providers = [
-          { methodId: 'oauth-personal', label: 'Google 账号', login: 'Google 登录' },
-          { methodId: 'oauth-business', label: '企业账号', login: '企业账号登录' },
-        ].filter(provider => result.methods?.includes(provider.methodId));
-        const actions = providers.map(({methodId,login}) => ({ label: login, run: () => changeAgyAccount({ kind: 'login', methodId }) }));
-        if (result.canLogout && !antigravitySignedOut) {
-          if (providers.length) actions.push({ label: '切换账号', children: providers.map(({methodId,label}) => ({ label,
-            run: () => changeAgyAccount({ kind: 'switch', methodId }) })) });
-          actions.push({ label: '退出登录', run: () => changeAgyAccount({ kind: 'logout' }) });
-        }
-        if (!actions.length) throw Error('当前 Antigravity CLI 没有可用的账号操作');
-        const rect = agyAccount.getBoundingClientRect();
-        showAiContextMenu(agyAccount, rect.right, rect.bottom, { kind: 'agy-account', label: 'Antigravity 账号',
-          isCurrent: () => agyViewCurrent(view), alignEnd: true, actions });
-      } catch (error) { MI.toast(error.message, 'err'); }
-      finally { agyMenuPending = false; }
-    };
     const group = document.createElement('div');
     group.className = 'ai-codex-lifecycle hidden';
     const targets = [
@@ -5473,12 +5333,6 @@ const AiPanel = (() => {
     syncAiLifecycle = (refresh = false) => {
       const engine = getConfig().engine;
       const shown = !!lifecycleFor(engine) && !panel?.classList.contains('hidden');
-      account.classList.toggle('hidden', !shown || !isCodex(engine));
-      agyAccount.classList.toggle('hidden', engine !== 'antigravity' || !api.antigravityAccount);
-      agyAccount.textContent = agyOperation === 'logout' ? '退出中…' : agyOperation ? '取消登录' : '账号';
-      agyAccount.disabled = antigravityCliStopped || agyOperation === 'logout' || !sessionRoot();
-      agyAccount.title = antigravityCliStopped ? '启动 CLI 后管理账号' : !sessionRoot() ? '打开本地项目后管理账号' : '管理 Antigravity 共享登录';
-      if (switching) account.disabled = !loggingIn || operationEngine !== engine;
       const entering = shown && (!visible || activeEngine !== engine);
       if (entering) { snapshot = undefined; revision++; }
       if (shown !== visible || (shown && activeEngine !== engine)) {
@@ -5503,7 +5357,7 @@ const AiPanel = (() => {
     if(ticket!==dshOptionsTicket||!isCodex()||root!==sessionRoot()||sessionId!==curSessionId||epoch!==pageEpoch)return;
     const needsLogin=result?.ok&&result.requiresOpenaiAuth===true&&result.loggedIn!==true;
     dshOptionsState=result?.ok&&!needsLogin?'ready':'error';dshConfigOptions=result?.ok?result.configOptions||[]:[];
-    if(needsLogin)result={...result,ok:false,error:'请点击「切换账号」登录 Codex'};
+    if(needsLogin)result={...result,ok:false,error:'请先登录 Codex'};
     if(info){info.textContent=needsLogin?name+' 已连接 · 未登录':result?.ok?name+' 已连接':result?.errorCode==='CODEX_BACKEND_OFF'?(getConfig().engine==='codex-cli'?'CLI 未启动':'后台未启动'):name+' 连接失败';info.title=result?.desktopOwned?'此会话由 Codex 桌面端运行':result?.ok?'Codex 权限可在输入框的盾牌菜单设置。'+(result.modelConfirmation==='pending-native-resume'?' 原会话模型将在发送前由原生恢复确认。':''):result?.error||'请检查 Codex 启动器与本机登录状态';}
     syncConnectionStatusUI(needsLogin||result?.errorCode==='CODEX_BACKEND_OFF'?'idle':result?.ok?'ok':'err');
     if(result?.ok)dshSessionAccess={...dshSessionAccess,sessionId,hostId:result.sessionId||'',desktopOwned:result.desktopOwned===true,state:'ready',scope:dshScope(),epoch,error:''};
@@ -5566,7 +5420,6 @@ const AiPanel = (() => {
     renderEngineSwitcher();
     document.getElementById('ai-dsh-options')?.classList.toggle('hidden',!nativeEngine(cfg.engine)||isAgyDesktop(cfg.engine));
     document.querySelector('.ai-dsh-status')?.classList.toggle('hidden',!nativeEngine(cfg.engine));
-    document.getElementById('ai-agy-remote')?.classList.toggle('hidden',!isAgyDesktop(cfg.engine));
     syncAiLifecycle();
     if(isAgyDesktop(cfg.engine)){
       sel.disabled=true;
@@ -7240,7 +7093,7 @@ const AiPanel = (() => {
     if (isAgyDesktop(cfg.engine)) {
       card.innerHTML = '<div class="ai-card-ic">' + AI_IC + '</div>' +
         '<div class="ai-card-title">Antigravity（桌面端）</div>' +
-        '<div class="ai-card-sub">从左侧「会话」栏选择桌面端会话即可只读跟看，或在下方输入直接新建桌面端会话；需双向续聊可点顶部「Remote Control」。</div>';
+        '<div class="ai-card-sub">从左侧「会话」栏选择桌面端会话即可只读跟看，或在下方输入直接新建桌面端会话。</div>';
     } else if (nativeEngine(cfg.engine)) {
       card.innerHTML = '<div class="ai-card-ic">' + AI_IC + '</div>' +
         '<div class="ai-card-title">'+(cfg.engine==='dsh'?'DeepSeek Harness':nativeLabel(cfg.engine))+'</div>' +
@@ -9902,7 +9755,7 @@ const AiPanel = (() => {
     sendBtn.innerHTML = '<svg class="ic' + (agyDesktopLive ? ' ai-run-ico' : '') + '" viewBox="0 0 16 16" aria-hidden="true">' + (agyDesktopLive ? '<circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="20 11"/>' : b || external ? '<rect x="4" y="4" width="8" height="8" rx="1"/>' : continuation ? '<path d="M5 3v10l8-5z" fill="currentColor" stroke="none"/>' : '<path d="M8 13V3M4 7l4-4 4 4"/>') + '</svg><span class="hidden" aria-hidden="true">' + (agyDesktopLive ? '⏳' : b || external ? '⏹' : '➤') + '</span>';
     const continuationTitle = continuation && (codexDesktopOwnsCurrentSession() || codexConflictForCurrentDraft()?.turnId === continuation)
       ? '加入待发，沿用原会话的设置和权限' : '继续上一次中断的任务';
-    sendBtn.title = stdArchived ? '请先取消归档再发送' : isAgyDesktop() ? (agyDesktopLive ? 'Antigravity 桌面端正在运行（只读跟看，如需停止请点顶部 Remote Control 或在桌面端停止）' : agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点「+」新建桌面会话或点「Remote Control」' : agyDesktopBridgeStatus?.sidecarAlive ? '在 Antigravity 桌面端新建会话（Enter）' : '请先点击左下角「桌面端只读」安装联动插件') : getConfig().engine==='antigravity' ? (b || agyDetached) ? '停止 Antigravity 当前轮次，等待原生回执' : !sessionRoot() ? (isReaderMode() ? '请先打开一本书籍或选择书库目录' : '请先在左侧打开本地项目目录') : antigravityCanSend() ? '发送到 Antigravity 原会话（Enter）' : dshSessionAccess?.unknown ? '原输入提交状态待核对，请点击上方「放弃未确认输入」后继续发送' : '当前会话不可发送，请检查连接和权限' : continuation ? continuationTitle : queueMode ? '发送到原 Codex 会话，沿用原会话权限（Enter）' : codexArchived ? '请先取消归档再发送' : b && isCodex(currentRun?.engine) ? '请求中断当前 Codex 轮次，不影响其他会话' : b ? currentRun?.inputTransport?.dshInputMode==='steer'?'停止本次补充；原外部 DSH 任务不会被中止':'请求停止生成并撤回本次运行尚未消费的补充消息；结果以 DSH 为准' : sharedTurn ? '停止 Codex 当前轮次' : external ? '停止 DSH 当前会话；Enter 排队，Ctrl+Enter 插入' : codexDesktopOwnsCurrentSession() ? '由 Codex 桌面端发送，沿用原会话设置和权限（Enter）' : '发送（Enter）';
+    sendBtn.title = stdArchived ? '请先取消归档再发送' : isAgyDesktop() ? (agyDesktopLive ? 'Antigravity 桌面端正在运行（只读跟看，如需停止请在桌面端停止）' : agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点「+」新建桌面会话' : agyDesktopBridgeStatus?.sidecarAlive ? '在 Antigravity 桌面端新建会话（Enter）' : '请先点击左下角「桌面端只读」安装联动插件') : getConfig().engine==='antigravity' ? (b || agyDetached) ? '停止 Antigravity 当前轮次，等待原生回执' : !sessionRoot() ? (isReaderMode() ? '请先打开一本书籍或选择书库目录' : '请先在左侧打开本地项目目录') : antigravityCanSend() ? '发送到 Antigravity 原会话（Enter）' : dshSessionAccess?.unknown ? '原输入提交状态待核对，请点击上方「放弃未确认输入」后继续发送' : '当前会话不可发送，请检查连接和权限' : continuation ? continuationTitle : queueMode ? '发送到原 Codex 会话，沿用原会话权限（Enter）' : codexArchived ? '请先取消归档再发送' : b && isCodex(currentRun?.engine) ? '请求中断当前 Codex 轮次，不影响其他会话' : b ? currentRun?.inputTransport?.dshInputMode==='steer'?'停止本次补充；原外部 DSH 任务不会被中止':'请求停止生成并撤回本次运行尚未消费的补充消息；结果以 DSH 为准' : sharedTurn ? '停止 Codex 当前轮次' : external ? '停止 DSH 当前会话；Enter 排队，Ctrl+Enter 插入' : codexDesktopOwnsCurrentSession() ? '由 Codex 桌面端发送，沿用原会话设置和权限（Enter）' : '发送（Enter）';
     sendBtn.setAttribute('aria-label', (codexArchived || stdArchived) ? sendBtn.title : b || external ? '停止生成' : continuation ? '继续' : '发送消息');
   }
 
@@ -15900,7 +15753,6 @@ const AiPanel = (() => {
       openEnginePop('config', event);
     });
     document.getElementById('ai-dsh-reasoning')?.addEventListener('change', event => { void changeNativeEffort(event.target.value); });
-    document.getElementById('ai-agy-remote')?.addEventListener('click',()=>{openAntigravityRemoteControl();});
     window.myIDE.ai.onAntigravityDesktopEvent?.(handleAntigravityDesktopEvent);
     let reconnectSpinTimer = 0;
     document.getElementById('ai-dsh-reconnect')?.addEventListener('click',()=>{

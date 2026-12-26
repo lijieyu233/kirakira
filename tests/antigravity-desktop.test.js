@@ -341,7 +341,7 @@ test('native AiPanel antigravity-desktop mode reuses left sidebar, right chat ca
     assert.match(w.document.getElementById('ai-msgs').textContent, /请排查桌面端构建/);
     assert.match(w.document.getElementById('ai-msgs').textContent, /已定位到根因/);
     assert.equal(watched.at(-1), 'desk-1');
-    assert.equal(w.document.getElementById('ai-agy-remote').classList.contains('hidden'), false);
+    assert.equal(w.document.getElementById('ai-agy-remote'), null, '已移除顶栏 Remote Control 按钮');
 
     // Live running animation synced to #ai-runstate, trailing tool group, and #ai-send
     const runStateEl = w.document.getElementById('ai-runstate');
@@ -358,9 +358,8 @@ test('native AiPanel antigravity-desktop mode reuses left sidebar, right chat ca
     assert.equal(runStateEl.dataset.outcome, 'completed');
     assert.equal(w.document.getElementById('ai-send').classList.contains('running'), false);
 
-    // Remote Control button opens built-in BrowserPanel
-    w.document.getElementById('ai-agy-remote').click();
-    assert.deepEqual(openedUrls, ['https://antigravity.google.com']);
+    // Remote Control button removed from header
+    assert.equal(w.document.getElementById('ai-agy-remote'), null);
 
     // Existing #ai-perm popover installs bridge
     w.document.getElementById('ai-perm').click();

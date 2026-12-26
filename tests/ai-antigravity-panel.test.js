@@ -108,24 +108,11 @@ async function test(name,fn){const f=fixture();fixtures.push(f);await fn(f);pass
   assert.equal(doc.getElementById('ai-input').value,'继续编辑这条草稿');
   assert.equal(f.calls.length,0);
  });
- await test('通过账号菜单退出再登录时保留草稿和会话',async f=>{
-  const doc=f.w.document, account=doc.getElementById('ai-antigravity-account');
-  const menuItem=label=>[...doc.querySelectorAll('[role="menuitem"]')].find(item=>item.textContent.trim()===label);
+ await test('顶栏不再渲染账号切换按钮',async f=>{
+  const doc=f.w.document;
   await f.enable();
-  const session=f.w.AiPanel.aiState().current;
-  f.type('账号操作后保留草稿');
-  await account.onclick();
-  assert(menuItem('企业账号登录'));
-  menuItem('退出登录').click();
-  await until(()=>doc.getElementById('ai-dsh-info').textContent==='未登录');
-  assert.equal(doc.getElementById('ai-send').disabled,true);
-  await account.onclick();
-  menuItem('Google 登录').click();
-  await until(()=>f.w.AiPanel.aiState().dshState==='ready');
-  assert.equal(f.accountAction.methodId,'oauth-personal');
-  assert.equal(f.w.AiPanel.aiState().current,session);
-  assert.equal(doc.getElementById('ai-input').value,'账号操作后保留草稿');
-  assert.equal(f.calls.length,0);
+  assert.equal(doc.getElementById('ai-antigravity-account'),null,'已移除 Antigravity 账号按钮');
+  assert.equal(doc.getElementById('ai-codex-account'),null,'已移除 Codex 切换账号按钮');
  });
  await test('阅读页只读，关闭图片和插入能力时保留输入',async f=>{
   const projectPage=f.w.App.getPageContext;
@@ -301,12 +288,7 @@ async function test(name,fn){const f=fixture();fixtures.push(f);await fn(f);pass
 
   cliBtn.click();
   await until(()=>cliBtn.textContent==='关闭 CLI'&&f.w.AiPanel.aiState().dshState==='ready');
-  const account=doc.getElementById('ai-antigravity-account');
-  await account.onclick();
-  const logout=[...doc.querySelectorAll('[role="menuitem"]')].find(item=>item.textContent.trim()==='退出登录');
-  logout.click();
-  await until(()=>anchor.dataset.tone==='idle'&&popTitle.textContent==='未登录');
-  assert.match(popHint.textContent,/账号/);
+  assert.equal(doc.getElementById('ai-antigravity-account'),null);
  });
  await test('Antigravity 后台任务唤醒实时显示进度、追加回复并自动去重且不阻塞发送',async f=>{
   const doc=f.w.document;
