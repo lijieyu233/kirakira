@@ -786,11 +786,14 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
   await test('UI 统一: 右侧历史弹层复用中文项目分组名、隐藏当前(0)、跨工程高亮选中并默认折叠非活跃组', async () => {
     const cssSrc = fs.readFileSync(path.join(__dirname, '../renderer/styles.css'), 'utf8');
     assert.match(cssSrc, /\.ai-history-pop-dot\.running\s*\{[\s\S]*animation:\s*ai-hist-spin/);
-    assert.match(cssSrc, /\.ai-history-pop-dot\.unread\s*\{[\s\S]*background:\s*var\(--green\)/);
-    assert.match(cssSrc, /\.ai-history-pop-row\.is-active::before\s*\{/);
+    assert.match(cssSrc, /\.ai-history-pop-dot\.unread\s*\{[\s\S]*background:\s*var\(--green\)[\s\S]*box-shadow:\s*none/);
     assert.match(cssSrc, /\.ai-history-pop-row\.is-running\s+\.ai-history-pop-ts[\s\S]*display:\s*none/);
-    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-folder-ic\s*\{/);
-    assert.match(cssSrc, /\.ai-history-pop-group-items\s*\{[\s\S]*border-left:/);
+    assert.doesNotMatch(cssSrc, /\.ai-history-pop-row\.is-active::before\s*\{/);
+    assert.doesNotMatch(cssSrc, /#panel-sessions\s+\.ai-hist-row\.cur::before\s*\{/);
+    assert.doesNotMatch(cssSrc, /\.ai-history-pop-group-items\s*\{/);
+    assert.match(cssSrc, /\.ai-history-pop-row\.is-grouped\s*\{\s*padding-left:\s*33px/);
+    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-open\s*\{[\s\S]*padding:\s*0 6px 0 33px/);
+    assert.doesNotMatch(cssSrc, /\.ai-history-pop-group\.is-collapsed\s+\.ai-history-pop-group-chev\s*\{[\s\S]*rotate/);
 
     const now = Date.now();
     const { w } = createMinimalPanelDom(ls => {
@@ -824,8 +827,9 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
     const curTab = pop.querySelector('[data-history-scope="current"]');
     assert.equal(curTab.hidden, true, '当前目录 0 条会话时应隐藏 当前 (0) 标签');
     assert.equal(pop.querySelector('.ai-history-pop-subbar').hidden, true, '只剩单一 全部 (N) 标签时应隐藏整条副栏');
-    assert.ok(pop.querySelector('.ai-history-pop-group-ic'), '分组头应渲染文件夹图标以区分目录与会话');
-    assert.ok(pop.querySelector('.ai-history-pop-group-items'), '展开的分组子会话应包入树形引导线容器');
+    assert.equal(pop.querySelector('.ai-history-pop-group-ic'), null, '分组头不应渲染额外文件夹图标');
+    assert.equal(pop.querySelector('.ai-history-pop-group-items'), null, '分组子会话不应包入额外竖线容器');
+    assert.ok(pop.querySelector('.ai-history-pop-row.is-grouped'), '分组子会话应使用缩进区分层级');
     const groups = [...pop.querySelectorAll('.ai-history-pop-group')];
     assert.equal(groups.length, 2);
     const collapsedGroups = groups.filter(g => g.classList.contains('is-collapsed'));

@@ -67,6 +67,8 @@ const AiPanel = (() => {
     more: '<circle cx="3.5" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.1" fill="currentColor" stroke="none"/>',
     open: '<path d="M6 3.5h6.5V10M12.5 3.5L6 10M11 11.5v1.5H3V5h1.5"/>',
     chev: '<path d="M4.6 6.4L8 9.8l3.4-3.4"/>',
+    folderOpen: '<path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.2 1.4H13a1 1 0 0 1 1 1v.8H4.2L2.4 12.2A1 1 0 0 1 2 11.4zM4.2 6.7H14l-1.4 5.2a1 1 0 0 1-1 .8H2.8z"/>',
+    folderClosed: '<path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.2 1.4H13a1 1 0 0 1 1 1v5.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>',
     search: '<circle cx="7" cy="7" r="4.3"/><path d="M10.3 10.3l3.3 3.3"/>',
     clear: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
     check: '<path d="M3.2 8.2l3.1 3.1 6.5-6.5"/>',
@@ -1198,8 +1200,7 @@ const AiPanel = (() => {
           ? `<span class="ai-history-pop-dot ${g.hasRunning ? 'running' : 'unread'}" aria-hidden="true"></span>`
           : '';
         hdr.innerHTML =
-          `<span class="ai-history-pop-group-chev">${histPopSvg('chev')}</span>` +
-          `<span class="ai-history-pop-group-ic" aria-hidden="true">${histPopSvg('group')}</span>` +
+          `<span class="ai-history-pop-group-chev">${histPopSvg(collapsed ? 'folderClosed' : 'folderOpen')}</span>` +
           `<span class="ai-history-pop-group-name"></span>` +
           dotHtml +
           `<span class="ai-history-pop-group-cnt">${g.items.length}</span>`;
@@ -1212,12 +1213,9 @@ const AiPanel = (() => {
         };
         listEl.appendChild(hdr);
         if (!collapsed) {
-          const groupWrap = document.createElement('div');
-          groupWrap.className = 'ai-history-pop-group-items';
           for (const it of g.items) {
-            groupWrap.appendChild(buildHistoryPopRow(it, { curKey, activeTab, running, groupedIndent: false, showWorkspaceTag: false }));
+            listEl.appendChild(buildHistoryPopRow(it, { curKey, activeTab, running, groupedIndent: true, showWorkspaceTag: false }));
           }
-          listEl.appendChild(groupWrap);
         }
       }
     } else {
@@ -11440,8 +11438,8 @@ const AiPanel = (() => {
     return ' draggable="true" data-codex-order-scope="' + esc(scope) + '" data-codex-order-id="' + esc(id) + '"';
   }
   const historyGroupIcon = (expanded) => expanded
-    ? 'M4.5 6.2 8 9.8l3.5-3.6'
-    : 'M6 4.5 9.8 8 6 11.5';
+    ? 'M2 4.5a1 1 0 0 1 1-1h3.2l1.2 1.4H13a1 1 0 0 1 1 1v.8H4.2L2.4 12.2A1 1 0 0 1 2 11.4zM4.2 6.7H14l-1.4 5.2a1 1 0 0 1-1 .8H2.8z'
+    : 'M2 4.5a1 1 0 0 1 1-1h3.2l1.2 1.4H13a1 1 0 0 1 1 1v5.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z';
   const historyPreferencesKey = 'myide-session-list-preferences';
   const historyChoices = {
     group: [['workspace', '按工作区'], ['tree', '按工作区树'], ['flat', '单列表']],
@@ -11982,7 +11980,6 @@ const AiPanel = (() => {
           workspace?.createdAt ? groupRoot + '\n创建于 ' + new Date(workspace.createdAt).toLocaleString() :
           groupRoot || (unassigned ? 'DSH 未提供可用的工作区目录' : groupName)) + '">' +
         '<span class="ai-hist-workspace-icon">' + historyIcon(historyGroupIcon(expanded, recent)) + '</span>' +
-        (recent ? '' : '<span class="ai-hist-folder-ic" aria-hidden="true">' + historyIcon('M2.5 3.5h4.5l1.2 1.5h5.3v7.5h-11z') + '</span>') +
         '<span class="ai-hist-workspace-name">' + esc(groupName) + '</span>' +
         (!recent && !groupState ? '<span class="ai-hist-workspace-count">' + items.length + '</span>' : '') + '</button>' +
         (groupRoot && !unassigned && !recent && !archiveOnly ? '<button type="button" class="ai-hist-b ai-hist-add" data-hist-add-session="' + esc(groupRoot) + '"' + (codex && workspace?.id ? ' data-codex-project="' + esc(workspace.id) + '"' : '') + ' title="在此工程新建会话" aria-label="在' + esc(groupName) + '新建会话">' + historyIcon('M8 3.5v9M3.5 8h9') + '</button>' : '') +
