@@ -3,6 +3,39 @@ const path = require('path');
 const FileWrite = require('../files/file-write');
 
 const TYPES = new Set(['app', 'file', 'folder', 'web']);
+const APPEARANCE_KINDS = new Set(['preset', 'image', 'emoji']);
+const APPEARANCE_COLORS = new Set(['cyan', 'amber', 'orange', 'violet', 'rose', 'coral', 'indigo', 'emerald', 'sky', 'slate']);
+const APPEARANCE_PRESET_RE = /^[a-z0-9_-]{1,40}$/i;
+const APPEARANCE_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
+const MAX_APPEARANCE_IMAGE_LEN = 96000;
+function appearanceOf(raw) {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw fail('INVALID_CONFIG', '入口外观配置无效');
+  const kind = String(raw.kind || '').trim();
+  if (!APPEARANCE_KINDS.has(kind)) throw fail('INVALID_CONFIG', '入口外观类型无效');
+  const out = { kind };
+  if (raw.color !== undefined) {
+    const color = String(raw.color || '').trim().toLowerCase();
+    if (!APPEARANCE_COLORS.has(color)) throw fail('INVALID_CONFIG', '入口外观色板无效');
+    out.color = color;
+  }
+  if (kind === 'preset') {
+    const presetId = String(raw.presetId || '').trim();
+    if (!APPEARANCE_PRESET_RE.test(presetId)) throw fail('INVALID_CONFIG', '预设图标标识无效');
+    out.presetId = presetId;
+  } else if (kind === 'emoji') {
+    const emoji = String(raw.emoji || '').trim();
+    if (!emoji || [...emoji].length > 12 || /[\x00-\x1f]/.test(emoji)) throw fail('INVALID_CONFIG', '自定义 Emoji 无效');
+    out.emoji = emoji;
+  } else if (kind === 'image') {
+    const imageData = String(raw.imageData || '').trim();
+    if (!imageData || imageData.length > MAX_APPEARANCE_IMAGE_LEN || !APPEARANCE_IMAGE_RE.test(imageData)) {
+      throw fail('INVALID_CONFIG', '自定义图片格式无效或体积过大（上限 96KB）');
+    }
+    out.imageData = imageData;
+  }
+  return out;
+}
 const fail = (code, message, extra = {}) => Object.assign(Error(message), { code, ...extra });
 const text = (value, limit, label) => {
   if (typeof value !== 'string' || !value.trim() || [...value.trim()].length > limit || /[\x00-\x1f]/.test(value)) throw fail('INVALID_CONFIG', label + '为空、过长或含控制字符');
@@ -47,6 +80,8 @@ function validate(raw, { allowDuplicateTargets = false } = {}) {
     if (e.openInInternalBrowser !== undefined && typeof e.openInInternalBrowser !== 'boolean') throw fail('INVALID_CONFIG', '内置浏览器选项须为布尔值');
     const item = { id: e.id, name: text(e.name, 100, '入口名称'), type: e.type, target: targetOf(e.type, e.target), groupId: e.groupId };
     if (item.type === 'web' && e.openInInternalBrowser === true) item.openInInternalBrowser = true;
+    const appearance = appearanceOf(e.appearance);
+    if (appearance) item.appearance = appearance;
     Object.assign(item, optionsOf({ ...e, target: item.target }, raw.format));
     const key = targetKey(item);
     if (targets.has(key) && !allowDuplicateTargets) {

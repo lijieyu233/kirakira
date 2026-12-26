@@ -278,6 +278,25 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       assert.deepEqual(tabs, [['http://127.0.0.1:18765/', 'osu!Manager']]);
       assert.equal(f.calls.length, 0);
     });
+    await test('UI 优化回归：底栏不常驻配置路径、搜索占位简洁、矢量徽章渲染且编辑外观可持久化', async () => {
+      const f = await fixture();
+      assert.equal(f.q('ql-status').textContent, '', '正常加载后底栏不应常驻配置位置调试路径');
+      assert.equal(f.q('ql-search').getAttribute('placeholder'), '搜索入口…');
+      assert.ok(f.q('ql-more-btn'), '低频管理按钮应收纳进更多菜单');
+      assert.ok(f.q('ql-config-path').dataset.path.includes('quick-launch.json'));
+      f.q('ql-add').click();
+      f.field('name').value = 'Ditto 实时交互';
+      f.field('type').value = 'web'; f.field('type').dispatchEvent(new f.w.Event('change'));
+      f.field('target').value = 'http://127.0.0.1:8020/client/preview';
+      f.sel('[data-ql-preset="bolt"]').click();
+      f.sel('[data-ql-tone-pick="orange"]').click();
+      await f.submit();
+      const entry = (await f.service.load()).config.entries[0];
+      assert.deepEqual(entry.appearance, { kind: 'preset', presetId: 'bolt', color: 'orange' });
+      const iconSlot = f.sel('.ql-icon[data-icon="' + entry.id + '"]');
+      assert.equal(iconSlot.dataset.qlTone, 'orange');
+      assert.ok(iconSlot.querySelector('.ql-badge-svg'));
+    });
     console.log('\n快速启动DOM：' + passed + ' 通过 / 0 失败');
   } finally { for (const dom of fixtures) dom.window.close(); fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -11,19 +11,132 @@ const QuickLaunch = (() => {
     file: '<path d="M4 2h5l3 3v9H4zM9 2v3h3M6 8h4M6 11h4"/>',
     folder: '<path d="M2 4h4l2 2h6v7H2z"/>', web: '<circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.5" ry="6"/><path d="M2 8h12"/>' };
   const svg = type => '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">' + paths[type] + '</svg>';
-  const WEB_TONES = ['accent', 'green', 'yellow', 'purple', 'cyan'];
-  function webBadge(e) {
-    let label = '';
-    const trimmed = String(e.name || '').trim();
-    const ascii = trimmed.match(/[A-Za-z0-9]/);
-    if (trimmed) label = ascii && /^[A-Za-z0-9]/.test(trimmed) ? ascii[0].toUpperCase() : [...trimmed][0];
-    else {
-      try { label = new URL(e.target).hostname.replace(/^www\./, '')[0]?.toUpperCase() || 'W'; } catch { label = 'W'; }
+  const BADGE_TONES = [
+    { id: 'cyan', label: '青蓝' }, { id: 'amber', label: '琥珀' }, { id: 'orange', label: '暖橙' },
+    { id: 'violet', label: '鸢尾紫' }, { id: 'rose', label: '玫红' }, { id: 'coral', label: '珊瑚' },
+    { id: 'indigo', label: '靛蓝' }, { id: 'emerald', label: '翠绿' }, { id: 'sky', label: '天蓝' },
+    { id: 'slate', label: '岩灰' },
+  ];
+  const BADGE_TONE_IDS = new Set(BADGE_TONES.map(t => t.id));
+  const PRESET_ARTWORKS = [
+    { id: 'compass', label: '导航门户', tone: 'cyan', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.65"/><path d="M15.4 8.6l-2 5.2-5.2 2 2-5.2z" fill="currentColor" fill-opacity="0.32" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>' },
+    { id: 'bridge', label: '网关桥接', tone: 'indigo', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.8" width="13" height="9.5" rx="2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6"/><rect x="12.5" y="10.2" width="8.5" height="9" rx="1.8" fill="currentColor" fill-opacity="0.34" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 17.8h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' },
+    { id: 'avatar-ai', label: 'AI 数字人', tone: 'violet', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.8" r="3.8" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.65"/><path d="M5.2 19.2c.6-3.4 3.4-5.4 6.8-5.4s6.2 2 6.8 5.4" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/><path d="M18.2 4.2l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="currentColor"/></svg>' },
+    { id: 'terminal', label: '脚本终端', tone: 'amber', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.8" width="17" height="14.4" rx="2.5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65"/><path d="M7.6 9.4l3.2 2.8-3.2 2.8M12.6 15h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>' },
+    { id: 'bolt', label: '跑批自动化', tone: 'indigo', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.8L5.4 13.2h5.9l-.9 8 8.2-10.6h-6z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>' },
+    { id: 'rhythm', label: '音游节拍', tone: 'rose', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="4.8" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.65"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>' },
+    { id: 'video', label: '视频直播', tone: 'rose', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="5.5" width="17.6" height="13" rx="2.6" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65"/><path d="M10.2 9.4l5.2 2.6-5.2 2.6z" fill="currentColor"/></svg>' },
+    { id: 'git', label: '代码仓库', tone: 'sky', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="6.5" r="2.4" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="1.6"/><circle cx="17" cy="9" r="2.4" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="1.6"/><circle cx="7" cy="17.5" r="2.4" fill="currentColor" fill-opacity="0.3" stroke="currentColor" stroke-width="1.6"/><path d="M7 8.9v6.2M17 11.4c0 3.2-3 3.6-7.6 5.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>' },
+    { id: 'doc', label: '文档笔记', tone: 'emerald', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8.2L18 7.3V19a1.8 1.8 0 0 1-1.8 1.8H6A1.8 1.8 0 0 1 4.2 19V5.3A1.8 1.8 0 0 1 6 3.5z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65"/><path d="M8.2 11.5h7.6M8.2 15.2h5.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' },
+    { id: 'chip', label: '硬件参数', tone: 'amber', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.7"/><rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="currentColor"/><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' },
+    { id: 'phone', label: '手机工具', tone: 'cyan', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2.8" width="11" height="18.4" rx="2.6" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.7"/><rect x="8.8" y="6.2" width="6.4" height="9.2" rx="1" fill="currentColor" fill-opacity="0.28"/><circle cx="12" cy="18.1" r="1" fill="currentColor"/></svg>' },
+    { id: 'voice', label: '语音音频', tone: 'emerald', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="2.6" height="6" rx="1.3" fill="currentColor" fill-opacity="0.6"/><rect x="8.2" y="5.5" width="2.6" height="13" rx="1.3" fill="currentColor"/><rect x="12.4" y="7.5" width="2.6" height="9" rx="1.3" fill="currentColor" fill-opacity="0.8"/><rect x="16.6" y="4.5" width="2.6" height="15" rx="1.3" fill="currentColor"/></svg>' },
+    { id: 'canvas', label: '画板角色', tone: 'coral', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.6" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 14.5c2-2.6 3.8-4.5 5.2-2.8s2.4 1.6 3.8-1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="8.5" cy="9" r="1.4" fill="currentColor"/></svg>' },
+    { id: 'folder', label: '项目目录', tone: 'sky', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.2 6.8A2 2 0 0 1 5.2 4.8h4.2l1.8 2h7.6a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2H5.2a2 2 0 0 1-2-2z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.65"/><path d="M3.2 9.8h17.6" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.55"/></svg>' },
+    { id: 'globe', label: '网页服务', tone: 'sky', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.65"/><ellipse cx="12" cy="12" rx="3.8" ry="8.2" stroke="currentColor" stroke-width="1.45" fill="none"/><path d="M4.2 12h15.6M5.8 8h12.4M5.8 16h12.4" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.8"/></svg>' },
+    { id: 'cube', label: '通用工具', tone: 'slate', svg: '<svg class="ql-badge-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l7.6 4.4v8.8L12 20.8l-7.6-4.4V7.6z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><path d="M12 12l7.6-4.4M12 12L4.4 7.6M12 12v8.8" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/></svg>' },
+  ];
+  const PRESET_BY_ID = new Map(PRESET_ARTWORKS.map(p => [p.id, p]));
+  const QUICK_EMOJIS = ['🚀', '⚡', '🤖', '🎮', '🎵', '📱', '🖥️', '🧠', '🔧', '🎨', '🌐', '📁'];
+  const SAFE_IMG_DATA_RE = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
+  const MAX_IMG_DATA_LEN = 96000;
+  const isGenericScript = e => e?.type === 'app' && /\.(bat|cmd|vbs|ps1)$/i.test(String(e.target || ''));
+  const hashStr = str => { let h = 0; for (const ch of String(str || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
+  function inferDefaultBadge(e) {
+    const name = String(e?.name || '').toLowerCase();
+    const target = String(e?.target || '').toLowerCase();
+    const match = (re) => re.test(name) || re.test(target);
+    if (match(/scrcpy|手机|投屏|adb/)) return { kind: 'preset', presetId: 'phone', color: 'cyan' };
+    if (match(/ditto/)) {
+      if (match(/管理|admin/)) return { kind: 'preset', presetId: 'compass', color: 'cyan' };
+      if (match(/控制|console/)) return { kind: 'preset', presetId: 'terminal', color: 'indigo' };
+      return { kind: 'preset', presetId: 'avatar-ai', color: 'violet' };
     }
-    let hash = 0;
-    for (const ch of String(e.target || e.name || '')) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-    const tone = WEB_TONES[hash % WEB_TONES.length];
-    return '<span class="ql-web-badge ql-tone-' + tone + '" aria-hidden="true">' + esc(label) + '</span>';
+    if (match(/workbuddy|反代|网关/)) return { kind: 'preset', presetId: 'bridge', color: /线上/.test(name) ? 'violet' : 'indigo' };
+    if (match(/抖音|直播|表情|douyin/)) return { kind: 'preset', presetId: 'video', color: /表情/.test(name) ? 'coral' : 'rose' };
+    if (match(/osu/)) return { kind: 'preset', presetId: 'rhythm', color: 'rose' };
+    if (match(/agy|跑批/)) return { kind: 'preset', presetId: 'bolt', color: 'indigo' };
+    if (match(/live2d|studio|画板/)) return { kind: 'preset', presetId: 'canvas', color: 'coral' };
+    if (match(/kirahud|语音|伴侣|hud/)) return { kind: 'preset', presetId: 'voice', color: 'emerald' };
+    if (match(/文件与笔记|file-notes|notes/)) return { kind: 'preset', presetId: 'doc', color: 'emerald' };
+    if (match(/硬件|hwdata|参数库/)) return { kind: 'preset', presetId: 'chip', color: 'amber' };
+    if (match(/导航|navi/)) return { kind: 'preset', presetId: 'compass', color: 'cyan' };
+    if (/gitea|代码看板/.test(name) || (e?.type === 'web' && /gitea|github/.test(target))) return { kind: 'preset', presetId: 'git', color: 'sky' };
+    if (e?.type === 'folder') return { kind: 'preset', presetId: 'folder', color: 'sky' };
+    if (e?.type === 'file') return { kind: 'preset', presetId: 'doc', color: 'emerald' };
+    if (e?.type === 'web') {
+      const tone = BADGE_TONES[hashStr(e.target || e.name) % BADGE_TONES.length].id;
+      return { kind: 'preset', presetId: 'globe', color: tone };
+    }
+    if (isGenericScript(e)) return { kind: 'preset', presetId: 'terminal', color: 'amber' };
+    return { kind: 'preset', presetId: 'cube', color: BADGE_TONES[hashStr(e?.name || e?.target) % BADGE_TONES.length].id };
+  }
+  function resolveBadge(e) {
+    const fallback = inferDefaultBadge(e);
+    const ap = e?.appearance;
+    if (!ap || typeof ap !== 'object') return fallback;
+    const color = BADGE_TONE_IDS.has(ap.color) ? ap.color : fallback.color;
+    if (ap.kind === 'image' && typeof ap.imageData === 'string' && ap.imageData.length <= MAX_IMG_DATA_LEN && SAFE_IMG_DATA_RE.test(ap.imageData)) {
+      return { kind: 'image', imageData: ap.imageData, color };
+    }
+    if (ap.kind === 'emoji' && typeof ap.emoji === 'string' && ap.emoji.trim()) {
+      return { kind: 'emoji', emoji: ap.emoji.trim().slice(0, 12), color };
+    }
+    if (ap.kind === 'preset' && PRESET_BY_ID.has(ap.presetId)) {
+      return { kind: 'preset', presetId: ap.presetId, color };
+    }
+    return { ...fallback, color };
+  }
+  function renderBadgeInner(ap) {
+    if (ap.kind === 'image' && ap.imageData) return '<img class="ql-custom-img" src="' + esc(ap.imageData) + '" alt="" draggable="false">';
+    if (ap.kind === 'emoji' && ap.emoji) return '<span class="ql-badge-emoji" aria-hidden="true">' + esc(ap.emoji) + '</span>';
+    return (PRESET_BY_ID.get(ap.presetId) || PRESET_BY_ID.get('cube')).svg;
+  }
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.readAsDataURL(file);
+    });
+  }
+  async function resizeImageFileToDataUrl(file, maxDim = 128) {
+    if (!file) throw new Error('未选择图片');
+    if (file.size > 5 * 1024 * 1024) throw new Error('图片体积不能超过 5 MB');
+    const rawUrl = await readFileAsDataUrl(file);
+    if (/^data:image\/svg\+xml;base64,/i.test(rawUrl)) {
+      if (rawUrl.length > MAX_IMG_DATA_LEN) throw new Error('SVG 图片体积过大，请换更小的文件');
+      return rawUrl;
+    }
+    if (typeof Image === 'undefined' || typeof document === 'undefined') {
+      if (SAFE_IMG_DATA_RE.test(rawUrl) && rawUrl.length <= MAX_IMG_DATA_LEN) return rawUrl;
+      throw new Error('不支持的图片格式或体积过大');
+    }
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('无法解析该图片'));
+        el.src = rawUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = maxDim; canvas.height = maxDim;
+      const ctx = canvas.getContext && canvas.getContext('2d');
+      if (!ctx || !img.naturalWidth || !img.naturalHeight) {
+        if (SAFE_IMG_DATA_RE.test(rawUrl) && rawUrl.length <= MAX_IMG_DATA_LEN) return rawUrl;
+        throw new Error('当前环境不支持缩放该图片');
+      }
+      const iw = img.naturalWidth, ih = img.naturalHeight, side = Math.min(iw, ih);
+      ctx.drawImage(img, (iw - side) / 2, (ih - side) / 2, side, side, 0, 0, maxDim, maxDim);
+      let out = canvas.toDataURL('image/webp', 0.86);
+      if (!/^data:image\/webp;base64,/.test(out) || out.length > MAX_IMG_DATA_LEN) out = canvas.toDataURL('image/png');
+      if (!SAFE_IMG_DATA_RE.test(out) || out.length > MAX_IMG_DATA_LEN) out = canvas.toDataURL('image/jpeg', 0.82);
+      if (!SAFE_IMG_DATA_RE.test(out) || out.length > MAX_IMG_DATA_LEN) throw new Error('压缩后图片仍过大，请换一张');
+      return out;
+    } catch (err) {
+      if (SAFE_IMG_DATA_RE.test(rawUrl) && rawUrl.length <= MAX_IMG_DATA_LEN) return rawUrl;
+      throw err;
+    }
   }
   function shortSubtitle(e) {
     if (e.type === 'web') {
@@ -37,9 +150,14 @@ const QuickLaunch = (() => {
     const parts = clean.split(/[\\/]/).filter(Boolean);
     if (e.type === 'folder') return parts.slice(-2).join('\\') || clean;
     const base = parts.at(-1) || clean;
+    if (e.type === 'app' && /\.lnk$/i.test(base)) {
+      const stem = base.replace(/\.lnk$/i, '');
+      return stem.toLowerCase() === String(e.name || '').trim().toLowerCase() ? '桌面应用' : stem;
+    }
+    if (isGenericScript(e)) return '脚本 · ' + base;
     return e.args?.length ? base + ' ' + e.args.join(' ') : base;
   }
-  let config = null, version = null, loading = false, saving = false, managing = false, generation = 0;
+  let config = null, version = null, configFile = '', moreOpen = false, loading = false, saving = false, managing = false, generation = 0;
   let loadError = '', query = '', activeGroup = '', composing = false, dragId = null, inited = false, dialog = null, confirming = false;
   let kbIdx = -1, iconLoading = false, iconRefresh = false;
   const opening = new Set(), iconCache = new Map();
@@ -196,6 +314,12 @@ const QuickLaunch = (() => {
     q('ql-count').textContent = config ? config.entries.length + ' 个入口' : '';
     q('ql-search').disabled = loading || !config;
     if (q('ql-search-clear')) q('ql-search-clear').hidden = !query;
+    if (q('ql-search-kbd')) q('ql-search-kbd').hidden = !!query;
+    if (q('ql-config-path')) {
+      q('ql-config-path').textContent = configFile ? '复制配置路径' : '';
+      q('ql-config-path').title = configFile ? '点击复制：' + configFile : '';
+      q('ql-config-path').dataset.path = configFile || '';
+    }
     root.classList.toggle('is-managing', managing);
     const visible = orderedVisible();
     if (kbIdx >= visible.length) kbIdx = visible.length - 1;
@@ -218,12 +342,21 @@ const QuickLaunch = (() => {
         + '</div><div class="ql-cards">' + items.map(e => {
           const peers = config.entries.filter(x => x.groupId === e.groupId), index = peers.findIndex(x => x.id === e.id);
           const keyText = (keys.get(actionPrefix + e.id) || []).join(' / ');
-          const iconHtml = e.type === 'web' ? webBadge(e) : svg(e.type);
+          const badge = resolveBadge(e);
+          const isImg = badge.kind === 'image' && !!badge.imageData;
+          const iconHtml = renderBadgeInner(badge);
+          const kindHint = e.type === 'web'
+            ? '<span class="ql-kind-hint" aria-hidden="true" title="' + (e.openInInternalBrowser ? '内置浏览器打开' : '外部浏览器打开') + '">'
+              + (e.openInInternalBrowser
+                ? '<svg class="ic" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M2.6 8h10.8M8 2.5c1.7 1.8 1.7 9.2 0 11M8 2.5c-1.7 1.8-1.7 9.2 0 11"/></svg>'
+                : '<svg class="ic" viewBox="0 0 16 16"><path d="M6.8 3.6H4.2a1.2 1.2 0 0 0-1.2 1.2v7a1.2 1.2 0 0 0 1.2 1.2h7a1.2 1.2 0 0 0 1.2-1.2V9.2M9.6 3h3.4v3.4M12.8 3.2L7.4 8.6"/></svg>')
+              + '</span>'
+            : '';
           return '<article class="ql-card" data-entry="' + esc(e.id) + '" draggable="' + (managing && !query && !disabled) + '">'
             + (managing ? '<span class="ql-grip" title="' + (query ? '清空搜索后可拖动排序' : '拖动卡片到其他卡片前或分组末尾') + '"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4h1M10 4h1M5 8h1M10 8h1M5 12h1M10 12h1"/></svg></span>'
-              : '<button type="button" class="ql-card-menu" data-action="menu" data-id="' + esc(e.id) + '" tabindex="-1" title="更多操作（右键卡片同样可用）" aria-label="' + esc('更多操作：' + e.name) + '"' + (disabled ? ' disabled' : '') + '><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.1"/><circle class="fill" cx="8" cy="8" r="1.1"/><circle class="fill" cx="12.5" cy="8" r="1.1"/></svg></button>')
+              : kindHint + '<button type="button" class="ql-card-menu" data-action="menu" data-id="' + esc(e.id) + '" tabindex="-1" title="更多操作（右键卡片同样可用）" aria-label="' + esc('更多操作：' + e.name) + '"' + (disabled ? ' disabled' : '') + '><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.1"/><circle class="fill" cx="8" cy="8" r="1.1"/><circle class="fill" cx="12.5" cy="8" r="1.1"/></svg></button>')
             + '<button class="ql-open" data-action="open" data-id="' + esc(e.id) + '" data-focus="open:' + esc(e.id) + '" aria-label="' + esc('打开：' + e.name + ' · ' + typeNames[e.type]) + '" aria-disabled="' + String(opening.has(e.id) || disabled) + '" title="' + esc(e.name + '\n' + describe(e) + '\n快捷键：' + (keyText || '未绑定')) + '"' + (disabled ? ' disabled' : '') + '>'
-            + '<span class="ql-icon" data-icon="' + esc(e.id) + '">' + iconHtml + '</span><span class="ql-name">' + esc(e.name) + '</span><span class="ql-type">' + esc(opening.has(e.id) ? '正在打开…' : shortSubtitle(e)) + '</span>' + (keyText ? '<span class="ql-key">' + esc(keyText) + '</span>' : '') + '</button>'
+            + '<span class="ql-icon' + (isImg ? ' is-img' : '') + '" data-icon="' + esc(e.id) + '" data-ql-tone="' + esc(badge.color) + '">' + iconHtml + '</span><span class="ql-name">' + esc(e.name) + '</span><span class="ql-type">' + esc(opening.has(e.id) ? '正在打开…' : shortSubtitle(e)) + '</span>' + (keyText ? '<span class="ql-key">' + esc(keyText) + '</span>' : '') + '</button>'
             + (managing ? '<div class="ql-card-actions">' + button('edit', e.id, '编辑', disabled) + button('delete', e.id, '删除', disabled)
               + button('up', e.id, '前移', disabled || !!query || index === 0) + button('down', e.id, '后移', disabled || !!query || index === peers.length - 1) + '</div>' : '') + '</article>';
         }).join('') + (items.length ? '' : '<div class="ql-empty">' + svg('folder') + '<strong>还没有入口</strong><span>把常用应用、文件夹或网页放在这里，也可直接拖入文件</span></div>') + '</div></section>';
@@ -242,8 +375,8 @@ const QuickLaunch = (() => {
     if (iconLoading) { iconRefresh = true; return; }
     iconLoading = true; iconRefresh = false;
     const epoch = generation;
-    const entries = filtered().filter(e => e.type !== 'web');
-    // 系统图标采集有成本；限制四个在途请求，缓存最多128项，不随每次键入重新排队。
+    const entries = filtered().filter(e => e.type !== 'web' && e.type !== 'folder' && !isGenericScript(e) && !e.appearance);
+    // 系统图标采集有成本；限制四个在途请求，缓存最多128项，跳过模糊的脚本默认图标与用户自定义外观。
     let cursor = 0;
     const worker = async () => {
       while (cursor < entries.length && epoch === generation) {
@@ -255,8 +388,10 @@ const QuickLaunch = (() => {
         const r = await iconCache.get(key);
         if (epoch !== generation || !r?.data?.startsWith('data:image/png;base64,')) continue;
         const slot = [...q('ql-groups').querySelectorAll('[data-icon]')].find(el => el.dataset.icon === e.id);
-        if (slot && config.entries.some(x => x.id === e.id && x.target === e.target)) {
-          const img = document.createElement('img'); img.src = r.data; img.alt = ''; slot.replaceChildren(img);
+        if (slot && config.entries.some(x => x.id === e.id && x.target === e.target && !x.appearance)) {
+          const img = document.createElement('img'); img.src = r.data; img.alt = '';
+          slot.classList.add('is-native-img');
+          slot.replaceChildren(img);
         }
       }
     };
@@ -271,9 +406,9 @@ const QuickLaunch = (() => {
       const r = await api().load();
       if (epoch !== generation) return;
       if (!r?.ok) throw Error((r?.error || '读取失败') + (r?.file ? '\n配置位置：' + r.file : ''));
-      config = r.config; version = r.version; loadError = ''; iconCache.clear();
+      config = r.config; version = r.version; configFile = r.file || ''; loadError = ''; iconCache.clear();
       syncActions();
-      message('配置位置：' + r.file);
+      message('');
     } catch (err) {
       if (epoch !== generation) return;
       loadError = err.message; message('加载失败：' + loadError + '\n已保留原配置，请修复后重新加载。', true);
@@ -426,12 +561,91 @@ const QuickLaunch = (() => {
     } catch (err) { message('导出失败：' + err.message + '；当前配置未改变。', true); }
     finally { saving = false; render(); q('ql-export').focus(); }
   }
+  function buildAppearancePickerHtml(draft) {
+    const mode = draft.kind === 'image' ? 'image' : (draft.kind === 'emoji' ? 'emoji' : 'preset');
+    const previewApp = { kind: mode, presetId: draft.presetId || 'cube', color: draft.color || 'sky', emoji: draft.emoji || '', imageData: draft.imageData || '' };
+    return '<div class="ql-ap-box">'
+      + '<div class="ql-ap-head">'
+      + '<div class="ql-ap-preview-wrap"><span id="ql-ap-preview" class="ql-icon ql-icon-lg' + (previewApp.kind === 'image' && previewApp.imageData ? ' is-img' : '') + '" data-ql-tone="' + esc(previewApp.color) + '">' + renderBadgeInner(previewApp) + '</span>'
+      + '<div><div class="ql-ap-title">图标与外观</div><div class="ql-ap-sub">预设图案、本地图片或 Emoji（默认自动匹配）</div></div></div>'
+      + '<button type="button" id="ql-ap-reset" class="ql-ap-reset">恢复默认</button></div>'
+      + '<div class="ql-ap-tabs" role="tablist">'
+      + '<button type="button" class="ql-ap-tab' + (mode === 'preset' ? ' active' : '') + '" data-ql-ap-tab="preset">预设图标</button>'
+      + '<button type="button" class="ql-ap-tab' + (mode === 'image' ? ' active' : '') + '" data-ql-ap-tab="image">上传图片</button>'
+      + '<button type="button" class="ql-ap-tab' + (mode === 'emoji' ? ' active' : '') + '" data-ql-ap-tab="emoji">Emoji</button></div>'
+      + '<div class="ql-ap-panel" data-ql-ap-panel="preset"' + (mode !== 'preset' ? ' hidden' : '') + '><div class="ql-preset-grid">'
+      + PRESET_ARTWORKS.map(a => '<button type="button" class="ql-preset-cell' + (mode === 'preset' && draft.presetId === a.id ? ' active' : '') + '" data-ql-preset="' + esc(a.id) + '" data-ql-tone="' + esc(draft.color || a.tone) + '" title="' + esc(a.label) + '" aria-label="' + esc(a.label) + '">' + a.svg + '</button>').join('')
+      + '</div></div>'
+      + '<div class="ql-ap-panel" data-ql-ap-panel="image"' + (mode !== 'image' ? ' hidden' : '') + '><div id="ql-ap-drop" class="ql-upload-zone">'
+      + '<input id="ql-ap-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden>'
+      + '<span class="ql-upload-text">点击选择或拖入图片（自动居中裁切压缩为方图）</span>'
+      + '<div class="ql-upload-acts"><button type="button" id="ql-ap-choose">选择图片…</button>' + (draft.imageData ? '<button type="button" id="ql-ap-clear-img">清除图片</button>' : '') + '</div>'
+      + '<span id="ql-ap-msg" class="ql-upload-msg"></span></div></div>'
+      + '<div class="ql-ap-panel" data-ql-ap-panel="emoji"' + (mode !== 'emoji' ? ' hidden' : '') + '><div class="ql-emoji-row">'
+      + '<input id="ql-ap-emoji" class="ql-emoji-input" value="' + esc(draft.emoji || '') + '" placeholder="输入 Emoji" maxlength="12">'
+      + '<div class="ql-emoji-quick">' + QUICK_EMOJIS.map(em => '<button type="button" class="ql-emoji-btn" data-ql-emoji="' + esc(em) + '">' + esc(em) + '</button>').join('') + '</div></div></div>'
+      + '<div class="ql-tone-row"' + (mode === 'image' ? ' hidden' : '') + '><span class="ql-tone-label">识别色</span><div class="ql-tone-swatches">'
+      + BADGE_TONES.map(t => '<button type="button" class="ql-tone-swatch' + (draft.color === t.id ? ' active' : '') + '" data-ql-tone-pick="' + esc(t.id) + '" data-ql-tone="' + esc(t.id) + '" title="' + esc(t.label) + '" aria-label="' + esc(t.label) + '"></button>').join('')
+      + '</div></div></div>';
+  }
+  function wireAppearancePicker(current, draft, fallback) {
+    const sync = () => {
+      const pv = current.querySelector('#ql-ap-preview');
+      if (pv) {
+        const eff = { kind: draft.kind, presetId: draft.presetId || fallback.presetId, color: draft.color || fallback.color, emoji: draft.emoji || '', imageData: draft.imageData || '' };
+        pv.dataset.qlTone = eff.color;
+        pv.classList.toggle('is-img', eff.kind === 'image' && !!eff.imageData);
+        pv.innerHTML = renderBadgeInner(eff);
+      }
+      current.querySelectorAll('[data-ql-ap-tab]').forEach(b => b.classList.toggle('active', b.dataset.qlApTab === draft.kind));
+      current.querySelectorAll('[data-ql-ap-panel]').forEach(p => { p.hidden = p.dataset.qlApPanel !== draft.kind; });
+      const tr = current.querySelector('.ql-tone-row'); if (tr) tr.hidden = draft.kind === 'image';
+      current.querySelectorAll('[data-ql-preset]').forEach(b => { b.classList.toggle('active', draft.kind === 'preset' && b.dataset.qlPreset === draft.presetId); b.dataset.qlTone = draft.color || fallback.color; });
+      current.querySelectorAll('[data-ql-tone-pick]').forEach(b => b.classList.toggle('active', b.dataset.qlTonePick === draft.color));
+    };
+    current.querySelectorAll('[data-ql-ap-tab]').forEach(b => b.onclick = () => { draft.kind = b.dataset.qlApTab; if (draft.kind === 'preset' && !draft.presetId) draft.presetId = fallback.presetId; sync(); });
+    current.querySelectorAll('[data-ql-preset]').forEach(b => b.onclick = () => { draft.kind = 'preset'; draft.presetId = b.dataset.qlPreset; draft.reset = false; draft.dirty = true; sync(); });
+    current.querySelectorAll('[data-ql-tone-pick]').forEach(b => b.onclick = () => { draft.color = b.dataset.qlTonePick; draft.reset = false; draft.dirty = true; sync(); });
+    current.querySelectorAll('[data-ql-emoji]').forEach(b => b.onclick = () => { draft.kind = 'emoji'; draft.emoji = b.dataset.qlEmoji; draft.reset = false; draft.dirty = true; const inp = current.querySelector('#ql-ap-emoji'); if (inp) inp.value = draft.emoji; sync(); });
+    const emInp = current.querySelector('#ql-ap-emoji');
+    if (emInp) emInp.oninput = () => { draft.kind = 'emoji'; draft.emoji = emInp.value.trim().slice(0, 12); draft.reset = false; draft.dirty = true; sync(); };
+    const resetBtn = current.querySelector('#ql-ap-reset');
+    if (resetBtn) resetBtn.onclick = () => { draft.kind = fallback.kind; draft.presetId = fallback.presetId; draft.color = fallback.color; draft.emoji = ''; draft.imageData = ''; draft.reset = true; draft.dirty = true; const m = current.querySelector('#ql-ap-msg'); if (m) m.textContent = '已恢复自动匹配'; sync(); };
+    const handleFile = async file => {
+      const m = current.querySelector('#ql-ap-msg');
+      if (m) m.textContent = '正在处理图片…';
+      try {
+        draft.imageData = await resizeImageFileToDataUrl(file, 128);
+        draft.kind = 'image'; draft.reset = false; draft.dirty = true;
+        if (m) m.textContent = '已加载：' + (file.name || '自定义图片');
+        sync();
+      } catch (err) { if (m) m.textContent = '加载失败：' + (err.message || err); }
+    };
+    const chooseBtn = current.querySelector('#ql-ap-choose');
+    const fileInp = current.querySelector('#ql-ap-file');
+    if (chooseBtn && fileInp) {
+      chooseBtn.onclick = () => fileInp.click();
+      fileInp.onchange = () => { if (fileInp.files?.[0]) handleFile(fileInp.files[0]); };
+    }
+    const clrBtn = current.querySelector('#ql-ap-clear-img');
+    if (clrBtn) clrBtn.onclick = () => { draft.imageData = ''; draft.kind = 'preset'; draft.presetId = draft.presetId || fallback.presetId; draft.dirty = true; sync(); };
+    const dz = current.querySelector('#ql-ap-drop');
+    if (dz) {
+      dz.addEventListener('dragover', ev => { ev.preventDefault(); dz.classList.add('dragover'); });
+      dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+      dz.addEventListener('drop', ev => { ev.preventDefault(); dz.classList.remove('dragover'); if (ev.dataTransfer?.files?.[0]) handleFile(ev.dataTransfer.files[0]); });
+    }
+  }
   function edit(id, groupId, prefill = null) {
     if (!config) return;
     const e = config.entries.find(x => x.id === id);
     const seed = e || prefill || {};
+    const fallbackBadge = inferDefaultBadge(seed);
+    const resolved = resolveBadge(seed);
+    const apDraft = { kind: resolved.kind || 'preset', presetId: resolved.presetId || fallbackBadge.presetId, color: resolved.color || fallbackBadge.color, emoji: resolved.emoji || '', imageData: resolved.imageData || '', dirty: false, reset: false };
     makeDialog(e ? '编辑入口' : '添加入口',
-      '<label>名称<input name="name" required maxlength="100" value="' + esc(seed.name || '') + '"></label>'
+      buildAppearancePickerHtml(apDraft)
+      + '<label>名称<input name="name" required maxlength="100" value="' + esc(seed.name || '') + '"></label>'
       + '<label>类型<select name="type">' + Object.entries(typeNames).map(([type, name]) => '<option value="' + type + '"' + (type === seed.type ? ' selected' : '') + '>' + name + '</option>').join('') + '</select></label>'
       + '<label>目标<div class="ql-input-row"><input name="target" required value="' + esc(seed.target || '') + '" placeholder="绝对路径或完整 HTTP(S) 地址"><button type="button" data-pick>选择目标</button></div></label>'
       + '<div data-app-options hidden><p>应用参数</p><div data-args></div><button type="button" data-arg-add>添加参数</button><p class="ql-dialog-hint">每行是一个参数；空格和引号原样传入，留空表示空参数。最多256项、合计8192字符。</p><label>工作目录（可选）<div class="ql-input-row"><input name="cwd" value="' + esc(seed.cwd || '') + '" placeholder="带参数时默认应用所在文件夹"><button type="button" data-cwd-pick>选择工作目录</button></div></label></div>'
@@ -442,6 +656,16 @@ const QuickLaunch = (() => {
         const next = copy(config), item = { id: e?.id || uid(), ...data, name: data.name.trim() };
         delete item.cwd;
         delete item.openInInternalBrowser;
+        delete item.appearance;
+        if (apDraft.dirty) {
+          if (!apDraft.reset) {
+            if (apDraft.kind === 'image' && apDraft.imageData) item.appearance = { kind: 'image', imageData: apDraft.imageData, color: apDraft.color };
+            else if (apDraft.kind === 'emoji' && apDraft.emoji) item.appearance = { kind: 'emoji', emoji: apDraft.emoji, color: apDraft.color };
+            else item.appearance = { kind: 'preset', presetId: apDraft.presetId || fallbackBadge.presetId, color: apDraft.color || fallbackBadge.color };
+          }
+        } else if (e?.appearance) {
+          item.appearance = copy(e.appearance);
+        }
         if (supportsOptions(data.type, data.target)) {
           const args = [...dialog.querySelectorAll('[data-app-arg]')].map(input => input.value);
           if (args.length) item.args = args;
@@ -456,6 +680,7 @@ const QuickLaunch = (() => {
     if (!dialog) return;
     const current = dialog, form = current.querySelector('form'), pick = current.querySelector('[data-pick]');
     current.classList.add('ql-entry-dialog');
+    wireAppearancePicker(current, apDraft, fallbackBadge);
     const argsRoot = current.querySelector('[data-args]'), addArg = current.querySelector('[data-arg-add]');
     const appendArg = value => {
       const row = document.createElement('div'); row.className = 'ql-arg-row';
@@ -587,17 +812,45 @@ const QuickLaunch = (() => {
     const root = document.createElement('section'); root.id = 'quick-launch-main'; root.className = 'hidden'; root.setAttribute('aria-label', '快速启动');
     root.innerHTML = '<header class="ql-head">'
       + '<div class="ql-head-left"><h1>快速启动</h1><span id="ql-count"></span></div>'
-      + '<div class="ql-search-wrap"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5l3 3"/></svg><input id="ql-search" type="search" placeholder="搜索名称、路径或网页…（/ 聚焦 · ↑↓ 选择 · ↵ 启动）" aria-label="搜索快速启动入口"><button type="button" id="ql-search-clear" class="ql-search-clear" tabindex="-1" aria-label="清空搜索" hidden><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button></div>'
+      + '<div class="ql-search-wrap"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5l3 3"/></svg><input id="ql-search" type="search" placeholder="搜索入口…" aria-label="搜索快速启动入口"><span id="ql-search-kbd" class="ql-kbd-hint" aria-hidden="true">/</span><button type="button" id="ql-search-clear" class="ql-search-clear" tabindex="-1" aria-label="清空搜索" hidden><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button></div>'
       + '<div class="ql-head-actions"><button id="ql-add" data-focus="add" class="ql-primary" title="添加入口" aria-label="添加入口"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>添加入口</span></button><button id="ql-back"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3m4-4L3 8l4 4"/></svg><span>返回编辑器</span></button></div>'
       + '</header>'
-      + '<div class="ql-sub-bar"><div id="ql-filter-bar" class="ql-filter-bar" hidden></div><div class="ql-toolbar"><button id="ql-manage" aria-pressed="false">管理</button><button id="ql-group-add">添加分组</button><span class="ql-toolbar-sep" aria-hidden="true"></span><button id="ql-import">导入</button><button id="ql-export">导出</button><button id="ql-keys">快捷键</button><button id="ql-reload">重新加载</button></div></div>'
+      + '<div class="ql-sub-bar"><div id="ql-filter-bar" class="ql-filter-bar" hidden></div><div class="ql-toolbar"><button id="ql-manage" aria-pressed="false">管理</button>'
+      + '<div id="ql-more-wrap" class="ql-more-wrap"><button type="button" id="ql-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="ql-more-menu"><span>更多</span><svg class="ic ql-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2L8 10l3.8-3.8"/></svg></button>'
+      + '<div id="ql-more-menu" class="ql-more-menu" role="menu" aria-label="快速启动管理菜单">'
+      + '<button type="button" id="ql-group-add" role="menuitem">添加分组</button>'
+      + '<span class="ql-menu-sep" aria-hidden="true"></span>'
+      + '<button type="button" id="ql-import" role="menuitem">导入</button>'
+      + '<button type="button" id="ql-export" role="menuitem">导出</button>'
+      + '<button type="button" id="ql-keys" role="menuitem">快捷键</button>'
+      + '<button type="button" id="ql-reload" role="menuitem">重新加载</button>'
+      + '<span class="ql-menu-sep" aria-hidden="true"></span>'
+      + '<button type="button" id="ql-config-path" class="ql-config-path" title="点击复制配置文件路径"></button>'
+      + '</div></div></div></div>'
       + '<p id="ql-results" class="ql-results"></p><div id="ql-groups"></div><p id="ql-status" role="status" aria-live="polite"></p>';
     q('content').append(root);
-    q('ql-back').onclick = () => { window.App.backToEditor(); q('tool-quick-launch')?.focus(); };
-    q('ql-add').onclick = () => edit(); q('ql-group-add').onclick = () => editGroup(); q('ql-reload').onclick = load;
-    q('ql-import').onclick = importEntries; q('ql-export').onclick = exportEntries;
-    q('ql-keys').onclick = () => { if (!dialog && !saving && !confirming) window.Settings?.open('keys', '快速启动'); };
-    q('ql-manage').onclick = () => { managing = !managing; render(); q('ql-manage').focus(); };
+    const setMoreOpen = next => {
+      moreOpen = !!next;
+      q('ql-more-wrap')?.classList.toggle('is-open', moreOpen);
+      q('ql-more-btn')?.setAttribute('aria-expanded', String(moreOpen));
+    };
+    q('ql-more-btn').onclick = ev => { ev.stopPropagation(); setMoreOpen(!moreOpen); };
+    q('ql-config-path').onclick = async () => {
+      setMoreOpen(false);
+      if (!configFile) return;
+      try {
+        if (window.MI?.copyText && await window.MI.copyText(configFile) === true) message('已复制配置路径');
+      } catch {}
+    };
+    document.addEventListener('pointerdown', ev => { if (moreOpen && !q('ql-more-wrap')?.contains(ev.target)) setMoreOpen(false); }, true);
+    q('ql-back').onclick = () => { setMoreOpen(false); window.App.backToEditor(); q('tool-quick-launch')?.focus(); };
+    q('ql-add').onclick = () => { setMoreOpen(false); edit(); };
+    q('ql-group-add').onclick = () => { setMoreOpen(false); editGroup(); };
+    q('ql-reload').onclick = () => { setMoreOpen(false); load(); };
+    q('ql-import').onclick = () => { setMoreOpen(false); importEntries(); };
+    q('ql-export').onclick = () => { setMoreOpen(false); exportEntries(); };
+    q('ql-keys').onclick = () => { setMoreOpen(false); if (!dialog && !saving && !confirming) window.Settings?.open('keys', '快速启动'); };
+    q('ql-manage').onclick = () => { setMoreOpen(false); managing = !managing; render(); q('ql-manage').focus(); };
     q('ql-search-clear').onclick = () => action('clear');
     q('ql-filter-bar').onclick = ev => {
       const btn = ev.target.closest('[data-group-filter]');
@@ -623,6 +876,7 @@ const QuickLaunch = (() => {
       if (ev.key === 'Escape') { ev.preventDefault(); action('clear'); }
     };
     root.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && moreOpen) { ev.preventDefault(); setMoreOpen(false); q('ql-more-btn')?.focus(); return; }
       if (ev.key === '/' && !dialog && !blockedByModal() && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.target.matches('input,textarea,select')) {
         ev.preventDefault();
         q('ql-search').focus();

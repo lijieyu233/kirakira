@@ -242,6 +242,24 @@ async function saveEntries(f, entries) { const r = await f.service.load(); const
       assert.deepEqual(calls, [['path', vbs]]);
       assert.throws(() => validate({ ...defaults(), entries: [{ ...item('web', 'http://127.0.0.1:18765'), openInInternalBrowser: 'yes' }] }));
     });
+    await test('入口 appearance 外观字段校验与持久化（preset/emoji/image 及拦截非法超长图片）', async () => {
+      const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      const f = fixture();
+      const entries = [
+        { ...item('web', 'https://a.example.com', 'ap-preset'), appearance: { kind: 'preset', presetId: 'bolt', color: 'indigo' } },
+        { ...item('web', 'https://b.example.com', 'ap-emoji'), appearance: { kind: 'emoji', emoji: '🚀', color: 'orange' } },
+        { ...item('web', 'https://c.example.com', 'ap-img'), appearance: { kind: 'image', imageData: tinyPng, color: 'violet' } },
+      ];
+      const saved = await saveEntries(f, entries);
+      assert(saved.ok, saved.error);
+      const reloaded = await createService(f.file).load();
+      assert.deepEqual(reloaded.config.entries[0].appearance, { kind: 'preset', presetId: 'bolt', color: 'indigo' });
+      assert.deepEqual(reloaded.config.entries[1].appearance, { kind: 'emoji', emoji: '🚀', color: 'orange' });
+      assert.deepEqual(reloaded.config.entries[2].appearance, { kind: 'image', imageData: tinyPng, color: 'violet' });
+      assert.throws(() => validate({ ...defaults(), entries: [{ ...item('web', 'https://bad.example.com'), appearance: { kind: 'image', imageData: 'javascript:alert(1)' } }] }));
+      assert.throws(() => validate({ ...defaults(), entries: [{ ...item('web', 'https://big.example.com'), appearance: { kind: 'image', imageData: 'data:image/png;base64,' + 'A'.repeat(97000) } }] }));
+      assert.throws(() => validate({ ...defaults(), entries: [{ ...item('web', 'https://col.example.com'), appearance: { kind: 'preset', presetId: 'bolt', color: 'neon' } }] }));
+    });
     console.log('\n快速启动服务：' + passed + ' 通过 / 0 失败');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

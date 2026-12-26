@@ -327,10 +327,13 @@ body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom,
   border-radius: 0 !important;
 }
 
-/* ---------- 搜索栏单层框守卫：外层 .ph-search-box 承载主题视觉，内层 .ph-search-input 永不再画第二层框 ---------- */
+/* ---------- 搜索栏单层框守卫：外层容器承载主题视觉，内层输入永不再画第二层框 ---------- */
 .ph-search-box .ph-search-input,
 .ph-search-box .ph-search-input:focus,
-.ph-search-box .ph-search-input:focus-visible {
+.ph-search-box .ph-search-input:focus-visible,
+.ql-search-wrap #ql-search,
+.ql-search-wrap #ql-search:focus,
+.ql-search-wrap #ql-search:focus-visible {
   border: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
