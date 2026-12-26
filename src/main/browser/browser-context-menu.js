@@ -1,5 +1,5 @@
 // 网页是独立的原生视图，宿主DOM的右键菜单收不到事件，也会被网页遮住。
-function bind({webContents:wc,Menu,clipboard,getWindow,translate,openExternal}) {
+function bind({webContents:wc,Menu,clipboard,getWindow,translate,openExternal,openInNewTab,inspectElement}) {
   const handler=(_event,params)=>{
     if(wc.isDestroyed())return;
     const text=params.inputFieldType==='password'?'':String(params.selectionText||'');
@@ -14,8 +14,22 @@ function bind({webContents:wc,Menu,clipboard,getWindow,translate,openExternal}) 
     }
     if(params.linkURL){
       if(items.length)items.push({type:'separator'});
+      const isHttpLink=/^https?:\/\//i.test(params.linkURL);
+      if(isHttpLink&&typeof openInNewTab==='function'){
+        items.push({label:'在新标签页中打开链接',click:()=>openInNewTab(params.linkURL)});
+      }
       items.push({label:'复制链接地址',click:()=>clipboard.writeText(params.linkURL)});
-      if(/^https?:\/\//i.test(params.linkURL))items.push({label:'使用默认浏览器打开链接',click:()=>openExternal(params.linkURL)});
+      if(isHttpLink)items.push({label:'使用默认浏览器打开链接',click:()=>openExternal(params.linkURL)});
+    }
+    if(params.mediaType==='image'&&params.srcURL){
+      if(items.length)items.push({type:'separator'});
+      if(typeof wc.copyImageAt==='function'&&Number.isFinite(params.x)&&Number.isFinite(params.y)){
+        items.push({label:'复制图片',click:()=>{if(!wc.isDestroyed())wc.copyImageAt(params.x,params.y);}});
+      }
+      items.push({label:'复制图片地址',click:()=>clipboard.writeText(params.srcURL)});
+      if(typeof wc.downloadURL==='function'&&/^(?:https?|data|blob):/i.test(params.srcURL)){
+        items.push({label:'图片另存为…',click:()=>{if(!wc.isDestroyed())wc.downloadURL(params.srcURL);}});
+      }
     }
     if(items.length)items.push({type:'separator'});
     items.push({label:'全选',click:()=>{if(!wc.isDestroyed())wc.selectAll();}});
@@ -23,6 +37,18 @@ function bind({webContents:wc,Menu,clipboard,getWindow,translate,openExternal}) 
       {label:'后退',enabled:wc.navigationHistory.canGoBack(),click:()=>{if(!wc.isDestroyed()&&wc.navigationHistory.canGoBack())wc.navigationHistory.goBack();}},
       {label:'前进',enabled:wc.navigationHistory.canGoForward(),click:()=>{if(!wc.isDestroyed()&&wc.navigationHistory.canGoForward())wc.navigationHistory.goForward();}},
       {label:'刷新',click:()=>{if(!wc.isDestroyed())wc.reload();}});
+    if(typeof inspectElement==='function'||typeof wc.inspectElement==='function'){
+      items.push({type:'separator'},{
+        label:'检查元素',
+        click:()=>{
+          if(wc.isDestroyed())return;
+          const x=Number.isFinite(params.x)?params.x:0;
+          const y=Number.isFinite(params.y)?params.y:0;
+          if(typeof inspectElement==='function')inspectElement(x,y);
+          else wc.inspectElement(x,y);
+        },
+      });
+    }
     const win=getWindow();if(!win||win.isDestroyed())return;
     Menu.buildFromTemplate(items).popup({window:win});
   };

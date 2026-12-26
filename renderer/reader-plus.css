@@ -796,16 +796,16 @@ body[data-app-space="browser"] #main{
   height: 24px;
   font-size: 11.5px;
   font-weight: 500;
-  color: #10b981 !important;
-  background: rgba(16, 185, 129, .14) !important;
-  border: 1px solid rgba(16, 185, 129, .32) !important;
+  color: var(--green) !important;
+  background: color-mix(in srgb, var(--green) 14%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--green) 32%, transparent) !important;
   border-radius: 6px;
   white-space: nowrap;
   flex-shrink: 0;
   margin-right: 4px;
 }
 .bw-import-study:hover{
-  background: rgba(16, 185, 129, .24) !important;
+  background: color-mix(in srgb, var(--green) 24%, transparent) !important;
 }
 .bw-import-study[hidden]{ display: none !important; }
 .bw-clip-reader{

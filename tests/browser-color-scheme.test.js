@@ -10,7 +10,9 @@ const {cleanBrowserUserAgent}=require('../src/main/browser/browser-proxy');
  await service.set('light');assert.equal(bgs.at(-1),LIGHT_BG_HEX,'浅色模式切回白色底');assert.equal(commands.at(-1).args.enabled,false);assert.equal(commands.at(-2).args.features[0].value,'light');assert.deepEqual(commands.at(-3),{name:'Emulation.setDefaultBackgroundColorOverride',args:{}});assert.equal(theme.themeSource,'light');
  await service.set('dark');
  await service.set('system');assert.equal(commands.at(-1).args.enabled,false);assert.equal(commands.at(-2).args.features[0].value,'');assert.equal(theme.themeSource,'system');
- theme.shouldUseDarkColors=true;theme.emit('updated');await service.set('system');assert.equal(bgs.at(-1),DARK_BG_HEX,'跟随系统深色时同步深色底');assert.equal(commands.at(-1).args.enabled,true);
+ theme.shouldUseDarkColors=true;theme.emit('updated');await service.set('system');assert.equal(bgs.at(-1),DARK_BG_HEX,'跟随系统深色时同步深色底');assert.equal(commands.at(-1).args.enabled,false,'跟随系统（system）绝不启用 CDP 强制反色，仅通过 nativeTheme 传递 prefers-color-scheme');
+ // 显式切回 dark（强制深色）后才启用 CDP 强制反色
+ await service.set('dark');assert.equal(commands.at(-1).args.enabled,true,'显式强制深色模式启用 CDP 反色');
  // 跨源主帧导航开始时即重新注入深色画布覆盖，不等 dom-ready
  const beforeNav=commands.length;
  wc.emit('did-start-navigation',{},'https://cloud.tencent.com',false,true);

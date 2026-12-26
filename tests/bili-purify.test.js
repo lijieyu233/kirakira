@@ -1206,9 +1206,11 @@ const makeItem = (overrides = {}) => ({
       });
       calls.length = 0;
       btn.click();
-      // 同步断言：IPC 尚未返回，面板已 0ms 瞬开！
+      // 同步断言：IPC 尚未返回，面板已 0ms 瞬开！且右侧停靠抽屉不摘除原生 WebContentsView（播放零打扰）
       assert.equal(panel.hidden, false, '净化设置面板 0ms 同步瞬开，无需等待 getBiliPurify IPC');
-      assert(calls.some(c => c.op === 'hide'), '打开设置面板必须触发 viewHide 防止原生 WebContentsView 遮挡');
+      assert.equal(calls.some(c => c.op === 'hide'), false, '右侧停靠设置面板不触发 viewHide（播放零中断）');
+      assert.equal(btn.getAttribute('aria-expanded'), 'true', '展开态更新 aria-expanded');
+      assert(btn.classList.contains('active'), '展开态高亮入口按钮');
 
       // 用户在后台校准返回前已编辑草稿 -> 后台返回旧/差异配置时严禁覆盖用户编辑
       d.querySelector('.bp-preset[data-bp-duration="300"]').click();
@@ -1244,7 +1246,7 @@ const makeItem = (overrides = {}) => ({
       assert.deepEqual(Array.from(savedConfig.blockedKeywords), ['标题党']);
       assert.deepEqual(Array.from(savedConfig.blockedAuthors), ['低质营销UP']);
       assert(calls.some(c => c.op === 'nav' && c.cmd === 'reload'), 'B 站页保存并刷新触发 reload');
-      assert(calls.some(c => c.op === 'open'), '关闭面板后恢复原生视图挂载');
+      assert.equal(btn.getAttribute('aria-expanded'), 'false', '关闭面板后还原 aria-expanded');
 
       // 主进程推送状态更新实时反映到工具栏计数与软保底温和提示
       const fbNote = d.getElementById('bp-soft-fallback-note');

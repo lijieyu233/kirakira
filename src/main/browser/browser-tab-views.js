@@ -106,7 +106,35 @@ function createService({ createView, getWindow }) {
         } catch {}
       }
     },
+    // 后台标签节流治理：仅活跃且可见的标签或正在播放音频的后台标签关闭节流，
+    // 非发声后台标签开启节流以降低 CPU/内存占用；切回时由 refreshBwViewPaint 解除节流并重绘。
+    syncBackgroundThrottling({ activeView = null, hidden = false } = {}) {
+      const targetActive = activeView || this.active;
+      let updated = 0;
+      for (const [id, view] of [...views.entries()]) {
+        if (!isViewAlive(view)) {
+          detach(view);
+          views.delete(id);
+          if (activeId === id) activeId = null;
+          continue;
+        }
+        const wc = view.webContents;
+        if (typeof wc.setBackgroundThrottling !== 'function') continue;
+        const isActive = !hidden && view === targetActive;
+        let isAudible = false;
+        try { isAudible = typeof wc.isCurrentlyAudible === 'function' && !!wc.isCurrentlyAudible(); } catch {}
+        const shouldThrottle = !(isActive || isAudible);
+        try {
+          wc.setBackgroundThrottling(shouldThrottle);
+          updated++;
+        } catch {}
+      }
+      return updated;
+    },
     dispose() { this.close([...views.keys()]); },
   };
 }
-module.exports = { createService };
+function shouldThrottleView({ isActive = false, isAudible = false, hidden = false } = {}) {
+  return !((!hidden && isActive) || isAudible);
+}
+module.exports = { createService, shouldThrottleView };

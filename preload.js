@@ -533,7 +533,17 @@ contextBridge.exposeInMainWorld('myIDE', {
     onNewTab: cb => ipcRenderer.on('browser:new-tab', (_e, info) => cb(info)),
     viewBounds: (rect) => ipcRenderer.invoke('browser:view-bounds', rect),
     viewHide: (options) => ipcRenderer.invoke('browser:view-hide', options),
-    viewNav: (cmd) => ipcRenderer.invoke('browser:view-nav', cmd), // back/forward/reload/focus
+    viewNav: (cmd) => ipcRenderer.invoke('browser:view-nav', cmd), // back/forward/reload/reload-hard/stop/focus
+    findInPage: (text, opts) => ipcRenderer.invoke('browser:find-in-page', text, opts),
+    stopFind: (action) => ipcRenderer.invoke('browser:stop-find', action),
+    setFindBarState: (open) => ipcRenderer.invoke('browser:find-bar-state', !!open),
+    onFindResult: (cb) => {
+      const fn = (_e, res) => cb(res);
+      ipcRenderer.on('browser:find-result', fn);
+      return () => ipcRenderer.removeListener('browser:find-result', fn);
+    },
+    viewZoom: (action) => ipcRenderer.invoke('browser:view-zoom', action),
+    openDevTools: () => ipcRenderer.invoke('browser:view-devtools'),
     pauseMedia: (tabId) => ipcRenderer.invoke('browser:pause-media', tabId),
     fullscreen: (enabled) => ipcRenderer.invoke('browser:fullscreen', enabled),
     setImmersiveState: (enabled) => ipcRenderer.invoke('browser:immersive-state', !!enabled),
@@ -558,6 +568,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     // （styles.css 里没有任何 prefers-color-scheme 规则，主题由 body.theme-* 显式决定）
     setColorScheme: (mode, opts) => ipcRenderer.invoke('browser:color-scheme', mode, opts),
     popupFavFolder: (payload) => ipcRenderer.invoke('browser:popup-fav-folder', payload),
+    popupMoreMenu: (payload) => ipcRenderer.invoke('browser:popup-more-menu', payload),
     // 主进程转发的 view 内导航快捷键命令（toggle/back/forward/reload/focus-url）
     onCmd: (cb) => ipcRenderer.on('browser:cmd', (_e, cmd) => cb(cmd)),
     onTranslate: (cb) => ipcRenderer.on('browser:translate', (_e, text) => cb(text)),

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>KiraKira 网页小窗预览</title>
+<style>
+  :root {
+    --bg: #171717;
+    --bg-pill: #212121;
+    --bg-hover: rgba(255, 255, 255, 0.08);
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #d4d4d8;
+    --text-bright: #f4f4f5;
+    --text-dim: #9ca3af;
+    --accent: #60a5fa;
+  }
+  :root[data-theme="light"] {
+    --bg: #f5f5f7;
+    --bg-pill: #ffffff;
+    --bg-hover: rgba(0, 0, 0, 0.06);
+    --border: rgba(0, 0, 0, 0.1);
+    --text: #374151;
+    --text-bright: #111827;
+    --text-dim: #6b7280;
+    --accent: #2563eb;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    font-size: 12px; user-select: none;
+  }
+  .bar {
+    height: 36px; display: flex; align-items: center; gap: 4px;
+    padding: 0 8px; background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    height: 26px; min-width: 26px; padding: 0 6px;
+    border: 0; border-radius: 6px; background: transparent;
+    color: var(--text-dim); cursor: pointer; font: inherit; white-space: nowrap;
+    transition: background-color .12s, color .12s;
+  }
+  .btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-bright); }
+  .btn:disabled { opacity: .35; cursor: default; }
+  .btn.active {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  .btn svg.ic {
+    width: 14px; height: 14px; fill: none; stroke: currentColor;
+    stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+  }
+  .url-wrap {
+    flex: 1; min-width: 80px; height: 26px; display: flex; align-items: center; gap: 6px;
+    padding: 0 8px; border-radius: 999px;
+    background: var(--bg-pill); border: 1px solid var(--border);
+  }
+  .url-text {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--text); font-size: 11.5px;
+  }
+  .copied-hint {
+    font-size: 11px; color: var(--accent); flex-shrink: 0;
+  }
+  .copied-hint[hidden] { display: none; }
+  .sep {
+    width: 1px; height: 14px; background: var(--border); margin: 0 2px; flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <button id="pop-back" class="btn" type="button" title="后退 (Alt+←)" aria-label="后退" disabled>
+      <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3.5M7 4.2L3.2 8 7 11.8"/></svg>
+    </button>
+    <button id="pop-reload" class="btn" type="button" title="刷新 (Ctrl+R)" aria-label="刷新">
+      <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/></svg>
+    </button>
+    <div class="url-wrap">
+      <span id="pop-url" class="url-text" title=""></span>
+      <span id="pop-copied" class="copied-hint" hidden>已复制</span>
+    </div>
+    <button id="pop-copy" class="btn" type="button" title="复制当前地址" aria-label="复制当前地址">
+      <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.2" height="8.6" rx="1.2"/><path d="M11 5V3.4A1.2 1.2 0 0 0 9.8 2.2H3.6A1.2 1.2 0 0 0 2.4 3.4v6.2A1.2 1.2 0 0 0 3.6 10.8H5"/></svg>
+    </button>
+    <button id="pop-pin" class="btn" type="button" title="窗口置顶" aria-label="窗口置顶" aria-pressed="false">
+      <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 2.4l3.8 3.8-1.4 1.4-1.1-.4-2.5 2.5.4 2.1-1.2 1.2-2.4-2.4-2.8 2.8m5-5l-2.4-2.4 1.2-1.2 2.1.4 2.5-2.5-.4-1.1z"/></svg>
+    </button>
+    <span class="sep" aria-hidden="true"></span>
+    <button id="pop-return" class="btn" type="button" title="回到主浏览器打开当前页面" aria-label="回到主浏览器">
+      <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3h3.5v3.5M13 3 7.5 8.5M6.5 3.5H3.6A1.1 1.1 0 0 0 2.5 4.6v7.8a1.1 1.1 0 0 0 1.1 1.1h7.8a1.1 1.1 0 0 0 1.1-1.1V9.5"/></svg>
+      <span>主浏览器</span>
+    </button>
+    <button id="pop-close" class="btn" type="button" title="关闭小窗" aria-label="关闭小窗">
+      <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+    </button>
+  </div>
+<script>
+(() => {
+  const api = window.bwPopoutApi;
+  if (!api) return;
+  const backBtn = document.getElementById('pop-back');
+  const reloadBtn = document.getElementById('pop-reload');
+  const urlEl = document.getElementById('pop-url');
+  const copiedEl = document.getElementById('pop-copied');
+  const copyBtn = document.getElementById('pop-copy');
+  const pinBtn = document.getElementById('pop-pin');
+  const returnBtn = document.getElementById('pop-return');
+  const closeBtn = document.getElementById('pop-close');
+
+  const ICON_RELOAD = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/></svg>';
+  const ICON_STOP = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>';
+
+  let isLoading = false;
+  let isPinned = false;
+  let copyTimer = null;
+
+  function applyState(st) {
+    if (!st || typeof st !== 'object') return;
+    if (st.theme === 'light' || st.theme === 'dark') {
+      document.documentElement.dataset.theme = st.theme;
+    }
+    if (typeof st.url === 'string') {
+      urlEl.textContent = st.url;
+      urlEl.title = st.url;
+    }
+    if (typeof st.canBack === 'boolean') backBtn.disabled = !st.canBack;
+    if (typeof st.loading === 'boolean') {
+      isLoading = st.loading;
+      reloadBtn.innerHTML = isLoading ? ICON_STOP : ICON_RELOAD;
+      reloadBtn.title = isLoading ? '停止加载' : '刷新 (Ctrl+R)';
+      reloadBtn.setAttribute('aria-label', isLoading ? '停止加载' : '刷新');
+    }
+    if (typeof st.pinned === 'boolean') {
+      isPinned = st.pinned;
+      pinBtn.classList.toggle('active', isPinned);
+      pinBtn.setAttribute('aria-pressed', String(isPinned));
+      pinBtn.title = isPinned ? '取消窗口置顶' : '窗口置顶';
+    }
+  }
+
+  backBtn.onclick = () => api.nav('back');
+  reloadBtn.onclick = () => api.nav(isLoading ? 'stop' : 'reload');
+  copyBtn.onclick = async () => {
+    const res = await api.copyUrl();
+    if (res && res.ok) {
+      copiedEl.hidden = false;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { copiedEl.hidden = true; }, 1400);
+    }
+  };
+  pinBtn.onclick = async () => {
+    const res = await api.togglePin(!isPinned);
+    if (res && typeof res.pinned === 'boolean') applyState({ pinned: res.pinned });
+  };
+  returnBtn.onclick = () => api.returnMain();
+  closeBtn.onclick = () => api.close();
+
+  api.onState(applyState);
+  Promise.resolve(api.getState()).then(applyState).catch(() => {});
+})();
+</script>
+</body>
+</html>

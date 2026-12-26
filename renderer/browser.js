@@ -12,6 +12,12 @@ const BrowserPanel = (() => {
   let panel, urlInput, favBtn, ddEl, viewEl, sbListEl;
   let favBarEl, favBarItemsEl, favBarOverflowBtn;
   let favsBtnEl, favsPanelEl, favsSearchEl, favsSearchClearEl, favsTreeEl;
+  let moreBtnEl, zoomPillEl;
+  let findBarEl, findInputEl, findCountEl, findPrevEl, findNextEl, findCloseEl;
+  let historyPanelEl, historySearchEl, historySearchClearEl, historyListEl;
+  let historyPanelOpen = false, historyPanelFilter = '';
+  let findBarOpen = false;
+  let ddItems = [], ddActiveIndex = -1;
   let visible = false;
   let hasPage = false;      // 是否已打开过页面（决定 show 恢复网页 or 空状态）
   let currentUrl = '';
@@ -49,15 +55,17 @@ const BrowserPanel = (() => {
   const IC_MOVE = IC('<path d="M2.2 4.2h4l1.1 1.4h6.5v6.8a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1z"/><path d="M6.5 9.2h3.6M8.6 7.4L10.4 9.2l-1.8 1.8"/>');
   const IC_TRASH = IC('<path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>');
   const IC_CURR_TAB = IC('<rect x="2.2" y="3" width="11.6" height="10" rx="1.4"/><path d="M2.2 6h11.6"/>');
+  const IC_RELOAD = IC('<path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/>');
+  const IC_STOP = IC('<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>');
 
   // ---------- 网页深色模式 ----------
-  // 主进程只对原生网页视图应用偏好与强制深色，网站不支持深色时也能切换。
+  // 主进程只对原生网页视图应用偏好与强制深色：强制深色(dark)启用反色，跟随系统(system)仅传 prefers-color-scheme 不强制反色。
   const DARK_KEY = 'myide-browser-darkmode'; // 'dark' | 'light' | 'system'
   const DARK_ORDER = ['dark', 'light', 'system'];
   const DARK_META = {
-    dark: { icon: IC_MOON, tip: '网页深色：开（跟 IDE 一样深）' },
-    light: { icon: IC_SUN, tip: '网页深色：关（网页保持浅色）' },
-    system: { icon: IC_SYSTEM, tip: '网页深色：跟随外观（支持深色的站点自动暗色，不强制反色）' },
+    dark: { icon: IC_MOON, tip: '网页外观：强制深色（含无深色站点反色）' },
+    light: { icon: IC_SUN, tip: '网页外观：浅色（网页保持浅色）' },
+    system: { icon: IC_SYSTEM, tip: '网页外观：跟随系统（仅原生深色，不强制反色）' },
   };
   let darkMode = 'dark';
   let darkBtnEl = null;
@@ -679,6 +687,7 @@ const BrowserPanel = (() => {
       vtabs.classList.toggle('expanded', next);
       vtabs.dataset.expanded = String(next);
     }
+    if (panel) panel.dataset.vtabsExpanded = String(next);
     if (rail) rail.classList.toggle('hidden', next);
     if (drawer) drawer.classList.toggle('hidden', !next);
     if (toggleBtn) {
@@ -1000,6 +1009,10 @@ const BrowserPanel = (() => {
     syncFavBarVisibility({ sync: false });
     document.getElementById('bw-back').disabled = !runtime.canBack; document.getElementById('bw-fwd').disabled = !runtime.canFwd;
     setProg(runtime.loading ? '35%' : '0');
+    renderReloadBtn(!!runtime.loading);
+    renderZoomPill(runtime.zoomFactor);
+    renderBiliPurifyButton();
+    renderBiliPurifyStats();
     if (!hasPage) {
       overlayHid = false;
       clearOverlayImage();
@@ -1024,8 +1037,19 @@ const BrowserPanel = (() => {
   }
   function activateTab(tabId) {
     if (!tabStore.activate(tabId)) return;
+    if (findBarOpen) closeFindBar({ focusPage: false });
     lastSentBounds = null;
     clearOverlayImage(); overlayHid = false; closeDd(); renderTabs(true); renderGroups(); storageStatus(); presentTab();
+  }
+  function activateTabByIndex(oneBasedIndex) {
+    if (!tabStore || !Array.isArray(tabStore.state?.tabs)) return false;
+    const tabs = tabStore.state.tabs;
+    if (!tabs.length) return false;
+    const idx = oneBasedIndex === 9 ? tabs.length - 1 : (oneBasedIndex - 1);
+    const target = tabs[idx];
+    if (!target) return false;
+    if (target.id !== tabStore.active?.id) activateTab(target.id);
+    return true;
   }
   function ensureBackgroundTab(url, { activate = true, markMounted = false } = {}) {
     if (!tabStore) return null;
@@ -2040,7 +2064,6 @@ const BrowserPanel = (() => {
     '.remote-drawer-mask:not(.hidden)',
     '.media-inspector-popover:not([hidden]):not(.hidden)',
     '.ai-queue-editor:not([hidden]):not(.hidden)',
-    '.bw-dl-pop:not([hidden]):not(.hidden)',
     '#ph-modal-root:not([hidden]):not(.hidden)',
     '.ph-svc-popover:not([hidden]):not(.hidden)',
     '#statusbar.sb-fonts-open',
@@ -2073,7 +2096,6 @@ const BrowserPanel = (() => {
     '.remote-drawer-mask:not(.hidden)',
     '.media-inspector-popover:not([hidden]):not(.hidden)',
     '.ai-queue-editor:not([hidden]):not(.hidden)',
-    '.bw-dl-pop:not([hidden]):not(.hidden)',
     '#ph-modal-root:not([hidden]):not(.hidden)',
     '.ph-svc-popover:not([hidden]):not(.hidden)',
     '#statusbar.sb-fonts-open',
@@ -2433,6 +2455,8 @@ const BrowserPanel = (() => {
     if (s.navigated && s.url) {
       currentUrl = s.url;
       renderDefaultButton();
+      renderBiliPurifyButton();
+      renderBiliPurifyStats();
       if (document.activeElement !== urlInput) urlInput.value = currentUrl;
       const errorPage = document.getElementById('browser-error');
       if (!errorPage.classList.contains('hidden')) {
@@ -2440,20 +2464,29 @@ const BrowserPanel = (() => {
         if (shouldMountNativeView()) mountView(null, false);
         else if (visible && !editorCollapsed() && overlayOpen()) syncOverlay();
       }
-      if (!s.inPage && !s.remount) addHistory(currentUrl, currentTitle);
+      if (!s.inPage && !s.remount) {
+        addHistory(currentUrl, currentTitle);
+        if (historyPanelOpen) renderHistoryPanel();
+      }
     }
     if (s.title != null) {
       currentTitle = s.title;
       // 同步最近一条历史的标题
       const list = history();
-      if (list[0] && list[0].url === currentUrl) { list[0].title = currentTitle; saveJSON(HISTORY_KEY, list); }
+      if (list[0] && list[0].url === currentUrl) {
+        list[0].title = currentTitle;
+        saveJSON(HISTORY_KEY, list);
+        if (historyPanelOpen) renderHistoryPanel();
+      }
       // 收藏名称只在收藏当下记录或通过右键「重命名」修改，不再随页面状态回推覆盖：
       // 否则加载瞬间 Chromium 返回裸域名/IP 或切页竞态旧标题会反复把收藏名改乱。
     }
     if (s.canBack != null) document.getElementById('bw-back').disabled = !s.canBack;
     if (s.canFwd != null) document.getElementById('bw-fwd').disabled = !s.canFwd;
+    if (s.zoomFactor != null) renderZoomPill(s.zoomFactor);
     renderFavBtn();
     if (s.loading != null) {
+      renderReloadBtn(!!s.loading);
       if (s.loading) setProg('35%');
       else {
         const w = progEl().style.width;
@@ -2467,6 +2500,43 @@ const BrowserPanel = (() => {
   }
   const progEl = () => document.getElementById('bw-prog');
   const setProg = (w) => { progEl().style.width = w; };
+  function renderReloadBtn(loading) {
+    const btn = document.getElementById('bw-reload');
+    if (!btn) return;
+    const isLoading = !!loading;
+    btn.dataset.loading = isLoading ? 'true' : 'false';
+    btn.innerHTML = isLoading ? IC_STOP : IC_RELOAD;
+    btn.title = isLoading ? '停止加载' : '刷新 (Ctrl+R / F5)';
+    btn.setAttribute('aria-label', isLoading ? '停止加载' : '刷新');
+  }
+  function renderZoomPill(factor) {
+    const pill = zoomPillEl || document.getElementById('bw-zoom-pill');
+    if (!pill) return;
+    const f = Number.isFinite(Number(factor)) && Number(factor) > 0 ? Number(factor) : 1;
+    const pct = Math.round(f * 100);
+    pill.textContent = pct + '%';
+    pill.hidden = pct === 100;
+    pill.title = `当前网页缩放 ${pct}%（点击重置为 100%，Ctrl+0）`;
+  }
+  async function zoomPage(action) {
+    if (!visible || !hasPage) return { ok: false };
+    const res = await B()?.viewZoom?.(action);
+    if (res?.ok && Number.isFinite(Number(res.factor))) {
+      const tabId = tabStore?.active?.id;
+      if (tabId) {
+        const prev = tabRuntime.get(tabId) || {};
+        tabRuntime.set(tabId, { ...prev, zoomFactor: res.factor });
+      }
+      renderZoomPill(res.factor);
+    }
+    return res || { ok: false };
+  }
+  async function openDevTools() {
+    if (!hasPage) return { ok: false };
+    const res = await B()?.openDevTools?.();
+    if (res && res.ok === false && res.error) MI.toast(res.error, 'err');
+    return res || { ok: false };
+  }
 
   function showError(msg, notify = false, crashed = false) {
     const tabId = tabStore?.active.id;
@@ -2478,6 +2548,13 @@ const BrowserPanel = (() => {
     document.getElementById('bw-err-msg').textContent = '页面未载入';
     const subEl = document.querySelector('#browser-error .be-sub');
     if (subEl) subEl.textContent = crashed ? '网页进程意外终止，点击重试即可恢复' : '检查网址或网络连接后重试';
+    const detailEl = document.getElementById('bw-err-detail');
+    const detailText = String(msg || '').trim();
+    if (detailEl) {
+      detailEl.textContent = detailText;
+      detailEl.hidden = !detailText;
+    }
+    renderReloadBtn(false);
     document.getElementById('browser-empty').classList.add('hidden');
     viewEl.classList.remove('hidden');
     document.getElementById('browser-error').classList.remove('hidden');
@@ -2639,16 +2716,33 @@ const BrowserPanel = (() => {
   }
 
   let proxyForm, proxyButton;
+  let currentProxyMode = 'system';
   const proxySettingsOpen = () => proxyForm?.hidden === false;
+
+  function renderProxyButtonState() {
+    const modeLabel = currentProxyMode === 'custom' ? '自定义代理' : (currentProxyMode === 'direct' ? '直连' : '跟随系统');
+    const isOverride = currentProxyMode !== 'system';
+    if (proxyButton) {
+      proxyButton.classList.toggle('active', proxySettingsOpen());
+      proxyButton.classList.toggle('is-custom', isOverride);
+      proxyButton.title = `浏览器代理（${modeLabel}）`;
+    }
+    const moreBtn = moreBtnEl || document.getElementById('bw-more-btn');
+    if (moreBtn) {
+      moreBtn.classList.toggle('has-proxy-override', isOverride);
+      moreBtn.title = isOverride ? `更多操作（代理：${modeLabel}）` : '更多操作';
+    }
+  }
 
   function closeProxySettings(restoreFocus = false) {
     if (!proxySettingsOpen()) return;
     proxyForm.hidden = true;
     proxyButton.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) proxyButton.focus({ preventScroll: true });
+    renderProxyButtonState();
+    if (restoreFocus) (moreBtnEl || proxyButton)?.focus?.({ preventScroll: true });
     syncDrawerBounds();
   }
-  // 右侧推挤停靠面板（下载 / 代理设置 / B 站净化 / 收藏夹）互斥：同屏只保留一个
+  // 右侧推挤停靠面板（下载 / 代理设置 / B 站净化 / 收藏夹 / 浏览历史）互斥：同屏只保留一个
   const closeDownloadsPanel = (restoreFocus) => {
     try { window.BrowserDownloads?.close?.(restoreFocus); } catch {}
   };
@@ -2662,6 +2756,7 @@ const BrowserPanel = (() => {
     const server = document.getElementById('bw-proxy-server');
     const bypass = document.getElementById('bw-proxy-bypass');
     const cancel = document.getElementById('bw-proxy-cancel');
+    const closeBtn = document.getElementById('bw-proxy-close');
     const save = document.getElementById('bw-proxy-save');
     const refresh = () => { custom.hidden = custom.disabled = mode.value !== 'custom'; };
     let saving = false;
@@ -2674,16 +2769,19 @@ const BrowserPanel = (() => {
         const result = await B()?.getProxy?.();
         if (!result?.ok) throw Error(result?.error || '读取浏览器代理设置失败');
         if (!visible) return;
+        currentProxyMode = result.config?.mode || 'system';
         mode.value = result.config.mode;
         server.value = result.config.server;
         bypass.value = result.config.bypass;
         refresh();
         closeDd();
         setFavsPanelOpen(false, { sync: false });
+        setHistoryPanelOpen(false, { sync: false });
         closeBiliPurifyPanel();
         closeDownloadsPanel();
         proxyForm.hidden = false;
         proxyButton.setAttribute('aria-expanded', 'true');
+        renderProxyButtonState();
         syncDrawerBounds();
         mode.focus({ preventScroll: true });
         if (result.warning) MI.toast(result.warning, 'err');
@@ -2691,6 +2789,7 @@ const BrowserPanel = (() => {
       finally { proxyButton.disabled = false; }
     };
     cancel.onclick = () => closeProxySettings(true);
+    if (closeBtn) closeBtn.onclick = () => closeProxySettings(true);
     proxyForm.onsubmit = async event => {
       event.preventDefault();
       if (saving || !proxySettingsOpen()) return;
@@ -2700,6 +2799,8 @@ const BrowserPanel = (() => {
       try {
         const result = await B()?.saveProxy?.(config);
         if (!result?.ok) throw Error(result?.error || '保存浏览器代理失败');
+        currentProxyMode = result.config?.mode || config.mode || 'system';
+        renderProxyButtonState();
         closeProxySettings(true);
       } catch (error) { MI.toast(error.message, 'err'); }
       finally {
@@ -2709,7 +2810,7 @@ const BrowserPanel = (() => {
       }
     };
     document.addEventListener('pointerdown', event => {
-      if (proxySettingsOpen() && !saving && !proxyForm.contains(event.target) && !proxyButton.contains(event.target)) {
+      if (proxySettingsOpen() && !saving && !proxyForm.contains(event.target) && !proxyButton.contains(event.target) && !(moreBtnEl && moreBtnEl.contains(event.target))) {
         closeProxySettings();
       }
     }, true);
@@ -2719,6 +2820,12 @@ const BrowserPanel = (() => {
       event.stopImmediatePropagation();
       if (!saving) closeProxySettings(true);
     }, true);
+    Promise.resolve(B()?.getProxy?.()).then((res) => {
+      if (res?.ok && res.config?.mode) {
+        currentProxyMode = res.config.mode;
+        renderProxyButtonState();
+      }
+    }).catch(() => {});
   }
 
   // ---------- B 站推荐净化（仅主浏览器首页） ----------
@@ -2742,9 +2849,30 @@ const BrowserPanel = (() => {
     blockedKeyword: 0,
     softFallbacks: 0,
   };
+  let biliPurifyStatsByTab = {};
+  let biliPurifyHasByTab = false;
   let biliPurifyDraft = null;
   let biliPurifyDraftDirty = false;
   const biliPurifyOpen = () => biliPurifyForm?.hidden === false;
+  const isBiliDomain = (u) => /^https?:\/\/(?:[^/]+\.)?bilibili\.com(?:\/|$)/i.test(String(u || ''));
+  const isBiliHome = (u) => {
+    try {
+      const parsed = new URL(String(u || ''));
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'www.bilibili.com' && host !== 'bilibili.com') return false;
+      const p = (parsed.pathname || '/').trim() || '/';
+      return p === '/' || p === '/index.html' || /^\/(?:zh-hans|zh-hant|zh-cn|zh-tw|zh-hk|en)(?:\/index\.html|\/)?$/i.test(p);
+    } catch { return false; }
+  };
+  const emptyBiliStats = () => ({ total: 0, shortDuration: 0, adsAndLive: 0, lowViewsOrRatio: 0, blockedAuthor: 0, blockedKeyword: 0, softFallbacks: 0 });
+  function activeBiliPurifyStats() {
+    if (!isBiliHome(currentUrl)) return emptyBiliStats();
+    if (biliPurifyHasByTab) {
+      const tid = tabStore?.active?.id;
+      return (tid && biliPurifyStatsByTab[tid]) ? biliPurifyStatsByTab[tid] : emptyBiliStats();
+    }
+    return biliPurifyStats;
+  }
 
   const biliPurifyConfigKey = (cfg) => JSON.stringify([
     !!cfg?.enabled,
@@ -2762,38 +2890,44 @@ const BrowserPanel = (() => {
     biliPurifyForm.hidden = true;
     biliPurifyBtn?.classList.remove('active');
     biliPurifyBtn?.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) biliPurifyBtn?.focus({ preventScroll: true });
+    renderBiliPurifyButton();
+    if (restoreFocus) (biliPurifyBtn && !biliPurifyBtn.hidden ? biliPurifyBtn : moreBtnEl)?.focus?.({ preventScroll: true });
     syncDrawerBounds();
   }
 
   function renderBiliPurifyButton() {
     if (!biliPurifyBtn) return;
+    const onBili = isBiliDomain(currentUrl);
+    const onBiliHome = isBiliHome(currentUrl);
+    biliPurifyBtn.hidden = !(onBili || biliPurifyOpen());
     const enabled = !!biliPurifyConfig.enabled;
-    const total = Math.max(0, Number(biliPurifyStats.total) || 0);
+    const activeStats = activeBiliPurifyStats();
+    const total = Math.max(0, Number(activeStats.total) || 0);
     biliPurifyBtn.classList.toggle('is-enabled', enabled);
-    biliPurifyBtn.classList.toggle('has-count', total > 0);
+    biliPurifyBtn.classList.toggle('has-count', onBiliHome && total > 0);
     biliPurifyBtn.classList.toggle('active', biliPurifyOpen());
     if (biliPurifyBadge) {
-      biliPurifyBadge.hidden = total <= 0;
+      biliPurifyBadge.hidden = !onBiliHome || total <= 0;
       biliPurifyBadge.textContent = total > 999 ? '999+' : String(total);
     }
     const statusText = enabled ? '已开启' : '已暂停';
-    biliPurifyBtn.title = `B 站推荐净化（${statusText}` + (total > 0 ? ` · 已过滤 ${total} 条` : '') + '）';
+    biliPurifyBtn.title = `B 站推荐净化（${statusText}` + (onBiliHome && total > 0 ? ` · 已过滤 ${total} 条` : '') + '）';
   }
 
   function renderBiliPurifyStats() {
+    const st = activeBiliPurifyStats();
     const setNum = (id, val) => {
       const el = document.getElementById(id);
       if (el) el.textContent = String(Math.max(0, Number(val) || 0));
     };
-    setNum('bp-stat-total', biliPurifyStats.total);
-    setNum('bp-stat-short', biliPurifyStats.shortDuration);
-    setNum('bp-stat-ad', biliPurifyStats.adsAndLive);
-    setNum('bp-stat-view', biliPurifyStats.lowViewsOrRatio);
-    setNum('bp-stat-block', (Number(biliPurifyStats.blockedAuthor) || 0) + (Number(biliPurifyStats.blockedKeyword) || 0));
+    setNum('bp-stat-total', st.total);
+    setNum('bp-stat-short', st.shortDuration);
+    setNum('bp-stat-ad', st.adsAndLive);
+    setNum('bp-stat-view', st.lowViewsOrRatio);
+    setNum('bp-stat-block', (Number(st.blockedAuthor) || 0) + (Number(st.blockedKeyword) || 0));
     const fbNote = document.getElementById('bp-soft-fallback-note');
     if (fbNote) {
-      const fb = Math.max(0, Number(biliPurifyStats.softFallbacks) || 0);
+      const fb = Math.max(0, Number(st.softFallbacks) || 0);
       fbNote.hidden = fb <= 0;
       fbNote.textContent = fb > 0
         ? `阈值偏严，已按高分保底展示 ${fb} 条（避免首页空白卡死）`
@@ -2830,6 +2964,26 @@ const BrowserPanel = (() => {
         blockedKeyword: Number(state.stats.blockedKeyword) || 0,
         softFallbacks: Number(state.stats.softFallbacks) || 0,
       };
+      if (state.stats.byTab && typeof state.stats.byTab === 'object') {
+        biliPurifyHasByTab = true;
+        const nextByTab = {};
+        for (const [tid, bucket] of Object.entries(state.stats.byTab)) {
+          if (!bucket || typeof bucket !== 'object') continue;
+          nextByTab[tid] = {
+            total: Number(bucket.total) || 0,
+            shortDuration: Number(bucket.shortDuration) || 0,
+            adsAndLive: Number(bucket.adsAndLive) || 0,
+            lowViewsOrRatio: Number(bucket.lowViewsOrRatio) || 0,
+            blockedAuthor: Number(bucket.blockedAuthor) || 0,
+            blockedKeyword: Number(bucket.blockedKeyword) || 0,
+            softFallbacks: Number(bucket.softFallbacks) || 0,
+          };
+        }
+        biliPurifyStatsByTab = nextByTab;
+      } else {
+        biliPurifyHasByTab = false;
+        biliPurifyStatsByTab = {};
+      }
     }
     renderBiliPurifyButton();
     renderBiliPurifyStats();
@@ -3059,11 +3213,13 @@ const BrowserPanel = (() => {
       hydrateForm();
       closeDd();
       setFavsPanelOpen(false, { sync: false });
+      setHistoryPanelOpen(false, { sync: false });
       closeProxySettings();
       closeDownloadsPanel();
       biliPurifyForm.hidden = false;
       biliPurifyBtn.classList.add('active');
       biliPurifyBtn.setAttribute('aria-expanded', 'true');
+      renderBiliPurifyButton();
       syncDrawerBounds();
 
       Promise.resolve(B()?.getBiliPurify?.()).then((res) => {
@@ -3090,6 +3246,8 @@ const BrowserPanel = (() => {
     };
 
     cancelBtn.onclick = () => closeBiliPurifyPanel(true);
+    const bpCloseBtn = document.getElementById('bp-close');
+    if (bpCloseBtn) bpCloseBtn.onclick = () => closeBiliPurifyPanel(true);
     saveBtn.onclick = () => void commitSave(false);
     biliPurifyForm.onsubmit = (ev) => {
       ev.preventDefault();
@@ -3097,7 +3255,7 @@ const BrowserPanel = (() => {
     };
 
     document.addEventListener('pointerdown', (ev) => {
-      if (biliPurifyOpen() && !saving && !biliPurifyForm.contains(ev.target) && !biliPurifyBtn.contains(ev.target)) {
+      if (biliPurifyOpen() && !saving && !biliPurifyForm.contains(ev.target) && !biliPurifyBtn.contains(ev.target) && !(moreBtnEl && moreBtnEl.contains(ev.target))) {
         closeBiliPurifyPanel();
       }
     }, true);
@@ -3121,6 +3279,7 @@ const BrowserPanel = (() => {
     const m = DARK_META[darkMode] || DARK_META.dark;
     darkBtnEl.innerHTML = m.icon;
     darkBtnEl.title = m.tip + '（点击切换）';
+    darkBtnEl.setAttribute('aria-label', m.tip);
     // 「跟随系统」不点亮：只有明确深色才算"开着"，否则看不出当前是哪种
     darkBtnEl.classList.toggle('active', darkMode === 'dark');
   }
@@ -3215,6 +3374,8 @@ const BrowserPanel = (() => {
     const previousUrl=currentUrl; currentUrl=u;
     urlInput.value = u;
     renderDefaultButton();
+    renderBiliPurifyButton();
+    renderBiliPurifyStats();
     renderFavBtn();
     syncFavBarVisibility({ sync: false });
     if (!shouldMountNativeView()) {
@@ -3239,9 +3400,13 @@ const BrowserPanel = (() => {
   }
   function back() { const b = B(); if (b) b.viewNav('back'); }
   function forward() { const b = B(); if (b) b.viewNav('forward'); }
-  function reload() {
+  function stopLoading() {
+    B()?.viewNav?.('stop');
+    renderReloadBtn(false);
+  }
+  function reload(hard = false) {
     if (activeLoadError() || !currentUrl) go(currentUrl || urlInput.value);
-    else B()?.viewNav('reload');
+    else B()?.viewNav(hard ? 'reload-hard' : 'reload');
   }
   function home() { go(HOME); }
 
@@ -3321,6 +3486,9 @@ const BrowserPanel = (() => {
     cancelVtabsSync();
     closeProxySettings();
     closeBiliPurifyPanel();
+    closeDownloadsPanel();
+    setHistoryPanelOpen(false, { sync: false });
+    closeFindBar({ focusPage: false });
     renderTabs();
     if(fullscreen||fullscreenWanted)setFullscreen(false);
     if(htmlFullscreen)applyHtmlFullscreen(false);
@@ -3545,8 +3713,19 @@ const BrowserPanel = (() => {
     if (!his.length) hisWrap.innerHTML = '<span class="be-none">暂无浏览记录</span>';
   }
 
-  // ---------- 地址栏下拉（历史 + 收藏 混合建议） ----------
-  function closeDd() { ddEl.classList.add('hidden'); ddEl.innerHTML = ''; }
+  // ---------- 地址栏下拉（历史 + 收藏 混合建议，支持 ↑/↓/Enter/Esc 键盘导航） ----------
+  function setDdActive(index) {
+    const nodes = ddEl ? [...ddEl.querySelectorAll('.bw-dd-item')] : [];
+    if (!nodes.length) { ddActiveIndex = -1; return; }
+    ddActiveIndex = ((index % nodes.length) + nodes.length) % nodes.length;
+    nodes.forEach((node, i) => {
+      const active = i === ddActiveIndex;
+      node.classList.toggle('is-active', active);
+      node.setAttribute('aria-selected', String(active));
+      if (active) node.scrollIntoView?.({ block: 'nearest' });
+    });
+  }
+  function closeDd() { ddItems = []; ddActiveIndex = -1; ddEl.classList.add('hidden'); ddEl.innerHTML = ''; }
   function renderDd(q) {
     const s = String(q || '').trim().toLowerCase();
     if(!s){closeDd();return;}
@@ -3563,9 +3742,13 @@ const BrowserPanel = (() => {
     }).slice(0, 8);
     ddEl.innerHTML = '';
     if (!items.length) { closeDd(); return; }
-    items.forEach((x) => {
+    ddItems = items;
+    ddActiveIndex = -1;
+    items.forEach((x, idx) => {
       const d = document.createElement('div');
       d.className = 'bw-dd-item';
+      d.setAttribute('role', 'option');
+      d.setAttribute('aria-selected', 'false');
       if (x.fav) {
         const star = document.createElement('span');
         star.className = 'bw-dd-fav';
@@ -3581,10 +3764,204 @@ const BrowserPanel = (() => {
       d.appendChild(nm);
       d.appendChild(host);
       d.title = x.url;
+      d.onmouseenter = () => setDdActive(idx);
       d.onmousedown = (e) => { e.preventDefault(); go(x.url); };
       ddEl.appendChild(d);
     });
     ddEl.classList.remove('hidden');
+  }
+
+  // ---------- 页内查找条（非遮挡内联栏，不摘除 WebContentsView） ----------
+  function updateFindCount(active, total, query) {
+    const el = findCountEl || document.getElementById('bw-find-count');
+    if (!el) return;
+    if (!query) {
+      el.textContent = '';
+      el.classList.remove('is-empty');
+      return;
+    }
+    const a = Math.max(0, Number(active) || 0);
+    const t = Math.max(0, Number(total) || 0);
+    el.textContent = `${a}/${t}`;
+    el.classList.toggle('is-empty', t === 0);
+  }
+  function runFindInPage({ forward = true, findNext = false } = {}) {
+    const input = findInputEl || document.getElementById('bw-find-input');
+    if (!input) return;
+    const q = String(input.value || '');
+    if (!q) {
+      updateFindCount(0, 0, '');
+      B()?.stopFind?.('clearSelection');
+      return;
+    }
+    B()?.findInPage?.(q, { forward, findNext });
+  }
+  function openFindBar() {
+    if (!visible || !hasPage) return false;
+    const bar = findBarEl || document.getElementById('bw-find-bar');
+    const input = findInputEl || document.getElementById('bw-find-input');
+    if (!bar || !input) return false;
+    const wasOpen = findBarOpen;
+    findBarOpen = true;
+    bar.hidden = false;
+    B()?.setFindBarState?.(true);
+    if (!wasOpen) syncDrawerBounds();
+    input.focus({ preventScroll: true });
+    input.select();
+    if (input.value) runFindInPage({ forward: true, findNext: false });
+    return true;
+  }
+  function closeFindBar({ focusPage = true } = {}) {
+    const bar = findBarEl || document.getElementById('bw-find-bar');
+    const input = findInputEl || document.getElementById('bw-find-input');
+    const wasOpen = findBarOpen || (bar && bar.hidden === false);
+    findBarOpen = false;
+    if (input && document.activeElement === input) input.blur();
+    if (bar) bar.hidden = true;
+    updateFindCount(0, 0, '');
+    B()?.setFindBarState?.(false);
+    if (wasOpen) {
+      B()?.stopFind?.('clearSelection');
+      syncDrawerBounds();
+      if (focusPage && visible && hasPage) B()?.viewNav?.('focus');
+    }
+  }
+
+  // ---------- 浏览历史抽屉（右侧推挤式停靠，支持搜索、单条删除与清空历史） ----------
+  function formatHistoryTime(ts) {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    try {
+      const d = new Date(n);
+      const now = new Date();
+      const pad = (v) => String(v).padStart(2, '0');
+      if (d.toDateString() === now.toDateString()) return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    } catch { return ''; }
+  }
+  function renderHistoryPanel() {
+    const listEl = historyListEl || document.getElementById('bw-history-list');
+    if (!listEl) return;
+    if (historySearchClearEl) historySearchClearEl.classList.toggle('hidden', !historyPanelFilter);
+    const q = String(historyPanelFilter || '').trim().toLowerCase();
+    const items = history().filter((h) => !q || String(h.title || '').toLowerCase().includes(q) || String(h.url || '').toLowerCase().includes(q));
+    listEl.replaceChildren();
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'bw-history-empty';
+      empty.textContent = q ? '没有匹配的浏览历史' : '暂无浏览历史';
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const h of items) {
+      const row = document.createElement('div');
+      row.className = 'bw-history-item';
+      row.title = h.url;
+      let hostText = '';
+      try { hostText = new URL(h.url).hostname.replace(/^www\./, ''); } catch {}
+      const cleanTitle = formatHistoryTitle(h.title, h.url);
+      const ic = makeSiteIcon(h.url, cleanTitle, 'be-row-badge');
+      const info = document.createElement('div');
+      info.className = 'bw-history-info';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'bw-history-title';
+      titleEl.textContent = cleanTitle;
+      const metaEl = document.createElement('div');
+      metaEl.className = 'bw-history-meta';
+      const tStr = formatHistoryTime(h.at);
+      metaEl.textContent = tStr ? `${hostText || h.url} · ${tStr}` : (hostText || h.url);
+      info.append(titleEl, metaEl);
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'bw-history-del';
+      delBtn.title = '删除此条记录';
+      delBtn.setAttribute('aria-label', '删除此条历史记录');
+      delBtn.innerHTML = IC_STOP;
+      delBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        const next = history().filter((item) => item.url !== h.url);
+        saveJSON(HISTORY_KEY, next);
+        renderHistoryPanel();
+        if (!hasPage) renderEmpty();
+      };
+      row.onclick = (ev) => {
+        if (ev.ctrlKey || ev.metaKey) newTab(h.url, cleanTitle);
+        else go(h.url);
+      };
+      row.onauxclick = (ev) => {
+        if (ev.button === 1) { ev.preventDefault(); newTab(h.url, cleanTitle); }
+      };
+      row.append(ic, info, delBtn);
+      listEl.appendChild(row);
+    }
+  }
+  function setHistoryPanelOpen(open, { sync = true } = {}) {
+    const next = !!open;
+    if (next) {
+      closeDd();
+      setFavsPanelOpen(false, { sync: false });
+      closeProxySettings();
+      closeBiliPurifyPanel();
+      closeDownloadsPanel();
+    }
+    const changed = historyPanelOpen !== next;
+    historyPanelOpen = next;
+    const el = historyPanelEl || document.getElementById('bw-history-panel');
+    if (el) el.classList.toggle('hidden', !next);
+    if (next) renderHistoryPanel();
+    if (sync && visible && changed) syncDrawerBounds();
+    return historyPanelOpen;
+  }
+  function toggleHistoryPanel() {
+    return setHistoryPanelOpen(!historyPanelOpen);
+  }
+  async function confirmClearHistory() {
+    const list = history();
+    if (!list.length) return false;
+    if (window.Modal?.confirm) {
+      const ok = await Modal.confirm('清空浏览历史', `确定清空全部 ${list.length} 条浏览历史记录吗？此操作不可撤销。`);
+      if (!ok) return false;
+    }
+    clearHistory();
+    renderHistoryPanel();
+    renderEmpty();
+    return true;
+  }
+
+  // ---------- 「⋯」更多操作原生菜单（Electron Menu.popup，零视图摘除） ----------
+  async function openMoreMenu(anchorEl) {
+    const b = B();
+    if (!b?.popupMoreMenu) return { action: 'cancel' };
+    const r = anchorEl?.getBoundingClientRect?.();
+    const activeRt = tabStore?.active?.id ? (tabRuntime.get(tabStore.active.id) || {}) : {};
+    const zoomPct = Math.round((Number(activeRt.zoomFactor) || 1) * 100);
+    const res = await b.popupMoreMenu({
+      darkMode,
+      favBarMode,
+      proxyMode: currentProxyMode,
+      biliPurifyEnabled: !!biliPurifyConfig.enabled,
+      biliPurifyCount: activeBiliPurifyStats().total,
+      zoomPercent: zoomPct,
+      hasPage,
+      canOpenUrl: /^(?:https?|file):\/\//i.test(currentUrl),
+      fullscreen: fullscreenWanted,
+      historyCount: history().length,
+      ...(r ? { x: Math.round(r.left), y: Math.round(r.bottom + 4) } : {}),
+    });
+    if (!res || res.action === 'cancel') return res || { action: 'cancel' };
+    if (res.action === 'find') openFindBar();
+    else if (res.action === 'zoom') void zoomPage(res.delta === 0 ? 'reset' : (res.delta > 0 ? 'in' : 'out'));
+    else if (res.action === 'color-scheme' && DARK_ORDER.includes(res.mode)) applyDarkMode(res.mode, true, { force: true });
+    else if (res.action === 'fullscreen') void setFullscreen(!fullscreenWanted);
+    else if (res.action === 'popout') void popout();
+    else if (res.action === 'open-default') void openDefault();
+    else if (res.action === 'proxy') proxyButton?.click();
+    else if (res.action === 'bili-purify') biliPurifyBtn?.click();
+    else if (res.action === 'favbar-mode' && FAVBAR_MODES.includes(res.mode)) setFavBarMode(res.mode);
+    else if (res.action === 'history') toggleHistoryPanel();
+    else if (res.action === 'clear-history') void confirmClearHistory();
+    else if (res.action === 'devtools') void openDevTools();
+    return res;
   }
 
   // ---------- 收藏列表菜单 ----------
@@ -4508,7 +4885,7 @@ const BrowserPanel = (() => {
     if (!rootItems.length && !allFolders.length) {
       const empty = document.createElement('span');
       empty.className = 'bw-favbar-empty';
-      empty.textContent = '点击地址栏 ☆ 添加收藏，书签会显示在这里';
+      empty.textContent = '点击地址栏 ☆ 添加收藏，收藏项会显示在这里';
       favBarItemsEl.appendChild(empty);
       favBarOverflowEntries = [];
       if (favBarOverflowBtn) favBarOverflowBtn.classList.add('hidden');
@@ -4581,7 +4958,7 @@ const BrowserPanel = (() => {
 
   function setFavsPanelOpen(open, { sync = true } = {}) {
     const next = !!open;
-    if (next) { closeProxySettings(); closeBiliPurifyPanel(); closeDownloadsPanel(); }
+    if (next) { closeProxySettings(); closeBiliPurifyPanel(); closeDownloadsPanel(); setHistoryPanelOpen(false, { sync: false }); }
     const changed = favsPanelOpen !== next;
     favsPanelOpen = next;
     if (favsPanelEl) favsPanelEl.classList.toggle('hidden', !next);
@@ -4847,14 +5224,67 @@ const BrowserPanel = (() => {
     favsSearchEl = document.getElementById('bw-favs-search');
     favsSearchClearEl = document.getElementById('bw-favs-search-clear');
     favsTreeEl = document.getElementById('bw-favs-tree');
+    moreBtnEl = document.getElementById('bw-more-btn');
+    zoomPillEl = document.getElementById('bw-zoom-pill');
+    findBarEl = document.getElementById('bw-find-bar');
+    findInputEl = document.getElementById('bw-find-input');
+    findCountEl = document.getElementById('bw-find-count');
+    findPrevEl = document.getElementById('bw-find-prev');
+    findNextEl = document.getElementById('bw-find-next');
+    findCloseEl = document.getElementById('bw-find-close');
+    historyPanelEl = document.getElementById('bw-history-panel');
+    historySearchEl = document.getElementById('bw-history-search');
+    historySearchClearEl = document.getElementById('bw-history-search-clear');
+    historyListEl = document.getElementById('bw-history-list');
     // 网页深色：按钮三态循环 + 启动时把上次的选择推给主进程（nativeTheme）
     darkBtnEl = document.getElementById('bw-dark');
     if (darkBtnEl) darkBtnEl.onclick = (e) => { e.stopPropagation(); cycleDarkMode(); };
+    if (moreBtnEl) moreBtnEl.onclick = (e) => { e.stopPropagation(); void openMoreMenu(moreBtnEl); };
+    if (zoomPillEl) zoomPillEl.onclick = (e) => { e.stopPropagation(); void zoomPage('reset'); };
+    if (findInputEl) {
+      findInputEl.addEventListener('input', () => runFindInPage({ forward: true, findNext: false }));
+      findInputEl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); runFindInPage({ forward: !ev.shiftKey, findNext: true }); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeFindBar({ focusPage: true }); }
+      });
+    }
+    if (findPrevEl) findPrevEl.onclick = () => runFindInPage({ forward: false, findNext: true });
+    if (findNextEl) findNextEl.onclick = () => runFindInPage({ forward: true, findNext: true });
+    if (findCloseEl) findCloseEl.onclick = () => closeFindBar({ focusPage: true });
+    const historyCloseBtn = document.getElementById('bw-history-close');
+    if (historyCloseBtn) historyCloseBtn.onclick = () => setHistoryPanelOpen(false);
+    const historyClearBtn = document.getElementById('bw-history-clear');
+    if (historyClearBtn) historyClearBtn.onclick = () => void confirmClearHistory();
+    if (historySearchEl) {
+      historySearchEl.addEventListener('input', () => {
+        historyPanelFilter = historySearchEl.value;
+        renderHistoryPanel();
+      });
+      historySearchEl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') {
+          ev.stopPropagation();
+          if (historyPanelFilter) {
+            historyPanelFilter = '';
+            historySearchEl.value = '';
+            renderHistoryPanel();
+          } else {
+            setHistoryPanelOpen(false);
+          }
+        }
+      });
+    }
+    if (historySearchClearEl) {
+      historySearchClearEl.onclick = () => {
+        historyPanelFilter = '';
+        if (historySearchEl) { historySearchEl.value = ''; historySearchEl.focus(); }
+        renderHistoryPanel();
+      };
+    }
     initDarkMode();
     initProxySettings();
     initBiliPurifySettings();
     window.BrowserDownloads?.init?.({
-      onBeforeOpen: () => { setFavsPanelOpen(false, { sync: false }); closeProxySettings(); closeBiliPurifyPanel?.(); closeDd(); },
+      onBeforeOpen: () => { setFavsPanelOpen(false, { sync: false }); setHistoryPanelOpen(false, { sync: false }); closeProxySettings(); closeBiliPurifyPanel?.(); closeDd(); },
       onVisibilityChange: () => syncDrawerBounds(),
     });
     devTabStore = BrowserTabs.create(localStorage);
@@ -5042,7 +5472,11 @@ const BrowserPanel = (() => {
 
     document.getElementById('bw-back').onclick = back;
     document.getElementById('bw-fwd').onclick = forward;
-    document.getElementById('bw-reload').onclick = reload;
+    document.getElementById('bw-reload').onclick = (e) => {
+      const rt = tabStore?.active?.id ? tabRuntime.get(tabStore.active.id) : null;
+      if (rt?.loading) stopLoading();
+      else reload(!!e?.shiftKey);
+    };
     document.getElementById('bw-home').onclick = home;
     document.getElementById('bw-immersive').onclick = () => setImmersive(!immersive);
     document.getElementById('bw-fullscreen').onclick = () => setFullscreen(!fullscreenWanted);
@@ -5111,8 +5545,24 @@ const BrowserPanel = (() => {
     };
 
     urlInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); go(urlInput.value); urlInput.blur(); }
-      else if (e.key === 'Escape') { e.preventDefault(); urlInput.value = currentUrl; closeDd(); urlInput.blur(); }
+      const ddVisible = !ddEl.classList.contains('hidden') && ddItems.length > 0;
+      if (e.key === 'ArrowDown' && ddVisible) {
+        e.preventDefault();
+        setDdActive(ddActiveIndex + 1);
+      } else if (e.key === 'ArrowUp' && ddVisible) {
+        e.preventDefault();
+        setDdActive(ddActiveIndex <= 0 ? ddItems.length - 1 : ddActiveIndex - 1);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const picked = ddVisible && ddActiveIndex >= 0 && ddItems[ddActiveIndex] ? ddItems[ddActiveIndex].url : urlInput.value;
+        go(picked);
+        urlInput.blur();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        urlInput.value = currentUrl;
+        closeDd();
+        urlInput.blur();
+      }
     });
     urlInput.addEventListener('focus', () => { urlInput.select(); closeDd(); });
     urlInput.addEventListener('input', () => renderDd(urlInput.value));
@@ -5156,7 +5606,7 @@ const BrowserPanel = (() => {
           if (node.nodeType !== 1) continue;
           if (node.tagName === 'DIALOG' || node.id === 'ctx-submenu' || node.id === 'theme-menu' ||
             node.id === 'space-switcher-menu' || node.id === 'space-switcher-overlay' || node.id === 'toolbar-more-pop' || node.id === 'tree-hide-menu' ||
-            node.matches?.('.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .media-inspector-popover, .ai-queue-editor, .bw-dl-pop, .ph-svc-popover, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay') ||
+            node.matches?.('.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .media-inspector-popover, .ai-queue-editor, .ph-svc-popover, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay') ||
             node.id === 'ph-modal-root') {
             overlayMo.observe(node, { attributes: true, attributeFilter: ['open', 'class', 'hidden', 'style'] });
           }
@@ -5200,30 +5650,121 @@ const BrowserPanel = (() => {
     }
     document.addEventListener('keydown',event=>{
       if(!visible||event.isComposing||overlayOpen())return;
+      const k = String(event.key || '').toLowerCase();
+      const mod = !!(event.ctrlKey || event.metaKey);
+      const ae = document.activeElement;
+      const inEditable = !!(ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable));
+      const inBrowserPanel = !!(panel && ae && panel.contains(ae));
+      // 焦点在浏览器外部的可编辑区（如右侧 AI 输入框、左侧搜索框、代码编辑器）时，
+      // 绝不捕获劫持 Ctrl+F / Ctrl+H / Ctrl+D / Ctrl+L / Escape 等按键。
+      if (inEditable && !inBrowserPanel) return;
+      if (mod && !event.shiftKey && !event.altKey && k === 'l') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        urlInput.focus(); urlInput.select();
+        return;
+      }
+      if (event.altKey && !mod && !event.shiftKey && k === 'd') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        urlInput.focus(); urlInput.select();
+        return;
+      }
+      if (event.altKey && !mod && !event.shiftKey && k === 'arrowleft') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        back();
+        return;
+      }
+      if (event.altKey && !mod && !event.shiftKey && k === 'arrowright') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        forward();
+        return;
+      }
+      if ((k === 'f5' && mod && !event.altKey) || (mod && event.shiftKey && !event.altKey && k === 'r')) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        reload(true);
+        return;
+      }
+      if ((k === 'f5' && !mod && !event.altKey && !event.shiftKey) || (mod && !event.shiftKey && !event.altKey && k === 'r')) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        reload(false);
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && k === 'f') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        openFindBar();
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && k === 'd') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        favBtn?.click();
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && k === 'j') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        window.BrowserDownloads?.toggle?.();
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && k === 'h') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        toggleHistoryPanel();
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(k) && !inEditable) {
+        const inBrowserSpace = window.App?.getSpaceMode?.() === 'browser';
+        const hasBoundToolDigit = !inBrowserSpace && typeof window.Shortcuts?.bindings === 'function' &&
+          window.Shortcuts.bindings().some((b) => Array.isArray(b.effectiveCombos) && b.effectiveCombos.includes('ctrl+' + k));
+        if (!hasBoundToolDigit) {
+          event.preventDefault(); event.stopImmediatePropagation();
+          activateTabByIndex(Number(k));
+          return;
+        }
+      }
+      if (mod && !event.altKey && !inEditable && (k === '=' || k === '+' || event.code === 'NumpadAdd')) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        void zoomPage('in');
+        return;
+      }
+      if (mod && !event.altKey && !inEditable && (k === '-' || k === '_' || event.code === 'NumpadSubtract')) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        void zoomPage('out');
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && !inEditable && (k === '0' || event.code === 'Numpad0')) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        void zoomPage('reset');
+        return;
+      }
+      if (k === 'f12' && !mod && !event.altKey && !event.shiftKey) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        void openDevTools();
+        return;
+      }
       if (event.ctrlKey && event.shiftKey && !event.altKey && (event.code === 'Comma' || event.key === ',' || event.key === '<')) {
         event.preventDefault(); event.stopImmediatePropagation();
         toggleTabLayout();
         return;
       }
-      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'b') {
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && k === 'b') {
         event.preventDefault(); event.stopImmediatePropagation();
         toggleFavBar();
         return;
       }
-      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'o') {
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && k === 'o') {
         event.preventDefault(); event.stopImmediatePropagation();
         toggleFavsPanel();
         return;
       }
-      if(event.ctrlKey&&!event.altKey&&['t','w','tab'].includes(event.key.toLowerCase())) {
+      if(event.ctrlKey&&!event.altKey&&((k==='t')||(k==='w'&&!event.shiftKey)||k==='tab')) {
         event.preventDefault(); event.stopImmediatePropagation();
-        const key=event.key.toLowerCase(); if(key==='t'){if(event.shiftKey)reopenTab();else newTab();}else if(key==='w')closeTabs([tabStore.active.id]);else cycleTab(event.shiftKey?-1:1);return;
+        if(k==='t'){if(event.shiftKey)reopenTab();else newTab();}else if(k==='w')closeTabs([tabStore.active.id]);else cycleTab(event.shiftKey?-1:1);return;
       }
+      const ddClosed = ddEl.classList.contains('hidden');
       if(event.key==='F11'&&!event.ctrlKey&&!event.altKey&&!event.shiftKey){event.preventDefault();event.stopImmediatePropagation();setFullscreen(!fullscreenWanted);}
       else if(event.key==='F10'&&!event.ctrlKey&&!event.altKey&&!event.shiftKey&&!editorCollapsed()){event.preventDefault();event.stopImmediatePropagation();setImmersive(!immersive);}
-      else if(event.key==='Escape'&&fullscreenWanted&&ddEl.classList.contains('hidden')){event.preventDefault();event.stopImmediatePropagation();setFullscreen(false);}
+      else if(event.key==='Escape'&&findBarOpen&&ddClosed){event.preventDefault();event.stopImmediatePropagation();closeFindBar({ focusPage: true });}
+      else if(event.key==='Escape'&&historyPanelOpen&&ddClosed&&!(ae===historySearchEl&&historyPanelFilter)){event.preventDefault();event.stopImmediatePropagation();setHistoryPanelOpen(false);}
+      else if(event.key==='Escape'&&fullscreenWanted&&ddClosed){event.preventDefault();event.stopImmediatePropagation();setFullscreen(false);}
       // Esc 退出页内全屏：只在系统全屏没开着时才管，避免和上一行抢同一个键
-      else if(event.key==='Escape'&&!fullscreenWanted&&immersive&&ddEl.classList.contains('hidden')){event.preventDefault();event.stopImmediatePropagation();setImmersive(false);}
+      else if(event.key==='Escape'&&!fullscreenWanted&&immersive&&ddClosed){event.preventDefault();event.stopImmediatePropagation();setImmersive(false);}
     },true);
     // 整窗缩放变化 → CSS↔DIP 映射改变，主进程换算 bounds 需重新上报
     if (window.myIDE && myIDE.win && myIDE.win.onZoom) {
@@ -5236,10 +5777,23 @@ const BrowserPanel = (() => {
 
     const b = B();
     if (b) {
-      if(b.onNewTab)b.onNewTab(info=>{if(!info||!tabStore.state.tabs.some(t=>t.id===info.sourceTabId))return;if(visible)newTab(info.url);else{tabStore.add(info.url,'',false);renderTabs();renderGroups();storageStatus();}});
+      if(b.onNewTab)b.onNewTab(info=>{if(!info||(!info.fromPopout&&!tabStore.state.tabs.some(t=>t.id===info.sourceTabId)))return;if(visible)newTab(info.url);else{tabStore.add(info.url,'',false);renderTabs();renderGroups();storageStatus();}});
       if(b.onTranslate)b.onTranslate(text=>{if(visible&&typeof text==='string'&&window.Translate)Translate.run(text);});
-      // 主进程转发的 view 内快捷键（Ctrl+4 / Alt+←→ / Ctrl+R、F5 / Ctrl+L）
+      // 主进程转发的 view 内快捷键与小窗回主浏览器命令
       if (b.onCmd) b.onCmd((cmd) => {
+        if (cmd && typeof cmd === 'object' && cmd.type === 'open-url' && cmd.url) {
+          if (cmd.fromPopout) {
+            const space = window.App?.getSpaceMode?.();
+            if (space === 'bookshelf' || space === 'study') {
+              Promise.resolve(window.App?.enterBrowserSpace ? window.App.enterBrowserSpace() : window.App?.showTool?.('browser', { auto: false }))
+                .then(() => open(cmd.url))
+                .catch(() => open(cmd.url));
+              return;
+            }
+          }
+          open(cmd.url);
+          return;
+        }
         if (cmd === 'toggle') toggle();
         else if (!visible) return;
         else if (cmd === 'new-tab') newTab();
@@ -5249,8 +5803,19 @@ const BrowserPanel = (() => {
         else if (cmd === 'previous-tab') cycleTab(-1);
         else if (cmd === 'back') back();
         else if (cmd === 'forward') forward();
-        else if (cmd === 'reload') reload();
+        else if (cmd === 'reload') reload(false);
+        else if (cmd === 'reload-hard') reload(true);
         else if (cmd === 'focus-url') { urlInput.focus(); urlInput.select(); }
+        else if (cmd === 'find') openFindBar();
+        else if (cmd === 'exit-find') closeFindBar({ focusPage: true });
+        else if (cmd === 'toggle-favorite') favBtn?.click();
+        else if (cmd === 'toggle-downloads') window.BrowserDownloads?.toggle?.();
+        else if (cmd === 'toggle-history') toggleHistoryPanel();
+        else if (typeof cmd === 'string' && /^tab-[1-9]$/.test(cmd)) activateTabByIndex(Number(cmd.slice(4)));
+        else if (cmd === 'zoom-in') void zoomPage('in');
+        else if (cmd === 'zoom-out') void zoomPage('out');
+        else if (cmd === 'zoom-reset') void zoomPage('reset');
+        else if (cmd === 'devtools') void openDevTools();
         else if (cmd === 'toggle-tab-layout') toggleTabLayout();
         else if (cmd === 'toggle-favbar') toggleFavBar();
         else if (cmd === 'toggle-favs-panel') toggleFavsPanel();
@@ -5258,6 +5823,12 @@ const BrowserPanel = (() => {
         else if (cmd === 'immersive') setImmersive(!immersive);
         else if (cmd === 'exit-fullscreen') setFullscreen(false);
         else if (cmd === 'exit-immersive') { if (immersive) setImmersive(false); }
+      });
+      if (b.onFindResult) b.onFindResult((res) => {
+        if (!res || !findBarOpen) return;
+        if (res.tabId && tabStore?.active?.id && res.tabId !== tabStore.active.id) return;
+        const q = String((findInputEl || document.getElementById('bw-find-input'))?.value || '');
+        updateFindCount(res.activeMatchOrdinal, res.matches, q);
       });
       // 主进程页面状态回推（url/title/loading/canBack/canFwd/progress/err）
       if (b.onState) b.onState((s) => onState(s));
@@ -5303,7 +5874,10 @@ const BrowserPanel = (() => {
     aiOperation, newTab, activateTab, ensureBackgroundTab, closeTabs, reopenTab, toggleTabMute, saveTabGroup, openTabGroup, switchSidebar, setProject, saveTabs,
     setTabScope, getTabScope: () => tabScope,
     get tabs(){return tabStore?.state.tabs || [];}, get activeTabId(){return tabStore?.state.active;},
-    init, show, hide, toggle, open, popout, go, back, forward, reload, home, onState, syncBounds, syncEditorVisibility, syncOverlay, batchUiUpdate, syncThemeColorScheme,
+    init, show, hide, toggle, open, popout, go, back, forward, reload, stopLoading, home, onState, syncBounds, syncEditorVisibility, syncOverlay, batchUiUpdate, syncThemeColorScheme,
+    openFindBar, closeFindBar, zoomPage, openDevTools, openMoreMenu,
+    setHistoryPanelOpen, toggleHistoryPanel, get historyPanelOpen() { return historyPanelOpen; },
+    get findBarOpen() { return findBarOpen; },
     normalizeInput, addHistory, clearHistory, addFav, removeFav, isFav, renderEmpty,
     folders, addFolder, removeFolder, moveFav, moveFavTo, renameFav,
     cycleDarkMode, get darkMode() { return darkMode; },

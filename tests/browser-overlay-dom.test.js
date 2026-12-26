@@ -419,7 +419,7 @@ async function testDom(name, fn, options) {
 
     const rows = [...q('#be-history').querySelectorAll('.be-row')];
     assert.equal(rows.length, 1, '最近访问渲染 1 条');
-    assert(rows[0].querySelector('.be-row-ic svg.ic'), '最近访问行左侧含内联 SVG 图标');
+    assert(rows[0].querySelector('.be-row-badge'), '最近访问行左侧含站点微徽章');
     assert.equal(rows[0].querySelector('.be-nm')?.textContent, '文档示例');
     assert.equal(rows[0].querySelector('.be-host')?.textContent, 'example.org');
 

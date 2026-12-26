@@ -285,12 +285,13 @@ test('U13 浮层选择器清单（OVERLAY_SELECTORS / GEOM_OVERLAY_SELECTORS / o
   assert.ok(moStart > 0 && moEnd > moStart, '应能定位 overlayMo');
   const moBlock = browserSrc.slice(moStart, moEnd);
 
-  for (const cls of ['.media-inspector-popover', '.ai-queue-editor', '.bw-dl-pop']) {
+  for (const cls of ['.media-inspector-popover', '.ai-queue-editor']) {
     const sel = cls + ':not([hidden]):not(.hidden)';
     assert.ok(ovBlock.includes(`'${sel}'`), 'OVERLAY_SELECTORS 应包含 ' + sel);
     assert.ok(geomBlock.includes(`'${sel}'`), 'GEOM_OVERLAY_SELECTORS 应包含 ' + sel);
     assert.ok(moBlock.includes(cls), 'overlayMo node.matches 应包含 ' + cls);
   }
+  assert.ok(!ovBlock.includes('.bw-dl-pop') && !geomBlock.includes('.bw-dl-pop') && !moBlock.includes('.bw-dl-pop'), '已移除历史废弃的 .bw-dl-pop 死选择器');
 });
 
 test('U10 项目中枢弹窗与顶栏服务浮层已登记 browser.js 遮挡让位白名单', () => {

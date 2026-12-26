@@ -522,7 +522,7 @@ async function test(name, fn) {
   await test('4. AI 助手在学习空间点击文件链接（含相对路径与行号）停留在学习空间，不调用 openProject / showTool("project")', async () => {
     const aiSrc = read('renderer/ai-panel.js');
     // 静态 + 行为级验证：构造最小运行环境抽取并执行 replyLinkTarget + openReplyLink 逻辑
-    const startIdx = aiSrc.indexOf('function replyLinkTarget(href)');
+    const startIdx = aiSrc.indexOf('function replyLinkTarget(href');
     const endIdx = aiSrc.indexOf('function positionAiContextMenu(');
     assert(startIdx > 0 && endIdx > startIdx, '应定位到 replyLinkTarget 与 openReplyLink 源码');
     const linkCode = aiSrc.slice(startIdx, endIdx);
@@ -599,7 +599,7 @@ async function test(name, fn) {
     assert.equal(calls.openFile.length, 0, '阅读空间不强行打断当前阅读视图');
   });
 
-  await test('5. 开发空间打开学习侧栏正常挂载 B 站小窗与中栏，切回项目/阅读/浏览器空间强制卸载', async () => {
+  await test('5. 学习空间打开学习侧栏正常挂载 B 站小窗与中栏，切回开发/阅读/浏览器空间强制卸载', async () => {
     const dom = new JSDOM(read('renderer/index.html'), {
       url: 'https://dev-study-dock.test/',
       runScripts: 'outside-only',
@@ -607,7 +607,7 @@ async function test(name, fn) {
     });
     const w = dom.window;
     const d = w.document;
-    let curSpace = 'dev';
+    let curSpace = 'study';
     let curTool = 'study';
     const dockCalls = [];
 
@@ -628,7 +628,7 @@ async function test(name, fn) {
       },
       win: { onZoom() {} },
       study: {
-        cacheRoot: async () => ({ ok: true, scopeId: 'dev', scopeDir: 'D:/cache/dev' }),
+        cacheRoot: async () => ({ ok: true, scopeId: 'study', scopeDir: 'D:/cache/study' }),
         cacheRead: async () => ({ ok: false }),
         cacheWrite: async () => ({ ok: true }),
         cacheDelete: async () => ({ ok: true }),
@@ -654,33 +654,41 @@ async function test(name, fn) {
     assert(miniSlot, '存在小窗挂载槽');
     miniSlot.getBoundingClientRect = () => ({ left: 52, top: 96, right: 292, bottom: 231, x: 52, y: 96, width: 240, height: 135 });
 
-    // 开发空间（dev）打开左侧学习侧栏并载入 B 站视频
-    curSpace = 'dev';
+    // 学习空间（study）打开左侧学习侧栏并载入 B 站视频
+    curSpace = 'study';
+    d.body.dataset.appSpace = 'study';
     w.StudyPanel.syncVisible(true);
     await w.StudyPanel.openBilibiliUrl('https://www.bilibili.com/video/BV1GJ411x7h7');
     await w.StudyPanel.syncDock();
-    assert.equal(w.StudyPanel.getState().biliDockMounted, true, '开发空间打开学习侧栏必须成功挂载 B 站小窗');
-    assert(dockCalls.some((c) => c.op === 'mount' && c.space === 'dev'), '在 dev 空间触发了 biliDockMount');
+    assert.equal(w.StudyPanel.getState().biliDockMounted, true, '学习空间打开学习侧栏必须成功挂载 B 站小窗');
+    assert(dockCalls.some((c) => c.op === 'mount' && c.space === 'study'), '在 study 空间触发了 biliDockMount');
 
-    // 开发空间放大中栏再缩回小窗，画面挂载正常
+    // 学习空间放大中栏再缩回小窗，画面挂载正常
     const centerRes = await w.StudyPanel.setCenterStageMode(true);
-    assert.equal(centerRes.ok, true, '开发空间允许进入中栏分屏');
+    assert.equal(centerRes.ok, true, '学习空间允许进入中栏分屏');
     const centerSlot = d.getElementById('study-center-slot');
     if (centerSlot) centerSlot.getBoundingClientRect = () => ({ left: 320, top: 80, right: 960, bottom: 440, x: 320, y: 80, width: 640, height: 360 });
     await w.StudyPanel.syncDock();
-    assert.equal(w.StudyPanel.getState().biliDockMounted, true, '开发空间中栏正常挂载 B 站画面');
+    assert.equal(w.StudyPanel.getState().biliDockMounted, true, '学习空间中栏正常挂载 B 站画面');
     await w.StudyPanel.setCenterStageMode(false);
     await w.StudyPanel.syncDock();
-    assert.equal(w.StudyPanel.getState().biliDockMounted, true, '开发空间从中栏缩回小窗后必须保持挂载');
+    assert.equal(w.StudyPanel.getState().biliDockMounted, true, '学习空间从中栏缩回小窗后必须保持挂载');
 
-    // 从开发空间学习侧栏切到开发空间项目侧栏 → 卸载小窗
+    // 切到开发空间（dev）→ 强制卸载且禁止挂载
     dockCalls.length = 0;
-    w.StudyPanel.syncVisible(false);
+    curSpace = 'dev';
+    d.body.dataset.appSpace = 'dev';
+    w.StudyPanel.syncVisible(false, { force: true });
     await tick(20);
-    assert.equal(w.StudyPanel.getState().biliDockMounted, false, '切回开发空间项目侧栏时必须卸载小窗');
-    assert(dockCalls.some((c) => c.op === 'hide'), '切回项目侧栏触发 biliDockHide');
+    assert.equal(w.StudyPanel.getState().biliDockMounted, false, '切回开发空间时必须卸载小窗');
+    assert(dockCalls.some((c) => c.op === 'hide'), '切回开发空间触发 biliDockHide');
+    dockCalls.length = 0;
+    await w.StudyPanel.syncDock();
+    assert.equal(dockCalls.filter((c) => c.op === 'mount').length, 0, '开发空间严禁挂载学习 B 站小窗');
 
-    // 重新挂载后切到阅读空间（bookshelf）→ 强制卸载且禁止挂载
+    // 回到学习空间重新挂载后切到阅读空间（bookshelf）→ 强制卸载且禁止挂载
+    curSpace = 'study';
+    d.body.dataset.appSpace = 'study';
     w.StudyPanel.syncVisible(true);
     await w.StudyPanel.syncDock();
     assert.equal(w.StudyPanel.getState().biliDockMounted, true);
@@ -695,9 +703,9 @@ async function test(name, fn) {
     await w.StudyPanel.syncDock();
     assert.equal(dockCalls.filter((c) => c.op === 'mount').length, 0, '阅读空间严禁挂载学习 B 站小窗');
 
-    // 回到开发空间重新挂载，再切到浏览器空间（browser）→ 强制卸载且禁止挂载
-    curSpace = 'dev';
-    delete d.body.dataset.appSpace;
+    // 回到学习空间重新挂载，再切到浏览器空间（browser）→ 强制卸载且禁止挂载
+    curSpace = 'study';
+    d.body.dataset.appSpace = 'study';
     w.StudyPanel.syncVisible(true);
     await w.StudyPanel.syncDock();
     assert.equal(w.StudyPanel.getState().biliDockMounted, true);
@@ -709,9 +717,9 @@ async function test(name, fn) {
     assert.equal(w.StudyPanel.getState().biliDockMounted, false, '切到浏览器空间必须卸载小窗');
     assert(dockCalls.some((c) => c.op === 'hide'), '切到浏览器空间触发 biliDockHide');
 
-    // 验证 app.js 的 renderToolStrip 对 dev 空间放行 sidePanel === 'study'，对 bookshelf/browser 严格传 false
+    // 验证 app.js 的 renderToolStrip 仅对 study 空间放行学习侧栏，对 dev/bookshelf/browser 严格传 false
     const appSrc = read('renderer/app.js');
-    assert(appSrc.includes("const studyHostSpaceAllowed = spaceMode !== 'bookshelf' && spaceMode !== 'browser';"), 'app.js renderToolStrip 放行 dev 与 study 空间承载学习侧栏');
+    assert(appSrc.includes("const studyHostSpaceAllowed = spaceMode === 'study';"), 'app.js renderToolStrip 仅对 study 空间放行学习侧栏');
 
     w.close();
   });
@@ -888,7 +896,7 @@ async function test(name, fn) {
 
   await test('8. 学习台播放器音量滑块与静音按钮同时支持 B 站与本地视频并正确持久化与透传', async () => {
     const mainSrc = read('main.js');
-    assert(mainSrc.includes('async function controlBiliPlayer(event, { seconds, pause, rate, volume, muted, targetUrl } = {})'), 'main.js controlBiliPlayer 接受 volume 与 muted 参数');
+    assert(/async function controlBiliPlayer\(event,\s*\{[^}]*\bvolume\b[^}]*\bmuted\b[^}]*\}/.test(mainSrc), 'main.js controlBiliPlayer 接受 volume 与 muted 参数');
     assert(mainSrc.includes("ipcMain.handle('study:bili-control'"), 'main.js 注册 study:bili-control IPC');
     assert(mainSrc.includes('v.volume = vol') && mainSrc.includes('v.muted = mut'), 'main.js controlBiliPlayer 注入脚本写入 v.volume 与 v.muted');
     const preloadSrc = read('preload.js');
@@ -1022,7 +1030,7 @@ async function test(name, fn) {
     assert(mainSrc.includes('execJsWithTimeout(frame, pauseScript, false, 200)'), '第二重：子帧并行 200ms 超时隔离且禁用 userGesture=true');
     assert(mainSrc.includes('bwImportAutoMuted') && mainSrc.includes('restoreBwImportAutoMute'), '第三重：isCurrentlyAudible 复检临时静音且重挂自动恢复');
     assert(mainSrc.includes('!bwMutedTabs.has(tabId)'), '第三重：重挂恢复时绝不覆盖用户手动静音状态');
-    assert(mainSrc.includes('pauseAllAudible') && mainSrc.includes('browserTabViews.list()') && mainSrc.includes('bwPopoutWin'), '第四重：多标签发声扫描 + 独立弹窗覆盖 + 兼容字符串/对象传参');
+    assert(mainSrc.includes('pauseAllAudible') && mainSrc.includes('browserTabViews.list()') && (mainSrc.includes('bwPopoutWin') || mainSrc.includes('browserPopout.getWebContents()')), '第四重：多标签发声扫描 + 独立弹窗覆盖 + 兼容字符串/对象传参');
     const studySrc = read('renderer/study.js');
     assert(studySrc.includes('pauseMedia?.({ pauseAllAudible: true })'), 'study.js 导入/同步 B 站视频时同步触发全量止播');
     const preloadSrc = read('preload.js');

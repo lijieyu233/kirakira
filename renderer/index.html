@@ -380,35 +380,40 @@
       <div class="browser-toolbar">
         <div class="bw-nav-group">
           <button id="bw-return-space" type="button" class="vt-btn bw-return-space" title="返回上一个空间" hidden>← 返回</button>
-          <button id="bw-import-study" type="button" class="vt-btn bw-import-study" title="将当前 B 站视频一键导入学习空间" hidden>+ 导入到学习</button>
-          <button id="bw-clip-reader" type="button" class="vt-btn bw-clip-reader" title="将当前网页或在线 PDF 一键剪藏到阅读空间书库" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 2.4h6.8l2.8 2.8v8.4H3.2z"/><path d="M9.8 2.4v3h3"/><path d="M5.4 8.4h5.2M5.4 11h3.6"/></svg><span>剪藏到阅读</span></button>
-          <button id="bw-tab-layout-btn" type="button" class="vt-btn bw-layout-btn" title="切换为顶部水平标签页 (Ctrl+Shift+,)" aria-label="切换为顶部水平标签页" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M2 6h12"/></svg></button>
-          <span class="bw-toolbar-sep bw-layout-sep" aria-hidden="true"></span>
           <button id="bw-back" class="vt-btn" title="后退 (Alt+←)" aria-label="后退"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3.5M7 4.2L3.2 8 7 11.8"/></svg></button>
           <button id="bw-fwd" class="vt-btn" title="前进 (Alt+→)" aria-label="前进"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9.5M9 4.2L12.8 8 9 11.8"/></svg></button>
           <button id="bw-reload" class="vt-btn" title="刷新 (Ctrl+R / F5)" aria-label="刷新"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/></svg></button>
           <button id="bw-home" class="vt-btn" title="主页（必应搜索）" aria-label="主页"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7.5L8 2.8l5.5 4.7M4.2 6.5v6.8h2.6V9.6h2.4v3.7h2.6V6.5"/></svg></button>
+          <span class="bw-toolbar-sep bw-layout-sep" aria-hidden="true"></span>
+          <button id="bw-tab-layout-btn" type="button" class="vt-btn bw-layout-btn" title="切换为顶部水平标签页 (Ctrl+Shift+,)" aria-label="切换为顶部水平标签页" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.4"/><path d="M2 6h12"/></svg></button>
         </div>
         <div class="browser-url">
           <input id="bw-url" type="text" placeholder="输入网址或搜索关键词，回车打开…" spellcheck="false" autocomplete="off">
-          <button id="bw-fav" class="bw-fav-btn" title="收藏 / 取消收藏当前页"><span class="sr-only">☆</span><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.85 3.75 4.14.6-3 2.92.71 4.13L8 11.45 4.3 13.4l.71-4.13-3-2.92 4.14-.6z"/></svg></button>
+          <button id="bw-zoom-pill" type="button" class="bw-zoom-pill" title="网页缩放比例（点击重置为 100%）" aria-label="重置网页缩放" hidden>100%</button>
+          <button id="bw-fav" class="bw-fav-btn" title="收藏 / 取消收藏当前页 (Ctrl+D)"><span class="sr-only">☆</span><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.85 3.75 4.14.6-3 2.92.71 4.13L8 11.45 4.3 13.4l.71-4.13-3-2.92 4.14-.6z"/></svg></button>
         </div>
         <div class="bw-act-group">
+          <button id="bw-import-study" type="button" class="vt-btn bw-import-study" title="将当前 B 站视频一键导入学习空间" hidden>+ 导入到学习</button>
+          <button id="bw-clip-reader" type="button" class="vt-btn bw-clip-reader" title="将当前网页或在线 PDF 一键剪藏到阅读空间书库" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 2.4h6.8l2.8 2.8v8.4H3.2z"/><path d="M9.8 2.4v3h3"/><path d="M5.4 8.4h5.2M5.4 11h3.6"/></svg><span>剪藏到阅读</span></button>
           <button id="bw-favs-btn" type="button" class="vt-btn bw-favs-btn" title="收藏夹 (Ctrl+Shift+O)" aria-label="收藏夹" aria-pressed="false" aria-controls="bw-favs-panel"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 2.4l1.05 2.15 2.35.34-1.7 1.66.4 2.35-2.1-1.1-2.1 1.1.4-2.35-1.7-1.66 2.35-.34z"/><path d="M10 5.2h4M10 8.4h4M2.8 12.2h11.2"/></svg></button>
-          <button id="bw-downloads-btn" type="button" class="vt-btn bw-dl-btn" title="下载" aria-label="下载" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-downloads-panel">
+          <button id="bw-downloads-btn" type="button" class="vt-btn bw-dl-btn" title="下载 (Ctrl+J)" aria-label="下载" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-downloads-panel">
             <svg class="bw-dl-ring" viewBox="0 0 24 24" aria-hidden="true">
               <circle class="bw-dl-ring-track" cx="12" cy="12" r="10"></circle>
               <circle id="bw-dl-ring-fill" class="bw-dl-ring-fill" cx="12" cy="12" r="10" stroke-dasharray="62.83" stroke-dashoffset="62.83"></circle>
             </svg>
             <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.8M4.8 7.5 8 10.7l3.2-3.2M3 13h10"/></svg>
           </button>
-          <button id="bw-bili-purify" type="button" class="vt-btn bw-bili-purify-btn" title="B 站推荐净化" aria-label="B 站推荐净化" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-bili-purify-panel"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 3.2h11.2L9.4 8.1v4.2l-2.8 1.3V8.1z"/></svg><span class="bw-bili-purify-dot" aria-hidden="true"></span><span id="bw-bili-purify-badge" class="bw-bili-purify-badge" hidden>0</span></button>
-          <button id="bw-proxy" type="button" class="vt-btn" title="浏览器代理" aria-label="浏览器代理" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-proxy-settings"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.8" fill="var(--bg-panel)"/><circle cx="10" cy="11" r="1.8" fill="var(--bg-panel)"/></svg></button>
-          <button id="bw-dark" class="vt-btn" title="网页深色模式"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/></svg></button>
+          <button id="bw-bili-purify" type="button" class="vt-btn bw-bili-purify-btn" title="B 站推荐净化" aria-label="B 站推荐净化" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-bili-purify-panel" hidden><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 3.2h11.2L9.4 8.1v4.2l-2.8 1.3V8.1z"/></svg><span class="bw-bili-purify-dot" aria-hidden="true"></span><span id="bw-bili-purify-badge" class="bw-bili-purify-badge" hidden>0</span></button>
           <button id="bw-immersive" class="vt-btn" title="页内全屏：收起左右侧边栏，让网页占满宽度 (F10)" aria-label="页内全屏" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.4 3.2v9.6M13.6 3.2v9.6"/><path d="M5.8 8h4.4M5.8 8l1.5-1.5M5.8 8l1.5 1.5M10.2 8l-1.5-1.5M10.2 8l-1.5 1.5"/></svg></button>
-          <button id="bw-fullscreen" class="vt-btn" title="浏览器全屏 (F11)" aria-label="浏览器全屏" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"/></svg></button>
-          <button id="bw-popout" type="button" class="vt-btn" title="在独立小窗中预览当前网页（不离开当前空间）" aria-label="独立小窗预览" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4"/><rect x="7.4" y="6.8" width="5" height="4.4" rx=".8"/></svg></button>
-          <button id="bw-open-default" class="vt-btn" title="用默认浏览器打开" aria-label="用默认浏览器打开" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2h5v5m0-5L7 9M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg></button>
+          <span class="bw-overflow-compat" aria-hidden="true">
+            <button id="bw-proxy" type="button" class="vt-btn" title="浏览器代理" aria-label="浏览器代理" aria-haspopup="dialog" aria-expanded="false" aria-controls="bw-proxy-settings"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.8" fill="var(--bg-panel)"/><circle cx="10" cy="11" r="1.8" fill="var(--bg-panel)"/></svg></button>
+            <button id="bw-dark" class="vt-btn" title="网页外观" aria-label="网页外观"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/></svg></button>
+            <button id="bw-fullscreen" class="vt-btn" title="浏览器全屏 (F11)" aria-label="浏览器全屏" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"/></svg></button>
+            <button id="bw-popout" type="button" class="vt-btn" title="在独立小窗中预览当前网页（不离开当前空间）" aria-label="独立小窗预览" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4"/><rect x="7.4" y="6.8" width="5" height="4.4" rx=".8"/></svg></button>
+            <button id="bw-open-default" class="vt-btn" title="用默认浏览器打开" aria-label="用默认浏览器打开" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2h5v5m0-5L7 9M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg></button>
+          </span>
+          <button id="bw-more-btn" type="button" class="vt-btn bw-more-btn" title="更多操作" aria-label="更多操作" aria-haspopup="menu"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.1"/><circle class="fill" cx="8" cy="8" r="1.1"/><circle class="fill" cx="12.5" cy="8" r="1.1"/></svg><span class="bw-more-proxy-dot" aria-hidden="true"></span></button>
+          <span class="bw-toolbar-sep bw-ai-sep" aria-hidden="true"></span>
           <button id="bw-ai-toggle" type="button" class="vt-btn bw-ai-toggle" title="展开/收起 AI 助手 (Alt+1)" aria-label="AI 助手" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 1.8l1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9L2.4 5.8l2.9-1.1z"/><path d="M11.9 9l.65 1.75L14.3 11.4l-1.75.65L11.9 13.8l-.65-1.75L9.5 11.4l1.75-.65z"/></svg><span>AI 助手</span></button>
           <span class="bw-toolbar-sep bw-close-sep" aria-hidden="true"></span>
           <button id="bw-close" class="vt-btn" title="关闭内置浏览器" aria-label="关闭内置浏览器"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
@@ -453,11 +458,20 @@
           </div>
         </aside>
         <div class="browser-main">
+          <div id="bw-find-bar" class="bw-find-bar" role="search" aria-label="页内查找" hidden>
+            <span class="bw-find-ic" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2l3.3 3.3"/></svg></span>
+            <input id="bw-find-input" type="text" placeholder="在页面中查找…" aria-label="在页面中查找" spellcheck="false" autocomplete="off">
+            <span id="bw-find-count" class="bw-find-count"></span>
+            <button id="bw-find-prev" type="button" class="vt-btn" title="上一个匹配项 (Shift+Enter)" aria-label="上一个匹配项"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 10L8 6.2 11.8 10"/></svg></button>
+            <button id="bw-find-next" type="button" class="vt-btn" title="下一个匹配项 (Enter)" aria-label="下一个匹配项"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6L8 9.8 11.8 6"/></svg></button>
+            <button id="bw-find-close" type="button" class="vt-btn" title="关闭页内查找 (Esc)" aria-label="关闭页内查找"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
+          </div>
           <div id="browser-view" class="hidden"></div>
           <div id="browser-error" class="hidden">
             <div class="be-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 1.8 13.4h12.4z"/><path d="M8 6.4v3.4"/><circle class="fill" cx="8" cy="11.6" r=".7"/></svg></div>
             <div class="be-title" id="bw-err-msg">页面加载失败</div>
             <div class="be-sub">检查网址或网络连接后重试</div>
+            <div class="be-detail" id="bw-err-detail" hidden></div>
             <button id="bw-err-retry" class="tb-btn big"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/></svg>重试</button>
           </div>
           <div id="browser-empty">
@@ -498,7 +512,10 @@
           <div id="bw-favs-tree" class="bw-favs-tree"></div>
         </aside>
         <form id="bw-proxy-settings" class="bw-proxy-settings" role="dialog" aria-labelledby="bw-proxy-title" hidden>
-          <div class="bw-proxy-title" id="bw-proxy-title">浏览器代理</div>
+          <div class="bw-drawer-head">
+            <span class="bw-proxy-title" id="bw-proxy-title">浏览器代理</span>
+            <button id="bw-proxy-close" type="button" class="vt-btn bw-drawer-close" title="关闭代理设置 (Esc)" aria-label="关闭代理设置"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
+          </div>
           <label class="bw-proxy-field">代理模式
             <select id="bw-proxy-mode">
               <option value="system">跟随系统</option>
@@ -550,16 +567,34 @@
             <button id="bw-dl-open-folder" type="button" class="dl-foot-btn"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.2a1 1 0 0 1 1-1h3l1.3 1.5H13a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg><span>打开下载文件夹</span></button>
           </div>
         </div>
+        <aside id="bw-history-panel" class="bw-history-panel hidden" aria-label="浏览历史">
+          <div class="bw-favs-panel-head">
+            <span class="bw-favs-panel-title">浏览历史</span>
+            <div class="bw-favs-panel-actions">
+              <button id="bw-history-clear" type="button" class="vt-btn" title="清空全部浏览历史" aria-label="清空全部浏览历史"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 4.2h10.8M6 4.2V2.8h4v1.4M4 4.2l.7 9h6.6l.7-9M6.5 6.8v4.2M9.5 6.8v4.2"/></svg></button>
+              <button id="bw-history-close" type="button" class="vt-btn" title="关闭浏览历史 (Ctrl+H)" aria-label="关闭浏览历史"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
+            </div>
+          </div>
+          <div class="bw-favs-panel-search">
+            <span class="bw-favs-search-ic" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2l3.3 3.3"/></svg></span>
+            <input id="bw-history-search" type="text" placeholder="搜索浏览历史…" aria-label="搜索浏览历史" spellcheck="false" autocomplete="off">
+            <button id="bw-history-search-clear" type="button" class="bw-favs-search-clear hidden" title="清空搜索" aria-label="清空搜索"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
+          </div>
+          <div id="bw-history-list" class="bw-history-list"></div>
+        </aside>
         <form id="bw-bili-purify-panel" class="bw-bili-purify-panel" role="dialog" aria-labelledby="bp-title" hidden>
           <div class="bp-head">
             <div class="bp-head-title">
               <span id="bp-title" class="bp-title">B 站推荐净化</span>
               <span class="bp-scope-pill">主浏览器首页</span>
             </div>
-            <label class="bp-switch" title="开启或暂停 B 站首页推荐净化">
-              <input id="bp-enabled" type="checkbox" aria-label="启用 B 站推荐净化">
-              <span class="bp-switch-track"></span>
-            </label>
+            <div class="bp-head-actions">
+              <label class="bp-switch" title="开启或暂停 B 站首页推荐净化">
+                <input id="bp-enabled" type="checkbox" aria-label="启用 B 站推荐净化">
+                <span class="bp-switch-track"></span>
+              </label>
+              <button id="bp-close" type="button" class="vt-btn bp-close-btn" title="关闭净化面板 (Esc)" aria-label="关闭净化面板"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
+            </div>
           </div>
           <div class="bp-stats">
             <span class="bp-stats-main">本次已过滤<strong id="bp-stat-total">0</strong>条</span>

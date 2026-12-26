@@ -40,7 +40,8 @@ function createService({nativeTheme,onError=()=>{}}){
     try{return new URL(rawUrl).origin;}catch{return '';}
   };
   const isSurfaceDark=(source=mode)=>source==='dark'?true:source==='light'?false:(hostDark!==null?(hostDark||!!nativeTheme.shouldUseDarkColors):!!nativeTheme.shouldUseDarkColors);
-  const isAutoDark=(source=mode)=>source==='dark'?true:source==='light'?false:!!nativeTheme.shouldUseDarkColors;
+  // 跟随系统（system）仅传原生 prefers-color-scheme，不再启用 CDP 强制反色；只有显式「强制深色（dark）」才启用反色。
+  const isAutoDark=(source=mode)=>source==='dark';
   const mediaColorScheme=(source=mode)=>source==='dark'?'dark':source==='light'?'light':(hostDark===true?'dark':'');
   const isAlive = wc => {
     try { return !!(wc && !wc.isDestroyed()); } catch { return false; }

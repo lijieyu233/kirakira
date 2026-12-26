@@ -114,6 +114,41 @@ body.theme-light-family .bw-bili-purify-panel {
   white-space: nowrap;
 }
 
+.browser-toolbar .vt-btn.bw-bili-purify-btn[hidden] {
+  display: none;
+}
+
+.bp-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bp-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-radius);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.bp-close-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-bright);
+}
+
+.bp-close-btn svg.ic {
+  width: 13px;
+  height: 13px;
+}
+
 .bp-switch {
   position: relative;
   display: inline-flex;
