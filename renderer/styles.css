@@ -11247,9 +11247,19 @@ body.theme-light-family .ai-history-pop {
 /* 分组头：去灰底胶囊，纯淡色右对齐数字，组间呼吸感 */
 .ai-history-pop-group {
   display: flex; align-items: center; gap: 5px; width: 100%;
-  padding: 5px 6px; margin-top: 6px; border: 0; border-radius: 6px;
-  background: transparent; color: color-mix(in srgb, var(--text) 70%, var(--text-dim)); font: inherit; font-size: 11.5px; font-weight: 500;
+  padding: 4px 6px; margin-top: 10px; border: 0; border-radius: 6px;
+  background: transparent; color: color-mix(in srgb, var(--text-dim) 86%, var(--text)); font: inherit; font-size: 11.5px; font-weight: 600; letter-spacing: .02em;
   text-align: left; cursor: pointer; transition: background-color .12s, color .12s;
+}
+.ai-history-pop-group-ic {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 13px; height: 13px; color: var(--text-dim); opacity: .76; flex: none;
+}
+.ai-history-pop-group-ic .ic { width: 12px; height: 12px; }
+.ai-history-pop-group-items {
+  display: flex; flex-direction: column; gap: 2px;
+  margin: 3px 0 2px 11px; padding-left: 10px;
+  border-left: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
 }
 .ai-history-pop-group:first-child { margin-top: 2px; }
 .ai-history-pop-group:hover { background: var(--bg-hover); color: var(--text-bright); }
@@ -11278,6 +11288,7 @@ body.theme-light-family .ai-history-pop {
 .ai-history-pop-row {
   position: relative; display: flex; align-items: center; gap: 4px;
   height: 30px; min-height: 30px; padding: 0 6px; border-radius: 6px;
+  font-size: 13px; color: color-mix(in srgb, var(--text-bright) 88%, var(--text));
   transition: background-color .12s;
 }
 .ai-history-pop-row.is-grouped { padding-left: 22px; }
@@ -12000,7 +12011,7 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   padding: 6px 6px 14px;
 }
 #panel-sessions .ai-hist-group + .ai-hist-group:not([hidden]) {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 #panel-sessions .ai-hist-group[data-flat-history] + .ai-hist-group {
   margin-top: 0;
@@ -12020,8 +12031,17 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   padding: 0 4px 0 6px;
   gap: 5px;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: .02em;
   color: var(--text-dim);
+}
+#panel-sessions .ai-hist-folder-ic {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 13px; height: 13px; color: var(--text-dim); opacity: .76; flex: none;
+}
+#panel-sessions .ai-hist-folder-ic svg.ic { width: 12px; height: 12px; }
+#panel-sessions .ai-hist-group-title[aria-current="location"] .ai-hist-folder-ic {
+  color: var(--accent); opacity: .9;
 }
 #panel-sessions .ai-hist-workspace-icon {
   width: 12px;
@@ -12035,8 +12055,8 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   opacity: .92;
 }
 #panel-sessions .ai-hist-workspace-name {
-  color: color-mix(in srgb, var(--text) 72%, var(--text-dim));
-  letter-spacing: .015em;
+  color: color-mix(in srgb, var(--text-dim) 86%, var(--text));
+  letter-spacing: .02em;
 }
 #panel-sessions .ai-hist-group-title[aria-current="location"] .ai-hist-workspace-name {
   color: color-mix(in srgb, var(--accent) 72%, var(--text-dim));
@@ -12071,11 +12091,17 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   display: none;
 }
 #panel-sessions .ai-hist-items {
-  margin-top: 2px;
-  padding-left: 0;
+  margin: 3px 0 0 11px;
+  padding-left: 10px;
+  border-left: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+}
+#panel-sessions .ai-hist-group[data-flat-history] .ai-hist-items {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: none;
 }
 #panel-sessions .ai-hist-items[hidden] {
   display: none;
@@ -12086,7 +12112,7 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   margin-inline: 0;
   padding-right: 4px;
   border-radius: 6px;
-  color: var(--text);
+  color: color-mix(in srgb, var(--text-bright) 88%, var(--text));
   transition: background-color .12s, color .12s;
 }
 #panel-sessions .ai-hist-row:hover {
@@ -12111,9 +12137,9 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 #panel-sessions .ai-hist-open {
-  padding: 0 6px 0 23px;
+  padding: 0 6px 0 8px;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 #panel-sessions .ai-hist-group[data-flat-history] .ai-hist-open {
   padding-left: 10px;

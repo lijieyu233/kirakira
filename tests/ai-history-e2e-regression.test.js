@@ -755,10 +755,12 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
     // 在阅读空间操作同 rootDir 的非阅读开发会话，必须写回开发键并调用磁盘 save，不能错写入 :reader:
     w.document.getElementById('ai-history').click();
     await until(() => Boolean(w.document.querySelector('.ai-history-pop')), 1500);
+    const subbar = w.document.querySelector('.ai-history-pop .ai-history-pop-subbar');
     const allTab = [...w.document.querySelectorAll('.ai-history-pop button')].find(b => b.textContent.trim().startsWith('全部'));
-    assert.ok(allTab, '应有全部标签');
-    allTab.click();
-    await tick();
+    if (subbar && !subbar.hidden && allTab && !allTab.hidden) {
+      allTab.click();
+      await tick();
+    }
     const devRow = [...w.document.querySelectorAll('.ai-history-pop .ai-history-pop-row')].find(r => r.textContent.includes('开发会话'));
     assert.ok(devRow, '全部视图应显示开发会话');
     devRow.querySelector('[data-pop-act="more"]').click();
@@ -787,6 +789,8 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
     assert.match(cssSrc, /\.ai-history-pop-dot\.unread\s*\{[\s\S]*background:\s*var\(--green\)/);
     assert.match(cssSrc, /\.ai-history-pop-row\.is-active::before\s*\{/);
     assert.match(cssSrc, /\.ai-history-pop-row\.is-running\s+\.ai-history-pop-ts[\s\S]*display:\s*none/);
+    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-folder-ic\s*\{/);
+    assert.match(cssSrc, /\.ai-history-pop-group-items\s*\{[\s\S]*border-left:/);
 
     const now = Date.now();
     const { w } = createMinimalPanelDom(ls => {
@@ -819,6 +823,9 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
     assert.ok(!pop.textContent.includes('mh_admin_suite'), '不应退回原始文件夹名 mh_admin_suite');
     const curTab = pop.querySelector('[data-history-scope="current"]');
     assert.equal(curTab.hidden, true, '当前目录 0 条会话时应隐藏 当前 (0) 标签');
+    assert.equal(pop.querySelector('.ai-history-pop-subbar').hidden, true, '只剩单一 全部 (N) 标签时应隐藏整条副栏');
+    assert.ok(pop.querySelector('.ai-history-pop-group-ic'), '分组头应渲染文件夹图标以区分目录与会话');
+    assert.ok(pop.querySelector('.ai-history-pop-group-items'), '展开的分组子会话应包入树形引导线容器');
     const groups = [...pop.querySelectorAll('.ai-history-pop-group')];
     assert.equal(groups.length, 2);
     const collapsedGroups = groups.filter(g => g.classList.contains('is-collapsed'));

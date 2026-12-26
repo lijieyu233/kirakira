@@ -1032,8 +1032,9 @@ const AiPanel = (() => {
     const tabsEl = historyPop.querySelector('.ai-history-pop-tabs');
     const subbarEl = historyPop.querySelector('.ai-history-pop-subbar');
     const pillsEl = historyPop.querySelector('[data-history-state-pills]');
+    const showScopeTabs = hasCross && currentItems.length > 0;
     if (tabsEl) {
-      tabsEl.hidden = !hasCross;
+      tabsEl.hidden = !showScopeTabs;
       const curBtn = tabsEl.querySelector('[data-history-scope="current"]');
       const allBtn = tabsEl.querySelector('[data-history-scope="all"]');
       if (curBtn) {
@@ -1087,7 +1088,7 @@ const AiPanel = (() => {
         pillsEl.appendChild(pill);
       }
     }
-    if (subbarEl) subbarEl.hidden = !hasCross && !historyPopArchiveOnly && !historyPopBatchMode;
+    if (subbarEl) subbarEl.hidden = !showScopeTabs && !historyPopArchiveOnly && !historyPopBatchMode;
 
     const source = activeTab === 'all' ? allItems : currentItems;
     const q = historyPopQuery.trim().toLowerCase();
@@ -1198,6 +1199,7 @@ const AiPanel = (() => {
           : '';
         hdr.innerHTML =
           `<span class="ai-history-pop-group-chev">${histPopSvg('chev')}</span>` +
+          `<span class="ai-history-pop-group-ic" aria-hidden="true">${histPopSvg('group')}</span>` +
           `<span class="ai-history-pop-group-name"></span>` +
           dotHtml +
           `<span class="ai-history-pop-group-cnt">${g.items.length}</span>`;
@@ -1210,9 +1212,12 @@ const AiPanel = (() => {
         };
         listEl.appendChild(hdr);
         if (!collapsed) {
+          const groupWrap = document.createElement('div');
+          groupWrap.className = 'ai-history-pop-group-items';
           for (const it of g.items) {
-            listEl.appendChild(buildHistoryPopRow(it, { curKey, activeTab, running, groupedIndent: true, showWorkspaceTag: false }));
+            groupWrap.appendChild(buildHistoryPopRow(it, { curKey, activeTab, running, groupedIndent: false, showWorkspaceTag: false }));
           }
+          listEl.appendChild(groupWrap);
         }
       }
     } else {
@@ -11977,6 +11982,7 @@ const AiPanel = (() => {
           workspace?.createdAt ? groupRoot + '\n创建于 ' + new Date(workspace.createdAt).toLocaleString() :
           groupRoot || (unassigned ? 'DSH 未提供可用的工作区目录' : groupName)) + '">' +
         '<span class="ai-hist-workspace-icon">' + historyIcon(historyGroupIcon(expanded, recent)) + '</span>' +
+        (recent ? '' : '<span class="ai-hist-folder-ic" aria-hidden="true">' + historyIcon('M2.5 3.5h4.5l1.2 1.5h5.3v7.5h-11z') + '</span>') +
         '<span class="ai-hist-workspace-name">' + esc(groupName) + '</span>' +
         (!recent && !groupState ? '<span class="ai-hist-workspace-count">' + items.length + '</span>' : '') + '</button>' +
         (groupRoot && !unassigned && !recent && !archiveOnly ? '<button type="button" class="ai-hist-b ai-hist-add" data-hist-add-session="' + esc(groupRoot) + '"' + (codex && workspace?.id ? ' data-codex-project="' + esc(workspace.id) + '"' : '') + ' title="在此工程新建会话" aria-label="在' + esc(groupName) + '新建会话">' + historyIcon('M8 3.5v9M3.5 8h9') + '</button>' : '') +
