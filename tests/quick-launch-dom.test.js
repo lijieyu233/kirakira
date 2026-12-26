@@ -28,9 +28,8 @@ async function fixture(overrides = {}) {
   const add = async (name, type = 'file', destination = target) => {
     q('ql-add').click(); field('name').value = name; field('type').value = type; field('target').value = destination; await submit();
   };
-  const manage = () => { if (q('ql-manage').getAttribute('aria-pressed') !== 'true') q('ql-manage').click(); };
   const click = (action, id) => sel('[data-action="' + action + '"]' + (id ? '[data-id="' + id + '"]' : '')).click();
-  return { w, dom, service, api: w.myIDE.quickLaunch, q, sel, field, submit, add, manage, click, file, target, dir, calls };
+  return { w, dom, service, api: w.myIDE.quickLaunch, q, sel, field, submit, add, click, file, target, dir, calls };
 }
 const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + name); };
 (async () => {
@@ -42,7 +41,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     await test('添加/编辑保留稳定标识，选择目标不覆盖已填写名称，重载持久化', async () => {
       const f = await fixture(); f.q('ql-add').click(); f.field('name').value = '自己起名'; f.field('type').value = 'file'; f.sel('[data-pick]').click();
       await wait(() => !!f.field('target').value); assert.equal(f.field('name').value, '自己起名'); await f.submit(); assert(!f.sel('.ql-dialog'));
-      const id = (await f.service.load()).config.entries[0].id; f.manage(); f.click('edit', id); f.field('name').value = '新名称'; f.field('groupId').value = 'group-2'; await f.submit();
+      const id = (await f.service.load()).config.entries[0].id; f.click('edit', id); f.field('name').value = '新名称'; f.field('groupId').value = 'group-2'; await f.submit();
       assert.equal((await f.service.load()).config.entries[0].id, id); assert.equal((await f.service.load()).config.entries[0].groupId, 'group-2');
       await f.w.QuickLaunch.reload(); assert(f.q('ql-groups').textContent.includes('新名称'));
     });
@@ -99,7 +98,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       assert.equal(requests, 1);
     });
     await test('编辑保存回到同一入口操作，重复管理按钮携带所属目标名称', async () => {
-      const f = await fixture(); await f.add('甲入口'); await f.add('乙入口', 'web', 'https://example.com/b'); f.manage();
+      const f = await fixture(); await f.add('甲入口'); await f.add('乙入口', 'web', 'https://example.com/b'); 
       const id = (await f.service.load()).config.entries[0].id;
       const trigger = f.sel('[data-action="edit"][data-id="' + id + '"]'); trigger.focus(); trigger.click(); f.field('name').value = '甲改名'; await f.submit();
       assert.equal(f.w.document.activeElement.dataset.focus, 'edit:' + id, '保存重绘后回到同一编辑按钮');
@@ -115,20 +114,20 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       f.q('ql-add').click(); f.field('name').value = '新入口'; f.field('type').value = 'web'; f.field('target').value = 'https://example.com/new';
       f.sel('.ql-dialog form').dispatchEvent(new f.w.Event('submit', { cancelable: true })); enter(); f.click('open', id);
       assert.equal(requests, 0); assert.equal(f.calls.length, 0); gate.resolve(); await wait(() => !f.sel('.ql-dialog'));
-      f.manage(); const confirm = deferred(); f.w.Modal.confirm = () => confirm.promise; f.click('delete', id); enter(); f.click('open', id);
+      const confirm = deferred(); f.w.Modal.confirm = () => confirm.promise; f.click('delete', id); enter(); f.click('open', id);
       assert.equal(requests, 0); assert.equal(f.calls.length, 0); confirm.resolve(false); await wait(() => !f.q('ql-add').disabled);
       f.click('edit', id); enter(); f.click('open', id); assert.equal(requests, 0); assert.equal(f.calls.length, 0); f.sel('[data-cancel]').click();
       enter(); await wait(() => f.calls.length === 1); assert.equal(requests, 1);
     });
     await test('添加/改名/移动分组，非空和最后一个分组不可删', async () => {
       const f = await fixture(); await f.add('文件'); f.q('ql-group-add').click(); f.field('name').value = '新组'; await f.submit();
-      f.manage(); const last = (await f.service.load()).config.groups.at(-1).id;
+      const last = (await f.service.load()).config.groups.at(-1).id;
       f.click('group-rename', last); f.field('name').value = '改名'; await f.submit(); f.click('group-up', last); await wait(() => f.q('ql-status').textContent === '已保存' && !f.q('ql-add').disabled);
       assert.equal((await f.service.load()).config.groups[2].name, '改名'); f.click('group-delete', 'group-0'); assert(f.q('toast-wrap').textContent.includes('迁移'));
       f.click('group-delete', last); await wait(() => !f.w.document.querySelector('[data-group="' + last + '"]'));
     });
     await test('前移/后移/编辑跨组，搜索禁排序，失败保持原顺序', async () => {
-      const f = await fixture(); await f.add('A'); await f.add('B', 'web', 'https://example.com/b'); f.manage();
+      const f = await fixture(); await f.add('A'); await f.add('B', 'web', 'https://example.com/b'); 
       const [a, b] = (await f.service.load()).config.entries;
       f.click('up', b.id); await wait(() => !f.q('ql-add').disabled); assert.equal((await f.service.load()).config.entries[0].id, b.id);
       f.click('down', b.id); await wait(() => !f.q('ql-add').disabled); assert.equal((await f.service.load()).config.entries[0].id, a.id);
@@ -138,7 +137,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       f.click('edit', a.id); f.field('groupId').value = 'group-2'; await f.submit(); assert.equal((await f.service.load()).config.entries.find(e => e.id === a.id).groupId, 'group-2');
     });
     await test('受控拖动到卡片前或跨组末尾，落点非法不保存', async () => {
-      const f = await fixture(); await f.add('A'); await f.add('B', 'web', 'https://example.com/b'); f.manage(); const [a, b] = (await f.service.load()).config.entries;
+      const f = await fixture(); await f.add('A'); await f.add('B', 'web', 'https://example.com/b'); const [a, b] = (await f.service.load()).config.entries;
       const transfer = { setData() {}, effectAllowed: '', dropEffect: '' };
       const drag = (type, el) => { const ev = new f.w.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'dataTransfer', { value: transfer }); el.dispatchEvent(ev); };
       drag('dragstart', f.sel('[data-entry="' + b.id + '"]')); drag('dragover', f.sel('[data-entry="' + a.id + '"]')); assert(f.sel('.ql-drop'));
@@ -147,7 +146,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       assert.equal((await f.service.load()).config.entries.find(e => e.id === b.id).groupId, 'group-2');
     });
     await test('删除取消不动配置，确认只删入口/保留真实文件并恢复相邻焦点', async () => {
-      const f = await fixture(); await f.add('A'); await f.add('B', 'web', 'https://example.com/b'); f.manage(); const [a, b] = (await f.service.load()).config.entries;
+      const f = await fixture(); await f.add('A'); await f.add('B', 'web', 'https://example.com/b'); const [a, b] = (await f.service.load()).config.entries;
       f.w.Modal.confirm = async () => false; f.click('delete', a.id); await new Promise(r => setTimeout(r, 10)); assert.equal((await f.service.load()).config.entries.length, 2);
       f.w.Modal.confirm = async () => true; f.click('delete', a.id); await wait(() => !f.sel('[data-entry="' + a.id + '"]')); assert(fs.existsSync(f.target)); assert.equal(f.w.document.activeElement.dataset.id, b.id);
       await f.add('C', 'web', 'https://example.com/c');
@@ -156,7 +155,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       assert.equal((await f.service.load()).config.entries.length, 1); assert.equal(f.w.document.activeElement.id, 'ql-add');
     });
     await test('外部修改拒绝旧保存，保留草稿并禁继续写；取消重载后可编辑', async () => {
-      const f = await fixture(); await f.add('旧入口'); f.manage(); const id = (await f.service.load()).config.entries[0].id; f.click('edit', id); f.field('name').value = '旧稿修改';
+      const f = await fixture(); await f.add('旧入口'); const id = (await f.service.load()).config.entries[0].id; f.click('edit', id); f.field('name').value = '旧稿修改';
       const external = await f.service.load(); external.config.entries[0].name = '另一窗口'; assert((await f.service.save(external.config, external.version)).ok);
       await f.submit(); assert(f.sel('.ql-dialog')); assert.equal(f.field('name').value, '旧稿修改'); assert(f.q('ql-add').disabled); assert.equal((await f.service.load()).config.entries[0].name, '另一窗口');
       f.sel('[data-cancel]').click(); await f.w.QuickLaunch.reload(); assert(f.q('ql-groups').textContent.includes('另一窗口')); assert(!f.q('ql-add').disabled);
@@ -179,14 +178,14 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       gate.resolve(); await wait(() => active === 0); assert.equal(highest, 4);
     });
     await test('删除确认未结算时不能重复打开确认或保存其他修改', async () => {
-      const f = await fixture(); await f.add('目标'); f.manage(); const id = (await f.service.load()).config.entries[0].id;
+      const f = await fixture(); await f.add('目标'); const id = (await f.service.load()).config.entries[0].id;
       const gate = deferred(); let confirmations = 0;
       f.w.Modal.confirm = async () => { confirmations++; return gate.promise; };
       f.click('delete', id); f.click('delete', id); assert.equal(confirmations, 1); assert(f.q('ql-add').disabled);
       gate.resolve(false); await wait(() => !f.q('ql-add').disabled); assert.equal((await f.service.load()).config.entries.length, 1);
     });
     await test('重载等待时旧卡片不能编辑或排序，迟到配置不偷换已开始的草稿', async () => {
-      const f = await fixture(); await f.add('目标'); f.manage(); const id = (await f.service.load()).config.entries[0].id;
+      const f = await fixture(); await f.add('目标'); const id = (await f.service.load()).config.entries[0].id;
       const gate = deferred(); f.api.load = () => gate.promise; const loading = f.w.QuickLaunch.reload();
       assert(f.sel('[data-action="edit"]').disabled); f.click('edit', id); assert(!f.sel('.ql-dialog'));
       assert.equal(f.sel('.ql-card').getAttribute('draggable'), 'false'); gate.resolve(await f.service.load()); await loading;
@@ -243,7 +242,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       for (const arg of ['中文 空格', '"引用"', '']) { f.sel('[data-arg-add]').click(); [...f.w.document.querySelectorAll('[data-app-arg]')].at(-1).value = arg; }
       f.sel('[data-cwd-pick]').click(); await wait(() => f.field('cwd').value === f.dir); await f.submit(); assert(!f.sel('.ql-dialog'));
       const e = (await f.service.load()).config.entries[0]; assert.deepEqual(e.args, ['中文 空格', '"引用"', '']); assert.equal(e.cwd, f.dir); assert(f.sel('.ql-open').title.includes('工作目录'));
-      f.manage(); f.click('edit', e.id); assert.deepEqual([...f.w.document.querySelectorAll('[data-app-arg]')].map(i => i.value), e.args);
+      f.click('edit', e.id); assert.deepEqual([...f.w.document.querySelectorAll('[data-app-arg]')].map(i => i.value), e.args);
       f.sel('.ql-arg-row button').click(); await f.submit(); assert.deepEqual((await f.service.load()).config.entries[0].args, ['"引用"', '']);
     });
     await test('切换网页/快捷方式隐藏参数，不把应用草稿写入其他类型', async () => {
@@ -252,7 +251,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       f.field('type').value = 'web'; f.field('type').dispatchEvent(new f.w.Event('change')); f.field('target').value = 'https://example.com/';
       assert(f.sel('[data-app-options]').hidden); assert(f.field('cwd').disabled); await f.submit();
       const e = (await f.service.load()).config.entries[0]; assert(!('args' in e)); assert(!('cwd' in e));
-      f.manage(); f.click('edit', e.id); f.field('type').value = 'app'; f.field('target').value = path.join(f.dir, '快捷方式.lnk'); f.field('type').dispatchEvent(new f.w.Event('change')); assert(f.sel('[data-app-options]').hidden);
+      f.click('edit', e.id); f.field('type').value = 'app'; f.field('target').value = path.join(f.dir, '快捷方式.lnk'); f.field('type').dispatchEvent(new f.w.Event('change')); assert(f.sel('[data-app-options]').hidden);
     });
     await test('参数保存失败保留草稿与可用控件，重试成功；参数可搜索', async () => {
       const f = await fixture({ save: async () => ({ ok: false, error: '拒绝保存' }) }); f.q('ql-add').click(); f.field('name').value = '参数'; f.field('target').value = process.execPath; f.field('target').dispatchEvent(new f.w.Event('input'));
@@ -280,6 +279,9 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     });
     await test('UI 优化回归：底栏不常驻配置路径、搜索占位简洁、矢量徽章渲染且编辑外观可持久化', async () => {
       const f = await fixture();
+      assert.equal(f.q('ql-manage'), null, '应已移除管理模式切换按钮');
+      assert.ok(f.sel('.ql-topbar'), '顶部应合并为单行工具栏');
+      assert.equal(f.sel('.ql-sub-bar'), null, '不应残留旧双层副栏');
       assert.equal(f.q('ql-status').textContent, '', '正常加载后底栏不应常驻配置位置调试路径');
       assert.equal(f.q('ql-search').getAttribute('placeholder'), '搜索入口…');
       assert.ok(f.q('ql-more-btn'), '低频管理按钮应收纳进更多菜单');
@@ -296,6 +298,9 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       const iconSlot = f.sel('.ql-icon[data-icon="' + entry.id + '"]');
       assert.equal(iconSlot.dataset.qlTone, 'orange');
       assert.ok(iconSlot.querySelector('.ql-badge-svg'));
+      assert.equal(f.sel('.ql-card').getAttribute('draggable'), 'true', '非搜索态卡片应直接可拖拽');
+      f.q('ql-search').value = 'Ditto'; f.q('ql-search').dispatchEvent(new f.w.Event('input'));
+      assert.equal(f.sel('.ql-card').getAttribute('draggable'), 'false', '搜索态卡片应禁用拖拽');
     });
     console.log('\n快速启动DOM：' + passed + ' 通过 / 0 失败');
   } finally { for (const dom of fixtures) dom.window.close(); fs.rmSync(root, { recursive: true, force: true }); }
