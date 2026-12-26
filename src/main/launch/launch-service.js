@@ -47,6 +47,20 @@ function setExitPending(value) { exitPending = value === true; }
 
 // 不能等正常退出才登记子树：强制重启会跳过shutdown，cmd外壳也可能先于服务退出。
 // 全部条目共用一次CIM快照，避免每个终端每两秒各拉起一组PowerShell。
+function stopOwnedTrees() {
+  if (treeTimer) { timers.clearInterval(treeTimer); treeTimer = null; }
+}
+function sameDescendants(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (!x || !y || x.parentPid !== y.parentPid) return false;
+    const xi = x.identity, yi = y.identity;
+    if (!xi || !yi || xi.pid !== yi.pid || xi.createdAt !== yi.createdAt || xi.image !== yi.image || xi.commandLine !== yi.commandLine) return false;
+  }
+  return true;
+}
 function trackOwnedTrees() {
   if (treeTimer) return;
   treeTimer = timers.setInterval(() => { if (!closing) refreshOwnedTrees(); }, 2000);
@@ -80,11 +94,23 @@ async function collectOwnedTrees() {
   const targetsConfig = configDir;
   const records = loadState();
   const targets = Object.entries(records).filter(([, record]) => record && record.identity && record.launchId);
-  if (!targets.length) return { ok: true };
+  if (!targets.length) {
+    if (procs.size === 0) stopOwnedTrees();
+    return { ok: true };
+  }
   const evidence = await queryProcessSnapshot();
   if (!evidence.ok) return evidence;
   const snapshot = evidence.processes;
-  const byPid = new Map(snapshot.map(item => [item.pid, item]));
+  const byPid = new Map();
+  const childrenByParent = new Map();
+  const birthMsByPid = new Map();
+  for (const item of snapshot) {
+    byPid.set(item.pid, item);
+    birthMsByPid.set(item.pid, Date.parse(item.createdAt));
+    let siblings = childrenByParent.get(item.parentPid);
+    if (!siblings) { siblings = []; childrenByParent.set(item.parentPid, siblings); }
+    siblings.push(item);
+  }
   for (const [id, record] of targets) {
     const saved = record.descendants || [];
     if (!Array.isArray(saved) || saved.length > 256 || saved.some(item => !item || !item.identity)) continue;
@@ -97,16 +123,21 @@ async function collectOwnedTrees() {
     let invalid = false;
     for (let index = 0; index < queue.length; index++) {
       const parent = queue[index];
-      for (const child of snapshot.filter(item => item.parentPid === parent.pid && !seen.has(item.pid))) {
-        if (!child.image || !child.commandLine || !Number.isFinite(Date.parse(child.createdAt))
-          || Date.parse(child.createdAt) < Date.parse(parent.createdAt) || queue.length >= 257) { invalid = true; break; }
+      const parentBirth = birthMsByPid.get(parent.pid);
+      const children = childrenByParent.get(parent.pid);
+      if (!children) continue;
+      for (const child of children) {
+        if (seen.has(child.pid)) continue;
+        const childBirth = birthMsByPid.get(child.pid);
+        if (!child.image || !child.commandLine || !Number.isFinite(childBirth)
+          || childBirth < parentBirth || queue.length >= 257) { invalid = true; break; }
         seen.add(child.pid); queue.push(child);
       }
       if (invalid) break;
     }
     if (invalid) continue;
     const descendants = queue.filter(item => item.pid !== record.pid).map(({ parentPid, ...identity }) => ({ identity, parentPid }));
-    if (JSON.stringify(descendants) === JSON.stringify(saved)) continue;
+    if (sameDescendants(descendants, saved)) continue;
     // CIM查询期间可能已经停止/重启或切换配置；迟到快照不能复活旧记录或覆盖新的一次运行。
     if (targetsConfig !== configDir) return { ok: false, error: '采集期间配置目录变化' };
     const current = loadState()[id];
@@ -1039,6 +1070,7 @@ function exitSnapshot(file, fallback) {
 function shutdown() {
   if (shutdownPromise) return shutdownPromise;
   closing = true;
+  stopOwnedTrees();
   shutdownPromise = (async () => {
     // 等待正在采集身份/停止的操作结算，避免退出把尚未确定的记录覆盖成另一份。
     await Promise.all([...pending.values()].map(ticket => ticket.done));

@@ -1240,12 +1240,43 @@ const DEFAULT_CBR_GUIDE =
  * 探测本机可用的 CBR/RAR 解压命令行工具（支持 7z / 7za / unrar / rar）。
  * 支持注入 existsSync / whichFn / platform 便于单元测试。
  */
+let _cbrProbeCache = null;
+let _cbrProbeCacheAt = 0;
+const CBR_PROBE_MISS_TTL_MS = 60_000;
+
 function probeCbrExtractor({
   platform = process.platform,
   existsSync = fs.existsSync,
   whichFn = null,
 } = {}) {
+  const canCache = !whichFn && existsSync === fs.existsSync && platform === process.platform;
+  if (canCache && _cbrProbeCache) {
+    if (_cbrProbeCache.available) {
+      try { if (fs.existsSync(_cbrProbeCache.executablePath)) return _cbrProbeCache; } catch {}
+      _cbrProbeCache = null;
+    } else if (Date.now() - _cbrProbeCacheAt < CBR_PROBE_MISS_TTL_MS) {
+      return _cbrProbeCache;
+    }
+  }
+
+  const cacheAndReturn = (res) => {
+    if (canCache) { _cbrProbeCache = res; _cbrProbeCacheAt = Date.now(); }
+    return res;
+  };
+
+  // Windows 无注入场景下直接扫常见安装目录 + PATH，避免同步起多次 where.exe 阻塞主进程事件循环
+  const winFastPathDirs = (platform === 'win32' && !whichFn)
+    ? String(process.env.PATH || '').split(path.delimiter).map((s) => s.trim()).filter(Boolean)
+    : null;
+
   const defaultWhich = (cmd) => {
+    if (winFastPathDirs) {
+      for (const dir of winFastPathDirs) {
+        const candidate = path.join(dir, cmd);
+        try { if (existsSync(candidate)) return candidate; } catch {}
+      }
+      return null;
+    }
     try {
       const locator = platform === 'win32' ? 'where.exe' : 'which';
       const out = execFileSync(locator, [cmd], {
@@ -1263,6 +1294,25 @@ function probeCbrExtractor({
 
   const resolveCmd = whichFn || defaultWhich;
 
+  // Windows 常见默认安装路径优先检测（7-Zip / WinRAR 未加入 PATH 时也零子进程秒命中）
+  if (platform === 'win32' && !whichFn) {
+    const winPaths = [
+      { tool: '7z', path: 'C:\\Program Files\\7-Zip\\7z.exe' },
+      { tool: '7z', path: 'C:\\Program Files (x86)\\7-Zip\\7z.exe' },
+      { tool: 'unrar', path: 'C:\\Program Files\\WinRAR\\UnRAR.exe' },
+      { tool: 'unrar', path: 'C:\\Program Files (x86)\\WinRAR\\UnRAR.exe' },
+      { tool: 'rar', path: 'C:\\Program Files\\WinRAR\\Rar.exe' },
+      { tool: 'rar', path: 'C:\\Program Files (x86)\\WinRAR\\Rar.exe' },
+    ];
+    for (const entry of winPaths) {
+      try {
+        if (existsSync(entry.path)) {
+          return cacheAndReturn({ available: true, tool: entry.tool, executablePath: entry.path, guide: null });
+        }
+      } catch (_) {}
+    }
+  }
+
   const candidates = [
     { tool: '7z', cmds: platform === 'win32' ? ['7z.exe', '7z', '7za.exe'] : ['7z', '7za', '7zz'] },
     { tool: 'unrar', cmds: platform === 'win32' ? ['UnRAR.exe', 'unrar.exe', 'unrar'] : ['unrar'] },
@@ -1273,18 +1323,18 @@ function probeCbrExtractor({
     for (const cmd of cand.cmds) {
       const found = resolveCmd(cmd);
       if (found) {
-        return {
+        return cacheAndReturn({
           available: true,
           tool: cand.tool,
           executablePath: found,
           guide: null,
-        };
+        });
       }
     }
   }
 
-  // Windows 下额外检查常见默认安装路径（很多用户安装了 7-Zip / WinRAR 但未加入 PATH）
-  if (platform === 'win32') {
+  // Windows 下额外检查常见默认安装路径（保留注入场景下原顺序）
+  if (platform === 'win32' && whichFn) {
     const winPaths = [
       { tool: '7z', path: 'C:\\Program Files\\7-Zip\\7z.exe' },
       { tool: '7z', path: 'C:\\Program Files (x86)\\7-Zip\\7z.exe' },
@@ -1309,12 +1359,12 @@ function probeCbrExtractor({
     }
   }
 
-  return {
+  return cacheAndReturn({
     available: false,
     tool: null,
     executablePath: null,
     guide: DEFAULT_CBR_GUIDE,
-  };
+  });
 }
 
 /**
