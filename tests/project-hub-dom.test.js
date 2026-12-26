@@ -222,7 +222,10 @@ async function test(name, fn) {
     assert.match(cssSource, /#ph-modal-root\[hidden\]/);
     assert.match(cssSource, /:where\(#project-hub-main,/);
     assert.match(cssSource, /theme-light-family/);
-    assert.match(cssSource, /\.ph-card-drawer\s*\{/);
+    assert.match(cssSource, /\.ph-cards-stage\s*\{[\s\S]*flex-direction:\s*column/);
+    assert.match(cssSource, /\.ph-card-drawer\s*\{[\s\S]*border-top:/);
+    assert.match(cssSource, /\.ph-drawer-resizer\s*\{/);
+    assert.match(cssSource, /\.ph-sb-ports\s*\{/);
     assert.match(cssSource, /\.ph-group-section\s*\{/);
     assert.match(cssSource, /\.ph-tree-group\s*\{/);
     assert.match(cssSource, /#ph-strip-badge[\s\S]*background:\s*var\(--green\)/, '#ph-strip-badge 位于工具条内必须直接引用全局 var(--green)');
@@ -248,7 +251,10 @@ async function test(name, fn) {
     assert.ok(f.q('launch-main'));
     assert.equal(f.qa('[data-ph-scope="groups"], [data-ph-card-scope="groups"]').length, 0, '不应再有独立的项目组 Tab');
     assert.equal(f.q('ph-nav-island').hidden, true, '默认进入卡片总览时隐藏左栏');
-    assert.ok(f.q('ph-btn-ports'), '端口监控应位于顶栏右上角');
+    assert.ok(f.q('ph-btn-ports'), '端口监控按钮应存在');
+    assert.ok(f.q('statusbar').contains(f.q('ph-btn-ports')), '端口监控应位于底部状态栏');
+    assert.match(f.q('ph-btn-ports').textContent, /端口/, '底部状态栏端口监控应带清晰文字标签');
+    assert.equal(f.q('ph-topbar-service').hidden, true, '项目与服务视图内不得占用全局顶栏');
 
     // 切双栏列表
     f.q('ph-card-mode-list').click();
@@ -276,7 +282,17 @@ async function test(name, fn) {
     assert.equal(f.q('ph-nav-island').hidden, true, '抽屉展开时不得切回双栏列表');
     assert.equal(f.qa('.ph-proj-card').length, 3, '左侧卡片墙必须保留可见');
     assert.equal(f.qa('.ph-proj-card.selected')[0].dataset.phCard, 'proj-server');
-    assert.ok(f.q('ph-console-body'), '右侧抽屉应展示实时日志');
+    assert.ok(f.q('ph-console-body'), '底部终端面板应展示实时日志');
+    const resizer = f.q('ph-drawer-resizer');
+    assert.ok(resizer, '底部终端面板应包含顶边拖拽调高手柄');
+    resizer.dispatchEvent(new f.w.MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 500 }));
+    f.w.dispatchEvent(new f.w.MouseEvent('mousemove', { bubbles: true, clientY: 420 }));
+    f.w.dispatchEvent(new f.w.MouseEvent('mouseup', { bubbles: true, clientY: 420 }));
+    assert.equal(f.q('ph-card-drawer').style.getPropertyValue('--ph-drawer-h'), '380px');
+    assert.equal(f.w.localStorage.getItem('ph.cardDrawerHeight'), '380');
+    resizer.dispatchEvent(new f.w.MouseEvent('dblclick', { bubbles: true }));
+    assert.equal(f.q('ph-card-drawer').style.getPropertyValue('--ph-drawer-h'), '300px');
+    assert.equal(f.w.localStorage.getItem('ph.cardDrawerHeight'), '300');
 
     // 原地切卡
     f.qa('.ph-proj-card').find((el) => el.dataset.phCard === 'proj-admin').click();

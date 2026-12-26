@@ -288,6 +288,14 @@ const ProjectHub = (() => {
     }
   }
 
+  function readSavedDrawerHeight() {
+    try {
+      const n = Number(localStorage.getItem('ph.cardDrawerHeight'));
+      if (Number.isFinite(n) && n >= 180 && n <= 720) return Math.round(n);
+    } catch {}
+    return 300;
+  }
+
   const state = {
     inited: false,
     shellBuilt: false,
@@ -298,6 +306,7 @@ const ProjectHub = (() => {
     layoutMode: readSavedLayout(), // 'list' | 'cards'
     drawerOpen: false,
     drawerExpanded: false,
+    drawerHeight: readSavedDrawerHeight(),
     scope: 'all', // 'all' | 'running'
     query: '',
     selectedId: null,
@@ -1815,6 +1824,7 @@ const ProjectHub = (() => {
 
     if (isDrawer) {
       container.innerHTML = `
+        <div id="ph-drawer-resizer" class="ph-drawer-resizer" role="separator" aria-orientation="horizontal" aria-label="拖动调整终端高度" title="拖动调整高度（双击重置）"></div>
         <div class="ph-drawer-head">
           <div class="ph-drawer-row-1">
             <div class="ph-drawer-title-wrap">
@@ -1824,13 +1834,13 @@ const ProjectHub = (() => {
                 <span class="ph-status-inline ${st.key}"><span class="ph-status-dot ${st.key}"></span><span class="ph-tnum">${esc(st.label)}</span></span>
               </div>
             </div>
-            <div class="ph-drawer-tools-right">
+            <div class="ph-drawer-actions-bar">
+              ${actions}
               ${compactMetaBtns.join('')}
-              <button id="ph-drawer-expand" class="ph-icon-btn" type="button" title="${state.drawerExpanded ? '还原宽度' : '放大日志'}" aria-label="${state.drawerExpanded ? '还原宽度' : '放大日志'}">${state.drawerExpanded ? ICONS.shrink : ICONS.expand}</button>
+              <button id="ph-drawer-expand" class="ph-icon-btn" type="button" title="${state.drawerExpanded ? '还原高度' : '全屏日志'}" aria-label="${state.drawerExpanded ? '还原高度' : '全屏日志'}">${state.drawerExpanded ? ICONS.shrink : ICONS.expand}</button>
               <button id="ph-drawer-close" class="ph-icon-btn" type="button" title="关闭" aria-label="关闭">${ICONS.close}</button>
             </div>
           </div>
-          <div class="ph-drawer-row-2">${actions}</div>
           ${showRow2 ? `<div class="ph-drawer-row-3">${noteHtml}</div>` : ''}
         </div>
         ${multiBar}
@@ -1885,6 +1895,40 @@ const ProjectHub = (() => {
       state.drawerExpanded = !state.drawerExpanded;
       renderCardDrawer();
     });
+    const resizer = $('ph-drawer-resizer');
+    if (resizer) {
+      resizer.addEventListener('dblclick', () => {
+        state.drawerHeight = 300;
+        const dEl = $('ph-card-drawer');
+        if (dEl) dEl.style.setProperty('--ph-drawer-h', state.drawerHeight + 'px');
+        try { localStorage.setItem('ph.cardDrawerHeight', String(state.drawerHeight)); } catch {}
+      });
+      resizer.addEventListener('mousedown', (ev) => {
+        if (ev.button !== 0 || state.drawerExpanded) return;
+        ev.preventDefault();
+        const dEl = $('ph-card-drawer');
+        if (!dEl) return;
+        const stage = dEl.parentElement;
+        const stageH = stage ? stage.getBoundingClientRect().height : 0;
+        const maxH = stageH > 200 ? Math.max(220, Math.round(stageH - 96)) : 720;
+        const startY = ev.clientY;
+        const startH = dEl.getBoundingClientRect().height || state.drawerHeight || 300;
+        resizer.classList.add('dragging');
+        const onMove = (moveEv) => {
+          const next = Math.max(180, Math.min(maxH, Math.round(startH + (startY - moveEv.clientY))));
+          state.drawerHeight = next;
+          dEl.style.setProperty('--ph-drawer-h', next + 'px');
+        };
+        const onUp = () => {
+          resizer.classList.remove('dragging');
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          try { localStorage.setItem('ph.cardDrawerHeight', String(state.drawerHeight)); } catch {}
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+    }
     $('ph-act-start')?.addEventListener('click', () => startEntry(entry));
     $('ph-act-stop')?.addEventListener('click', () => stopOwnedEntry(entry));
     $('ph-act-restart')?.addEventListener('click', () => restartEntry(entry));
@@ -2170,6 +2214,7 @@ const ProjectHub = (() => {
     if (state.layoutMode !== 'cards' || !state.drawerOpen) {
       drawer.hidden = true;
       drawer.classList.remove('expanded');
+      drawer.style.removeProperty('--ph-drawer-h');
       drawer.innerHTML = '';
       return;
     }
@@ -2177,12 +2222,15 @@ const ProjectHub = (() => {
     if (!p) {
       drawer.hidden = true;
       drawer.classList.remove('expanded');
+      drawer.style.removeProperty('--ph-drawer-h');
       drawer.innerHTML = '';
       return;
     }
     state.selectedId = p.id;
     drawer.hidden = false;
     drawer.classList.toggle('expanded', Boolean(state.drawerExpanded));
+    if (state.drawerExpanded) drawer.style.removeProperty('--ph-drawer-h');
+    else drawer.style.setProperty('--ph-drawer-h', (state.drawerHeight || 300) + 'px');
     renderDetailInto(drawer, p, { isDrawer: true });
   }
 
@@ -2342,20 +2390,22 @@ const ProjectHub = (() => {
     return null;
   }
 
+  function renderStatusbarPorts() {
+    const btn = $('ph-btn-ports');
+    if (!btn) return;
+    const devCount = state.ports.filter(isDevPort).length;
+    btn.hidden = false;
+    btn.title = `端口监控（${devCount} 个监听端口）`;
+    btn.innerHTML = `${ICONS.port}<span>端口</span><span class="ph-tnum">${devCount}</span>`;
+  }
+
   function renderTopbarService() {
+    renderStatusbarPorts();
     const anchor = $('ph-topbar-service');
     if (!anchor) return;
     if (state.visible) {
-      const devCount = state.ports.filter(isDevPort).length;
-      anchor.hidden = false;
-      anchor.innerHTML = `<button id="ph-btn-ports" class="ph-top-ports-btn" type="button" title="端口监控" aria-label="端口监控">
-        ${ICONS.port}
-        <span class="ph-tnum">${devCount}</span>
-      </button>`;
-      $('ph-btn-ports')?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openPortsModal();
-      });
+      anchor.hidden = true;
+      anchor.innerHTML = '';
       return;
     }
 
@@ -3431,6 +3481,14 @@ const ProjectHub = (() => {
         state.scope = 'running';
         if (APP() && typeof APP().switchTool === 'function') APP().switchTool('launch');
         else show();
+      });
+    }
+    const portsBtn = $('ph-btn-ports');
+    if (portsBtn && !portsBtn.dataset.phBound) {
+      portsBtn.dataset.phBound = '1';
+      portsBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openPortsModal();
       });
     }
     refreshLaunchState().then(() => refreshPorts()).then(() => {

@@ -170,6 +170,40 @@ body.ph-active #content {
   flex-shrink: 0;
 }
 
+.ph-sb-ports {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  margin-left: 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ph-sb-ports:hover {
+  background: color-mix(in srgb, var(--text-bright, var(--text)) 7%, transparent);
+  color: var(--text-bright, var(--text));
+}
+.ph-sb-ports .ph-ic-sm {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ph-sb-ports[hidden] { display: none !important; }
+
 /* ---------- Floating Islands ---------- */
 .ph-nav-island {
   width: 268px;
@@ -1099,6 +1133,7 @@ body.ph-active #content {
   flex: 1;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   overflow: hidden;
   position: relative;
 }
@@ -1352,15 +1387,17 @@ body.ph-active #content {
   color: var(--accent);
 }
 
-/* Right Slide-In Detail & Log Drawer (Card Mode) */
+/* Bottom Docked Resizable Detail & Log Terminal Panel (Card Mode) */
 .ph-card-drawer {
-  width: clamp(420px, 38vw, 520px);
+  width: 100%;
+  height: var(--ph-drawer-h, 300px);
+  min-height: 180px;
+  max-height: calc(100% - 96px);
   flex-shrink: 0;
-  border-left: 1px solid var(--ph-border);
+  border-top: 1px solid var(--ph-border);
   background: var(--bg);
   display: flex;
   flex-direction: column;
-  min-height: 0;
   min-width: 0;
   overflow: hidden;
   position: relative;
@@ -1369,15 +1406,34 @@ body.ph-active #content {
   position: absolute;
   inset: 0;
   width: 100%;
-  border-left: none;
+  height: 100%;
+  max-height: none;
+  border-top: none;
   z-index: 20;
 }
 
+.ph-drawer-resizer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 8;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+.ph-drawer-resizer:hover,
+.ph-drawer-resizer.dragging {
+  background: color-mix(in srgb, var(--accent) 48%, transparent);
+}
+.ph-card-drawer.expanded .ph-drawer-resizer { display: none; }
+
 .ph-drawer-head {
-  padding: 13px 16px 11px;
+  padding: 9px 18px 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   border-bottom: 1px solid var(--ph-border-subtle);
   flex-shrink: 0;
 }
@@ -1385,7 +1441,8 @@ body.ph-active #content {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  min-width: 0;
 }
 .ph-drawer-title-wrap {
   display: flex;
@@ -1395,24 +1452,19 @@ body.ph-active #content {
 }
 .ph-drawer-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--text-bright, var(--text));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ph-drawer-tools-right {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-}
-.ph-drawer-row-2 {
+.ph-drawer-actions-bar {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 .ph-drawer-row-3 {
   display: flex;
@@ -1421,20 +1473,21 @@ body.ph-active #content {
   min-width: 0;
   flex-wrap: nowrap;
 }
-.ph-drawer-row-3 .ph-note-btn { flex: 0 1 auto; min-width: 0; max-width: 140px; }
+.ph-drawer-row-3 .ph-note-btn { flex: 0 1 auto; min-width: 0; max-width: 240px; }
 .ph-drawer-row-3 .ph-row-sep { flex-shrink: 0; }
 .ph-drawer-row-3 .ph-cmd-chip { flex: 1; min-width: 0; max-width: none; }
 .ph-drawer-row-3 .ph-cmd-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .ph-drawer-row-3 .ph-icon-btn { flex-shrink: 0; }
-.ph-card-drawer .ph-multi-svc-bar { padding: 8px 14px 6px; }
-.ph-card-drawer .ph-ext-strip { margin: 8px 14px 8px; }
-.ph-card-drawer .ph-onboard-wrap { padding: 14px 16px 20px; }
+.ph-card-drawer .ph-multi-svc-bar { padding: 6px 18px 4px; }
+.ph-card-drawer .ph-ext-strip { margin: 6px 18px; }
+.ph-card-drawer .ph-onboard-wrap { padding: 14px 18px 20px; }
 .ph-card-drawer .ph-console-shell {
   margin: 0;
   border-radius: 0;
   box-shadow: none;
 }
-.ph-card-drawer .ph-log-filter { width: 138px; }
+.ph-card-drawer .ph-console-toolbar { padding: 0 18px; }
+.ph-card-drawer .ph-log-filter { width: 180px; }
 
 /* ---------- Topbar Corner Port Button & Code View Pill ---------- */
 .ph-svc-anchor {
@@ -2081,7 +2134,7 @@ body.ph-active #content {
   .ph-onboard-wrap { padding: 10px 18px 18px; }
   .ph-cards-toolbar { padding: 0 18px; }
   .ph-cards-scroll { padding: 16px 18px 20px; }
-  .ph-card-drawer { width: clamp(380px, 40vw, 460px); }
+  .ph-card-drawer { min-height: 160px; }
   .ph-cmd-chip { max-width: 320px; }
 }
 
