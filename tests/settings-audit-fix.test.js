@@ -462,13 +462,30 @@ async function test(name, fn) {
       const groups = [...f.doc.querySelectorAll('.set-keys-group')].map(el => el.dataset.keyGroup);
       assert.deepEqual(groups, ['工作台', '文件', 'Markdown'], '快捷键应按模块分组卡片渲染');
       assert.equal(f.doc.querySelectorAll('.set-keys-card .set-desc').length, 0, '无冲突时行内不再重复显示模块小字');
+      const toolbar = f.q('#set-keys-toolbar');
+      const scroll = f.q('#set-scroll');
+      assert(toolbar && !scroll.contains(toolbar), '固定页签工具栏应位于 #set-scroll 外部');
+      assert(toolbar.contains(f.q('#set-keys-filter-wrap')) && toolbar.contains(f.q('#set-keys-modules')), '搜索与模块页签应合一在固定工具栏内');
+      assert.equal(f.q('#set-keys-mod-trigger'), null, '模块筛选已改为横向页签，不应再保留下拉触发按钮');
       const mdModBtn = f.q('#set-keys-modules [data-key-module="Markdown"]');
-      assert(mdModBtn, '应提供 Markdown 模块快筛按钮');
+      assert(mdModBtn, '应提供 Markdown 模块页签按钮');
       mdModBtn.click();
+      assert.equal(mdModBtn.classList.contains('active'), false, '重渲染后原节点已替换');
+      assert.equal(f.q('#set-keys-modules [data-key-module="Markdown"]').classList.contains('active'), true, 'Markdown 页签应处于激活态');
       assert.equal(f.doc.querySelectorAll('.set-row').length, 1);
       assert.equal(f.q('.set-row').dataset.keyAction, 'md-table');
       f.q('#set-keys-modules [data-key-module="all"]').click();
       assert.equal(f.doc.querySelectorAll('.set-row').length, 3);
+      assert.equal(f.q('#set-side-storage').hidden, true, '存储健康时应隐藏底部存储状态条');
+      assert.equal(f.q('.set-side-logo'), null, '设置侧栏标题不应包含装饰蓝底 logo 框');
+      const stylesSrc = fs.readFileSync(path.join(__dirname, '../renderer/styles.css'), 'utf8');
+      const motionSrc = fs.readFileSync(path.join(__dirname, '../renderer/motion.css'), 'utf8');
+      assert.doesNotMatch(stylesSrc, /\.set-cat\.active::before\s*\{/, '侧栏选中项不得使用左侧竖条');
+      assert.doesNotMatch(motionSrc, /\.set-side\.mi-ind-ready::after\s*\{/, 'motion.css 不得给设置侧栏叠加左侧竖条');
+      assert.doesNotMatch(stylesSrc, /\.set-hero-eng\s*\{[^}]*linear-gradient/, 'AI 引擎头不得使用装饰渐变');
+      assert.match(stylesSrc, /\.set-kbd\s*\{[\s\S]*?box-shadow:\s*none/, '独立键帽应为扁平样式无立体底影');
+      const sampleKbds = [...f.q('[data-key-action="quick-open"] .set-combo').querySelectorAll('.set-kbd')].map(el => el.textContent);
+      assert.deepEqual(sampleKbds, ['Ctrl', 'P'], '快捷键应拆分为独立键帽');
 
       // 快捷键搜索清空按钮
       const filter = f.q('#set-keys-filter');

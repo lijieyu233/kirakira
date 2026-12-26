@@ -259,7 +259,7 @@ window.Translate = Translate;
 // 快捷键注册（Shortcuts.register 内部 rebuild，任意时机可调）
 if (window.Shortcuts) {
   Shortcuts.register('translate', {
-    desc: '翻译（选中文本直接翻；未选中则打开输入框）',
+    desc: '翻译',
     keys: ['ctrl+alt+t'],
     run: () => Translate.run(),
   });

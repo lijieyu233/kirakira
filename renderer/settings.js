@@ -75,15 +75,21 @@ const Settings = (() => {
     return pending;
   }
 
+  function storageIsReadOnly() {
+    const h = window.SettingsStore?.health;
+    return !!(h && !h.writable);
+  }
   function storageDotHtml() {
-    const S = window.SettingsStore;
-    const h = S?.health;
-    const count = S?.snapshot ? Object.keys(S.snapshot()).length : 0;
-    const suffix = count ? ` · ${count} 项` : '';
-    if (!h) return `<span class="set-dot"></span><span>本地存储正常${suffix}</span>`;
-    return h.writable
-      ? `<span class="set-dot"></span><span>本地存储正常${suffix}</span>`
-      : '<span class="set-dot err"></span><span>存储只读告警</span>';
+    return storageIsReadOnly()
+      ? '<span class="set-dot err"></span><span>存储只读告警</span>'
+      : '';
+  }
+  function syncSideStorageFoot() {
+    const el = document.getElementById('set-side-storage');
+    if (!el) return;
+    const html = storageDotHtml();
+    el.innerHTML = html;
+    el.hidden = !html;
   }
 
   function open(initCat, initialFilter, onClose) {
@@ -105,7 +111,6 @@ const Settings = (() => {
       <div class="set-body">
         <nav class="set-side" aria-label="设置分类">
           <div class="set-side-head">
-            <span class="set-side-logo">${icon('M6 2h4l.5 2 1.5 1.5 2 .5v4l-2 .5-1.5 1.5-.5 2H6l-.5-2L4 10.5 2 10V6l2-.5L5.5 4z M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5')}</span>
             <span id="set-heading">设置</span>
           </div>
           <div class="set-side-label">偏好</div>
@@ -119,7 +124,7 @@ const Settings = (() => {
           <button type="button" class="set-cat" data-cat="ai">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z')} AI 助手</button>
           <button type="button" class="set-cat" data-cat="dsh">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z M5.5 8h5')} DSH 配置</button>
           <button type="button" class="set-cat" data-cat="storage">${icon('M3 2h8l2 2v10H3zM5 2v4h5V2M5 14v-4h6v4')} 本地设置</button>
-          <div class="set-side-foot" id="set-side-storage">${storageDotHtml()}</div>
+          <div class="set-side-foot" id="set-side-storage"${storageIsReadOnly() ? '' : ' hidden'}>${storageDotHtml()}</div>
         </nav>
         <div class="set-main" id="set-main">
           <div class="set-page-head">
@@ -288,9 +293,28 @@ const Settings = (() => {
   const KEY_MODULE_ORDER = ['工作台', '工具窗口', '项目', '文件', '编辑器', 'Markdown', 'Git', '浏览器', '学习工作台', '桌面玩宠'];
   let keysModule = 'all';
   function clearKeysFilter() {
+    document.getElementById('set-keys-toolbar')?.remove();
     document.getElementById('set-keys-filter-wrap')?.remove();
     document.getElementById('set-keys-filter')?.remove();
     document.getElementById('set-keys-modules')?.remove();
+  }
+  function formatKeyParts(combo) {
+    return String(combo || '').split('+').map(part => {
+      const k = part.trim();
+      const lower = k.toLowerCase();
+      if (lower === 'ctrl') return 'Ctrl';
+      if (lower === 'shift') return 'Shift';
+      if (lower === 'alt') return 'Alt';
+      if (lower === 'meta') return 'Meta';
+      if (lower === 'escape') return 'Esc';
+      if (lower === 'enter') return 'Enter';
+      if (lower === 'tab') return 'Tab';
+      if (lower === 'arrowup') return '↑';
+      if (lower === 'arrowdown') return '↓';
+      if (lower === 'arrowleft') return '←';
+      if (lower === 'arrowright') return '→';
+      return k.length === 1 ? k.toUpperCase() : k;
+    }).filter(Boolean);
   }
   function setSub(text) {
     const el = document.getElementById('set-sub');
@@ -321,7 +345,13 @@ const Settings = (() => {
     setHint('');
     document.getElementById('set-reset-all').classList.toggle('hidden', markdown);
     const list = document.getElementById('set-list');
+    const scroll = document.getElementById('set-scroll');
     if (!document.getElementById('set-keys-filter')) {
+      const toolbar = document.createElement('div');
+      toolbar.id = 'set-keys-toolbar';
+      toolbar.className = 'set-keys-toolbar';
+      const inner = document.createElement('div');
+      inner.className = 'set-keys-toolbar-inner';
       const wrap = document.createElement('div');
       wrap.id = 'set-keys-filter-wrap';
       wrap.className = 'set-search-wrap set-keys-search-wrap';
@@ -329,7 +359,7 @@ const Settings = (() => {
       const filter = document.createElement('input');
       filter.id = 'set-keys-filter';
       filter.type = 'text';
-      filter.placeholder = '搜索动作名称或快捷键…';
+      filter.placeholder = '搜索动作或快捷键…';
       filter.setAttribute('aria-label', '搜索快捷键');
       filter.value = markdown ? markdownFilter : keysFilter;
       const clearBtn = document.createElement('button');
@@ -355,7 +385,10 @@ const Settings = (() => {
         filter.focus({ preventScroll: true });
       };
       wrap.append(filter, clearBtn);
-      list.parentElement.insertBefore(wrap, list);
+      inner.appendChild(wrap);
+      toolbar.appendChild(inner);
+      if (scroll?.parentElement) scroll.parentElement.insertBefore(toolbar, scroll);
+      else list.parentElement.insertBefore(toolbar, list);
     }
     const filterEl = document.getElementById('set-keys-filter');
     filterEl.value = markdown ? markdownFilter : keysFilter;
@@ -1981,7 +2014,6 @@ const Settings = (() => {
         </select>
         <div class="set-hero-eng">
           <div class="set-hero-top">
-            <div class="set-hero-icon">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z')}</div>
             <div class="set-hero-meta">
               <div class="set-hero-name">
                 <span id="ai-hero-name">${esc(initMeta.name)}</span>
@@ -3847,37 +3879,67 @@ const Settings = (() => {
     for (const name of present) if (!out.includes(name)) out.push(name);
     return out;
   }
+  function syncKeysModulesOverflow(bar) {
+    if (!bar) return;
+    const moreRight = bar.scrollWidth > bar.clientWidth + 2 && (bar.scrollLeft + bar.clientWidth) < (bar.scrollWidth - 2);
+    bar.dataset.overflowRight = String(moreRight);
+  }
   function renderKeysModulesBar(allBindings) {
     const list = document.getElementById('set-list');
     if (!list) return;
     const markdown = activeBox?.dataset.category === 'markdown';
-    const existing = document.getElementById('set-keys-modules');
-    if (markdown) { existing?.remove(); return; }
+    let bar = document.getElementById('set-keys-modules');
+    if (markdown) { bar?.remove(); return; }
     const modules = orderedKeyModules(allBindings);
     if (keysModule !== 'all' && !modules.includes(keysModule)) keysModule = 'all';
-    const bar = existing || document.createElement('div');
-    bar.id = 'set-keys-modules';
-    bar.className = 'set-keys-modules';
-    bar.setAttribute('role', 'tablist');
-    bar.setAttribute('aria-label', '快捷键模块筛选');
+
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'set-keys-modules';
+      bar.className = 'set-keys-modules';
+      bar.setAttribute('role', 'tablist');
+      bar.setAttribute('aria-label', '快捷键模块筛选');
+      bar.addEventListener('wheel', (e) => {
+        if (bar.scrollWidth <= bar.clientWidth) return;
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          bar.scrollLeft += e.deltaY;
+          e.preventDefault();
+        }
+      }, { passive: false });
+      bar.addEventListener('scroll', () => syncKeysModulesOverflow(bar), { passive: true });
+      const inner = document.querySelector('#set-keys-toolbar .set-keys-toolbar-inner');
+      const toolbar = document.getElementById('set-keys-toolbar');
+      if (inner) inner.appendChild(bar);
+      else if (toolbar) toolbar.appendChild(bar);
+      else list.parentElement.insertBefore(bar, list);
+    }
+
     bar.replaceChildren();
+    let activeBtn = null;
     const entries = [['all', '全部'], ...modules.map((m) => [m, m])];
     for (const [id, label] of entries) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'set-keys-mod-btn' + (keysModule === id ? ' active' : '');
+      const isActive = keysModule === id;
+      btn.className = 'set-keys-mod-btn' + (isActive ? ' active' : '');
       btn.dataset.keyModule = id;
       btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(keysModule === id));
+      btn.setAttribute('aria-selected', String(isActive));
       btn.textContent = label;
       btn.onclick = () => {
         if (keysModule === id) return;
         keysModule = id;
+        const scroll = document.getElementById('set-scroll');
+        if (scroll) scroll.scrollTop = 0;
         renderList();
       };
+      if (isActive) activeBtn = btn;
       bar.appendChild(btn);
     }
-    if (!existing) list.parentElement.insertBefore(bar, list);
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    }
+    syncKeysModulesOverflow(bar);
   }
   function renderList() {
     const list = document.getElementById('set-list');
@@ -3924,10 +3986,24 @@ const Settings = (() => {
         comboBtn.setAttribute('aria-label', `修改「${b.desc}」的快捷键，当前${b.effectiveCombos.join(' 或 ') || '未绑定'}`);
         if (listening === b.id) comboBtn.textContent = '按下新组合键…';
         else if (!b.effectiveCombos.length) { comboBtn.textContent = '未绑定'; comboBtn.classList.add('unbound'); }
-        else for (const combo of b.effectiveCombos) {
-          const option = document.createElement('span'); option.className = 'set-key-option';
-          option.textContent = combo.replace(/\+/g, ' + '); comboBtn.append(option);
-        }
+        else b.effectiveCombos.forEach((combo, idx) => {
+          if (idx > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'set-key-sep';
+            sep.setAttribute('aria-hidden', 'true');
+            sep.textContent = '/';
+            comboBtn.append(sep);
+          }
+          const option = document.createElement('span');
+          option.className = 'set-key-option';
+          for (const part of formatKeyParts(combo)) {
+            const kbd = document.createElement('kbd');
+            kbd.className = 'set-kbd';
+            kbd.textContent = part;
+            option.append(kbd);
+          }
+          comboBtn.append(option);
+        });
         comboBtn.onclick = () => startListen(b.id, comboBtn);
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
@@ -4032,8 +4108,7 @@ const Settings = (() => {
         </div>
       </div>`;
 
-    const sideDot = document.getElementById('set-side-storage');
-    if (sideDot) sideDot.innerHTML = storageDotHtml();
+    syncSideStorageFoot();
 
     const statusBox = document.getElementById('st-action-status');
     const paintStorageNotice = (notice) => {

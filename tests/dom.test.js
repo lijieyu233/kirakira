@@ -2306,7 +2306,8 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
     await tick();
     assert_(!$(dom, '.set-combo.listening'), '监听结束');
     const qoRow2 = $allIn($(dom, '#set-list'), '.set-row').find((r) => r.textContent.includes('快速打开文件'));
-    assert_(qoRow2.querySelector('.set-combo').textContent.includes('ctrl + q'), '显示新按键: ' + qoRow2.querySelector('.set-combo').textContent);
+    const qoKbds = [...qoRow2.querySelectorAll('.set-combo .set-kbd')].map((el) => el.textContent);
+    assert_(JSON.stringify(qoKbds) === JSON.stringify(['Ctrl', 'Q']), '显示新按键: ' + JSON.stringify(qoKbds));
     // 关闭设置，用 Ctrl+Q 触发
     click($(dom, '#set-x'));
     await tick();
@@ -2340,7 +2341,8 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
     await tick();
     click($(dom, '.set-key-confirm .m-ok')); await tick();
     const qoRow2 = $allIn($(dom, '#set-list'), '.set-row').find((r) => r.textContent.includes('快速打开文件'));
-    assert_(qoRow2.querySelector('.set-combo').textContent.includes('ctrl + p'), '恢复 Ctrl+P');
+    const qoOpt0Kbds = [...qoRow2.querySelectorAll('.set-combo .set-key-option')[0].querySelectorAll('.set-kbd')].map((el) => el.textContent);
+    assert_(JSON.stringify(qoOpt0Kbds) === JSON.stringify(['Ctrl', 'P']), '恢复 Ctrl+P: ' + JSON.stringify(qoOpt0Kbds));
     // 验证 Ctrl+Q 不再触发
     click($(dom, '#set-x'));
     await tick();

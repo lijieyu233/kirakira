@@ -324,7 +324,7 @@ function copyActivePath() {
 }
 
 Shortcuts.register('toggle-sidebar', { desc: '收起 / 展开侧栏', keys: ['ctrl+`'], panelToggle: true, run: () => App.toggleSidebar() });
-Shortcuts.register('toggle-sidebar-right', { desc: '收起 / 展开右侧栏（AI 面板所在右栏）', keys: ['alt+`'], panelToggle: true, run: () => App.toggleRightSidebar() });
+Shortcuts.register('toggle-sidebar-right', { desc: '收起 / 展开右侧栏', keys: ['alt+`'], panelToggle: true, run: () => App.toggleRightSidebar() });
 Shortcuts.register('chrome-autohide-top', { desc: '自动收起 / 固定顶部栏', run: () => window.ToolStrip?.autoHide?.toggleTop?.() });
 Shortcuts.register('chrome-autohide-left', { desc: '自动收起 / 固定左侧工具条', run: () => window.ToolStrip?.autoHide?.toggleLeft?.() });
 Shortcuts.register('chrome-autohide-both', { desc: '自动收起 / 固定顶部与左侧边框', run: () => window.ToolStrip?.autoHide?.toggleBoth?.() });
@@ -334,29 +334,29 @@ Shortcuts.register('quick-open', { desc: '快速打开文件', category: '项目
 Shortcuts.register('copy-path', { desc: '复制当前文件完整路径', category: '文件', keys: ['ctrl+shift+c'], run: copyActivePath });
 // Ctrl+K / Alt+I = 「提交」动作（PyCharm）：打开面板 **并聚焦提交消息框**
 // Alt+0 / Ctrl+3 / Ctrl+4 = 只打开提交工具窗口（不抢焦点）
-Shortcuts.register('commit', { desc: '提交（打开提交窗口并聚焦提交消息）', category: 'Git', keys: ['ctrl+k', 'alt+i'], run: () => {
+Shortcuts.register('commit', { desc: '提交代码', category: 'Git', keys: ['ctrl+k', 'alt+i'], run: () => {
   App.showTool('git');
   if (window.GitPanel && GitPanel.focusMessage) setTimeout(() => GitPanel.focusMessage(), 0);
 } });
 // 新建文件 / 文件夹（2026-10-28 用户要求）：Alt+Enter 在文件树当前选中项下新建文件。
 // 语义与右键菜单的「新建文件」完全一致 —— 直接复用 Tree.createItemAt，不再写第二套创建逻辑。
 // 没有选中项时落到项目根，选中文件时落到它所在目录（与右键行为对齐）。
-Shortcuts.register('tree-new-file', { desc: '新建文件（文件树）', category: '项目', keys: ['alt+enter'], run: () => {
+Shortcuts.register('tree-new-file', { desc: '新建文件', category: '项目', keys: ['alt+enter'], run: () => {
   if (!window.Tree || !Tree.createItemAt) return;
   return Tree.createItemAt('file');
 } });
-Shortcuts.register('tree-new-folder', { desc: '新建文件夹（文件树）', category: '项目', keys: ['alt+shift+enter'], run: () => {
+Shortcuts.register('tree-new-folder', { desc: '新建文件夹', category: '项目', keys: ['alt+shift+enter'], run: () => {
   if (!window.Tree || !Tree.createItemAt) return;
   return Tree.createItemAt('dir');
 } });
-Shortcuts.register('commit-tool-window', { desc: '提交工具窗口（左侧停靠：上半变更文件树 · 下半提交信息）', category: 'Git', keys: ['alt+0', 'ctrl+3', 'ctrl+4'], run: () => App.showTool('git') });
+Shortcuts.register('commit-tool-window', { desc: '打开提交窗口', category: 'Git', keys: ['alt+0', 'ctrl+3', 'ctrl+4'], run: () => App.showTool('git') });
 // Ctrl+Shift+K / Alt+P = 提交并推送（PyCharm 默认键位）；Ctrl+Alt+K 保留为兼容别名（旧 tooltip 一直写的是它）
 Shortcuts.register('commit-push', { desc: '提交并推送', category: 'Git', keys: ['ctrl+shift+k', 'alt+p', 'ctrl+alt+k'], run: () => {
   App.showTool('git');
   if (window.GitPanel && GitPanel.doCommit) return GitPanel.doCommit(true);
 } });
 // Ctrl+Alt+P = 提交面板：切换分组方式（按目录 ↔ 平铺）—— PyCharm 同款键位
-Shortcuts.register('commit-group-by-dir', { desc: '提交面板：切换分组方式（按目录 / 平铺）', category: 'Git', keys: ['ctrl+alt+p'], run: () => {
+Shortcuts.register('commit-group-by-dir', { desc: '提交面板：切换分组方式', category: 'Git', keys: ['ctrl+alt+p'], run: () => {
   if (!window.GitPanel || !GitPanel.isOpen()) return;
   App.showTool('git');
   GitPanel.toggleGroupByDir();
@@ -384,35 +384,35 @@ Shortcuts.register('hide-log', { desc: '关闭 Git 日志窗口', category: 'Git
 Shortcuts.register('tool-browser', { desc: '工具窗口：内置浏览器', category: '工具窗口', keys: ['ctrl+6'], run: () => App.showTool('browser') });
 Shortcuts.register('browser-favbar', { desc: '内置浏览器：显示 / 隐藏收藏夹栏', keys: ['ctrl+shift+b'], category: '浏览器', palette: true, isEnabled: () => (App.getTool() === 'browser' && !!window.BrowserPanel?.visible) || '请先打开内置浏览器', run: () => window.BrowserPanel?.toggleFavBar?.() });
 Shortcuts.register('browser-favs-panel', { desc: '内置浏览器：打开 / 关闭收藏夹面板', keys: ['ctrl+shift+o'], category: '浏览器', palette: true, isEnabled: () => (App.getTool() === 'browser' && !!window.BrowserPanel?.visible) || '请先打开内置浏览器', run: () => window.BrowserPanel?.toggleFavsPanel?.() });
-Shortcuts.register('tool-db', { desc: '工具窗口：数据库（侧栏连接/表 + 右侧数据/SQL）', category: '工具窗口', keys: ['ctrl+7'], run: () => App.showTool('db') });
-Shortcuts.register('tool-ai', { desc: '工具窗口：AI 助手（展开 / 收起右侧对话）', category: '工具窗口', keys: ['alt+1', 'ctrl+8'], panelToggle: true, run: () => App.toggleAi() });
+Shortcuts.register('tool-db', { desc: '工具窗口：数据库', category: '工具窗口', keys: ['ctrl+7'], run: () => App.showTool('db') });
+Shortcuts.register('tool-ai', { desc: '工具窗口：AI 助手', category: '工具窗口', keys: ['alt+1', 'ctrl+8'], panelToggle: true, run: () => App.toggleAi() });
 // 兼容快捷方式：同样用于展开 / 收起 AI 助手面板
 Shortcuts.register('ai-toggle', { desc: '收起 / 展开 AI 助手面板', category: '工具窗口', keys: ['ctrl+shift+a'], panelToggle: true, run: () => App.toggleAi() });
 Shortcuts.register('refresh', { desc: '刷新项目', category: '项目', keys: ['ctrl+r'], run: () => App.refreshAll() });
-Shortcuts.register('theme', { desc: '切换主题（深色族 → 浅色族依次循环）', keys: ['ctrl+shift+t'], run: () => { Theme.toggle(); } });
+Shortcuts.register('theme', { desc: '切换主题', keys: ['ctrl+shift+t'], run: () => { Theme.toggle(); } });
 Shortcuts.register('settings', { desc: '打开设置', keys: ['ctrl+alt+s', 'ctrl+,'], run: () => Settings.open() });
 Shortcuts.register('find', { desc: '编辑器查找', category: '编辑器', keys: ['ctrl+f'], run: () => Viewer.openFind(false) });
 Shortcuts.register('md-mode', { desc: 'Markdown 实时预览 / 源码切换', keys: ['ctrl+e'], category: 'Markdown', run: () => Viewer.toggleMdMode() });
-Shortcuts.register('font-inc', { desc: '字号增大（文档编辑区）', category: '编辑器', keys: ['ctrl+shift++', 'ctrl+shift+='], run: () => Viewer.zoomFont(1) });
-Shortcuts.register('font-dec', { desc: '字号减小（文档编辑区）', category: '编辑器', keys: ['ctrl+shift+_', 'ctrl+shift+-'], run: () => Viewer.zoomFont(-1) });
+Shortcuts.register('font-inc', { desc: '编辑器字号增大', category: '编辑器', keys: ['ctrl+shift++', 'ctrl+shift+='], run: () => Viewer.zoomFont(1) });
+Shortcuts.register('font-dec', { desc: '编辑器字号减小', category: '编辑器', keys: ['ctrl+shift+_', 'ctrl+shift+-'], run: () => Viewer.zoomFont(-1) });
 // 整窗缩放（原 Chromium 菜单加速键已在主进程移除，由此接管）。编辑器内不触发：
 // CM6 的 Ctrl+± 是代码折叠（事件已被其消费，defaultPrevented）；焦点在输入框时也让位。
 const zoomOK = () => {
   const ae = document.activeElement;
   return !(ae && (/^(TEXTAREA|INPUT)$/.test(ae.tagName) || ae.isContentEditable));
 };
-Shortcuts.register('win-zoom-in', { desc: '整窗放大（编辑器内为展开折叠块）', keys: ['ctrl+='], run: () => { if (zoomOK() && window.myIDE && myIDE.win && myIDE.win.zoom) myIDE.win.zoom(1); } });
-Shortcuts.register('win-zoom-out', { desc: '整窗缩小（编辑器内为折叠代码块）', keys: ['ctrl+-'], run: () => { if (zoomOK() && window.myIDE && myIDE.win && myIDE.win.zoom) myIDE.win.zoom(-1); } });
+Shortcuts.register('win-zoom-in', { desc: '整窗放大', keys: ['ctrl+='], run: () => { if (zoomOK() && window.myIDE && myIDE.win && myIDE.win.zoom) myIDE.win.zoom(1); } });
+Shortcuts.register('win-zoom-out', { desc: '整窗缩小', keys: ['ctrl+-'], run: () => { if (zoomOK() && window.myIDE && myIDE.win && myIDE.win.zoom) myIDE.win.zoom(-1); } });
 Shortcuts.register('win-zoom-reset', { desc: '整窗缩放重置', keys: ['ctrl+0'], run: () => { if (window.myIDE && myIDE.win && myIDE.win.zoom) myIDE.win.zoom(0); } });
 Shortcuts.register('hunk-next', { desc: '下一个 diff hunk', category: 'Git', keys: ['alt+arrowdown'], run: () => { const b = document.querySelector('.df-nav .vt-btn[title="下一个 hunk"]'); if (b) b.click(); } });
 Shortcuts.register('hunk-prev', { desc: '上一个 diff hunk', category: 'Git', keys: ['alt+arrowup'], run: () => { const b = document.querySelector('.df-nav .vt-btn[title="上一个 hunk"]'); if (b) b.click(); } });
 Shortcuts.register('replace', { desc: '编辑器替换', category: '编辑器', keys: ['ctrl+h'], run: () => Viewer.openFind(true) });
 Shortcuts.register('copy-files', { desc: '复制选中的文件', category: '文件', keys: ['ctrl+c'], run: () => Tree.copySelected() });
-Shortcuts.register('cut-files', { desc: '剪切选中的文件（粘贴时移动）', category: '文件', keys: ['ctrl+x'], run: () => Tree.cutSelected() });
+Shortcuts.register('cut-files', { desc: '剪切选中的文件', category: '文件', keys: ['ctrl+x'], run: () => Tree.cutSelected() });
 Shortcuts.register('paste-files', { desc: '粘贴文件到目标位置', category: '文件', keys: ['ctrl+v'], run: () => Tree.pasteTo(Tree.getPasteTarget()) });
 Shortcuts.register('undo-file', { desc: '撤销文件操作', category: '文件', keys: ['ctrl+z'], run: () => Tree.undo() });
 // Shift+F6 = 重命名（PyCharm 同款）；Ctrl+Shift+F6 保留为旧键位兼容。
-Shortcuts.register('rename-file', { desc: '重命名（目录树选中项 / 当前文件）', keys: ['shift+f6', 'ctrl+shift+f6'], palette: true, category: '文件', aliases: ['rename', '重命名'], run: () => Tree.renameSelected() });
+Shortcuts.register('rename-file', { desc: '重命名', keys: ['shift+f6', 'ctrl+shift+f6'], palette: true, category: '文件', aliases: ['rename', '重命名'], run: () => Tree.renameSelected() });
 
 for (const [id, kind, key, desc] of [['md-task', 'task', 'ctrl+l', '创建待办项 / 切换勾选状态'], ['md-table', 'table', 'ctrl+t', '创建表格']]) {
   Shortcuts.register(id, { desc, keys: [key], category: 'Markdown', scope: 'Markdown 编辑区', palette: true,
@@ -501,5 +501,5 @@ Shortcuts.register('study-capture-frame', { desc: '学习工作台：截取当�
 Shortcuts.register('study-import-video', { desc: '学习工作台：导入本地学习视频', keys: [], palette: true, category: '学习工作台', aliases: ['study video', '导入视频', '本地视频'],
   isEnabled: () => !!window.StudyPanel || '学习工作台未加载', run: () => { App.showTool('study'); window.StudyPanel.importLocalVideo(); } });
 // 工作空间切换走独立按住态弹窗，不占用 Mod 键默认面板开关的既有组合
-Shortcuts.register('space-switcher', { desc: '切换工作空间（最近使用）', keys: ['alt+q'], category: '工作空间', palette: true, aliases: ['switch space', 'workspace', '工作空间', '切空间'], run: () => window.SpaceSwitcher?.trigger?.(1) });
-Shortcuts.register('space-switcher-prev', { desc: '切换工作空间（上一个）', keys: ['alt+shift+q'], category: '工作空间', palette: true, aliases: ['prev space', '反向切换空间'], run: () => window.SpaceSwitcher?.trigger?.(-1) });
+Shortcuts.register('space-switcher', { desc: '切换工作空间', keys: ['alt+q'], category: '工作空间', palette: true, aliases: ['switch space', 'workspace', '工作空间', '切空间'], run: () => window.SpaceSwitcher?.trigger?.(1) });
+Shortcuts.register('space-switcher-prev', { desc: '切换到上一个工作空间', keys: ['alt+shift+q'], category: '工作空间', palette: true, aliases: ['prev space', '反向切换空间'], run: () => window.SpaceSwitcher?.trigger?.(-1) });

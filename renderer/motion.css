@@ -188,31 +188,6 @@ body.gl-resizing #git-log-panel {
   transition: transform var(--dur-fast) var(--ease-out);
 }
 
-.set-side {
-  position: relative;
-}
-
-.set-side.mi-ind-ready::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 2.5px;
-  height: var(--set-ind-h, 18px);
-  border-radius: 2px;
-  background: var(--accent);
-  pointer-events: none;
-  opacity: var(--set-ind-o, 0);
-  transform: translate(var(--set-ind-x, 10px), var(--set-ind-y, 0px));
-  transition:
-    transform var(--dur-normal) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out);
-}
-
-.set-side.mi-ind-ready .set-cat.active::before {
-  content: none;
-}
-
 #set-list.mi-cat-swap {
   animation: mi-panel-in var(--dur-fast) var(--ease-out);
 }
@@ -681,7 +656,6 @@ html.software-render .remote-drawer {
   animation: none !important;
 }
 
-html.software-render #tool-strip.mi-ind-ready::after,
-html.software-render .set-side.mi-ind-ready::after {
+html.software-render #tool-strip.mi-ind-ready::after {
   transition: none !important;
 }
