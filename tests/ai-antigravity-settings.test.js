@@ -16,7 +16,9 @@ const source=fs.readFileSync(path.join(__dirname,'../renderer/settings.js'),'utf
  }};
  try{
   w.eval(source);w.Settings.open('ai');const q=selector=>w.document.querySelector(selector),engine=q('#ai-cfg-engine');
-  engine.value='antigravity';engine.dispatchEvent(new w.Event('change'));assert(!q('#ai-cfg-antigravity-wrap').classList.contains('hidden'));assert.equal(q('#ai-cfg-antigravity-enabled'),null);assert.equal(q('#ai-antigravity-pilot'),null);assert.equal(q('#ai-cfg-antigravity-project-mcp').checked,false);
+  engine.value='antigravity';engine.dispatchEvent(new w.Event('change'));await tick();
+  assert(!q('#ai-cfg-antigravity-home-row').classList.contains('hidden'));assert.equal(config.engine,'antigravity');assert.equal(q('#ai-cfg-antigravity-enabled'),null);assert.equal(q('#ai-antigravity-pilot'),null);assert.equal(q('#ai-cfg-antigravity-project-mcp').checked,false);
+  q('#ai-open-engines').click();assert.equal(q('.set-ai-subpage[data-subpage="engines"]').hidden,false);
   q('#ai-antigravity-pick').click();await tick();assert.equal(q('#ai-cfg-antigravity').value,'C:/官方目录/agy.exe');assert.equal(calls.at(-1).filters[0].extensions.join(','),'exe');
   q('#ai-antigravity-detect').click();await tick();assert.match(q('#ai-antigravity-status').textContent,/official-version/);assert.equal(calls.at(-1).kind,'status');
   assert.equal(q('#ai-antigravity-open-app').classList.contains('hidden'),false);q('#ai-antigravity-open-app').click();await tick();assert.equal(calls.at(-1).kind,'openApp');

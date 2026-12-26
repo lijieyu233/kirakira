@@ -120,27 +120,70 @@ async function test(name, fn) {
       assert(scroll && scroll.contains(f.q('#set-list')), '.set-scroll 应包裹 #set-list');
       assert(box.contains(f.doc.activeElement), '打开弹窗后焦点应移入弹窗内部');
 
-      // Focus Trap: 从末尾 Tab 回到首个可聚焦元素，从首个 Shift+Tab 回到末尾
+      // Focus Trap: 从首个可聚焦控件（#set-global-search）Shift+Tab 循环到末尾，从末尾 Tab 循环回首位
       const tabEvt = (shiftKey) => {
         const e = new f.w.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
         f.doc.dispatchEvent(e);
         return e;
       };
-      const firstCat = f.q('.set-cat[data-cat="keys"]');
-      firstCat.focus();
+      const firstFocusable = f.q('#set-global-search');
+      assert(firstFocusable, '侧栏顶部应包含全局搜索框 #set-global-search');
+      firstFocusable.focus();
       const eBack = tabEvt(true);
       assert(eBack.defaultPrevented, '首位 Shift+Tab 应被 Focus Trap 拦截');
-      assert(box.contains(f.doc.activeElement) && f.doc.activeElement !== firstCat, 'Shift+Tab 应循环至末尾可聚焦控件');
+      assert(box.contains(f.doc.activeElement) && f.doc.activeElement !== firstFocusable, 'Shift+Tab 应循环至末尾可聚焦控件');
 
       const lastFocused = f.doc.activeElement;
       const eFwd = tabEvt(false);
       assert(eFwd.defaultPrevented, '末位 Tab 应被 Focus Trap 拦截');
-      assert.equal(f.doc.activeElement, firstCat, '末位 Tab 应循环回首个可聚焦控件');
-      assert.notEqual(lastFocused, firstCat);
+      assert.equal(f.doc.activeElement, firstFocusable, '末位 Tab 应循环回首个可聚焦控件');
+      assert.notEqual(lastFocused, firstFocusable);
+
+      // 侧栏 3 组心智分组（偏好 / AI / 工具与系统）+ 全局搜索（/ 聚焦、Esc 清空、点击直达）
+      const sideLabels = [...f.doc.querySelectorAll('.set-side-label')].map(el => el.textContent.trim());
+      assert.deepEqual(sideLabels, ['偏好', 'AI', '工具与系统'], '左侧边栏应划分为 3 组心智分组');
+      const aiSvg = f.q('.set-cat[data-cat="ai"] svg')?.innerHTML;
+      const dshSvg = f.q('.set-cat[data-cat="dsh"] svg')?.innerHTML;
+      assert(aiSvg && dshSvg && aiSvg !== dshSvg, 'DSH 配置应使用与 AI 助手不同的独立图标');
+
+      f.q('.set-cat[data-cat="keys"]').focus();
+      const slashEvt = new f.w.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      f.doc.dispatchEvent(slashEvt);
+      assert(slashEvt.defaultPrevented, '按 / 应聚焦全局搜索框');
+      assert.equal(f.doc.activeElement, firstFocusable);
+
+      firstFocusable.value = '粘贴图片';
+      firstFocusable.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      assert.equal(f.q('#set-side-nav').hidden, true);
+      assert.equal(f.q('#set-global-results').hidden, false);
+      const hit = f.q('#set-global-results .set-search-hit');
+      assert(hit && hit.textContent.includes('Markdown 粘贴图片'));
+      const escEvt = new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      firstFocusable.dispatchEvent(escEvt);
+      assert(escEvt.defaultPrevented, '搜索框非空时按 Esc 应先清空搜索');
+      assert.equal(firstFocusable.value, '');
+      assert.equal(f.q('#set-side-nav').hidden, false);
+
+      // 真机 app.js 捕获阶段 Esc 会走 box.onModalCancel：全局搜索非空时先清空而不关窗，空态再次触发才关闭
+      assert.equal(typeof box.onModalCancel, 'function', '#set-box 必须挂接 onModalCancel 供 app.js 捕获层 Esc 调用');
+      firstFocusable.value = '不存在的词xyz';
+      firstFocusable.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      assert.equal(f.q('#set-side-nav').hidden, true);
+      box.onModalCancel();
+      assert.equal(firstFocusable.value, '', 'onModalCancel 遇到非空全局搜索应先清空输入框');
+      assert.equal(f.q('#set-side-nav').hidden, false, '清空全局搜索后应恢复侧栏分类导航');
+      assert(f.q('#set-box') && box.isConnected, '清空全局搜索后设置弹窗必须保持打开');
+
+      // 点击全局搜索命中项直达对应分类
+      firstFocusable.value = '粘贴图片';
+      firstFocusable.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      f.q('#set-global-results .set-search-hit').click();
+      assert.equal(box.dataset.category, 'editor');
+      assert(f.q('#preview-tabs-setting'));
 
       // 切 Tab 自动滚动回顶
       scroll.scrollTop = 280;
-      f.q('.set-cat[data-cat="editor"]').click();
+      f.q('.set-cat[data-cat="keys"]').click();
       assert.equal(scroll.scrollTop, 0, '切换分类后 .set-scroll 应自动回顶');
 
       // 关闭弹窗恢复焦点到触发按钮
@@ -218,7 +261,7 @@ async function test(name, fn) {
     }
   });
 
-  await test('3. AI 助手吸底保存栏、脏状态、未探测灰点、慢回包草稿隔离、去重成功 Toast 与删除确认', async () => {
+  await test('3. AI 助手极简两分组、二级下钻、即时生效、智能脏保存条、未探测灰点、慢回包隔离与删除确认', async () => {
     let config = { engine: 'codex', baseUrl: '', apiKey: '', model: '', protocol: 'auto', maxRounds: 30 };
     let memories = [{ id: 'm1', title: '编码偏好', content: '使用简洁函数' }];
     let mcpServers = [{ id: 'local-srv', name: '本地检索', transport: 'http', url: 'http://127.0.0.1:9999', enabled: true }];
@@ -258,26 +301,55 @@ async function test(name, fn) {
     });
     try {
       f.w.Settings.open('ai');
-      // 1) Codex 未探测前圆点为中性灰 .muted，Hero 重复按钮隐藏
-      assert(f.q('#ai-hero-badge .set-dot.muted'), 'Codex 未探测前 Hero 圆点应为 .muted');
+      // 1) 首屏仅 2 组（引擎 / 常规），空闲态底部保存条 #ai-cfg-foot 彻底隐藏
+      const homeGroups = [...f.doc.querySelectorAll('#ai-home-view > .set-group .set-group-title')].map(el => el.textContent.trim());
+      assert.deepEqual(homeGroups, ['引擎', '常规'], 'AI 助手首屏应仅保留「引擎」「常规」2 组');
+      assert.equal(f.q('#ai-cfg-foot').hidden, true, '空闲态底部保存条必须彻底隐藏');
+      assert(f.q('#ai-engine-dot').classList.contains('muted'), 'Codex 未探测前引擎圆点应为 .muted');
       assert(f.q('#ai-codex-dot').classList.contains('muted'), 'Codex 状态栏未探测前圆点应为 .muted');
-      assert(f.q('#ai-cfg-test').classList.contains('hidden'), 'Codex 模式下 Hero 重复测试按钮应隐藏');
 
-      // 探测成功后圆点切绿
+      // 点击「引擎与快捷栏」进入带面包屑的二级下钻子页，探测成功后圆点切绿
+      f.q('#ai-open-engines').click();
+      assert.equal(f.q('#ai-home-view').hidden, true);
+      assert.equal(f.q('.set-ai-subpage[data-subpage="engines"]').hidden, false);
+      assert.equal(f.q('#set-crumb-back').hidden, false);
+      assert.equal(f.q('#set-title').textContent, '引擎与快捷栏');
       f.q('#ai-codex-detect').click();
       await tick();
       assert(!f.q('#ai-codex-dot').classList.contains('muted'), '探测成功后状态栏圆点应切绿');
-      assert(!f.q('#ai-hero-badge .set-dot').classList.contains('muted'), '探测成功后 Hero 圆点应切绿');
+      assert(!f.q('#ai-engine-dot').classList.contains('muted'), '探测成功后引擎圆点应切绿');
+      f.q('#set-crumb-back').click();
+      assert.equal(f.q('#ai-home-view').hidden, false);
+      assert.equal(f.q('#set-title').textContent, 'AI 助手');
 
-      // 2) 切到普通助手：未配置 baseUrl/model 时 Hero 圆点为 .muted，底部吸底栏 + 脏状态指示
-      f.q('.set-eng-pill[data-eng="standard"]').click();
-      assert(f.q('#ai-hero-badge .set-dot.muted'), '普通助手未配置 URL/模型时圆点应为 .muted');
-      assert(!f.q('#ai-cfg-test').classList.contains('hidden'), '普通助手模式下 Hero 测试连接按钮应可见');
-      assert(f.q('.set-sticky-foot #ai-cfg-save'), '保存按钮应在 .set-sticky-foot 吸底栏中');
-      assert.equal(f.q('#ai-cfg-dirty').hidden, false, '切换执行模式后应显示有未保存更改徽章');
+      // 三段式访问权限即时生效并与 #ai-cfg-perm-unified 双向同步
+      f.q('#ai-cfg-perm-seg [data-perm-tier="auto"]').click();
+      await tick();
+      assert.equal(f.q('#ai-cfg-perm-unified').value, 'auto');
+      assert.equal(config.codexPermission, 'workspace-write');
+      assert(f.q('#set-saved-dot').classList.contains('show'), '即时生效后右上角轻闪「已保存」');
+      assert.equal(f.q('#ai-cfg-foot').hidden, true, '即时生效开关不应弹出底部脏保存条');
 
-      // 3) 拉取模型慢回包期间用户改写 Base URL，慢回包不得反写 Base URL
+      // 2) 切到普通助手：即时生效引擎切换，表单条件显现，未改文本前 #ai-cfg-foot 仍隐藏
+      const engSel = f.q('#ai-cfg-engine');
+      engSel.value = 'standard';
+      engSel.dispatchEvent(new f.w.Event('change'));
+      await tick();
+      assert.equal(config.engine, 'standard', '切换执行引擎应即时生效');
+      assert(!f.q('#ai-cfg-standard-wrap').classList.contains('hidden'), '选中普通助手应显现 API 表单');
+      assert(f.q('#ai-engine-dot').classList.contains('muted'), '普通助手未配置 URL/模型时圆点应为 .muted');
+      assert.equal(f.q('#ai-cfg-foot').hidden, true, '切引擎未改文本时底部保存条仍隐藏');
+
+      // 3) 改动 Base URL 显露底部脏保存条，支持「放弃更改」回滚；慢回包不得反写 Base URL
       const urlInput = f.q('#ai-cfg-url');
+      urlInput.value = 'http://draft-discard.invalid';
+      urlInput.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+      assert.equal(f.q('#ai-cfg-foot').hidden, false, '有未保存文本改动时应显露 #ai-cfg-foot');
+      assert.equal(f.q('#ai-cfg-dirty').hidden, false);
+      f.q('#ai-cfg-discard').click();
+      assert.equal(urlInput.value, '', '点击放弃更改应还原 Base URL');
+      assert.equal(f.q('#ai-cfg-foot').hidden, true, '放弃更改后应重新隐藏 #ai-cfg-foot');
+
       urlInput.value = 'http://old-gateway.invalid';
       urlInput.dispatchEvent(new f.w.Event('input', { bubbles: true }));
       f.q('#ai-cfg-fetch-models').click();
@@ -464,8 +536,10 @@ async function test(name, fn) {
       assert.equal(f.doc.querySelectorAll('.set-keys-card .set-desc').length, 0, '无冲突时行内不再重复显示模块小字');
       const toolbar = f.q('#set-keys-toolbar');
       const scroll = f.q('#set-scroll');
+      const head = f.q('.set-page-head');
       assert(toolbar && !scroll.contains(toolbar), '固定页签工具栏应位于 #set-scroll 外部');
-      assert(toolbar.contains(f.q('#set-keys-filter-wrap')) && toolbar.contains(f.q('#set-keys-modules')), '搜索与模块页签应合一在固定工具栏内');
+      assert(head.contains(f.q('#set-keys-filter-wrap')), '快捷键页内搜索框应位于页头右侧（紧邻恢复默认）');
+      assert(!toolbar.contains(f.q('#set-keys-filter-wrap')) && toolbar.contains(f.q('#set-keys-modules')), '#set-keys-toolbar 应 100% 留给横向模块快筛条 #set-keys-modules');
       assert.equal(f.q('#set-keys-mod-trigger'), null, '模块筛选已改为横向页签，不应再保留下拉触发按钮');
       const mdModBtn = f.q('#set-keys-modules [data-key-module="Markdown"]');
       assert(mdModBtn, '应提供 Markdown 模块页签按钮');

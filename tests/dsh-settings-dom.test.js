@@ -131,8 +131,10 @@ async function boot(options = {}) {
       const h = await boot();
       assert.equal(h.title(), 'DSH 配置');
       assert.equal(h.qa('[data-dsh-tab]').length, 5);
+      assert(h.q('#set-dsh-toolbar') && !h.q('#set-scroll').contains(h.q('#set-dsh-toolbar')), '5 分区标签条应固定在 #set-scroll 外部');
       assert(h.q('[data-dsh-tab="chat"]').classList.contains('active'));
       assert(h.q('#dsh-save').disabled, '没有改动时保存按钮禁用');
+      assert.equal(h.q('#dsh-foot').hidden, true, '空闲态底部保存条应隐藏');
       assert(h.q('#dsh-body').textContent.includes('0.3.0-rc.4'));
       assert(h.q('[data-dsh-ns="ui-theme"]'), '外观分组应显示');
       assert(h.q('select[data-key="preference"]').value === 'dark');
@@ -317,7 +319,7 @@ async function boot(options = {}) {
 
     await test('settings.js 侧栏包含「DSH 配置」分类并分派到 renderDsh', async () => {
       assert(settingsSource.includes('data-cat="dsh"'));
-      assert(settingsSource.includes("cat.dataset.cat === 'dsh'") && settingsSource.includes('renderDsh()'));
+      assert(settingsSource.includes("cat.dataset.cat === 'dsh'") && settingsSource.includes('renderDsh('));
       assert(settingsSource.includes("window.DshSettings.render({"));
       assert(fs.readFileSync(path.join(__dirname, '../renderer/index.html'), 'utf8').includes('dsh-settings.js'));
     });

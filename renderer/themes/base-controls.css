@@ -341,3 +341,42 @@ body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom,
   border-radius: 0 !important;
   padding: 0 !important;
 }
+
+/* ---------- 设置弹窗搜索框单框守卫（防 style-cyber / style-construct / style-pixel 等强主题双层嵌套或重边框） ---------- */
+#set-box :is(.set-side-search, .set-inline-search, .set-search-wrap, .set-keys-search-wrap, .dsh-search-wrap) {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+#set-box #set-global-search {
+  border: 1px solid transparent !important;
+  background: var(--set-surface-hover, var(--bg-hover)) !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  outline: none !important;
+  clip-path: none !important;
+  border-radius: var(--set-radius-sm, var(--ui-radius, 6px)) !important;
+}
+#set-box #set-global-search:focus,
+#set-box #set-global-search:focus-visible {
+  background: var(--set-input-bg, var(--bg-input)) !important;
+  border: 1px solid var(--accent) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+#set-box :is(#set-keys-filter, #dsh-search, #dsh-plugin-search) {
+  border: 1px solid var(--set-line-strong, var(--border-mid, var(--border))) !important;
+  background: var(--set-input-bg, var(--bg-input)) !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  outline: none !important;
+  clip-path: none !important;
+  border-radius: var(--set-radius-sm, var(--ui-radius, 6px)) !important;
+}
+#set-box :is(#set-keys-filter, #dsh-search, #dsh-plugin-search):focus,
+#set-box :is(#set-keys-filter, #dsh-search, #dsh-plugin-search):focus-visible {
+  border: 1px solid var(--accent) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}

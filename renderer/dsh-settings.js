@@ -381,14 +381,20 @@ window.DshSettings = (() => {
   function syncFooter() {
     const root = hooks?.list; if (!root) return;
     const n = countDirty();
+    const foot = root.querySelector('#dsh-foot');
     const badge = root.querySelector('#dsh-dirty');
     if (badge) { badge.hidden = n === 0; badge.textContent = n ? `有 ${n} 项未保存更改` : ''; }
     const save = root.querySelector('#dsh-save');
     if (save) { save.disabled = state.busy || n === 0; save.textContent = state.busy ? '保存中…' : '保存更改'; }
+    const discard = root.querySelector('#dsh-discard');
+    if (discard) discard.hidden = n === 0 || state.busy;
     const st = root.querySelector('#dsh-save-state');
     if (st) {
       st.textContent = state.status.text || '';
       st.className = 'set-note set-inline-status-msg' + (state.status.tone === 'ok' ? ' is-ok' : state.status.tone === 'err' ? ' is-err' : '');
+    }
+    if (foot) {
+      foot.hidden = n === 0 && !state.busy && !(state.status.text && state.status.text.trim());
     }
     root.querySelectorAll('[data-dsh-reset]').forEach(btn => {
       const f = state.fieldIndex.get(btn.dataset.dshReset);
@@ -405,10 +411,13 @@ window.DshSettings = (() => {
   }
 
   function footerHtml() {
-    return `<div class="set-sticky-foot" id="dsh-foot">
-      <button type="button" class="tb-btn primary" id="dsh-save">保存更改</button>
+    return `<div class="set-sticky-foot set-dirty-bar" id="dsh-foot" hidden>
       <span id="dsh-dirty" class="set-dirty-badge" hidden></span>
       <span class="set-note set-inline-status-msg" id="dsh-save-state" role="status"></span>
+      <div class="set-dirty-actions">
+        <button type="button" class="tb-btn set-ghost-btn" id="dsh-discard" hidden>放弃更改</button>
+        <button type="button" class="tb-btn primary" id="dsh-save">保存更改</button>
+      </div>
     </div>`;
   }
 
@@ -528,7 +537,7 @@ window.DshSettings = (() => {
     const primary = fields.filter(f => !f.advanced);
     const advanced = fields.filter(f => f.advanced);
     let html = `<div class="set-group" data-dsh-ns="${esc(view.ns)}">
-      <div class="dsh-group-head"><h3 class="set-group-title">${esc(meta.label)}</h3>${meta.desc ? `<p class="dsh-group-desc">${esc(meta.desc)}</p>` : ''}</div>
+      <div class="set-group-head"><h3 class="set-group-title">${esc(meta.label)}</h3></div>
       <div class="set-card">`;
     if (primary.length) html += primary.map(f => fieldHtml(f, view)).join('');
     else if (!advanced.length) html += '';
@@ -572,7 +581,7 @@ window.DshSettings = (() => {
       </div>`;
     }).join('');
     return `<div class="set-group" data-dsh-cred-card>
-      <div class="dsh-group-head"><h3 class="set-group-title">API Key 与凭据</h3><p class="dsh-group-desc">密钥保存在 DSH 凭据库中，只写不回读；这里只显示是否已配置与来源。</p></div>
+      <div class="set-group-head"><h3 class="set-group-title">API Key 与凭据</h3><span class="set-group-note">只写不回读</span></div>
       <div class="set-card">${rows}</div>
     </div>`;
   }
@@ -582,12 +591,14 @@ window.DshSettings = (() => {
     const writable = d.settings?.writable === true;
     const nsCount = d.settings?.namespaces?.length || 0;
     const fieldCount = (d.settings?.namespaces || []).reduce((sum, view) => sum + buildFields(view, CATALOG[view.ns] || {}).length, 0);
-    return `<div class="set-group"><div class="set-card"><div class="set-card-pad">
-      <div class="set-inline-status"><span class="set-dot ${writable ? '' : 'warn'}"></span><span><b>DeepSeek Harness${d.version ? ' ' + esc(d.version) : ''}</b><span class="dim"> · profile：${esc(d.profile || 'desktop')} · ${nsCount} 个配置分组 / ${fieldCount} 个字段</span></span></div>
-      <div class="set-note">与 DSH 桌面端设置页同源，直接读写宿主配置文档；保存后即时生效。${writable ? '' : ' 当前宿主配置为只读，无法保存。'}</div>
-      <div class="dsh-tools-row">
-        <button type="button" class="tb-btn set-btn-sm" data-dsh-refresh>刷新</button>
-        ${d.settings?.hasDocument ? '<button type="button" class="tb-btn set-btn-sm" data-dsh-open-doc>打开配置文件</button>' : ''}
+    return `<div class="set-group"><div class="set-card"><div class="set-item dsh-status-row">
+      <div class="set-item-copy">
+        <div class="set-inline-status"><span class="set-dot ${writable ? '' : 'warn'}"></span><span><b>DeepSeek Harness${d.version ? ' ' + esc(d.version) : ''}</b><span class="dim"> · ${esc(d.profile || 'desktop')} · ${nsCount} 组 / ${fieldCount} 项</span></span></div>
+        ${writable ? '' : '<div class="set-toggle-note">当前宿主配置为只读，无法保存</div>'}
+      </div>
+      <div class="set-item-ctrl">
+        <button type="button" class="tb-btn set-ghost-btn set-btn-sm" data-dsh-refresh>刷新</button>
+        ${d.settings?.hasDocument ? '<button type="button" class="tb-btn set-ghost-btn set-btn-sm" data-dsh-open-doc>打开配置文件</button>' : ''}
       </div>
     </div></div></div>`;
   }
@@ -642,11 +653,11 @@ window.DshSettings = (() => {
     const total = (d.plugins || []).length, onCount = (d.plugins || []).filter(row => row.enabled).length;
     return `${msg}
       <div class="set-group">
-        <div class="dsh-group-head"><h3 class="set-group-title">配置包（${bundles.length}）</h3><p class="dsh-group-desc">启停整组 DSH 插件包，立即生效并写回 profile。标记「DSH 运行必需」的配置包不可停用。</p></div>
+        <div class="set-group-head"><h3 class="set-group-title">配置包</h3><span class="set-group-note">${bundles.length}</span></div>
         <div class="set-card">${bundles.length ? bundles.map(row => pluginRowHtml(row, 'bundle')).join('') : '<div class="dsh-empty">没有匹配的配置包</div>'}</div>
       </div>
       <div class="set-group">
-        <div class="dsh-group-head"><h3 class="set-group-title">插件（${plugins.length} / ${total} · 已启用 ${onCount}）</h3><p class="dsh-group-desc">单个插件的启停，改动立即生效并写回 DSH profile；MyIDE 连接器与 DSH 配置服务本身不在可停用范围内。</p></div>
+        <div class="set-group-head"><h3 class="set-group-title">插件</h3><span class="set-group-note">已启用 ${onCount}/${total}</span></div>
         <div class="set-card">${plugins.length ? plugins.map(row => pluginRowHtml(row, 'plugin')).join('') : '<div class="dsh-empty">没有匹配的插件</div>'}</div>
       </div>`;
   }
@@ -657,8 +668,14 @@ window.DshSettings = (() => {
     return SECTIONS.map(s => {
       const active = !state.query && state.section === s.id;
       const count = s.id === 'plugins' ? (state.data?.plugins?.length || 0) : (counts[s.id] || 0);
-      return `<button type="button" role="tab" class="dsh-tab${active ? ' active' : ''}" data-dsh-tab="${s.id}" aria-selected="${active}">${esc(s.name)}${count ? `<span class="dsh-tab-count">${count}</span>` : ''}</button>`;
+      return `<button type="button" role="tab" class="dsh-tab set-mod-tab${active ? ' active' : ''}" data-dsh-tab="${s.id}" aria-selected="${active}">${esc(s.name)}${count ? `<span class="dsh-tab-count">${count}</span>` : ''}</button>`;
     }).join('');
+  }
+
+  function syncTabsOverflow(el) {
+    if (!el) return;
+    const moreRight = el.scrollWidth > el.clientWidth + 2 && (el.scrollLeft + el.clientWidth) < (el.scrollWidth - 2);
+    el.dataset.overflowRight = String(moreRight);
   }
 
   function paintBody(keepScroll = true) {
@@ -696,13 +713,96 @@ window.DshSettings = (() => {
 
   function buildShell() {
     const list = hooks.list;
-    list.innerHTML = `
-      <div class="set-search-wrap dsh-search-wrap">
-        <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9M10.5 10.5L14 14"/></svg>
-        <input id="dsh-search" type="text" placeholder="搜索全部 DSH 配置项（中文名或英文键）…" value="${esc(state.query)}" aria-label="搜索 DSH 配置项" spellcheck="false">
-      </div>
-      <div class="dsh-tabs" role="tablist" aria-label="DSH 配置分组">${tabsHtml()}</div>
-      <div id="dsh-body"></div>`;
+    const box = hooks.box;
+    const scroll = box?.querySelector('#set-scroll');
+    const headOps = box?.querySelector('#set-head-ops');
+    const resetAllBtn = box?.querySelector('#set-reset-all');
+
+    // 清理旧的固定工具条与搜索框
+    box?.querySelector('#set-dsh-toolbar')?.remove();
+    box?.querySelector('#dsh-search-wrap')?.remove();
+
+    // 1) 页内搜索框：优先放入页头右侧 #set-head-ops，退回工具栏
+    const searchWrap = document.createElement('div');
+    searchWrap.id = 'dsh-search-wrap';
+    searchWrap.className = 'set-inline-search dsh-search-wrap';
+    searchWrap.innerHTML = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9M10.5 10.5L14 14"/></svg>
+      <input id="dsh-search" type="text" placeholder="搜索 DSH 配置…" value="${esc(state.query)}" aria-label="搜索 DSH 配置项" autocomplete="off" spellcheck="false">
+      <button type="button" id="dsh-search-clear" class="set-keys-clear" aria-label="清空搜索" ${state.query ? '' : 'hidden'}>×</button>`;
+    const searchInput = searchWrap.querySelector('#dsh-search');
+    const searchClear = searchWrap.querySelector('#dsh-search-clear');
+    const syncSearchClear = () => { if (searchClear) searchClear.hidden = !searchInput.value; };
+    searchInput.addEventListener('input', () => {
+      state.query = searchInput.value;
+      syncSearchClear();
+      updateTabs();
+      paintBody();
+    });
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && searchInput.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        searchInput.value = '';
+        state.query = '';
+        syncSearchClear();
+        updateTabs();
+        paintBody();
+      }
+    });
+    searchClear.onclick = () => {
+      searchInput.value = '';
+      state.query = '';
+      syncSearchClear();
+      updateTabs();
+      paintBody();
+      searchInput.focus({ preventScroll: true });
+    };
+
+    // 2) 顶部 5 分区标签条：固定于 #set-scroll 外部（.set-sub-toolbar），支持滚轮横滑
+    const toolbar = document.createElement('div');
+    toolbar.id = 'set-dsh-toolbar';
+    toolbar.className = 'set-sub-toolbar dsh-toolbar';
+    const inner = document.createElement('div');
+    inner.className = 'set-sub-toolbar-inner';
+    const tabsEl = document.createElement('div');
+    tabsEl.className = 'dsh-tabs set-mod-tabs';
+    tabsEl.setAttribute('role', 'tablist');
+    tabsEl.setAttribute('aria-label', 'DSH 配置分组');
+    tabsEl.innerHTML = tabsHtml();
+    tabsEl.addEventListener('wheel', (e) => {
+      if (tabsEl.scrollWidth <= tabsEl.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        tabsEl.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+    tabsEl.addEventListener('scroll', () => syncTabsOverflow(tabsEl), { passive: true });
+    tabsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest?.('button[data-dsh-tab]');
+      if (!btn) return;
+      state.section = btn.dataset.dshTab;
+      state.query = '';
+      searchInput.value = '';
+      syncSearchClear();
+      updateTabs();
+      paintBody(false);
+      if (scroll) scroll.scrollTop = 0;
+    });
+    inner.appendChild(tabsEl);
+
+    if (headOps) {
+      if (resetAllBtn && headOps.contains(resetAllBtn)) headOps.insertBefore(searchWrap, resetAllBtn);
+      else headOps.appendChild(searchWrap);
+    } else {
+      inner.appendChild(searchWrap);
+    }
+    toolbar.appendChild(inner);
+    if (scroll?.parentElement) scroll.parentElement.insertBefore(toolbar, scroll);
+    else list.parentElement?.insertBefore(toolbar, list);
+
+    list.innerHTML = '<div id="dsh-body"></div>';
+    syncTabsOverflow(tabsEl);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => syncTabsOverflow(tabsEl));
     bindEvents();
   }
 
@@ -809,7 +909,7 @@ window.DshSettings = (() => {
     } catch (error) { failure = '保存失败：' + (error?.message || error); }
     state.busy = false;
     if (failure) { state.status = { text: failure, tone: 'err' }; paintBody(); }
-    else { state.status = { text: `已保存 ${saved} 个配置分组`, tone: 'ok' }; paintBody(); scheduleStatusClear(state.status.text); }
+    else { state.status = { text: `已保存 ${saved} 个配置分组`, tone: 'ok' }; hooks?.flashSaved?.('已保存'); paintBody(); scheduleStatusClear(state.status.text); }
   }
 
   function scheduleStatusClear(text) {
@@ -843,7 +943,11 @@ window.DshSettings = (() => {
   }
 
   function updateTabs() {
-    const el = hooks?.list?.querySelector('.dsh-tabs'); if (el) el.innerHTML = tabsHtml();
+    const el = (hooks?.box || hooks?.list)?.querySelector('.dsh-tabs');
+    if (el) {
+      el.innerHTML = tabsHtml();
+      syncTabsOverflow(el);
+    }
   }
 
   async function togglePlugin(el) {
@@ -938,6 +1042,12 @@ window.DshSettings = (() => {
       return;
     }
     if (t.id === 'dsh-save') { await save(); return; }
+    if (t.id === 'dsh-discard') {
+      state.drafts.clear(); state.texts.clear(); state.invalid.clear();
+      state.status = { text: '', tone: '' };
+      paintBody();
+      return;
+    }
     if (t.dataset.dshReset) {
       const f = state.fieldIndex.get(t.dataset.dshReset); if (!f) return;
       const view = nsView(f.ns); if (!view) return;
@@ -997,11 +1107,17 @@ window.DshSettings = (() => {
   async function render(h) {
     hooks = h;
     if (lastBox !== h.box) { lastBox = h.box; resetState(); }
+    if (h.section && SECTIONS.some(s => s.id === h.section)) {
+      state.section = h.section;
+      state.query = '';
+    }
     h.setTitle('DSH 配置');
     h.setSub('');
     h.setHint('');
     document.getElementById('set-reset-all')?.classList.add('hidden');
     if (!api()?.dshSettingsDescribe) {
+      h.box?.querySelector('#set-dsh-toolbar')?.remove();
+      h.box?.querySelector('#dsh-search-wrap')?.remove();
       h.list.innerHTML = '<div class="dsh-empty">当前 MyIDE 版本不支持 DSH 配置，请更新后重试。</div>';
       return;
     }

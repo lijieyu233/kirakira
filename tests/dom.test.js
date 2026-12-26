@@ -6534,7 +6534,7 @@ assert_(panel, 'CM6 搜索面板出现');
       assert_(activeCat() && activeCat().dataset.cat === 'editor', '↓ 切到编辑器分类');
       key(dom, 'ArrowDown');
       await tick();
-      assert_(activeCat() && activeCat().dataset.cat === 'git', '↓ 切到 Git 分类');
+      assert_(activeCat() && activeCat().dataset.cat === 'ai', '↓ 切到 AI 助手分类');
       key(dom, 'ArrowUp');
       await tick();
       assert_(activeCat() && activeCat().dataset.cat === 'editor', '↑ 切回编辑器分类');
