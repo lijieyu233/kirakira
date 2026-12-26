@@ -2020,12 +2020,28 @@ function createService(options = {}) {
     const info = await identity(context); await store.load();
     const storeKey = resolveStoreKey(info);
     if (typeof title !== 'string' || !title.trim() || title.length > 300) throw error('Antigravity 本地会话名称无效', 'AGY_INPUT');
-    await store.transaction(data => { const record = data.sessions[storeKey]; assertRecord(record, info, context); record.localTitle = title.trim(); }); return { ok: true, localOnly: true };
+    await store.transaction(data => {
+      if (!data.sessions[storeKey] && opaqueId(context.nativeSessionId)) {
+        data.sessions[storeKey] = { id: context.nativeSessionId, projectId: info.projectId, cwd: info.cwd, external: true, updatedAt: Date.now() };
+      }
+      const record = data.sessions[storeKey];
+      assertRecord(record, info, context);
+      record.localTitle = title.trim();
+    });
+    return { ok: true, localOnly: true };
   }
   async function setHistoryArchived(cfg, context, archived) {
     const info = await identity(context); await store.load();
     const storeKey = resolveStoreKey(info);
-    await store.transaction(data => { const record = data.sessions[storeKey]; assertRecord(record, info, context); record.localArchived = archived === true; }); return { ok: true, localOnly: true };
+    await store.transaction(data => {
+      if (!data.sessions[storeKey] && opaqueId(context.nativeSessionId)) {
+        data.sessions[storeKey] = { id: context.nativeSessionId, projectId: info.projectId, cwd: info.cwd, external: true, updatedAt: Date.now() };
+      }
+      const record = data.sessions[storeKey];
+      assertRecord(record, info, context);
+      record.localArchived = archived === true;
+    });
+    return { ok: true, localOnly: true };
   }
   async function dispose() {
     disposed = true;

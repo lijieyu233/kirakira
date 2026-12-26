@@ -104,6 +104,29 @@ function createIpc({ ipcMain, service, sender, readView, assertRun, openApproval
     };
   }
 
+  async function historyTarget(event, cfg, target) {
+    if (cfg?.engine && cfg.engine !== ENGINE) throw reject('INVALID_ANTIGRAVITY_TARGET', 'Antigravity 执行模式不一致');
+    const requested = target && typeof target === 'object' ? target : {};
+    const view = await readView(event);
+    if (!view?.page || view.engine !== ENGINE) {
+      throw reject('INVALID_ANTIGRAVITY_TARGET', 'Antigravity 会话视图已变化');
+    }
+    const targetRoot = requested.rootId || view.rootId;
+    const root = await workspaceDirectory(targetRoot);
+    const projectId = identifier(requested.projectId || root, '项目标识无效');
+    const sessionId = identifier(requested.sessionId || view.sessionId, '会话标识无效');
+    const nativeSessionId = requested.nativeSessionId;
+    return {
+      engine: ENGINE,
+      rootId: targetRoot,
+      workspaceRoot: root,
+      projectId,
+      page: { id: 'project', projectContext: true, projectId },
+      sessionId,
+      ...(nativeSessionId === undefined ? {} : { nativeSessionId: identifier(nativeSessionId, '原生会话标识无效') }),
+    };
+  }
+
   function register(name, fn) {
     ipcMain.handle('ai:antigravity-' + name, async (event, ...args) => {
       try {
@@ -170,20 +193,12 @@ function createIpc({ ipcMain, service, sender, readView, assertRun, openApproval
     });
   });
   register('rename', async (event, cfg, target, title) => {
-    const context = await currentTarget(event, cfg, target);
-    const nativeSessionId = target?.nativeSessionId;
-    return service.renameHistory(cfg, {
-      ...context,
-      ...(nativeSessionId === undefined ? {} : { nativeSessionId: identifier(nativeSessionId, '原生会话标识无效') }),
-    }, title);
+    const context = await historyTarget(event, cfg, target);
+    return service.renameHistory(cfg, context, title);
   });
   register('archive', async (event, cfg, target, archived) => {
-    const context = await currentTarget(event, cfg, target);
-    const nativeSessionId = target?.nativeSessionId;
-    return service.setHistoryArchived(cfg, {
-      ...context,
-      ...(nativeSessionId === undefined ? {} : { nativeSessionId: identifier(nativeSessionId, '原生会话标识无效') }),
-    }, archived === true);
+    const context = await historyTarget(event, cfg, target);
+    return service.setHistoryArchived(cfg, context, archived === true);
   });
   register('queue', async (event, cfg, target) => service.changeInput(
     cfg, await currentTarget(event, cfg, target), { kind: 'list' }

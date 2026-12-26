@@ -77,6 +77,21 @@ process.stdin.on('end', () => {
 `;
 }
 
+function sanitizeWinCmdText(s) {
+  return String(s).replace(/\0/g, '').replace(/[\r\n]+/g, ' ');
+}
+
+function escapeWinCmdMeta(s) {
+  return String(s).replace(/([()[\]%!^"`<>&|;, *?])/g, '^$1');
+}
+
+function escapeWinCmdArg(arg) {
+  let s = sanitizeWinCmdText(arg);
+  s = s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1');
+  s = '"' + s + '"';
+  return escapeWinCmdMeta(escapeWinCmdMeta(s));
+}
+
 function buildSidecarLauncherScript(fallbackDataDir) {
   return `'use strict';
 // MyIDE official Antigravity Sidecar launcher.
@@ -143,16 +158,11 @@ async function createViaLsApi(req) {
   return { ok: true, via: 'conversation_service', conversationId: id };
 }
 
-function escapeWinCmdMeta(s) {
-  return String(s).replace(/([()\\][%!^"\`<>&|;, *?])/g, '^$1');
-}
+${sanitizeWinCmdText.toString()}
 
-function escapeWinCmdArg(arg) {
-  let s = String(arg).replace(/\\0/g, '').replace(/[\\r\\n]+/g, ' ');
-  s = s.replace(/(\\\\*)\\"/g, '$1$1\\\\"').replace(/(\\\\*)$/, '$1$1');
-  s = '"' + s + '"';
-  return escapeWinCmdMeta(escapeWinCmdMeta(s));
-}
+${escapeWinCmdMeta.toString()}
+
+${escapeWinCmdArg.toString()}
 
 function resolveWinAgentApi() {
   const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
@@ -191,7 +201,7 @@ function createViaAgentApi(req) {
           execFile(resolved.bin, args, { windowsHide: true, timeout: 15000, maxBuffer: 512 * 1024 }, onDone);
           return;
         }
-        const safeBin = resolved.bin.replace(/\\0/g, '').replace(/[\\r\\n]+/g, ' ');
+        const safeBin = sanitizeWinCmdText(resolved.bin);
         const cmdLine = escapeWinCmdMeta('"' + safeBin + '"') + ' ' + args.map(escapeWinCmdArg).join(' ');
         execFile(
           process.env.ComSpec || 'cmd.exe',
@@ -520,6 +530,10 @@ module.exports = {
   SIDECAR_KEY,
   REMOTE_CONTROL_URL,
   bridgePaths,
+  sanitizeWinCmdText,
+  escapeWinCmdMeta,
+  escapeWinCmdArg,
+  buildSidecarLauncherScript,
   install,
   uninstall,
   status,

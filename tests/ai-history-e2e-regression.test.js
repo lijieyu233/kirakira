@@ -513,8 +513,277 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
     assert.ok(panelSource.includes("const stdArchived = !b && standardSelectedSessionArchived();"), 'renderSendButton 应联动 standardSelectedSessionArchived');
   });
 
+  // 6. Audit Remediation Regressions (d389e45 follow-up)
+  await test('P0-1 AGY Desktop bridge: Windows cmd.exe 转义不破坏 r/n 参数并完整防注入', () => {
+    const vm = require('node:vm');
+    const cp = require('node:child_process');
+    const bridge = require('../src/main/antigravity/antigravity-desktop-bridge');
+    assert.equal(typeof bridge.escapeWinCmdArg, 'function');
+    assert.equal(typeof bridge.buildSidecarLauncherScript, 'function');
+
+    const emitted = bridge.buildSidecarLauncherScript('C:/tmp');
+    const ctx = {};
+    const s1 = emitted.indexOf('function sanitizeWinCmdText');
+    const s2 = emitted.indexOf('function resolveWinAgentApi');
+    assert.ok(s1 >= 0 && s2 > s1, '生成的 sidecar 脚本应包含独立转义函数');
+    vm.runInNewContext(emitted.slice(s1, s2), ctx);
+
+    const escaped = ctx.escapeWinCmdArg('new-conversation');
+    assert.ok(escaped.includes('new-conversation'), '不得破坏小写 r/n 字符，实际：' + escaped);
+    assert.ok(!escaped.includes(' ew-co'), '不得把 n/r 替换为占位空格');
+
+    const inj = ctx.escapeWinCmdArg('hello & calc.exe | whoami %PATH% "q"');
+    assert.ok(inj.includes('^&') && inj.includes('^|') && inj.includes('^%'), '元字符 & | % 必须经过 ^ 转义，实际：' + inj);
+
+    if (process.platform === 'win32') {
+      const tmp = makeTmp('kk-bat-reg-');
+      try {
+        const echoJs = path.join(tmp, 'echo.js');
+        const bat = path.join(tmp, 'agentapi.bat');
+        fs.writeFileSync(echoJs, 'console.log(JSON.stringify(process.argv.slice(2)));', 'utf8');
+        fs.writeFileSync(bat, '@echo off\r\nnode "' + echoJs + '" %*\r\n', 'utf8');
+        const testArgs = ['new-conversation', '--title=hello & calc.exe | whoami', '--', 'test %PATH% "quoted" 中文 & echo PWNED'];
+        const cmdLine = ctx.escapeWinCmdMeta('"' + ctx.sanitizeWinCmdText(bat) + '"') + ' ' + testArgs.map(ctx.escapeWinCmdArg).join(' ');
+        const stdout = cp.execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + cmdLine + '"'], { windowsVerbatimArguments: true, encoding: 'utf8' });
+        assert.deepEqual(JSON.parse(stdout.trim()), testArgs);
+      } finally {
+        rmTmp(tmp);
+      }
+    }
+  });
+
+  await test('P0-2 AGY CLI IPC: rename/archive 校验来源并允许非当前/跨工程目标', async () => {
+    const { createIpc } = require('../src/main/antigravity/antigravity-ipc');
+    const handlers = new Map();
+    const calls = [];
+    const projA = makeTmp('kk-agy-a-');
+    const projB = makeTmp('kk-agy-b-');
+    try {
+      const ipc = createIpc({
+        ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), removeHandler: () => {} },
+        sender: event => { if (!event?.trusted) throw new Error('来源无效'); },
+        readView: async () => ({ engine: 'antigravity', rootId: projA, sessionId: 'sess-current', projectId: projA, page: { id: 'project', projectContext: true } }),
+        service: {
+          renameHistory: async (cfg, ctx, title) => { calls.push({ op: 'rename', cfg, ctx, title }); return { ok: true }; },
+          setHistoryArchived: async (cfg, ctx, archived) => { calls.push({ op: 'archive', cfg, ctx, archived }); return { ok: true }; },
+        },
+      });
+      const realProjB = await fs.promises.realpath(projB);
+      const r1 = await handlers.get('ai:antigravity-rename')({ trusted: false }, { engine: 'antigravity' }, { sessionId: 'sess-b', rootId: projB, nativeSessionId: 'nat-b' }, '新名');
+      assert.equal(r1.ok, false);
+      const r2 = await handlers.get('ai:antigravity-rename')({ trusted: true }, { engine: 'antigravity' }, { sessionId: 'sess-b', rootId: projB, projectId: projB, nativeSessionId: 'nat-b' }, '新名');
+      assert.equal(r2.ok, true);
+      assert.equal(calls[0].ctx.sessionId, 'sess-b');
+      assert.equal(calls[0].ctx.workspaceRoot, realProjB);
+      assert.equal(calls[0].ctx.nativeSessionId, 'nat-b');
+      assert.equal(calls[0].title, '新名');
+
+      const r3 = await handlers.get('ai:antigravity-archive')({ trusted: true }, { engine: 'antigravity' }, { sessionId: 'sess-b', rootId: projB, projectId: projB, nativeSessionId: 'nat-b' }, true);
+      assert.equal(r3.ok, true);
+      assert.equal(calls[1].archived, true);
+      ipc?.dispose?.();
+    } finally {
+      rmTmp(projA);
+      rmTmp(projB);
+    }
+  });
+
+  await test('P0-2 Renderer: AGY CLI 重命名与归档传 3 参，失败不静默落盘', async () => {
+    const renameCalls = [];
+    const archiveCalls = [];
+    let archiveMode = 'fail';
+    const { w, state } = createMinimalPanelDom(ls => {
+      ls.setItem('myide-ai-cfg', JSON.stringify({ engine: 'antigravity' }));
+      ls.setItem('myide-ai-sessions:C:/work/dev-proj:antigravity', JSON.stringify([
+        { id: 'agy-local-1', nativeSessionId: 'nat-1', title: '旧标题', rootDir: 'C:/work/dev-proj', archived: false, ts: Date.now(), msgs: [] },
+      ]));
+    }, {
+      ai: {
+        antigravityConnect: async () => ({ ok: true, configOptions: [], availableCommands: [] }),
+        antigravityStatus: async () => ({ ok: true, installed: true }),
+        antigravitySessions: async () => ({ ok: true, items: [{ id: 'agy-local-1', nativeSessionId: 'nat-1', title: '旧标题', rootDir: 'C:/work/dev-proj', archived: false, ts: Date.now() }], projects: [] }),
+        antigravityRename: async (...args) => { renameCalls.push(args); return { ok: true }; },
+        antigravityArchive: async (...args) => { archiveCalls.push(args); return archiveMode === 'ok' ? { ok: true } : { ok: false, error: '后端拒绝' }; },
+      },
+    });
+    await tick();
+    w.document.getElementById('ai-history').click();
+    await until(() => Boolean(w.document.querySelector('.ai-history-pop')), 1500);
+    const moreBtn = w.document.querySelector('.ai-history-pop [data-pop-act="more"]');
+    assert.ok(moreBtn, '历史弹层应渲染更多操作按钮');
+    moreBtn.click();
+    await until(() => Boolean(w.document.querySelector('.ai-history-ctx-menu')), 1500);
+    const archMenuBtn = [...w.document.querySelectorAll('.ai-history-ctx-menu button')].find(b => b.textContent.trim().includes('归档'));
+    assert.ok(archMenuBtn, '右键菜单应含归档项');
+    archMenuBtn.click();
+    await until(() => archiveCalls.length === 1, 1500);
+    assert.equal(archiveCalls[0].length, 3, 'antigravityArchive 必须传 3 个参数');
+    assert.equal(archiveCalls[0][1].nativeSessionId, 'nat-1');
+    assert.equal(archiveCalls[0][2], true);
+    await tick();
+    assert.ok(state.toasts.some(t => t.type === 'err' && t.msg.includes('后端拒绝')), '失败应向用户弹错误 toast');
+    const savedAfterFail = JSON.parse(w.localStorage.getItem('myide-ai-sessions:C:/work/dev-proj:antigravity'));
+    assert.equal(savedAfterFail[0].archived, false, '后端失败时不得篡改 localStorage archived');
+
+    // 再验证所有 AGY 调用点均通过 persistAntigravityHistoryMeta 走 3 参契约
+    const bad2Arg = panelSource.match(/antigravity(?:Rename|Archive)\(\s*nativeId\s*,/g);
+    assert.equal(bad2Arg, null, '不得残留 2 参数 antigravityRename/antigravityArchive 调用');
+    assert.ok(renameCalls.length === 0 || renameCalls[0].length === 3);
+  });
+
+  await test('P1-3 Standard: 编辑历史消息后重发传 continueHistory:false，后端截断旧上下文', async () => {
+    const runCalls = [];
+    const { w } = createMinimalPanelDom(ls => {
+      ls.setItem('myide-ai-cfg', JSON.stringify({ engine: 'standard', baseUrl: 'https://example.invalid', model: 'gpt-4o-mini', apiKey: 'k' }));
+      ls.setItem('myide-ai-sessions:C:/work/dev-proj', JSON.stringify([
+        {
+          id: 'sess-edit',
+          title: '编辑重发测试',
+          ts: Date.now(),
+          msgs: [
+            { role: 'user', content: '第一句原始问题', _text: '第一句原始问题' },
+            { role: 'assistant', content: '旧回答' },
+          ],
+        },
+      ]));
+      ls.setItem('myide-ai-sessions:C:/work/dev-proj:active', 'sess-edit');
+    }, {
+      standard: {
+        run: async payload => { runCalls.push(payload); return { ok: true }; },
+      },
+    });
+    w.AiPanel.onProjectChange(true);
+    await tick();
+    const editBtn = w.document.querySelector('#ai-msgs .ai-msg.ai-user button[aria-label="编辑并重发"]');
+    assert.ok(editBtn, '应渲染编辑并重发按钮');
+    editBtn.click();
+    const input = w.document.getElementById('ai-input');
+    input.value = '改写后的问题';
+    w.document.getElementById('ai-send').click();
+    await until(() => runCalls.length === 1, 1500);
+    assert.equal(runCalls[0].continueHistory, false, '编辑重发必须传 continueHistory: false');
+
+    // 验证后端 runtime 在 continueHistory: false 时真正丢弃旧上下文
+    const dir = makeTmp('kk-std-reset-');
+    try {
+      const store = createStandardSessionStore({ baseDir: dir });
+      const emitted = [];
+      let seenMessages = null;
+      const runtime = createStandardAgentRuntime({
+        sessionStore: store,
+        emitEvent: ev => emitted.push(ev),
+        aiService: {
+          chatStream: async (_cfg, messages) => {
+            seenMessages = messages;
+            return { ok: true, status: 'completed', complete: true, text: 'ok', finishReason: 'stop', toolCalls: [], usage: { prompt_tokens: 5, completion_tokens: 2 } };
+          },
+        },
+      });
+      await runtime.startRun({
+        sessionId: 'sess-edit-rt',
+        projectRoot: '',
+        prompt: '旧历史问题',
+        cfg: { baseUrl: 'https://example.invalid', model: 'gpt-4o-mini', apiKey: 'k' },
+      });
+      await until(() => emitted.filter(e => e.type === 'run_end').length >= 1);
+      await runtime.startRun({
+        sessionId: 'sess-edit-rt',
+        projectRoot: '',
+        prompt: '改写后的问题',
+        continueHistory: false,
+        messages: [],
+        cfg: { baseUrl: 'https://example.invalid', model: 'gpt-4o-mini', apiKey: 'k' },
+      });
+      await until(() => emitted.filter(e => e.type === 'run_end').length >= 2);
+      assert.ok(!seenMessages.some(m => typeof m.content === 'string' && m.content.includes('旧历史问题')), 'continueHistory:false 必须丢弃后端旧上下文');
+    } finally {
+      rmTmp(dir);
+    }
+  });
+
+  await test('P1-4 作用域守卫: 阅读空间归档禁发、同目录开发会话不被错写入 :reader:、DSH config 守卫顺序正确', async () => {
+    const diskSaves = [];
+    let runCalls = 0;
+    const { w, state } = createMinimalPanelDom(ls => {
+      ls.setItem('myide-ai-cfg', JSON.stringify({ engine: 'standard', baseUrl: 'https://example.invalid', model: 'gpt-4o-mini', apiKey: 'k' }));
+      ls.setItem('myide-ai-sessions:C:/work/dev-proj:reader:book-1:standard', JSON.stringify([
+        { id: 'r-arch-1', title: '已归档阅读会话', archived: true, ts: Date.now(), msgs: [{ role: 'user', content: 'hi' }] },
+      ]));
+      ls.setItem('myide-ai-sessions:C:/work/dev-proj:reader:book-1:standard:active', 'r-arch-1');
+      ls.setItem('myide-ai-sessions:C:/work/dev-proj', JSON.stringify([
+        { id: 'dev-same-root', title: '开发会话', archived: false, ts: Date.now(), msgs: [{ role: 'user', content: 'dev msg' }] },
+      ]));
+    }, {
+      standard: {
+        sessions: {
+          list: async () => ({ ok: true, sessions: [] }),
+          listAll: async () => ({ ok: true, sessions: [] }),
+          get: async (_root, id) => ({ ok: true, session: { id, title: '开发会话', msgs: [{ role: 'user', content: 'dev msg' }] } }),
+          save: async (root, rec) => { diskSaves.push({ root, rec }); return { ok: true }; },
+          delete: async () => ({ ok: true }),
+        },
+        run: async () => { runCalls++; return { ok: true }; },
+      },
+    });
+    state.spaceMode = 'bookshelf';
+    state.bookId = 'book-1';
+    w.AiPanel.onProjectChange(true);
+    await tick();
+    // 通过真实 UI 打开已归档的阅读空间会话（auto-restore 本就跳过已归档会话）
+    w.document.getElementById('ai-history').click();
+    await until(() => Boolean(w.document.querySelector('.ai-history-pop')), 1500);
+    const popMenuBtn = w.document.querySelector('.ai-history-pop [data-pop-menu]')
+      || w.document.querySelector('.ai-history-pop .ai-history-pop-menu-btn')
+      || [...w.document.querySelectorAll('.ai-history-pop button')].find(b => b.getAttribute('aria-label')?.includes('更多') || b.title?.includes('筛选') || b.title?.includes('选项') || b.title?.includes('菜单'));
+    assert.ok(popMenuBtn, '弹层顶部应有菜单按钮');
+    popMenuBtn.click();
+    await until(() => Boolean(w.document.querySelector('.ai-history-ctx-menu')), 1500);
+    const showArchBtn = [...w.document.querySelectorAll('.ai-history-ctx-menu button')].find(b => b.textContent.trim().includes('已归档会话'));
+    assert.ok(showArchBtn, '菜单应含已归档会话切换项');
+    showArchBtn.click();
+    await until(() => w.document.querySelector('.ai-history-pop')?.textContent.includes('已归档阅读会话'), 1500);
+    const archRowOpen = [...w.document.querySelectorAll('.ai-history-pop .ai-history-pop-row')].find(r => r.textContent.includes('已归档阅读会话')).querySelector('.ai-history-pop-open');
+    archRowOpen.click();
+    await until(() => w.AiPanel.aiState().activeSession === 'r-arch-1' || w.document.getElementById('ai-send').disabled === true, 1500);
+    const input = w.document.getElementById('ai-input');
+    input.value = '尝试向已归档阅读会话发送';
+    w.document.getElementById('ai-send').click();
+    await tick();
+    assert.equal(runCalls, 0, '已归档阅读空间会话不得允许发送');
+    assert.equal(w.document.getElementById('ai-send').disabled, true, '已归档阅读空间会话发送按钮应禁用');
+
+    // 在阅读空间操作同 rootDir 的非阅读开发会话，必须写回开发键并调用磁盘 save，不能错写入 :reader:
+    w.document.getElementById('ai-history').click();
+    await until(() => Boolean(w.document.querySelector('.ai-history-pop')), 1500);
+    const allTab = [...w.document.querySelectorAll('.ai-history-pop button')].find(b => b.textContent.trim().startsWith('全部'));
+    assert.ok(allTab, '应有全部标签');
+    allTab.click();
+    await tick();
+    const devRow = [...w.document.querySelectorAll('.ai-history-pop .ai-history-pop-row')].find(r => r.textContent.includes('开发会话'));
+    assert.ok(devRow, '全部视图应显示开发会话');
+    devRow.querySelector('[data-pop-act="more"]').click();
+    await until(() => Boolean(w.document.querySelector('.ai-history-ctx-menu')), 1500);
+    const archBtn = [...w.document.querySelectorAll('.ai-history-ctx-menu button')].find(b => b.textContent.trim().includes('归档'));
+    archBtn.click();
+    await until(() => diskSaves.length >= 1, 1500);
+    const devSaved = JSON.parse(w.localStorage.getItem('myide-ai-sessions:C:/work/dev-proj'));
+    const readerSaved = JSON.parse(w.localStorage.getItem('myide-ai-sessions:C:/work/dev-proj:reader:book-1:standard'));
+    assert.equal(devSaved[0].archived, true, '开发会话应归档在开发键');
+    assert.ok(!readerSaved.some(x => x.id === 'dev-same-root'), '开发会话不得错写入 :reader: 键');
+
+    // DSH config 事件作用域守卫必须在读写 hostId 前执行
+    const dshFnIdx = panelSource.indexOf('async function handleDshEventCurrent(');
+    const cfgBlockIdx = panelSource.indexOf("if(event.type==='config'){", dshFnIdx);
+    const cfgBlock = panelSource.slice(cfgBlockIdx, cfgBlockIdx + 900);
+    const guardPos = cfgBlock.indexOf('if(backgroundView||getConfig().engine!==run.engine)return;');
+    const savePos = cfgBlock.indexOf('saveSessions(');
+    assert.ok(guardPos > 0 && savePos > guardPos, 'DSH config 事件必须在 backgroundView/engine 守卫之后才落盘 hostId');
+    assert.ok(cfgBlock.includes('const runScope = loadedSessionKey || sessKey();'), 'DSH config 落盘必须显式绑定 runScope');
+  });
+
   console.log('ai-history-e2e-regression: ' + passed + ' passed, 0 failed');
   allDone = true;
+  process.exit(0);
 })().catch(err => {
   console.error(err);
   process.exit(1);
