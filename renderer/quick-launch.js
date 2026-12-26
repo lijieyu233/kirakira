@@ -326,19 +326,38 @@ const QuickLaunch = (() => {
     const keys = new Map((window.Shortcuts?.bindings() || []).map(b => [b.id, b.effectiveCombos]));
     const panelKeys = keys.get('tool-quick-launch') || [];
     if (q('tool-quick-launch')) q('tool-quick-launch').title = '快速启动：应用、文件夹与网页' + (panelKeys.length ? '（' + panelKeys.join(' / ') + '）' : '（未设置快捷键）');
-    q('ql-results').textContent = query ? visible.length + ' 个匹配；清空搜索后可排序' : managing ? '管理模式：拖动卡片或使用前移 / 后移整理；删除只移除入口配置' : '';
+    q('ql-results').textContent = query ? visible.length + ' 个匹配' : '';
     renderFilterBar();
     const disabled = loading || saving || confirming || !!loadError;
     q('ql-groups').setAttribute('aria-busy', String(loading || saving));
+    const actIcons = {
+      up: '<path d="M9.8 3.8L5.6 8l4.2 4.2"/>',
+      down: '<path d="M6.2 3.8L10.4 8l-4.2 4.2"/>',
+      edit: '<path d="M11.2 2.8l2 2L5.5 12.5H3.5v-2z"/>',
+      del: '<path d="M3.2 4.5h9.6M6 4.5V3.2h4v1.3M4.8 4.5l.6 8.3h5.2l.6-8.3"/>',
+      grip: '<circle class="fill" cx="6" cy="4.2" r="1"/><circle class="fill" cx="10" cy="4.2" r="1"/><circle class="fill" cx="6" cy="8" r="1"/><circle class="fill" cx="10" cy="8" r="1"/><circle class="fill" cx="6" cy="11.8" r="1"/><circle class="fill" cx="10" cy="11.8" r="1"/>',
+    };
+    const actSvg = name => '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">' + actIcons[name] + '</svg>';
+    const iconBtn = (action, id, label, iconKey, isDisabled, extraCls = '', title = '') => {
+      const item = (action.startsWith('group-') ? config.groups : config.entries).find(x => x.id === id);
+      const tip = title || label;
+      return '<button type="button" class="ql-act-icon' + (extraCls ? ' ' + extraCls : '') + '" data-action="' + action + '" data-id="' + esc(id) + '" data-focus="' + action + ':' + esc(id) + '" aria-label="' + esc(label + (item ? '：' + item.name : '')) + '" title="' + esc(tip) + '"' + (isDisabled ? ' disabled' : '') + '>' + actSvg(iconKey) + '</button>';
+    };
     q('ql-groups').innerHTML = config ? config.groups.map((g, gi) => {
       if (!query && activeGroup && g.id !== activeGroup) return '';
       const items = visible.filter(e => e.groupId === g.id);
       if (query && !items.length) return '';
       return '<section class="ql-group' + (items.length ? '' : ' is-empty') + '" data-group="' + esc(g.id) + '"><div class="ql-group-head"><h2>' + esc(g.name) + '</h2><span>' + items.length + '</span>'
-        + '<button type="button" class="ql-group-add" data-action="add" data-id="' + esc(g.id) + '" aria-label="' + esc('添加入口到分组：' + g.name) + '"' + (disabled ? ' disabled' : '') + '><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>添加入口</span></button>'
-        + (managing ? '<div class="ql-group-actions">' + button('group-rename', g.id, '改名', disabled)
-          + button('group-up', g.id, '前移', disabled || !!query || gi === 0) + button('group-down', g.id, '后移', disabled || !!query || gi === config.groups.length - 1)
-          + button('group-delete', g.id, '删除分组', disabled, '至少保留一个分组；非空分组请先迁移入口') + '</div>' : '')
+        + (managing
+          ? '<div class="ql-group-actions">'
+            + iconBtn('group-rename', g.id, '改名', 'edit', disabled)
+            + iconBtn('group-up', g.id, '前移', 'up', disabled || !!query || gi === 0)
+            + iconBtn('group-down', g.id, '后移', 'down', disabled || !!query || gi === config.groups.length - 1)
+            + iconBtn('group-delete', g.id, '删除分组', 'del', disabled, 'ql-act-danger', '删除空分组（至少保留一个分组）')
+            + '<span class="ql-group-act-sep" aria-hidden="true"></span>'
+            + '<button type="button" class="ql-group-add" data-action="add" data-id="' + esc(g.id) + '" aria-label="' + esc('添加入口到分组：' + g.name) + '"' + (disabled ? ' disabled' : '') + '><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>添加入口</span></button>'
+            + '</div>'
+          : '<button type="button" class="ql-group-add" data-action="add" data-id="' + esc(g.id) + '" aria-label="' + esc('添加入口到分组：' + g.name) + '"' + (disabled ? ' disabled' : '') + '><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>添加入口</span></button>')
         + '</div><div class="ql-cards">' + items.map(e => {
           const peers = config.entries.filter(x => x.groupId === e.groupId), index = peers.findIndex(x => x.id === e.id);
           const keyText = (keys.get(actionPrefix + e.id) || []).join(' / ');
@@ -353,12 +372,17 @@ const QuickLaunch = (() => {
               + '</span>'
             : '';
           return '<article class="ql-card" data-entry="' + esc(e.id) + '" draggable="' + (managing && !query && !disabled) + '">'
-            + (managing ? '<span class="ql-grip" title="' + (query ? '清空搜索后可拖动排序' : '拖动卡片到其他卡片前或分组末尾') + '"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4h1M10 4h1M5 8h1M10 8h1M5 12h1M10 12h1"/></svg></span>'
+            + (managing
+              ? '<div class="ql-manage-bar">'
+                + '<span class="ql-grip" title="' + (query ? '清空搜索后可拖动排序' : '拖动调整顺序') + '">' + actSvg('grip') + '</span>'
+                + iconBtn('up', e.id, '前移', 'up', disabled || !!query || index === 0)
+                + iconBtn('down', e.id, '后移', 'down', disabled || !!query || index === peers.length - 1)
+                + iconBtn('edit', e.id, '编辑', 'edit', disabled)
+                + iconBtn('delete', e.id, '删除', 'del', disabled, 'ql-act-danger')
+                + '</div>'
               : kindHint + '<button type="button" class="ql-card-menu" data-action="menu" data-id="' + esc(e.id) + '" tabindex="-1" title="更多操作（右键卡片同样可用）" aria-label="' + esc('更多操作：' + e.name) + '"' + (disabled ? ' disabled' : '') + '><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.1"/><circle class="fill" cx="8" cy="8" r="1.1"/><circle class="fill" cx="12.5" cy="8" r="1.1"/></svg></button>')
             + '<button class="ql-open" data-action="open" data-id="' + esc(e.id) + '" data-focus="open:' + esc(e.id) + '" aria-label="' + esc('打开：' + e.name + ' · ' + typeNames[e.type]) + '" aria-disabled="' + String(opening.has(e.id) || disabled) + '" title="' + esc(e.name + '\n' + describe(e) + '\n快捷键：' + (keyText || '未绑定')) + '"' + (disabled ? ' disabled' : '') + '>'
-            + '<span class="ql-icon' + (isImg ? ' is-img' : '') + '" data-icon="' + esc(e.id) + '" data-ql-tone="' + esc(badge.color) + '">' + iconHtml + '</span><span class="ql-name">' + esc(e.name) + '</span><span class="ql-type">' + esc(opening.has(e.id) ? '正在打开…' : shortSubtitle(e)) + '</span>' + (keyText ? '<span class="ql-key">' + esc(keyText) + '</span>' : '') + '</button>'
-            + (managing ? '<div class="ql-card-actions">' + button('edit', e.id, '编辑', disabled) + button('delete', e.id, '删除', disabled)
-              + button('up', e.id, '前移', disabled || !!query || index === 0) + button('down', e.id, '后移', disabled || !!query || index === peers.length - 1) + '</div>' : '') + '</article>';
+            + '<span class="ql-icon' + (isImg ? ' is-img' : '') + '" data-icon="' + esc(e.id) + '" data-ql-tone="' + esc(badge.color) + '">' + iconHtml + '</span><span class="ql-name">' + esc(e.name) + '</span><span class="ql-type">' + esc(opening.has(e.id) ? '正在打开…' : shortSubtitle(e)) + '</span>' + (keyText ? '<span class="ql-key">' + esc(keyText) + '</span>' : '') + '</button></article>';
         }).join('') + (items.length ? '' : '<div class="ql-empty">' + svg('folder') + '<strong>还没有入口</strong><span>把常用应用、文件夹或网页放在这里，也可直接拖入文件</span></div>') + '</div></section>';
     }).join('') : '<p class="ql-empty">' + (loading ? '正在加载快速启动…' : '配置不可用，请重新加载。') + '</p>';
     if (config && query && !visible.length) q('ql-groups').innerHTML = '<div class="ql-empty"><p>没有匹配入口</p><button data-action="clear">清空搜索</button></div>';

@@ -222,12 +222,28 @@
   border-color: var(--border-pane);
 }
 .ql-group-actions {
-  display: flex; flex-wrap: wrap; gap: 4px; width: 100%;
-  padding-top: 4px;
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 2px; flex-wrap: nowrap;
 }
-#quick-launch-main .ql-group-actions button {
-  padding: 3px 8px; font-size: 11.5px; border-radius: var(--ui-radius, 6px);
+.ql-group-act-sep { width: 1px; height: 14px; margin: 0 5px; background: var(--border-pane); }
+#quick-launch-main .ql-group-actions .ql-group-add {
+  margin-left: 0;
 }
+#quick-launch-main .ql-act-icon {
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: var(--text-dim); cursor: pointer;
+  transition: background-color .12s ease, color .12s ease, opacity .12s ease;
+}
+#quick-launch-main .ql-act-icon svg.ic { width: 13.5px; height: 13.5px; }
+#quick-launch-main .ql-act-icon:hover:not(:disabled) {
+  background: var(--bg-hover); color: var(--text-bright, var(--text));
+}
+#quick-launch-main .ql-act-icon.ql-act-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red, #e05d5d) 16%, transparent);
+  color: var(--red, #e05d5d);
+}
+#quick-launch-main .ql-act-icon:disabled { opacity: .28; cursor: default; }
 
 .ql-cards {
   display: grid;
@@ -237,11 +253,43 @@
 .ql-card {
   position: relative; min-width: 0; border-radius: 10px;
 }
-.ql-grip {
-  display: flex; justify-content: flex-end; padding: 2px 4px;
-  color: var(--text-dim); cursor: grab;
+.ql-manage-bar {
+  position: absolute; top: 8px; right: 7px; z-index: 3;
+  display: inline-flex; align-items: center; gap: 1px;
+  padding: 2px 3px; border-radius: 7px;
+  background: color-mix(in srgb, var(--panel-strong, var(--bg-panel)) 88%, transparent);
+  backdrop-filter: blur(6px);
+  opacity: .56;
+  transition: opacity .13s ease, box-shadow .13s ease, background-color .13s ease;
 }
-.ql-card[draggable="false"] .ql-grip { cursor: default; opacity: .5; }
+.ql-card:hover .ql-manage-bar,
+.ql-card:focus-within .ql-manage-bar {
+  opacity: 1;
+  background: var(--panel-strong, var(--bg-panel));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent) inset, 0 4px 12px rgba(0, 0, 0, .24);
+}
+#quick-launch-main .ql-manage-bar .ql-act-icon {
+  width: 22px; height: 22px; border-radius: 5px;
+}
+#quick-launch-main .ql-manage-bar .ql-act-icon svg.ic { width: 12.5px; height: 12.5px; }
+.ql-grip {
+  width: 18px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text-dim); cursor: grab; opacity: .7;
+}
+.ql-grip svg.ic { width: 12px; height: 12px; }
+.ql-card[draggable="false"] .ql-grip { cursor: default; opacity: .35; }
+#quick-launch-main.is-managing .ql-open {
+  padding-right: 128px;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--text) 16%, var(--border-pane));
+  cursor: grab;
+}
+#quick-launch-main.is-managing .ql-card[draggable="false"] .ql-open { cursor: default; }
+#quick-launch-main.is-managing .ql-open:hover:not(:disabled):not([aria-disabled="true"]) {
+  transform: none;
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border-pane));
+  box-shadow: none;
+}
 
 #quick-launch-main .ql-open {
   display: grid; grid-template-columns: 40px minmax(0, 1fr);
@@ -329,7 +377,7 @@
 }
 .ql-icon.is-native-img,
 .ql-icon.is-img {
-  background: color-mix(in srgb, var(--text) 5%, var(--bg));
+  background: color-mix(in srgb, var(--text) 7%, var(--bg-panel));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent) inset;
 }
 .ql-icon-lg { width: 46px; height: 46px; border-radius: 12px; flex-shrink: 0; }
@@ -357,8 +405,6 @@
   border: 1px solid var(--border-pane);
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ql-card-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 4px; }
-#quick-launch-main .ql-card-actions button { padding: 3px 4px; font-size: 11px; border-radius: var(--ui-radius, 6px); }
 
 .ql-empty {
   grid-column: 1 / -1; display: flex; flex-direction: column;
