@@ -3418,6 +3418,7 @@ const BrowserPanel = (() => {
   // 周期自愈：bounds 可能因布局时序/DPI 变化残留旧值 → 可见期间定期重报 rect（廉价，修正一切漂移）
   let healTimer = null;
   function healTick() {
+    if (!visible || !hasPage) return;
     if (overlayOpen()) {
       if (!overlayHid || (!nativeDetachedConfirmed && !overlayHideInFlight)) syncOverlay();
       return;
@@ -5590,11 +5591,56 @@ const BrowserPanel = (() => {
       ].filter(c => document.body.classList.contains(c)).join('|');
     };
     let lastBodyOverlayFlags = getBodyOverlayFlags();
+    const TRACKED_OVERLAY_SELECTOR = '.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .media-inspector-popover, .ai-queue-editor, .ph-svc-popover, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay';
+    const AI_OVERLAY_SELECTOR = '.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .ai-queue-editor, .ai-visualization-backdrop';
+    const TRACKED_OVERLAY_IDS = new Set(['ctx-submenu', 'theme-menu', 'space-switcher-menu', 'space-switcher-overlay', 'toolbar-more-pop', 'tree-hide-menu', 'ph-modal-root']);
+    const isTrackedOverlayNode = (node) =>
+      node && node.nodeType === 1 && (
+        node.tagName === 'DIALOG' ||
+        TRACKED_OVERLAY_IDS.has(node.id) ||
+        !!node.matches?.(TRACKED_OVERLAY_SELECTOR)
+      );
+    const touchesAiOverlay = (node) =>
+      node && node.nodeType === 1 && (
+        !!node.matches?.(AI_OVERLAY_SELECTOR) ||
+        !!node.querySelector?.(AI_OVERLAY_SELECTOR)
+      );
     const overlayMo = new MutationObserver(mutations => {
       if (typeof document === 'undefined' || !document?.body) return;
+      // 浏览器不可见或无页面时，仅维持顶层浮层监听登记，跳过全量 body 标记与 syncOverlay 几何扫描
+      if (!visible || !hasPage) {
+        for (const m of mutations) {
+          if (m.target !== document.body || m.type !== 'childList') continue;
+          for (const node of m.addedNodes) {
+            if (isTrackedOverlayNode(node)) {
+              overlayMo.observe(node, { attributes: true, attributeFilter: ['open', 'class', 'hidden', 'style'] });
+            }
+          }
+        }
+        return;
+      }
       let bodyChanged = false;
       let otherChanged = false;
       for (const m of mutations) {
+        if (aiPanelEl && m.target && m.target !== aiPanelEl && m.target.nodeType === 1 && m.target.closest?.('#ai-messages, .ai-messages')) {
+          let relevant = touchesAiOverlay(m.target);
+          if (m.type === 'childList') {
+            for (const node of m.addedNodes) {
+              if (touchesAiOverlay(node)) {
+                relevant = true;
+                if (isTrackedOverlayNode(node)) {
+                  overlayMo.observe(node, { attributes: true, attributeFilter: ['open', 'class', 'hidden', 'style'] });
+                }
+              }
+            }
+            if (!relevant) {
+              for (const node of m.removedNodes) {
+                if (touchesAiOverlay(node)) { relevant = true; break; }
+              }
+            }
+          }
+          if (!relevant) continue;
+        }
         if (m.type === 'attributes') {
           if (m.target === document.body) bodyChanged = true;
           else otherChanged = true;
@@ -5603,11 +5649,7 @@ const BrowserPanel = (() => {
         if (m.type !== 'childList') continue;
         otherChanged = true;
         for (const node of m.addedNodes) {
-          if (node.nodeType !== 1) continue;
-          if (node.tagName === 'DIALOG' || node.id === 'ctx-submenu' || node.id === 'theme-menu' ||
-            node.id === 'space-switcher-menu' || node.id === 'space-switcher-overlay' || node.id === 'toolbar-more-pop' || node.id === 'tree-hide-menu' ||
-            node.matches?.('.ai-reading-pop, .ai-perm-pop, .ai-engine-pop, .ai-ctx-pop, .ai-at-pop, .proj-all-menu, .proj-menu, .reader-setting-popover, .reader-more-menu, .reader-context-menu, .remote-file-menu, .remote-ops-menu, .remote-ops-dlg-mask, .remote-drawer-mask, .media-inspector-popover, .ai-queue-editor, .ph-svc-popover, .resize-drag-overlay, .study-center-drag-overlay, .editor-pane-drag-overlay') ||
-            node.id === 'ph-modal-root') {
+          if (isTrackedOverlayNode(node)) {
             overlayMo.observe(node, { attributes: true, attributeFilter: ['open', 'class', 'hidden', 'style'] });
           }
         }

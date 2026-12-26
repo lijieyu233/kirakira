@@ -1,4 +1,4 @@
-// settings.js —— 设置弹窗（方案 A：Linear 柔和分组卡片 + 极简 2 档字号 + 居中阅读列 + 渐进披露）
+// settings.js —— 设置弹窗（方案 A：分组卡片 + 二级下钻 + 全局搜索 + 渐进披露）
 const Settings = (() => {
   let listening = null;
   let keysFilter = '', markdownFilter = '';
@@ -6,13 +6,52 @@ const Settings = (() => {
   let renderEpoch = 0;
   let gitBackendReqSeq = 0;
   let lastStorageNotice = null;
+  let savedFlashTimer = null;
 
   const icon = path => `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;
+  const svgIcon = inner => `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${inner}</svg>`;
   const inlineIcon = (path, size = 12) => `<svg class="ic" style="display:inline-block;width:${size}px;height:${size}px;vertical-align:-2px;margin-right:4px" viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;
   const CHEV_SVG = '<svg class="ic set-fold-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
+  const CHEV_RIGHT_SVG = '<svg class="ic set-row-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>';
+  const BACK_CHEV_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg>';
+  const SEARCH_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9M10.5 10.5L14 14"/></svg>';
   const CHECK_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.2 6.5 11.5 12.8 4.8"/></svg>';
   const EYE_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>';
   const EYE_OFF_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2l12 12M6.5 4.2A6.9 6.9 0 0 1 8 4c4.1 0 6.5 4 6.5 4a11.7 11.7 0 0 1-2.1 2.5M9.5 11.8A6.9 6.9 0 0 1 8 12c-4.1 0-6.5-4-6.5-4a11.8 11.8 0 0 1 2.4-2.7"/></svg>';
+  const DSH_ICON_SVG = svgIcon('<rect x="2.5" y="2.5" width="11" height="11" rx="2.2"/><path d="M5.5 8h5M8 5.5v5"/>');
+
+  const CAT_NAMES = {
+    keys: '快捷键', font: '外观', editor: '编辑器',
+    ai: 'AI 助手', dsh: 'DSH 配置',
+    git: 'Git', translate: '翻译', asr: '语音转写', storage: '本地设置',
+  };
+
+  const GLOBAL_SEARCH_INDEX = [
+    { cat: 'keys', title: '快捷键', kw: 'shortcut key 键位 绑定 工作台 编辑器 浏览器 markdown git 学习' },
+    { cat: 'font', title: '界面主题与风格浓度', kw: '外观 主题 深色 浅色 theme L1 L2 L3 赛博 晴空', target: 'theme' },
+    { cat: 'font', title: '自定义配色与主题快照', kw: '颜色 强调色 配色 color custom', fold: 'set-custom-colors' },
+    { cat: 'font', title: '界面字号 / 编辑与终端字号', kw: '字体 字号 缩放 font size', target: 'font' },
+    { cat: 'font', title: '桌面玩宠形象与联动', kw: '玩宠 桌宠 pet 角色 gif', fold: 'set-pet-fold' },
+    { cat: 'font', title: '窗口背景图与渐变', kw: '背景 壁纸 渐变 wallpaper bg', fold: 'set-bg-fold' },
+    { cat: 'editor', title: '预览标签', kw: '编辑器 tab 预览 preview' },
+    { cat: 'editor', title: 'Markdown 粘贴图片', kw: 'markdown 图片 paste cos 腾讯云 assets 目录' },
+    { cat: 'ai', title: '执行引擎', kw: 'ai engine harness dsh codex antigravity 普通助手 standard api base url key 模型' },
+    { cat: 'ai', sub: 'engines', title: '引擎与快捷栏', kw: '快捷栏 顶栏 引擎 显示 启动器 路径 代理 proxy agy codex dsh' },
+    { cat: 'ai', title: '访问权限', kw: '权限 permission ask auto full 确认 自动 完全' },
+    { cat: 'ai', title: '自动附带当前文件 / 附加项目规范', kw: '上下文 context rules 规范 规则' },
+    { cat: 'ai', sub: 'toolkits', title: '扩展工具', kw: '工具 toolkit 浏览器 git 数据库 ssh 学习 阅读器' },
+    { cat: 'ai', sub: 'std-more', title: '更多能力（高级 / MCP / Skills / 记忆）', kw: 'mcp skills 记忆 memory 系统提示词 行内补全 轮次 上下文窗口' },
+    { cat: 'dsh', dshSection: 'chat', title: 'DSH 对话与界面', kw: 'dsh 工作步骤 收起 链接 主题 外观 字号 语言 桌面操控' },
+    { cat: 'dsh', dshSection: 'models', title: 'DSH 模型与搜索', kw: 'dsh 推理 模型 搜索 抓取 api key 凭据 pi-ai deepseek' },
+    { cat: 'dsh', dshSection: 'tools', title: 'DSH 工具与权限', kw: 'dsh 权限 审批 sandbox powershell mcp 子智能体 系统提示词' },
+    { cat: 'dsh', dshSection: 'plugins', title: 'DSH 插件与配置包', kw: 'dsh plugin bundle 插件 配置包' },
+    { cat: 'dsh', dshSection: 'other', title: 'DSH 其他配置', kw: 'dsh 其他 高级 schema' },
+    { cat: 'git', title: '提交作者（用户名与邮箱）', kw: 'git author user name email 仓库' },
+    { cat: 'git', title: '原生 Git 后端', kw: 'git exe path 可执行文件 探测 merge rebase' },
+    { cat: 'translate', title: '翻译服务', kw: 'translate api 翻译 语言 模型 base url' },
+    { cat: 'asr', title: 'Whisper 语音转写', kw: 'whisper asr vad 语言 模型 endpoint 字幕 音频' },
+    { cat: 'storage', title: '本地存储与磁盘镜像', kw: '本地设置 备份 恢复 导出 导入 镜像 storage mirror' },
+  ];
 
   const AI_ENGINES = [
     { id: 'standard', name: '普通助手', badge: 'API', desc: '使用自定义服务商与 API Key 对话和补全' },
@@ -23,6 +62,36 @@ const Settings = (() => {
     { id: 'antigravity', name: 'Antigravity（CLI）', badge: 'CLI', desc: '连接本机 Antigravity CLI，支持双向原生会话' },
     { id: 'antigravity-desktop', name: 'Antigravity（桌面端）', badge: '跟看', desc: '实时跟看本地桌面端会话记录与产物，无需配置启动器' },
   ];
+
+  function flashSaved(msg = '已保存') {
+    const el = activeBox?.querySelector('#set-saved-dot');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(savedFlashTimer);
+    savedFlashTimer = setTimeout(() => {
+      if (el.isConnected) el.classList.remove('show');
+    }, 1500);
+  }
+
+  function setBreadcrumb(parentName = '', subTitle = '', onBack = null) {
+    const backBtn = activeBox?.querySelector('#set-crumb-back');
+    const parentEl = activeBox?.querySelector('#set-crumb-parent');
+    const slashEl = activeBox?.querySelector('#set-crumb-slash');
+    const titleEl = activeBox?.querySelector('#set-title');
+    if (!backBtn || !slashEl || !titleEl) return;
+    if (parentName && subTitle) {
+      if (parentEl) parentEl.textContent = parentName;
+      backBtn.hidden = false;
+      backBtn.onclick = onBack;
+      slashEl.hidden = false;
+      titleEl.textContent = subTitle;
+    } else {
+      backBtn.hidden = true;
+      backBtn.onclick = null;
+      slashEl.hidden = true;
+    }
+  }
 
   function cancelListening(box = activeBox) {
     if (!box) return;
@@ -110,29 +179,42 @@ const Settings = (() => {
     box.innerHTML = `
       <div class="set-body">
         <nav class="set-side" aria-label="设置分类">
-          <div class="set-side-head">
-            <span id="set-heading">设置</span>
+          <span id="set-heading" class="sr-only">设置</span>
+          <div class="set-side-search" id="set-global-search-wrap">
+            ${SEARCH_SVG}
+            <input id="set-global-search" type="text" placeholder="搜索设置" aria-label="搜索设置" autocomplete="off" spellcheck="false">
+            <kbd class="set-search-kbd" aria-hidden="true">/</kbd>
+            <button type="button" class="set-search-clear" id="set-global-search-clear" aria-label="清空全局搜索" hidden>×</button>
           </div>
-          <div class="set-side-label">偏好</div>
-          <button type="button" class="set-cat active" data-cat="keys">${icon('M2 4h12v8H2zM4 6h.1M6.5 6h.1M9 6h.1M11.5 6h.1M4 8h.1M6.5 8h.1M9 8h.1M11.5 8h.1M5 10h6')} 快捷键</button>
-          <button type="button" class="set-cat" data-cat="font">${icon('M2 3h8M6 3v10M3.5 13h5M10 7h4m-2-2v8')} 外观</button>
-          <button type="button" class="set-cat" data-cat="editor">${icon('M11.2 2.6l2.2 2.2-7 7-2.6.4.4-2.6z')} 编辑器</button>
-          <div class="set-side-label set-side-label-gap">工具与系统</div>
-          <button type="button" class="set-cat" data-cat="git">${icon('M5 4v8m6-8v3c0 2-6 1-6 3M5 2a1 1 0 1 0 0 2 1 1 0 0 0 0-2m0 10a1 1 0 1 0 0 2 1 1 0 0 0 0-2m6-10a1 1 0 1 0 0 2 1 1 0 0 0 0-2')} Git</button>
-          <button type="button" class="set-cat" data-cat="translate">${icon('M2 3h8M6 2v1M4 3c0 4 2 5 5 6M8 3c0 4-2 5-6 6m7 4 2.5-7L14 13m-4-2h3')} 翻译</button>
-          <button type="button" class="set-cat" data-cat="asr">${icon('M8 2a2.5 2.5 0 0 1 2.5 2.5v3a2.5 2.5 0 0 1-5 0v-3A2.5 2.5 0 0 1 8 2zM4 7.5a4 4 0 0 0 8 0M8 11.5V14M5.5 14h5')} 语音转写</button>
-          <button type="button" class="set-cat" data-cat="ai">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z')} AI 助手</button>
-          <button type="button" class="set-cat" data-cat="dsh">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z M5.5 8h5')} DSH 配置</button>
-          <button type="button" class="set-cat" data-cat="storage">${icon('M3 2h8l2 2v10H3zM5 2v4h5V2M5 14v-4h6v4')} 本地设置</button>
+          <div class="set-side-list" id="set-side-list">
+            <div class="set-side-nav" id="set-side-nav">
+              <div class="set-side-label">偏好</div>
+              <button type="button" class="set-cat active" data-cat="keys">${icon('M2 4h12v8H2zM4 6h.1M6.5 6h.1M9 6h.1M11.5 6h.1M4 8h.1M6.5 8h.1M9 8h.1M11.5 8h.1M5 10h6')} 快捷键</button>
+              <button type="button" class="set-cat" data-cat="font">${icon('M2 3h8M6 3v10M3.5 13h5M10 7h4m-2-2v8')} 外观</button>
+              <button type="button" class="set-cat" data-cat="editor">${icon('M11.2 2.6l2.2 2.2-7 7-2.6.4.4-2.6z')} 编辑器</button>
+              <div class="set-side-label set-side-label-gap">AI</div>
+              <button type="button" class="set-cat" data-cat="ai">${icon('M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z')} AI 助手</button>
+              <button type="button" class="set-cat" data-cat="dsh">${DSH_ICON_SVG} DSH 配置</button>
+              <div class="set-side-label set-side-label-gap">工具与系统</div>
+              <button type="button" class="set-cat" data-cat="git">${icon('M5 4v8m6-8v3c0 2-6 1-6 3M5 2a1 1 0 1 0 0 2 1 1 0 0 0 0-2m0 10a1 1 0 1 0 0 2 1 1 0 0 0 0-2m6-10a1 1 0 1 0 0 2 1 1 0 0 0 0-2')} Git</button>
+              <button type="button" class="set-cat" data-cat="translate">${icon('M2 3h8M6 2v1M4 3c0 4 2 5 5 6M8 3c0 4-2 5-6 6m7 4 2.5-7L14 13m-4-2h3')} 翻译</button>
+              <button type="button" class="set-cat" data-cat="asr">${icon('M8 2a2.5 2.5 0 0 1 2.5 2.5v3a2.5 2.5 0 0 1-5 0v-3A2.5 2.5 0 0 1 8 2zM4 7.5a4 4 0 0 0 8 0M8 11.5V14M5.5 14h5')} 语音转写</button>
+              <button type="button" class="set-cat" data-cat="storage">${icon('M3 2h8l2 2v10H3zM5 2v4h5V2M5 14v-4h6v4')} 本地设置</button>
+            </div>
+            <div class="set-side-results" id="set-global-results" role="region" aria-label="设置搜索结果" hidden></div>
+          </div>
           <div class="set-side-foot" id="set-side-storage"${storageIsReadOnly() ? '' : ' hidden'}>${storageDotHtml()}</div>
         </nav>
         <div class="set-main" id="set-main">
           <div class="set-page-head">
-            <div class="set-page-head-copy">
+            <div class="set-page-head-copy" id="set-head-left">
+              <button type="button" class="set-crumb-btn" id="set-crumb-back" hidden>${BACK_CHEV_SVG}<span id="set-crumb-parent"></span></button>
+              <span class="set-crumb-slash" id="set-crumb-slash" aria-hidden="true" hidden>/</span>
               <h2 class="set-title" id="set-title">快捷键</h2>
-              <p class="set-sub" id="set-sub"></p>
+              <p class="set-sub" id="set-sub" hidden></p>
             </div>
-            <div class="set-page-head-ops">
+            <div class="set-page-head-ops" id="set-head-ops">
+              <span class="set-saved-dot" id="set-saved-dot" role="status" aria-live="polite">已保存</span>
               <nav class="set-appearance-links" id="set-appearance-links" aria-label="外观页面分区" hidden>
                 <button type="button" class="set-anchor-btn" data-target="theme">主题</button>
                 <button type="button" class="set-anchor-btn" data-target="font">字号</button>
@@ -164,11 +246,11 @@ const Settings = (() => {
       if (!keysCurrent(box)) return;
       if (!await confirmKeys('恢复全部默认快捷键', '清除全部自定义键位并恢复应用默认键位？入口动作默认未绑定。')) return;
       if (!keysCurrent(box)) return;
-      try { Shortcuts.resetAll(); renderList(); keyStatus('已恢复全部默认快捷键（本地设置）；磁盘镜像状态见「本地设置」。'); }
+      try { Shortcuts.resetAll(); renderList(); flashSaved('已恢复默认'); keyStatus('已恢复全部默认快捷键（本地设置）；磁盘镜像状态见「本地设置」。'); }
       catch (error) { keyStatus(error.message, true); }
     };
 
-    const switchCat = (cat) => {
+    const switchCat = (cat, navOpts = null) => {
       cancelListening(box);
       renderEpoch++;
       box.dataset.category = cat.dataset.cat;
@@ -176,21 +258,128 @@ const Settings = (() => {
       cat.classList.add('active');
       cat.setAttribute('aria-current', 'page');
       box.querySelector('#set-appearance-links').hidden = cat.dataset.cat !== 'font';
+      setBreadcrumb();
       setSub('');
       setHint('');
       const scroll = box.querySelector('#set-scroll');
       if (scroll) scroll.scrollTop = 0;
-      if (cat.dataset.cat === 'keys') renderKeys();
-      else if (cat.dataset.cat === 'markdown') renderKeys();
-      else if (cat.dataset.cat === 'font') renderAppearance();
-      else if (cat.dataset.cat === 'editor') renderEditor();
+      if (cat.dataset.cat === 'keys') {
+        if (navOpts?.keyFilter !== undefined) { keysFilter = navOpts.keyFilter; keysModule = 'all'; }
+        renderKeys();
+      } else if (cat.dataset.cat === 'markdown') {
+        renderKeys();
+      } else if (cat.dataset.cat === 'font') {
+        renderAppearance();
+        if (navOpts?.fold) {
+          const foldEl = box.querySelector('#' + navOpts.fold);
+          if (foldEl) { foldEl.open = true; foldEl.scrollIntoView?.({ block: 'start' }); }
+        } else if (navOpts?.target) {
+          const heading = box.querySelector('#set-appearance-' + navOpts.target);
+          heading?.scrollIntoView?.({ block: 'start' });
+        }
+      } else if (cat.dataset.cat === 'editor') renderEditor();
       else if (cat.dataset.cat === 'git') void renderGit();
       else if (cat.dataset.cat === 'translate') renderTranslate();
       else if (cat.dataset.cat === 'asr') renderAsr();
-      else if (cat.dataset.cat === 'ai') renderAi();
-      else if (cat.dataset.cat === 'dsh') renderDsh();
+      else if (cat.dataset.cat === 'ai') renderAi(navOpts?.sub || null);
+      else if (cat.dataset.cat === 'dsh') renderDsh(navOpts?.dshSection || null);
       else if (cat.dataset.cat === 'storage') renderStorage();
     };
+    box._switchCat = (catId, navOpts = null) => {
+      const target = box.querySelector(`.set-cat[data-cat="${catId}"]`);
+      if (target) switchCat(target, navOpts);
+    };
+
+    // 左侧全局实时搜索（支持 / 聚焦、Esc 清空，覆盖 9 类真实设置项与快捷键动作）
+    const globalSearchWrap = box.querySelector('#set-global-search-wrap');
+    const globalSearchInput = box.querySelector('#set-global-search');
+    const globalSearchClear = box.querySelector('#set-global-search-clear');
+    const sideNavEl = box.querySelector('#set-side-nav');
+    const globalResultsEl = box.querySelector('#set-global-results');
+
+    const renderGlobalSearch = () => {
+      const raw = globalSearchInput?.value || '';
+      const q = raw.trim().toLowerCase();
+      globalSearchWrap?.classList.toggle('has-val', !!q);
+      if (globalSearchClear) globalSearchClear.hidden = !raw;
+      if (!q) {
+        if (sideNavEl) sideNavEl.hidden = false;
+        if (globalResultsEl) { globalResultsEl.hidden = true; globalResultsEl.innerHTML = ''; }
+        return;
+      }
+      if (sideNavEl) sideNavEl.hidden = true;
+      if (!globalResultsEl) return;
+      globalResultsEl.hidden = false;
+      const hits = GLOBAL_SEARCH_INDEX.filter((it) => {
+        const hay = `${it.title} ${it.kw || ''} ${CAT_NAMES[it.cat] || ''}`.toLowerCase();
+        return hay.includes(q);
+      }).map((it) => ({ ...it, subLabel: CAT_NAMES[it.cat] || '' }));
+
+      // 同步检索真实快捷键绑定，避免搜具体动作名时漏掉
+      if (typeof Shortcuts?.bindings === 'function') {
+        let added = 0;
+        for (const b of Shortcuts.bindings()) {
+          if (added >= 6) break;
+          const hay = `${b.desc || ''} ${b.id || ''} ${b.category || ''} ${(b.combos || []).join(' ')}`.toLowerCase();
+          if (hay.includes(q)) {
+            hits.push({
+              cat: 'keys',
+              title: b.desc || b.id,
+              subLabel: '快捷键 · ' + (b.category || '工作台'),
+              keyFilter: b.desc || b.id,
+            });
+            added++;
+          }
+        }
+      }
+
+      if (!hits.length) {
+        globalResultsEl.innerHTML = '<div class="set-search-empty">无匹配项</div>';
+        return;
+      }
+      globalResultsEl.replaceChildren();
+      for (const h of hits) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'set-search-hit';
+        btn.dataset.jumpCat = h.cat;
+        if (h.sub) btn.dataset.jumpSub = h.sub;
+        btn.innerHTML = `<span class="set-search-hit-title">${esc(h.title)}</span><span class="set-search-hit-cat">${esc(h.subLabel)}</span>`;
+        btn.onclick = () => {
+          globalSearchInput.value = '';
+          renderGlobalSearch();
+          box._switchCat(h.cat, {
+            sub: h.sub || null,
+            dshSection: h.dshSection || null,
+            fold: h.fold || null,
+            target: h.target || null,
+            keyFilter: h.keyFilter,
+          });
+        };
+        globalResultsEl.appendChild(btn);
+      }
+    };
+
+    globalSearchInput?.addEventListener('input', renderGlobalSearch);
+    globalSearchInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && globalSearchInput.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        globalSearchInput.value = '';
+        renderGlobalSearch();
+      } else if (e.key === 'Enter') {
+        const firstHit = globalResultsEl?.querySelector('.set-search-hit');
+        if (firstHit) { e.preventDefault(); firstHit.click(); }
+      }
+    });
+    if (globalSearchClear) {
+      globalSearchClear.onclick = () => {
+        globalSearchInput.value = '';
+        renderGlobalSearch();
+        globalSearchInput.focus({ preventScroll: true });
+      };
+    }
+
     const category = initCat === 'theme' ? 'font' : initCat;
     keysModule = 'all';
     const initialTab = category && box.querySelector('.set-cat[data-cat="' + category + '"]');
@@ -227,6 +416,16 @@ const Settings = (() => {
         }
         return;
       }
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !listening && !Shortcuts.isCapturing?.()) {
+        const t = e.target;
+        const inField = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+        if (!inField && globalSearchInput && globalSearchInput.isConnected) {
+          e.preventDefault();
+          globalSearchInput.focus({ preventScroll: true });
+          globalSearchInput.select?.();
+          return;
+        }
+      }
       if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable || (t.closest && t.closest('.set-main')))) return;
@@ -246,6 +445,7 @@ const Settings = (() => {
       if (disposed) return;
       disposed = true;
       renderEpoch++;
+      clearTimeout(savedFlashTimer); savedFlashTimer = null;
       cancelListening(box);
       const doc = box.ownerDocument || (typeof document !== 'undefined' ? document : null);
       doc?.removeEventListener('keydown', onKey);
@@ -267,12 +467,38 @@ const Settings = (() => {
         }
       }
     };
+    // app.js 在 document capture 阶段拦截 Escape 并优先调用 top.onModalCancel；
+    // 若全局搜索（或当前聚焦的页内搜索）非空，首次 Esc 先清空搜索并保留弹窗，再次 Esc 才关闭。
+    box.onModalCancel = () => {
+      if (globalSearchInput && globalSearchInput.value) {
+        globalSearchInput.value = '';
+        renderGlobalSearch();
+        return;
+      }
+      const active = document.activeElement;
+      if (active && active.id === 'set-keys-filter' && active.value) {
+        active.value = '';
+        if (box.dataset.category === 'markdown') markdownFilter = '';
+        else keysFilter = '';
+        const clr = document.getElementById('set-keys-clear');
+        if (clr) clr.hidden = true;
+        renderList();
+        return;
+      }
+      if (active && active.id === 'dsh-search' && active.value) {
+        const clr = document.getElementById('dsh-search-clear');
+        if (clr) { clr.click(); return; }
+      }
+      cancelListening(box);
+      Modal.hide();
+    };
     box.onModalHide = clean;
     const mo = new MutationObserver(() => {
       if (!box.isConnected) clean();
       else if (!keysCurrent(box) && listening) cancelListening(box);
     });
-    mo.observe(document.body, { childList: true, subtree: true });
+    const host = box.parentNode || document.getElementById('modal-mask') || document.body;
+    mo.observe(host, { childList: true });
     if (!initialTab) renderKeys();
     const activeCat = box.querySelector('.set-cat.active');
     activeCat?.setAttribute('aria-current', 'page');
@@ -297,6 +523,8 @@ const Settings = (() => {
     document.getElementById('set-keys-filter-wrap')?.remove();
     document.getElementById('set-keys-filter')?.remove();
     document.getElementById('set-keys-modules')?.remove();
+    document.getElementById('set-dsh-toolbar')?.remove();
+    document.getElementById('dsh-search-wrap')?.remove();
   }
   function formatKeyParts(combo) {
     return String(combo || '').split('+').map(part => {
@@ -337,30 +565,33 @@ const Settings = (() => {
     </label>`;
   }
 
-  // ---------- 快捷键视图 ----------
+  // ---------- 快捷键视图（页头内联搜索 + 整行横向模块快筛条 + 按模块分组卡片） ----------
   function renderKeys() {
+    document.getElementById('set-dsh-toolbar')?.remove();
+    document.getElementById('dsh-search-wrap')?.remove();
     const markdown = activeBox?.dataset.category === 'markdown';
+    setBreadcrumb();
     document.getElementById('set-title').textContent = markdown ? 'Markdown 快捷键' : '快捷键';
     setSub('');
     setHint('');
-    document.getElementById('set-reset-all').classList.toggle('hidden', markdown);
-    const list = document.getElementById('set-list');
+    const resetAllBtn = document.getElementById('set-reset-all');
+    resetAllBtn.classList.toggle('hidden', markdown);
     const scroll = document.getElementById('set-scroll');
+    const headOps = document.getElementById('set-head-ops');
+
+    // 页内搜索框移入页头右侧（紧邻 #set-reset-all）
     if (!document.getElementById('set-keys-filter')) {
-      const toolbar = document.createElement('div');
-      toolbar.id = 'set-keys-toolbar';
-      toolbar.className = 'set-keys-toolbar';
-      const inner = document.createElement('div');
-      inner.className = 'set-keys-toolbar-inner';
       const wrap = document.createElement('div');
       wrap.id = 'set-keys-filter-wrap';
-      wrap.className = 'set-search-wrap set-keys-search-wrap';
-      wrap.innerHTML = icon('M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9M10.5 10.5L14 14');
+      wrap.className = 'set-inline-search';
+      wrap.innerHTML = SEARCH_SVG;
       const filter = document.createElement('input');
       filter.id = 'set-keys-filter';
       filter.type = 'text';
-      filter.placeholder = '搜索动作或快捷键…';
+      filter.placeholder = '搜索动作或键位…';
       filter.setAttribute('aria-label', '搜索快捷键');
+      filter.autocomplete = 'off';
+      filter.spellcheck = false;
       filter.value = markdown ? markdownFilter : keysFilter;
       const clearBtn = document.createElement('button');
       clearBtn.type = 'button';
@@ -376,6 +607,17 @@ const Settings = (() => {
         syncClear();
         renderList();
       });
+      filter.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && filter.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          filter.value = '';
+          if (activeBox?.dataset.category === 'markdown') markdownFilter = '';
+          else keysFilter = '';
+          syncClear();
+          renderList();
+        }
+      });
       clearBtn.onclick = () => {
         filter.value = '';
         if (activeBox?.dataset.category === 'markdown') markdownFilter = '';
@@ -385,15 +627,27 @@ const Settings = (() => {
         filter.focus({ preventScroll: true });
       };
       wrap.append(filter, clearBtn);
-      inner.appendChild(wrap);
+      if (headOps && resetAllBtn && headOps.contains(resetAllBtn)) headOps.insertBefore(wrap, resetAllBtn);
+      else if (headOps) headOps.appendChild(wrap);
+    }
+
+    // 整条 #set-keys-toolbar 100% 留给横向模块分类快筛条 #set-keys-modules
+    if (markdown) {
+      document.getElementById('set-keys-toolbar')?.remove();
+    } else if (!document.getElementById('set-keys-toolbar')) {
+      const toolbar = document.createElement('div');
+      toolbar.id = 'set-keys-toolbar';
+      toolbar.className = 'set-keys-toolbar set-sub-toolbar';
+      const inner = document.createElement('div');
+      inner.className = 'set-keys-toolbar-inner set-sub-toolbar-inner';
       toolbar.appendChild(inner);
       if (scroll?.parentElement) scroll.parentElement.insertBefore(toolbar, scroll);
-      else list.parentElement.insertBefore(toolbar, list);
     }
+
     const filterEl = document.getElementById('set-keys-filter');
-    filterEl.value = markdown ? markdownFilter : keysFilter;
+    if (filterEl) filterEl.value = markdown ? markdownFilter : keysFilter;
     const clearEl = document.getElementById('set-keys-clear');
-    if (clearEl) clearEl.hidden = !filterEl.value;
+    if (clearEl && filterEl) clearEl.hidden = !filterEl.value;
     renderList();
   }
 
@@ -408,11 +662,11 @@ const Settings = (() => {
     list.innerHTML = `<section class="set-group">
       <div class="set-group-head"><h3 class="set-group-title">标签页</h3></div>
       <div class="set-card">
-        ${switchRowHtml('preview-tabs-setting', Viewer.previewEnabled(), '预览标签', '')}
+        ${switchRowHtml('preview-tabs-setting', Viewer.previewEnabled(), '单击使用预览标签', '')}
       </div>
     </section>`;
     const input = list.querySelector('#preview-tabs-setting');
-    input.onchange = () => { Viewer.setPreviewEnabled(input.checked); input.checked = Viewer.previewEnabled(); };
+    input.onchange = () => { Viewer.setPreviewEnabled(input.checked); input.checked = Viewer.previewEnabled(); flashSaved(); };
     renderPasteImage(list);
   }
 
@@ -494,6 +748,7 @@ const Settings = (() => {
     const persist = () => {
       window.MdPasteImage?.writeSetting?.({ mode: modeOf(), dir: dirInput.value.trim(), cos: cosValue() });
       refreshHint();
+      flashSaved();
     };
     for (const radio of section.querySelectorAll('input[name="paste-img-mode"]')) radio.addEventListener('change', persist);
     dirInput.addEventListener('change', persist);
@@ -782,6 +1037,7 @@ const Settings = (() => {
       uiDecBtn.disabled = clamped <= 11;
       uiIncBtn.disabled = clamped >= 18;
       if (window.App?.setUiFont) window.App.setUiFont(clamped);
+      flashSaved();
     };
     uiRange.addEventListener('input', () => applyUiFontSetting(uiRange.value));
     uiDecBtn.onclick = () => applyUiFontSetting(uiSize - 1);
@@ -800,6 +1056,7 @@ const Settings = (() => {
       decBtn.disabled = clamped <= 10;
       incBtn.disabled = clamped >= 20;
       if (window.Viewer) Viewer.applyFontSize(clamped);
+      flashSaved();
     };
     range.addEventListener('input', () => applyFont(range.value));
     decBtn.onclick = () => applyFont(size - 1);
@@ -1326,6 +1583,7 @@ const Settings = (() => {
     list.querySelectorAll('.set-style-level-opt[data-style-level]').forEach((btn) => {
       btn.onclick = () => {
         if (typeof Theme.setStyleLevel === 'function') Theme.setStyleLevel(btn.dataset.styleLevel);
+        flashSaved();
       };
     });
     const grid = list.querySelector('.theme-options');
@@ -1350,6 +1608,7 @@ const Settings = (() => {
         const focus = document.activeElement === button;
         Theme.set(choice.id);
         syncThemeSelection(list, choice.id);
+        flashSaved();
         if (focus) list.querySelector('.theme-opt.sel')?.focus({ preventScroll: true });
       };
       if (choice.userId) {
@@ -1564,7 +1823,7 @@ const Settings = (() => {
       try {
         const r = await window.myIDE.git.setUserConfig(App.root, { name, email });
         if (!isCurrentEpoch(hostBox, epoch, 'git')) return;
-        if (r && r.ok) setInlineMsg(saveMsg, '已保存', 'ok');
+        if (r && r.ok) { setInlineMsg(saveMsg, '已保存', 'ok'); flashSaved(); }
         else setInlineMsg(saveMsg, '保存失败：' + (r?.error || '未知错误'), 'err');
       } catch (err) {
         if (!isCurrentEpoch(hostBox, epoch, 'git')) return;
@@ -1624,7 +1883,7 @@ const Settings = (() => {
         const info = await window.myIDE.git.setGitExe(cand);
         if (!isCurrentEpoch(hostBox, epoch, 'git') || seq !== gitBackendReqSeq) return;
         paintBackend(info);
-        if (info && info.git && info.git.available) setInlineMsg(exeSaveMsg, '已保存', 'ok');
+        if (info && info.git && info.git.available) { setInlineMsg(exeSaveMsg, '已保存', 'ok'); flashSaved(); }
         else setInlineMsg(exeSaveMsg, '已保存，但该路径不可用：' + ((info && info.git && info.git.error) || '未检测到有效 Git'), 'err');
       } catch (err) {
         if (!isCurrentEpoch(hostBox, epoch, 'git') || seq !== gitBackendReqSeq) return;
@@ -1667,6 +1926,7 @@ const Settings = (() => {
       try {
         Translate.saveProfiles(profiles, current.id, { target });
         setTrResult('已自动保存 · 当前使用：' + (current.name || current.model || '未命名服务'), 'ok');
+        flashSaved();
         return true;
       } catch (error) {
         setTrResult('保存失败：' + error.message, 'err');
@@ -1849,7 +2109,7 @@ const Settings = (() => {
               </select>
             </div>
           </div>
-          ${switchRowHtml('asr-cfg-vad', cfg.vadFilter, '开启 VAD 过滤', '启用静音分段检测，减少无声片段误识别与重复文本')}
+          ${switchRowHtml('asr-cfg-vad', cfg.vadFilter, 'VAD 静音过滤', '')}
           <div class="set-note set-inline-status-msg" id="asr-cfg-result" role="status"></div>
         </div>
       </div>
@@ -1883,7 +2143,8 @@ const Settings = (() => {
       };
       try {
         saveAsrConfig(cfg);
-        setAsrResult(cfg.endpoint ? '已自动保存（所有请求经主进程发出）' : '请填写接口地址后使用学习台语音转写', cfg.endpoint ? 'ok' : '');
+        setAsrResult(cfg.endpoint ? '已保存' : '请填写接口地址后使用语音转写', cfg.endpoint ? 'ok' : '');
+        if (cfg.endpoint) flashSaved();
       } catch (err) {
         setAsrResult('保存失败：' + (err?.message || err), 'err');
       }
@@ -1933,7 +2194,7 @@ const Settings = (() => {
 
   // ---------- AI 助手视图（Hero 主卡 + 胶囊直切 + 分组微面卡片） ----------
   // ---------- DSH 桌面端配置（schema 驱动，见 renderer/dsh-settings.js） ----------
-  function renderDsh() {
+  function renderDsh(initSection = null) {
     clearKeysFilter();
     const hostBox = activeBox;
     const epoch = renderEpoch;
@@ -1947,19 +2208,22 @@ const Settings = (() => {
       box: hostBox,
       list: document.getElementById('set-list'),
       alive,
+      section: initSection || undefined,
       setTitle: text => { const el = document.getElementById('set-title'); if (el) el.textContent = text; },
       setSub,
       setHint,
+      flashSaved,
     });
   }
 
-  function renderAi() {
+  function renderAi(initSub = null) {
     clearKeysFilter();
     const hostBox = activeBox;
     const epoch = renderEpoch;
     const aiAlive = () => isCurrentEpoch(hostBox, epoch, 'ai');
     let modelsReqSeq = 0, testReqSeq = 0, metaReqSeq = 0, agyReqSeq = 0, codexReqSeq = 0, dshReqSeq = 0;
     const probeState = { standard: null, dsh: null, 'dsh-cli': null, codex: null, 'codex-cli': null, antigravity: null, 'antigravity-desktop': null };
+    setBreadcrumb();
     document.getElementById('set-title').textContent = 'AI 助手';
     setSub('');
     setHint('');
@@ -2008,365 +2272,443 @@ const Settings = (() => {
     const initMeta = AI_ENGINES.find(e => e.id === initEngine) || AI_ENGINES[0];
 
     list.innerHTML = `
-      <div class="set-group">
-        <select id="ai-cfg-engine" class="sr-only" aria-hidden="true" tabindex="-1">
-          ${AI_ENGINES.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}
-        </select>
-        <div class="set-hero-eng">
-          <div class="set-hero-top">
-            <div class="set-hero-meta">
-              <div class="set-hero-name">
-                <span id="ai-hero-name">${esc(initMeta.name)}</span>
-                <span class="set-badge-live" id="ai-hero-badge"><span class="set-dot muted"></span>${esc(initMeta.badge)}</span>
-              </div>
-              <div class="set-hero-desc" id="ai-hero-desc">${esc(initMeta.desc)}</div>
-            </div>
-            <button type="button" class="tb-btn" id="ai-cfg-test">测试连接</button>
-          </div>
-          <div class="set-eng-pills" role="radiogroup" aria-label="AI 执行模式">
-            ${AI_ENGINES.map(e => `<button type="button" class="set-eng-pill ${initEngine === e.id ? 'active' : ''}" data-eng="${e.id}" aria-pressed="${initEngine === e.id}">${esc(e.name)}</button>`).join('')}
-          </div>
-          <details class="set-eng-vis-fold" id="ai-cfg-visible-fold">
-            <summary>${CHEV_SVG} <span>顶部快捷栏显示</span><span class="set-fold-meta" id="ai-cfg-visible-meta"></span></summary>
-            <div class="set-eng-vis-body">
-              <div class="set-eng-vis-chips" id="ai-cfg-visible-chips" role="group" aria-label="顶部快捷栏显示的执行模式"></div>
-            </div>
-          </details>
-        </div>
+      <div class="set-compat-hidden" hidden aria-hidden="true">
+        ${AI_ENGINES.map(e => `<button type="button" class="set-eng-pill${initEngine === e.id ? ' active' : ''}" data-eng="${e.id}" aria-pressed="${initEngine === e.id}">${esc(e.name)}</button>`).join('')}
       </div>
 
-      <div id="ai-cfg-antigravity-desktop-note" class="set-group hidden">
-        <div class="set-card">
-          <div class="set-card-pad">
-            <div class="set-inline-status"><span class="set-dot muted"></span><span>桌面端模式自动跟看本地 Antigravity 会话记录与产物；点击 AI 面板左下角状态开关可安装或检查联动插件，无需单独配置启动器。</span></div>
-          </div>
-        </div>
-      </div>
+      <div class="set-ai-home" id="ai-home-view">
+        <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">引擎</h3></div>
+          <div class="set-card">
+            <div class="set-item">
+              <span class="set-toggle-title set-engine-label" id="ai-engine-label" title="${esc(initMeta.desc)}">执行引擎 <span class="set-dot muted" id="ai-engine-dot" aria-hidden="true"></span></span>
+              <select id="ai-cfg-engine" class="set-select-compact" aria-label="执行引擎">
+                ${AI_ENGINES.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}
+              </select>
+            </div>
 
-      <div id="ai-cfg-antigravity-wrap" class="set-group hidden">
-        <div class="set-group-head">
-          <h3 class="set-group-title">连接与能力</h3>
-          <div class="set-item-ctrl">
-            <button type="button" id="ai-antigravity-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
-            <button type="button" id="ai-antigravity-connect" class="tb-btn set-btn-sm">${icon('M6 2.5v3M10 2.5v3M4 5.5h8v2a4 4 0 0 1-8 0zM8 11.5v2.5')} 连接</button>
-            <button type="button" id="ai-antigravity-open-app" class="tb-btn set-btn-sm hidden">打开 Antigravity</button>
-          </div>
-        </div>
-        <div class="set-card">
-          <div class="set-card-pad">
-            <div class="set-inline-status"><span class="set-dot muted" id="ai-antigravity-dot"></span><span id="ai-antigravity-status" role="status">连接本机 Antigravity，使用已有登录态，原生操作遵循 Antigravity 权限。</span></div>
-          </div>
-          ${switchRowHtml('ai-cfg-antigravity-project-mcp', cfg.antigravityProjectMcpEnabled === true, '项目树（MCP）', '向 Antigravity CLI 提供当前项目只读目录结构。')}
-          <details class="set-fold" ${(cfg.antigravityPath || cfg.antigravityProxy) ? 'open' : ''}>
-            <summary>${CHEV_SVG} 启动器路径与代理（高级） <span class="set-fold-meta">${cfg.antigravityProxy ? esc(cfg.antigravityProxy) : '自动查找'}</span></summary>
-            <div class="set-fold-body">
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-antigravity">Antigravity 启动器 <span class="set-field-hint">留空自动查找 agy.exe</span></label>
-                <div class="set-input-row">
-                  <input id="ai-cfg-antigravity" type="text" value="${esc(cfg.antigravityPath || '')}" placeholder="agy.exe 的绝对路径" spellcheck="false">
-                  <button type="button" id="ai-antigravity-pick" class="tb-btn">浏览…</button>
-                </div>
-              </div>
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-antigravity-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
-                <input id="ai-cfg-antigravity-proxy" type="text" value="${esc(cfg.antigravityProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
-              </div>
-            </div>
-          </details>
-        </div>
-      </div>
-
-      <div id="ai-cfg-dsh-wrap" class="set-group hidden">
-        <div class="set-group-head">
-          <h3 class="set-group-title">DeepSeek Harness</h3>
-          <button type="button" id="ai-dsh-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
-        </div>
-        <div class="set-card">
-          <div class="set-card-pad">
-            <div class="set-inline-status"><span class="set-dot muted" id="ai-dsh-dot"></span><span id="ai-dsh-status" role="status">连接本机 Harness，使用原生会话、工具、Skills 和插件；模型与推理选项由 Harness 返回。</span></div>
-          </div>
-          <details class="set-fold" ${cfg.dshPath ? 'open' : ''}>
-            <summary>${CHEV_SVG} 启动器路径（高级） <span class="set-fold-meta">${cfg.dshPath ? '已自定义' : '自动查找'}</span></summary>
-            <div class="set-fold-body">
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-dsh">DSH 启动器（dsh.cmd）</label>
-                <div class="set-input-row">
-                  <input id="ai-cfg-dsh" type="text" value="${esc(cfg.dshPath || '')}" placeholder="DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd" spellcheck="false">
-                  <button type="button" id="ai-dsh-pick" class="tb-btn">浏览…</button>
-                </div>
-              </div>
-            </div>
-          </details>
-        </div>
-        <div class="set-note">外观、模型、工具权限、MCP 与插件等全部桌面端配置，在左侧「DSH 配置」页维护。</div>
-      </div>
-
-      <div id="ai-cfg-codex-wrap" class="set-group hidden">
-        <div class="set-group-head">
-          <h3 class="set-group-title">Codex 连接</h3>
-          <button type="button" id="ai-codex-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
-        </div>
-        <div class="set-card">
-          <div class="set-card-pad">
-            <div class="set-inline-status"><span class="set-dot muted" id="ai-codex-dot"></span><span id="ai-codex-status" role="status">使用本机 Codex 已有登录态；模型由 Codex 提供，原生权限可在输入框的盾牌菜单设置。</span></div>
-          </div>
-          <details class="set-fold" ${(cfg.codexPath || cfg.codexDesktopPath) ? 'open' : ''}>
-            <summary>${CHEV_SVG} 启动器与桌面端路径（高级） <span class="set-fold-meta">${(cfg.codexPath || cfg.codexDesktopPath) ? '已自定义' : '自动查找'}</span></summary>
-            <div class="set-fold-body">
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-codex">Codex CLI 启动器 <span class="set-field-hint">留空自动查找</span></label>
-                <div class="set-input-row">
-                  <input id="ai-cfg-codex" type="text" value="${esc(cfg.codexPath || '')}" placeholder="codex.cmd / codex.exe" spellcheck="false">
-                  <button type="button" id="ai-codex-pick" class="tb-btn">浏览…</button>
-                </div>
-              </div>
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-codex-desktop">Codex 桌面端路径（Windows）</label>
-                <div class="set-input-row">
-                  <input id="ai-cfg-codex-desktop" type="text" value="${esc(cfg.codexDesktopPath || '')}" placeholder="桌面应用的 .exe 绝对路径" spellcheck="false">
-                  <button type="button" id="ai-codex-desktop-pick" class="tb-btn">浏览…</button>
-                </div>
-              </div>
-            </div>
-          </details>
-        </div>
-      </div>
-
-      <div id="ai-cfg-standard-wrap" class="set-group hidden">
-        <div class="set-group-head"><h3 class="set-group-title">模型与服务</h3></div>
-        <div class="set-card">
-          <div class="set-card-pad">
-            <div class="set-grid-2" style="margin-bottom:12px">
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-prov">服务商</label>
-                <select id="ai-cfg-prov">${provs.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('')}</select>
-              </div>
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-standard-protocol">接口协议</label>
-                <select id="ai-cfg-standard-protocol">
-                  <option value="auto" ${(!cfg.protocol || cfg.protocol === 'auto') ? 'selected' : ''}>自动识别</option>
-                  <option value="openai" ${cfg.protocol === 'openai' ? 'selected' : ''}>OpenAI 兼容</option>
-                  <option value="anthropic" ${cfg.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages</option>
-                </select>
-              </div>
-            </div>
-            <div class="set-field" style="margin-bottom:12px">
-              <label class="m-label" for="ai-cfg-url">服务地址（Base URL）</label>
-              <input id="ai-cfg-url" type="text" placeholder="例如 https://api.openai.com/v1 或 http://host/gateway" value="${esc(cfg.baseUrl || '')}" spellcheck="false">
-            </div>
-            <div class="set-field" style="margin-bottom:12px">
-              <label class="m-label" for="ai-cfg-key">API Key</label>
-              <div class="set-input-row">
-                <input id="ai-cfg-key" type="password" autocomplete="off" placeholder="sk-…（本地服务可留空）" value="${esc(cfg.apiKey || '')}" spellcheck="false">
-                <button type="button" class="tb-btn set-ghost-btn ai-key-eye-btn" id="ai-cfg-key-toggle" aria-label="显示 API Key" aria-pressed="false" title="显示 / 隐藏 API Key">${EYE_SVG}</button>
-              </div>
-            </div>
-            <div class="set-field">
-              <label class="m-label" for="ai-cfg-model">模型 <span class="set-field-hint" id="ai-cfg-model-meta"></span></label>
-              <div class="set-input-row">
-                <input id="ai-cfg-model" type="text" list="ai-model-list" placeholder="填完地址与 Key 后点击「拉取模型」，或手动输入" value="${esc(cfg.model || '')}" spellcheck="false">
-                <button type="button" class="tb-btn" id="ai-cfg-fetch-models">拉取模型</button>
-              </div>
-              <datalist id="ai-model-list"></datalist>
-              <div id="ai-cfg-selected-models" class="ai-selected-models hidden" role="region" aria-label="已选模型列表">
-                <div class="ai-selected-models-head">
-                  <div class="ai-selected-models-head-left">
-                    <span class="ai-selected-models-title">已选模型</span>
-                    <span id="ai-cfg-selected-models-count" class="ai-selected-models-count"></span>
+            <div id="ai-cfg-standard-wrap" class="set-ai-std-block hidden">
+              <div class="set-card-pad set-ai-std-form">
+                <div class="set-grid-2" style="margin-bottom:12px">
+                  <div class="set-field">
+                    <label class="m-label" for="ai-cfg-prov">服务商</label>
+                    <select id="ai-cfg-prov">${provs.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('')}</select>
                   </div>
-                  <div class="ai-selected-models-actions">
-                    <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-add">+ 加入列表</button>
-                    <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-picker-open">展开列表</button>
-                    <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-clear">清空</button>
-                  </div>
-                </div>
-                <div id="ai-cfg-selected-models-chips" class="ai-selected-model-chips"></div>
-              </div>
-              <div id="ai-cfg-model-params" class="ai-model-params hidden" role="region" aria-label="当前模型参数"></div>
-              <div id="ai-cfg-model-picker" class="ai-model-picker hidden" role="region" aria-label="可用模型列表">
-                <div class="ai-model-picker-head">
-                  <input id="ai-cfg-model-filter" type="text" class="ai-model-picker-filter" placeholder="筛选模型名称…" spellcheck="false" autocomplete="off">
-                  <span id="ai-cfg-model-picker-count" class="ai-model-picker-count"></span>
-                  <button type="button" class="tb-btn set-ghost-btn set-btn-sm ai-model-picker-select-all" id="ai-cfg-model-select-all" aria-pressed="false">全选</button>
-                  <button type="button" class="tb-btn set-ghost-btn set-btn-sm ai-model-picker-close" id="ai-cfg-model-picker-close" aria-label="收起模型列表">收起</button>
-                </div>
-                <div id="ai-cfg-model-picker-tip" class="ai-model-picker-tip hidden"></div>
-                <div id="ai-cfg-model-picker-list" class="ai-model-picker-list" role="listbox" aria-multiselectable="true" aria-label="模型选项"></div>
-              </div>
-            </div>
-            <div id="ai-cfg-conn-status" class="ai-std-conn-status hidden" role="status" aria-live="polite"></div>
-          </div>
-          <details class="set-fold" id="ai-cfg-adv" ${(cfg.systemPrompt || cfg.inlineComplete || cfg.customContextWindow) ? 'open' : ''}>
-            <summary>${CHEV_SVG} 高级选项（轮次 / 窗口 / 系统提示词 / 行内补全） <span class="set-fold-meta">${esc((Number(cfg.maxRounds) || 30) + ' 轮' + (cfg.inlineComplete ? ' · 行内补全已开' : ''))}</span></summary>
-            <div class="set-fold-body">
-              <div class="set-grid-2" style="margin-bottom:12px">
-                <div class="set-field">
-                  <label class="m-label" for="ai-cfg-standard-maxrounds">最大自主轮次 <span class="set-field-hint">5–100</span></label>
-                  <input id="ai-cfg-standard-maxrounds" type="number" min="5" max="100" step="1" value="${esc(Number(cfg.maxRounds) || 30)}">
-                </div>
-                <div class="set-field">
-                  <label class="m-label" for="ai-cfg-standard-ctxwindow">自定义上下文窗口 <span class="set-field-hint">留空自动检测</span></label>
-                  <input id="ai-cfg-standard-ctxwindow" type="number" min="4096" step="1024" placeholder="例如 128000" value="${esc(cfg.customContextWindow || '')}">
-                </div>
-              </div>
-              <div class="set-field">
-                <label class="m-label" for="ai-cfg-sys">系统提示词（System Prompt）</label>
-                <textarea id="ai-cfg-sys" rows="3" placeholder="可选，补充编码偏好与输出规范…">${esc(cfg.systemPrompt || '')}</textarea>
-              </div>
-              <div class="set-fold-switch">
-                ${switchRowHtml('ai-cfg-inline', !!cfg.inlineComplete, '编辑器行内补全', '')}
-              </div>
-            </div>
-          </details>
-          <details class="set-fold" id="ai-std-mcp-fold">
-            <summary>${CHEV_SVG} MCP 服务器 <span class="set-fold-meta" id="ai-std-mcp-meta"></span></summary>
-            <div class="set-fold-body">
-              <div id="ai-std-mcp-list"></div>
-              <div class="ai-std-subform">
-                <div class="set-grid-2" style="margin-bottom:8px">
-                  <div class="set-field" style="margin:0">
-                    <label class="m-label" for="ai-std-mcp-name">名称</label>
-                    <input id="ai-std-mcp-name" type="text" placeholder="例如 github 或 docs" spellcheck="false">
-                  </div>
-                  <div class="set-field" style="margin:0">
-                    <label class="m-label" for="ai-std-mcp-transport">传输类型</label>
-                    <select id="ai-std-mcp-transport">
-                      <option value="stdio">stdio（本地命令）</option>
-                      <option value="http">http（远程端点）</option>
+                  <div class="set-field">
+                    <label class="m-label" for="ai-cfg-standard-protocol">接口协议</label>
+                    <select id="ai-cfg-standard-protocol">
+                      <option value="auto" ${(!cfg.protocol || cfg.protocol === 'auto') ? 'selected' : ''}>自动识别</option>
+                      <option value="openai" ${cfg.protocol === 'openai' ? 'selected' : ''}>OpenAI 兼容</option>
+                      <option value="anthropic" ${cfg.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Messages</option>
                     </select>
                   </div>
                 </div>
-                <div id="ai-std-mcp-stdio-fields" class="set-grid-2" style="margin-bottom:8px">
-                  <div class="set-field" style="margin:0">
-                    <label class="m-label" for="ai-std-mcp-cmd">命令</label>
-                    <input id="ai-std-mcp-cmd" type="text" placeholder="例如 npx 或 node" spellcheck="false">
+                <div class="set-field" style="margin-bottom:12px">
+                  <label class="m-label" for="ai-cfg-url">服务地址（Base URL）</label>
+                  <input id="ai-cfg-url" type="text" placeholder="例如 https://api.openai.com/v1 或 http://host/gateway" value="${esc(cfg.baseUrl || '')}" spellcheck="false">
+                </div>
+                <div class="set-field" style="margin-bottom:12px">
+                  <label class="m-label" for="ai-cfg-key">API Key</label>
+                  <div class="set-input-row">
+                    <input id="ai-cfg-key" type="password" autocomplete="off" placeholder="sk-…（本地服务可留空）" value="${esc(cfg.apiKey || '')}" spellcheck="false">
+                    <button type="button" class="tb-btn set-ghost-btn ai-key-eye-btn" id="ai-cfg-key-toggle" aria-label="显示 API Key" aria-pressed="false" title="显示 / 隐藏 API Key">${EYE_SVG}</button>
                   </div>
-                  <div class="set-field" style="margin:0">
-                    <label class="m-label" for="ai-std-mcp-args">参数 <span class="set-field-hint">空格分隔</span></label>
-                    <input id="ai-std-mcp-args" type="text" placeholder="-y @modelcontextprotocol/server-filesystem ." spellcheck="false">
+                </div>
+                <div class="set-field">
+                  <label class="m-label" for="ai-cfg-model">模型 <span class="set-field-hint" id="ai-cfg-model-meta"></span></label>
+                  <div class="set-input-row">
+                    <input id="ai-cfg-model" type="text" list="ai-model-list" placeholder="填完地址与 Key 后拉取或手动输入" value="${esc(cfg.model || '')}" spellcheck="false">
+                    <button type="button" class="tb-btn" id="ai-cfg-fetch-models">拉取模型</button>
+                    <button type="button" class="tb-btn" id="ai-cfg-test">测试连接</button>
+                  </div>
+                  <datalist id="ai-model-list"></datalist>
+                  <div id="ai-cfg-selected-models" class="ai-selected-models hidden" role="region" aria-label="已选模型列表">
+                    <div class="ai-selected-models-head">
+                      <div class="ai-selected-models-head-left">
+                        <span class="ai-selected-models-title">已选模型</span>
+                        <span id="ai-cfg-selected-models-count" class="ai-selected-models-count"></span>
+                      </div>
+                      <div class="ai-selected-models-actions">
+                        <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-add">+ 加入列表</button>
+                        <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-picker-open">展开列表</button>
+                        <button type="button" class="tb-btn set-ghost-btn set-btn-sm hidden" id="ai-cfg-model-clear">清空</button>
+                      </div>
+                    </div>
+                    <div id="ai-cfg-selected-models-chips" class="ai-selected-model-chips"></div>
+                  </div>
+                  <div id="ai-cfg-model-params" class="ai-model-params hidden" role="region" aria-label="当前模型参数"></div>
+                  <div id="ai-cfg-model-picker" class="ai-model-picker hidden" role="region" aria-label="可用模型列表">
+                    <div class="ai-model-picker-head">
+                      <input id="ai-cfg-model-filter" type="text" class="ai-model-picker-filter" placeholder="筛选模型名称…" spellcheck="false" autocomplete="off">
+                      <span id="ai-cfg-model-picker-count" class="ai-model-picker-count"></span>
+                      <button type="button" class="tb-btn set-ghost-btn set-btn-sm ai-model-picker-select-all" id="ai-cfg-model-select-all" aria-pressed="false">全选</button>
+                      <button type="button" class="tb-btn set-ghost-btn set-btn-sm ai-model-picker-close" id="ai-cfg-model-picker-close" aria-label="收起模型列表">收起</button>
+                    </div>
+                    <div id="ai-cfg-model-picker-tip" class="ai-model-picker-tip hidden"></div>
+                    <div id="ai-cfg-model-picker-list" class="ai-model-picker-list" role="listbox" aria-multiselectable="true" aria-label="模型选项"></div>
                   </div>
                 </div>
-                <div id="ai-std-mcp-http-fields" class="set-field hidden" style="margin-bottom:8px">
-                  <label class="m-label" for="ai-std-mcp-url">服务 URL</label>
-                  <input id="ai-std-mcp-url" type="text" placeholder="http://127.0.0.1:8080/mcp" spellcheck="false">
+                <div id="ai-cfg-conn-status" class="ai-std-conn-status hidden" role="status" aria-live="polite"></div>
+              </div>
+              <button type="button" class="set-item set-row-link" id="ai-open-std-more" data-open-sub="std-more">
+                <span class="set-toggle-title">更多能力</span>
+                <span class="set-row-right"><span class="set-row-val set-tabular" id="ai-std-more-val">${esc((Number(cfg.maxRounds) || 30) + ' 轮')}</span>${CHEV_RIGHT_SVG}</span>
+              </button>
+            </div>
+
+            <div id="ai-cfg-antigravity-home-row" class="hidden">
+              ${switchRowHtml('ai-cfg-antigravity-project-mcp', cfg.antigravityProjectMcpEnabled === true, '只读项目树（MCP）', '')}
+            </div>
+
+            <div id="ai-cfg-antigravity-desktop-note" class="set-item hidden">
+              <span class="set-toggle-title">桌面端跟看模式</span>
+              <span class="set-row-val">自动同步本地会话，无需配置</span>
+            </div>
+
+            <button type="button" class="set-item set-row-link" id="ai-open-engines" data-open-sub="engines">
+              <span class="set-toggle-title">引擎与快捷栏</span>
+              <span class="set-row-right"><span class="set-row-val set-tabular" id="ai-engines-count"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+
+            <button type="button" class="set-item set-row-link hidden" id="ai-jump-dsh" data-jump-cat="dsh">
+              <span class="set-toggle-title">DSH 详细配置</span>
+              <span class="set-row-right">${CHEV_RIGHT_SVG}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="set-group" id="ai-cfg-general-group">
+          <div class="set-group-head"><h3 class="set-group-title">常规</h3></div>
+          <div class="set-card">
+            <div class="set-item" id="ai-cfg-perms-wrap">
+              <span class="set-toggle-title">访问权限</span>
+              <div class="set-item-ctrl">
+                <div class="set-seg set-perm-seg" id="ai-cfg-perm-seg" role="radiogroup" aria-label="访问权限">
+                  <button type="button" class="set-seg-btn" data-perm-tier="ask" role="radio" aria-checked="false">确认</button>
+                  <button type="button" class="set-seg-btn" data-perm-tier="auto" role="radio" aria-checked="false">自动</button>
+                  <button type="button" class="set-seg-btn" data-perm-tier="full" role="radio" aria-checked="false">完全</button>
                 </div>
-                <div class="set-button-row" style="margin-top:4px">
-                  <button type="button" class="tb-btn primary set-btn-sm" id="ai-std-mcp-add">添加并保存</button>
-                  <button type="button" class="tb-btn set-ghost-btn set-btn-sm" id="ai-std-mcp-refresh">刷新状态</button>
-                </div>
+                <select id="ai-cfg-perm-unified" class="sr-only" tabindex="-1" aria-hidden="true">
+                  <option value="ask">确认</option>
+                  <option value="auto">自动</option>
+                  <option value="full">完全</option>
+                  <option value="custom" hidden>自定义（保留当前）</option>
+                </select>
               </div>
             </div>
-          </details>
-          <details class="set-fold" id="ai-std-skills-fold">
-            <summary>${CHEV_SVG} 项目 Skills 与规则 <span class="set-fold-meta" id="ai-std-skills-meta"></span></summary>
-            <div class="set-fold-body">
-              <div class="set-button-row" style="margin:0 0 8px;justify-content:flex-end">
-                <button type="button" class="tb-btn set-ghost-btn set-btn-sm" id="ai-std-skills-refresh" style="flex:none">刷新</button>
-              </div>
-              <div id="ai-std-skills-list"></div>
+            <div id="ai-cfg-context-wrap">
+              ${switchRowHtml('ai-cfg-auto-context', cfg.autoIdeContext === true, '自动附带当前文件', '')}
+              ${switchRowHtml('ai-cfg-inject-rules', cfg.injectMyideRules !== false, '附加项目规范', '')}
             </div>
-          </details>
-          <details class="set-fold" id="ai-std-memory-fold">
-            <summary>${CHEV_SVG} 本地长期记忆 <span class="set-fold-meta" id="ai-std-memory-meta"></span></summary>
-            <div class="set-fold-body">
-              <div id="ai-std-memory-list"></div>
-              <div class="ai-std-subform">
-                <div class="set-field" style="margin-bottom:8px">
-                  <label class="m-label" for="ai-std-mem-title">记忆标题</label>
-                  <input id="ai-std-mem-title" type="text" placeholder="例如：代码风格偏好 / 接口规范" spellcheck="false">
-                </div>
-                <div class="set-field" style="margin-bottom:8px">
-                  <label class="m-label" for="ai-std-mem-content">记忆内容</label>
-                  <textarea id="ai-std-mem-content" rows="2" placeholder="记录希望助手在本项目持续记住的事实或约定（请勿保存密钥）…"></textarea>
-                </div>
-                <div class="set-button-row" style="margin-top:4px">
-                  <button type="button" class="tb-btn primary set-btn-sm" id="ai-std-mem-add">添加记忆</button>
-                </div>
-              </div>
-            </div>
-          </details>
-        </div>
-      </div>
-
-      <div id="ai-cfg-context-wrap" class="set-group">
-        <div class="set-group-head"><h3 class="set-group-title">上下文与规则</h3></div>
-        <div class="set-card">
-          ${switchRowHtml('ai-cfg-auto-context', cfg.autoIdeContext === true, '自动附带当前文件与页面状态', '')}
-          ${switchRowHtml('ai-cfg-inject-rules', cfg.injectMyideRules !== false, '附加 KiraKira 操作规则与项目规范', '')}
-        </div>
-      </div>
-
-      <div id="ai-cfg-toolkits-wrap" class="set-group">
-        <div class="set-group-head">
-          <h3 class="set-group-title">工作台扩展工具</h3>
-        </div>
-        <div class="set-card">
-          <details class="set-fold" id="ai-std-toolkits-fold">
-            <summary>${CHEV_SVG} 按功能域管理（普通助手 / Codex / DSH 统一生效） <span class="set-fold-meta" id="ai-std-toolkits-meta"></span></summary>
-            <div class="set-fold-body">
-              <div id="ai-std-toolkits-list"></div>
-            </div>
-          </details>
-        </div>
-      </div>
-
-      <div id="ai-cfg-perms-wrap" class="set-group">
-        <div class="set-group-head">
-          <h3 class="set-group-title">访问权限</h3>
-        </div>
-        <div class="set-card">
-          <div class="set-item">
-            <div class="set-item-copy">
-              <div class="set-toggle-title">权限档位</div>
-            </div>
-            <select id="ai-cfg-perm-unified" class="set-select-compact">
-              <option value="ask">按操作确认</option>
-              <option value="auto">工作区自动</option>
-              <option value="full">完全权限</option>
-              <option value="custom" hidden>自定义（保留当前）</option>
-            </select>
+            <button type="button" class="set-item set-row-link" id="ai-cfg-toolkits-wrap" data-open-sub="toolkits">
+              <span class="set-toggle-title">扩展工具</span>
+              <span class="set-row-right"><span class="set-row-val set-tabular" id="ai-toolkits-count"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
           </div>
         </div>
       </div>
 
-      <div class="set-sticky-foot" id="ai-cfg-foot">
-        <button type="button" class="tb-btn primary" id="ai-cfg-save">保存更改</button>
+      <div class="set-ai-subpage" data-subpage="engines" hidden>
+        <div class="set-group">
+          <div class="set-group-head">
+            <h3 class="set-group-title">快捷栏显示</h3>
+            <span class="set-group-note" id="ai-cfg-visible-meta"></span>
+          </div>
+          <div class="set-card">
+            <div id="ai-cfg-visible-chips" class="set-eng-list" role="group" aria-label="顶部快捷栏显示的执行模式"></div>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">启动器路径与代理</h3></div>
+          <div class="set-card">
+            <details class="set-fold set-fold-first" id="ai-cfg-dsh-wrap" ${cfg.dshPath ? 'open' : ''}>
+              <summary>${CHEV_SVG} <span>DeepSeek Harness</span> <span class="set-fold-meta">${cfg.dshPath ? '已自定义' : '自动查找'}</span></summary>
+              <div class="set-fold-body">
+                <div class="set-inline-status" style="margin-bottom:10px">
+                  <span class="set-dot muted" id="ai-dsh-dot"></span>
+                  <span id="ai-dsh-status" role="status">未检查本机安装</span>
+                  <button type="button" id="ai-dsh-detect" class="tb-btn set-ghost-btn set-btn-sm" style="margin-left:auto">检查安装</button>
+                </div>
+                <div class="set-field" style="margin:0">
+                  <label class="m-label" for="ai-cfg-dsh">DSH 启动器（dsh.cmd）</label>
+                  <div class="set-input-row">
+                    <input id="ai-cfg-dsh" type="text" value="${esc(cfg.dshPath || '')}" placeholder="DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd" spellcheck="false">
+                    <button type="button" id="ai-dsh-pick" class="tb-btn">浏览…</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details class="set-fold" id="ai-cfg-codex-wrap" ${(cfg.codexPath || cfg.codexDesktopPath) ? 'open' : ''}>
+              <summary>${CHEV_SVG} <span>Codex</span> <span class="set-fold-meta">${(cfg.codexPath || cfg.codexDesktopPath) ? '已自定义' : '自动查找'}</span></summary>
+              <div class="set-fold-body">
+                <div class="set-inline-status" style="margin-bottom:10px">
+                  <span class="set-dot muted" id="ai-codex-dot"></span>
+                  <span id="ai-codex-status" role="status">使用本机 Codex 已有登录态</span>
+                  <button type="button" id="ai-codex-detect" class="tb-btn set-ghost-btn set-btn-sm" style="margin-left:auto">检查安装</button>
+                </div>
+                <div class="set-field">
+                  <label class="m-label" for="ai-cfg-codex">Codex CLI 启动器 <span class="set-field-hint">留空自动查找</span></label>
+                  <div class="set-input-row">
+                    <input id="ai-cfg-codex" type="text" value="${esc(cfg.codexPath || '')}" placeholder="codex.cmd / codex.exe" spellcheck="false">
+                    <button type="button" id="ai-codex-pick" class="tb-btn">浏览…</button>
+                  </div>
+                </div>
+                <div class="set-field" style="margin:0">
+                  <label class="m-label" for="ai-cfg-codex-desktop">Codex 桌面端路径（Windows）</label>
+                  <div class="set-input-row">
+                    <input id="ai-cfg-codex-desktop" type="text" value="${esc(cfg.codexDesktopPath || '')}" placeholder="桌面应用的 .exe 绝对路径" spellcheck="false">
+                    <button type="button" id="ai-codex-desktop-pick" class="tb-btn">浏览…</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details class="set-fold" id="ai-cfg-antigravity-wrap" ${(cfg.antigravityPath || cfg.antigravityProxy) ? 'open' : ''}>
+              <summary>${CHEV_SVG} <span>Antigravity</span> <span class="set-fold-meta">${cfg.antigravityProxy ? esc(cfg.antigravityProxy) : (cfg.antigravityPath ? '已自定义' : '自动查找')}</span></summary>
+              <div class="set-fold-body">
+                <div class="set-inline-status" style="margin-bottom:10px">
+                  <span class="set-dot muted" id="ai-antigravity-dot"></span>
+                  <span id="ai-antigravity-status" role="status">连接本机 Antigravity CLI</span>
+                  <div class="set-item-ctrl" style="margin-left:auto">
+                    <button type="button" id="ai-antigravity-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
+                    <button type="button" id="ai-antigravity-connect" class="tb-btn set-btn-sm">连接</button>
+                    <button type="button" id="ai-antigravity-open-app" class="tb-btn set-btn-sm hidden">打开 Antigravity</button>
+                  </div>
+                </div>
+                <div class="set-field">
+                  <label class="m-label" for="ai-cfg-antigravity">Antigravity 启动器 <span class="set-field-hint">留空自动查找 agy.exe</span></label>
+                  <div class="set-input-row">
+                    <input id="ai-cfg-antigravity" type="text" value="${esc(cfg.antigravityPath || '')}" placeholder="agy.exe 的绝对路径" spellcheck="false">
+                    <button type="button" id="ai-antigravity-pick" class="tb-btn">浏览…</button>
+                  </div>
+                </div>
+                <div class="set-field" style="margin:0">
+                  <label class="m-label" for="ai-cfg-antigravity-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
+                  <input id="ai-cfg-antigravity-proxy" type="text" value="${esc(cfg.antigravityProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-ai-subpage" data-subpage="toolkits" hidden>
+        <div class="set-group">
+          <div class="set-group-head">
+            <h3 class="set-group-title">按功能域管理</h3>
+            <span class="set-group-note" id="ai-std-toolkits-meta"></span>
+          </div>
+          <div class="set-card">
+            <div class="set-card-pad" id="ai-std-toolkits-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-ai-subpage" data-subpage="std-more" hidden>
+        <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">普通助手扩展能力</h3></div>
+          <div class="set-card">
+            <details class="set-fold set-fold-first" id="ai-cfg-adv" ${(cfg.systemPrompt || cfg.inlineComplete || cfg.customContextWindow) ? 'open' : ''}>
+              <summary>${CHEV_SVG} 高级选项 <span class="set-fold-meta" id="ai-cfg-adv-meta">${esc((Number(cfg.maxRounds) || 30) + ' 轮' + (cfg.inlineComplete ? ' · 行内补全已开' : ''))}</span></summary>
+              <div class="set-fold-body">
+                <div class="set-grid-2" style="margin-bottom:12px">
+                  <div class="set-field">
+                    <label class="m-label" for="ai-cfg-standard-maxrounds">最大自主轮次 <span class="set-field-hint">5–100</span></label>
+                    <input id="ai-cfg-standard-maxrounds" type="number" min="5" max="100" step="1" value="${esc(Number(cfg.maxRounds) || 30)}">
+                  </div>
+                  <div class="set-field">
+                    <label class="m-label" for="ai-cfg-standard-ctxwindow">自定义上下文窗口 <span class="set-field-hint">留空自动检测</span></label>
+                    <input id="ai-cfg-standard-ctxwindow" type="number" min="4096" step="1024" placeholder="例如 128000" value="${esc(cfg.customContextWindow || '')}">
+                  </div>
+                </div>
+                <div class="set-field">
+                  <label class="m-label" for="ai-cfg-sys">系统提示词（System Prompt）</label>
+                  <textarea id="ai-cfg-sys" rows="3" placeholder="可选，补充编码偏好与输出规范…">${esc(cfg.systemPrompt || '')}</textarea>
+                </div>
+                <div class="set-fold-switch">
+                  ${switchRowHtml('ai-cfg-inline', !!cfg.inlineComplete, '编辑器行内补全', '')}
+                </div>
+              </div>
+            </details>
+            <details class="set-fold" id="ai-std-mcp-fold">
+              <summary>${CHEV_SVG} MCP 服务器 <span class="set-fold-meta" id="ai-std-mcp-meta"></span></summary>
+              <div class="set-fold-body">
+                <div id="ai-std-mcp-list"></div>
+                <div class="ai-std-subform">
+                  <div class="set-grid-2" style="margin-bottom:8px">
+                    <div class="set-field" style="margin:0">
+                      <label class="m-label" for="ai-std-mcp-name">名称</label>
+                      <input id="ai-std-mcp-name" type="text" placeholder="例如 github 或 docs" spellcheck="false">
+                    </div>
+                    <div class="set-field" style="margin:0">
+                      <label class="m-label" for="ai-std-mcp-transport">传输类型</label>
+                      <select id="ai-std-mcp-transport">
+                        <option value="stdio">stdio（本地命令）</option>
+                        <option value="http">http（远程端点）</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div id="ai-std-mcp-stdio-fields" class="set-grid-2" style="margin-bottom:8px">
+                    <div class="set-field" style="margin:0">
+                      <label class="m-label" for="ai-std-mcp-cmd">命令</label>
+                      <input id="ai-std-mcp-cmd" type="text" placeholder="例如 npx 或 node" spellcheck="false">
+                    </div>
+                    <div class="set-field" style="margin:0">
+                      <label class="m-label" for="ai-std-mcp-args">参数 <span class="set-field-hint">空格分隔</span></label>
+                      <input id="ai-std-mcp-args" type="text" placeholder="-y @modelcontextprotocol/server-filesystem ." spellcheck="false">
+                    </div>
+                  </div>
+                  <div id="ai-std-mcp-http-fields" class="set-field hidden" style="margin-bottom:8px">
+                    <label class="m-label" for="ai-std-mcp-url">服务 URL</label>
+                    <input id="ai-std-mcp-url" type="text" placeholder="http://127.0.0.1:8080/mcp" spellcheck="false">
+                  </div>
+                  <div class="set-button-row" style="margin-top:4px">
+                    <button type="button" class="tb-btn primary set-btn-sm" id="ai-std-mcp-add">添加并保存</button>
+                    <button type="button" class="tb-btn set-ghost-btn set-btn-sm" id="ai-std-mcp-refresh">刷新状态</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+            <details class="set-fold" id="ai-std-skills-fold">
+              <summary>${CHEV_SVG} 项目 Skills 与规则 <span class="set-fold-meta" id="ai-std-skills-meta"></span></summary>
+              <div class="set-fold-body">
+                <div class="set-button-row" style="margin:0 0 8px;justify-content:flex-end">
+                  <button type="button" class="tb-btn set-ghost-btn set-btn-sm" id="ai-std-skills-refresh" style="flex:none">刷新</button>
+                </div>
+                <div id="ai-std-skills-list"></div>
+              </div>
+            </details>
+            <details class="set-fold" id="ai-std-memory-fold">
+              <summary>${CHEV_SVG} 本地长期记忆 <span class="set-fold-meta" id="ai-std-memory-meta"></span></summary>
+              <div class="set-fold-body">
+                <div id="ai-std-memory-list"></div>
+                <div class="ai-std-subform">
+                  <div class="set-field" style="margin-bottom:8px">
+                    <label class="m-label" for="ai-std-mem-title">记忆标题</label>
+                    <input id="ai-std-mem-title" type="text" placeholder="例如：代码风格偏好 / 接口规范" spellcheck="false">
+                  </div>
+                  <div class="set-field" style="margin-bottom:8px">
+                    <label class="m-label" for="ai-std-mem-content">记忆内容</label>
+                    <textarea id="ai-std-mem-content" rows="2" placeholder="记录希望助手在本项目持续记住的事实或约定（请勿保存密钥）…"></textarea>
+                  </div>
+                  <div class="set-button-row" style="margin-top:4px">
+                    <button type="button" class="tb-btn primary set-btn-sm" id="ai-std-mem-add">添加记忆</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-sticky-foot set-dirty-bar" id="ai-cfg-foot" hidden>
         <span id="ai-cfg-dirty" class="set-dirty-badge" hidden>有未保存更改</span>
-        <span class="set-note set-inline-status-msg" id="ai-cfg-save-state" style="margin:0 0 0 6px" role="status"></span>
+        <span class="set-note set-inline-status-msg" id="ai-cfg-save-state" role="status"></span>
+        <div class="set-dirty-actions">
+          <button type="button" class="tb-btn set-ghost-btn" id="ai-cfg-discard">放弃更改</button>
+          <button type="button" class="tb-btn primary" id="ai-cfg-save">保存更改</button>
+        </div>
       </div>`;
 
     const provSel = document.getElementById('ai-cfg-prov');
     const engineSel = document.getElementById('ai-cfg-engine');
+    const footEl = document.getElementById('ai-cfg-foot');
     const dirtyBadge = document.getElementById('ai-cfg-dirty');
     const saveStateEl = document.getElementById('ai-cfg-save-state');
     engineSel.value = initEngine;
+
+    // 二级下钻子页切换（面包屑 ‹ AI 助手 / 子页名）
+    const SUB_TITLES = { engines: '引擎与快捷栏', toolkits: '扩展工具', 'std-more': '更多能力' };
+    let activeSub = null;
+    const setSubPage = (sub) => {
+      activeSub = sub && SUB_TITLES[sub] ? sub : null;
+      const home = list.querySelector('#ai-home-view');
+      if (home) home.hidden = !!activeSub;
+      list.querySelectorAll('.set-ai-subpage').forEach(el => {
+        el.hidden = el.dataset.subpage !== activeSub;
+      });
+      if (activeSub) {
+        setBreadcrumb('AI 助手', SUB_TITLES[activeSub], () => setSubPage(null));
+      } else {
+        setBreadcrumb();
+        const titleEl = document.getElementById('set-title');
+        if (titleEl) titleEl.textContent = 'AI 助手';
+      }
+      const scroller = hostBox?.querySelector('#set-scroll');
+      if (scroller) scroller.scrollTop = 0;
+    };
+    list.querySelectorAll('[data-open-sub]').forEach(btn => {
+      btn.onclick = () => setSubPage(btn.dataset.openSub);
+    });
+    list.querySelector('#ai-jump-dsh')?.addEventListener('click', () => {
+      hostBox?._switchCat?.('dsh');
+    });
+
+    // 即时生效微任务合并器：交互立即生效（<1ms），并允许同步测试批操作被 #ai-cfg-save 合并为单次写入
+    let pendingInstantPatch = null;
+    let instantScheduled = false;
+    let instantSeq = 0;
+    const cancelPendingInstant = () => {
+      pendingInstantPatch = null;
+      instantScheduled = false;
+      instantSeq++;
+    };
+    const flushInstantSave = async () => {
+      instantScheduled = false;
+      const patch = pendingInstantPatch;
+      pendingInstantPatch = null;
+      if (!patch || !aiAlive() || !window.AiPanel?.setConfig) return;
+      const seq = ++instantSeq;
+      try {
+        await AiPanel.setConfig(patch);
+        if (!aiAlive() || seq !== instantSeq) return;
+        Object.assign(cfg, patch);
+        flashSaved('已保存');
+      } catch (error) {
+        if (aiAlive()) MI.toast(error?.message || 'AI配置未保存', 'err');
+      }
+    };
+    const queueInstantSave = (patch) => {
+      if (!patch || typeof patch !== 'object') return;
+      pendingInstantPatch = { ...(pendingInstantPatch || {}), ...patch };
+      if (!instantScheduled) {
+        instantScheduled = true;
+        queueMicrotask(() => { void flushInstantSave(); });
+      }
+    };
 
     const setDotTone = (el, tone = '') => {
       if (!el) return;
       el.classList.remove('muted', 'warn', 'err');
       if (tone) el.classList.add(tone);
     };
+    const dotToneForEngine = (v) => {
+      if (v === 'standard') {
+        if (probeState.standard === 'ok') return '';
+        if (probeState.standard === 'err') return 'err';
+        const u = document.getElementById('ai-cfg-url')?.value.trim();
+        const m = document.getElementById('ai-cfg-model')?.value.trim();
+        return (u && m) ? '' : 'muted';
+      }
+      if (v === 'antigravity-desktop') return '';
+      return probeState[v] === 'ok' ? '' : (probeState[v] === 'err' ? 'err' : 'muted');
+    };
     const syncHeroBadge = () => {
       const v = engineSel.value;
       const meta = AI_ENGINES.find(e => e.id === v) || AI_ENGINES[0];
-      let dotTone = 'muted';
-      if (v === 'standard') {
-        if (probeState.standard === 'ok') dotTone = '';
-        else if (probeState.standard === 'err') dotTone = 'err';
-        else {
-          const u = document.getElementById('ai-cfg-url')?.value.trim();
-          const m = document.getElementById('ai-cfg-model')?.value.trim();
-          dotTone = (u && m) ? '' : 'muted';
-        }
-      } else if (v === 'codex' || v === 'codex-cli') {
-        dotTone = probeState[v] === 'ok' ? '' : (probeState[v] === 'err' ? 'err' : 'muted');
-      } else if (v === 'dsh' || v === 'dsh-cli') {
-        dotTone = probeState[v] === 'ok' ? '' : (probeState[v] === 'err' ? 'err' : 'muted');
-      } else if (v === 'antigravity') {
-        dotTone = probeState.antigravity === 'ok' ? '' : (probeState.antigravity === 'err' ? 'err' : 'muted');
+      const dotTone = dotToneForEngine(v);
+      const dotEl = document.getElementById('ai-engine-dot');
+      setDotTone(dotEl, dotTone);
+      const labelEl = document.getElementById('ai-engine-label');
+      if (labelEl) {
+        const statusHint = dotTone === '' ? '就绪' : (dotTone === 'err' ? '未就绪' : '未检测');
+        labelEl.title = `${meta.name}（${statusHint}）· ${meta.desc}`;
       }
-      const hb = document.getElementById('ai-hero-badge');
-      if (hb) hb.innerHTML = `<span class="set-dot${dotTone ? ' ' + dotTone : ''}"></span>${esc(meta.badge)}`;
+      list.querySelectorAll('[data-eng-dot]').forEach(el => {
+        setDotTone(el, dotToneForEngine(el.dataset.engDot));
+      });
     };
 
     const TOOLKIT_DOMAIN_ITEMS = [
@@ -2390,6 +2732,11 @@ const Settings = (() => {
       return out;
     })();
 
+    const SETTINGS_PERM_PRESETS = {
+      ask: { permWrite: 'confirm', permRun: 'confirm', codexPermission: 'read-only', antigravityPermission: 'ask' },
+      auto: { permWrite: 'auto', permRun: 'auto', codexPermission: 'workspace-write', antigravityPermission: 'workspace-auto' },
+      full: { permWrite: 'full', permRun: 'full', codexPermission: 'danger-full-access', antigravityPermission: 'full-access' },
+    };
     const permTierForEngine = (eng) => {
       if (eng === 'codex' || eng === 'codex-cli') {
         if (cfg.codexPermission === 'danger-full-access') return 'full';
@@ -2409,7 +2756,15 @@ const Settings = (() => {
       return 'custom';
     };
     const permUnifiedSel = document.getElementById('ai-cfg-perm-unified');
+    const permSegEl = document.getElementById('ai-cfg-perm-seg');
     let permBaselineTier = permTierForEngine(initEngine);
+    const syncPermSegButtons = (tier) => {
+      permSegEl?.querySelectorAll('[data-perm-tier]').forEach(btn => {
+        const active = btn.dataset.permTier === tier;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-checked', String(active));
+      });
+    };
     const syncPermDropdownForEngine = (eng, resetIfUnedited = true) => {
       if (!permUnifiedSel) return;
       const tier = permTierForEngine(eng);
@@ -2419,34 +2774,64 @@ const Settings = (() => {
         permUnifiedSel.value = tier;
         permBaselineTier = tier;
       }
+      syncPermSegButtons(permUnifiedSel.value);
     };
     syncPermDropdownForEngine(initEngine, true);
+    permSegEl?.querySelectorAll('[data-perm-tier]').forEach(btn => {
+      btn.onclick = () => {
+        const tier = btn.dataset.permTier;
+        if (!Object.hasOwn(SETTINGS_PERM_PRESETS, tier)) return;
+        if (permUnifiedSel) permUnifiedSel.value = tier;
+        syncPermSegButtons(tier);
+        if (tier !== permBaselineTier) {
+          permBaselineTier = tier;
+          queueInstantSave(SETTINGS_PERM_PRESETS[tier]);
+        }
+      };
+    });
+    permUnifiedSel?.addEventListener('change', () => {
+      const tier = permUnifiedSel.value;
+      syncPermSegButtons(tier);
+      if (tier !== permBaselineTier && Object.hasOwn(SETTINGS_PERM_PRESETS, tier)) {
+        permBaselineTier = tier;
+        queueInstantSave(SETTINGS_PERM_PRESETS[tier]);
+      }
+    });
 
-    const readAiFormSnapshot = () => JSON.stringify([
-      engineSel.value,
-      document.getElementById('ai-cfg-antigravity')?.value.trim() || '',
-      document.getElementById('ai-cfg-antigravity-proxy')?.value.trim() || '',
-      !!document.getElementById('ai-cfg-antigravity-project-mcp')?.checked,
-      document.getElementById('ai-cfg-dsh')?.value.trim() || '',
-      document.getElementById('ai-cfg-codex')?.value.trim() || '',
-      document.getElementById('ai-cfg-codex-desktop')?.value.trim() || '',
-      provSel?.value || '',
-      document.getElementById('ai-cfg-standard-protocol')?.value || 'auto',
-      document.getElementById('ai-cfg-url')?.value.trim() || '',
-      document.getElementById('ai-cfg-key')?.value.trim() || '',
-      document.getElementById('ai-cfg-model')?.value.trim() || '',
-      selectedModels,
-      modelSettings,
-      toolkitPolicy,
-      document.getElementById('ai-cfg-standard-maxrounds')?.value || '',
-      document.getElementById('ai-cfg-standard-ctxwindow')?.value || '',
-      document.getElementById('ai-cfg-sys')?.value || '',
-      !!document.getElementById('ai-cfg-inline')?.checked,
-      !!document.getElementById('ai-cfg-auto-context')?.checked,
-      !!document.getElementById('ai-cfg-inject-rules')?.checked,
-      document.getElementById('ai-cfg-perm-unified')?.value || 'ask',
-    ]);
+    // 即时生效开关（自动附带文件 / 附加项目规范 / 只读项目树 / 行内补全）
+    const bindInstantSwitch = (id, cfgKey) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('change', () => {
+        queueInstantSave({ [cfgKey]: el.checked });
+      });
+    };
+    bindInstantSwitch('ai-cfg-auto-context', 'autoIdeContext');
+    bindInstantSwitch('ai-cfg-inject-rules', 'injectMyideRules');
+    bindInstantSwitch('ai-cfg-antigravity-project-mcp', 'antigravityProjectMcpEnabled');
+    bindInstantSwitch('ai-cfg-inline', 'inlineComplete');
+
+    // 底部脏状态条仅追踪文本/模型/路径类未保存改动（空闲态彻底隐藏）
+    const captureTextState = () => ({
+      antigravityPath: document.getElementById('ai-cfg-antigravity')?.value.trim() || '',
+      antigravityProxy: document.getElementById('ai-cfg-antigravity-proxy')?.value.trim() || '',
+      dshPath: document.getElementById('ai-cfg-dsh')?.value.trim() || '',
+      codexPath: document.getElementById('ai-cfg-codex')?.value.trim() || '',
+      codexDesktopPath: document.getElementById('ai-cfg-codex-desktop')?.value.trim() || '',
+      provider: provSel?.value || '',
+      protocol: document.getElementById('ai-cfg-standard-protocol')?.value || 'auto',
+      baseUrl: document.getElementById('ai-cfg-url')?.value.trim() || '',
+      apiKey: document.getElementById('ai-cfg-key')?.value.trim() || '',
+      model: document.getElementById('ai-cfg-model')?.value.trim() || '',
+      selectedModels: [...selectedModels],
+      modelSettings: cloneMap(modelSettings),
+      maxRounds: document.getElementById('ai-cfg-standard-maxrounds')?.value || '',
+      customContextWindow: document.getElementById('ai-cfg-standard-ctxwindow')?.value || '',
+      systemPrompt: document.getElementById('ai-cfg-sys')?.value || '',
+    });
+    const readAiFormSnapshot = () => JSON.stringify(captureTextState());
     let savedSnapshot = null;
+    let savedTextState = null;
     const syncDirty = () => {
       if (savedSnapshot === null || !dirtyBadge) return;
       const dirty = readAiFormSnapshot() !== savedSnapshot;
@@ -2455,36 +2840,38 @@ const Settings = (() => {
         saveStateEl.textContent = '';
         saveStateEl.classList.remove('is-ok', 'is-err');
       }
+      if (footEl) {
+        const hasStatus = !!(saveStateEl && saveStateEl.textContent.trim());
+        footEl.hidden = !dirty && !hasStatus;
+      }
+      const moreVal = document.getElementById('ai-std-more-val');
+      if (moreVal) {
+        const r = Number(document.getElementById('ai-cfg-standard-maxrounds')?.value) || 30;
+        moreVal.textContent = `${r} 轮`;
+      }
     };
 
-    const syncEngine = () => {
+    const syncEngine = (shouldInstantSave = false) => {
       const v = engineSel.value;
-      const meta = AI_ENGINES.find(e => e.id === v) || AI_ENGINES[0];
-      const hn = document.getElementById('ai-hero-name'); if (hn) hn.textContent = meta.name;
-      const hd = document.getElementById('ai-hero-desc'); if (hd) hd.textContent = meta.desc;
       list.querySelectorAll('.set-eng-pill').forEach(btn => {
         const on = btn.dataset.eng === v;
         btn.classList.toggle('active', on);
         btn.setAttribute('aria-pressed', String(on));
       });
-      for (const engine of ['dsh', 'codex', 'antigravity']) {
-        document.getElementById('ai-cfg-' + engine + '-wrap').classList.toggle('hidden', engine === 'codex' ? !(v === 'codex' || v === 'codex-cli') : engine === 'dsh' ? !(v === 'dsh' || v === 'dsh-cli') : v !== engine);
-      }
-      document.getElementById('ai-cfg-antigravity-desktop-note')?.classList.toggle('hidden', v !== 'antigravity-desktop');
       document.getElementById('ai-cfg-standard-wrap')?.classList.toggle('hidden', v !== 'standard');
+      document.getElementById('ai-cfg-antigravity-home-row')?.classList.toggle('hidden', v !== 'antigravity');
+      document.getElementById('ai-cfg-antigravity-desktop-note')?.classList.toggle('hidden', v !== 'antigravity-desktop');
+      document.getElementById('ai-jump-dsh')?.classList.toggle('hidden', !(v === 'dsh' || v === 'dsh-cli'));
+      document.getElementById('ai-cfg-general-group')?.classList.toggle('hidden', v === 'antigravity-desktop');
       document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
       document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', v === 'antigravity' || v === 'antigravity-desktop');
       document.getElementById('ai-cfg-perms-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
-      const testBtn = document.getElementById('ai-cfg-test');
-      if (testBtn) {
-        testBtn.classList.toggle('hidden', v !== 'standard');
-        testBtn.textContent = v === 'standard' ? '测试连接' : (v === 'antigravity' ? '连接' : '检查安装');
-      }
       syncPermDropdownForEngine(v, permUnifiedSel?.value === permBaselineTier);
       syncHeroBadge();
+      if (shouldInstantSave) queueInstantSave({ engine: v });
       syncDirty();
     };
-    engineSel.onchange = syncEngine;
+    engineSel.onchange = () => syncEngine(true);
     list.querySelectorAll('.set-eng-pill').forEach(btn => {
       btn.onclick = () => {
         if (engineSel.value === btn.dataset.eng) return;
@@ -2492,17 +2879,28 @@ const Settings = (() => {
         engineSel.dispatchEvent(new Event('change'));
       };
     });
+
     const renderVisibleConfig = () => {
       const chipsEl = document.getElementById('ai-cfg-visible-chips');
       const metaEl = document.getElementById('ai-cfg-visible-meta');
-      if (!chipsEl || !metaEl) return;
+      const countEl = document.getElementById('ai-engines-count');
+      if (!chipsEl) return;
       const visibleIds = window.AiPanel?.getVisibleEngines?.() || AI_ENGINES.map(e => e.id);
       const modeText = visibleIds.length <= 1 ? '精简单项' : (visibleIds.length <= 3 ? '快捷分段切换' : '下拉列表');
-      metaEl.textContent = `已显示 ${visibleIds.length}/${AI_ENGINES.length} · ${modeText}`;
+      if (metaEl) metaEl.textContent = `已显示 ${visibleIds.length}/${AI_ENGINES.length} · ${modeText}`;
+      if (countEl) countEl.textContent = `${visibleIds.length}/${AI_ENGINES.length}`;
       chipsEl.innerHTML = AI_ENGINES.map(e => {
         const on = visibleIds.includes(e.id);
         const locked = on && visibleIds.length <= 1;
-        return `<button type="button" class="set-eng-vis-chip${on ? ' is-on' : ''}${locked ? ' is-locked' : ''}" role="checkbox" aria-checked="${on}" ${locked ? 'aria-disabled="true"' : ''} data-vis-eng="${e.id}" title="${locked ? '至少保留 1 个执行模式' : esc(e.desc)}"><span class="set-eng-vis-chk" aria-hidden="true">${on ? CHECK_SVG : ''}</span><span>${esc(e.name)}</span></button>`;
+        const tone = dotToneForEngine(e.id);
+        const probeLabel = e.id === 'standard' ? '测试' : (e.id === 'antigravity' ? '连接' : (e.id === 'antigravity-desktop' ? '' : '检查'));
+        return `<div class="set-item set-eng-row" data-eng-row="${e.id}">
+          <span class="set-eng-row-name" title="${esc(e.desc)}"><span class="set-dot${tone ? ' ' + tone : ''}" data-eng-dot="${e.id}" aria-hidden="true"></span><span>${esc(e.name)}</span></span>
+          <div class="set-item-ctrl">
+            ${probeLabel ? `<button type="button" class="tb-btn set-ghost-btn set-btn-sm" data-eng-probe="${e.id}">${probeLabel}</button>` : ''}
+            <button type="button" class="set-eng-vis-chip set-sw-btn${on ? ' is-on' : ''}${locked ? ' is-locked' : ''}" role="checkbox" aria-checked="${on}" ${locked ? 'aria-disabled="true"' : ''} data-vis-eng="${e.id}" aria-label="快捷栏显示 ${esc(e.name)}" title="${locked ? '至少保留 1 个执行模式' : '在顶栏快捷切换器中显示或隐藏'}"></button>
+          </div>
+        </div>`;
       }).join('');
       chipsEl.querySelectorAll('.set-eng-vis-chip').forEach(btn => {
         btn.onclick = () => {
@@ -2517,11 +2915,34 @@ const Settings = (() => {
           }
           window.AiPanel?.setVisibleEngines?.(next, { switchIfHidden: false });
           renderVisibleConfig();
+          flashSaved('已保存');
+        };
+      });
+      chipsEl.querySelectorAll('[data-eng-probe]').forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.dataset.engProbe;
+          if (id === 'dsh' || id === 'dsh-cli') {
+            const fold = document.getElementById('ai-cfg-dsh-wrap'); if (fold) fold.open = true;
+            void checkDsh(id);
+          } else if (id === 'codex' || id === 'codex-cli') {
+            const fold = document.getElementById('ai-cfg-codex-wrap'); if (fold) fold.open = true;
+            void checkCodex();
+          } else if (id === 'antigravity') {
+            const fold = document.getElementById('ai-cfg-antigravity-wrap'); if (fold) fold.open = true;
+            void checkAntigravity(true);
+          } else if (id === 'standard') {
+            setSubPage(null);
+            if (engineSel.value !== 'standard') {
+              engineSel.value = 'standard';
+              engineSel.dispatchEvent(new Event('change'));
+            }
+            document.getElementById('ai-cfg-test')?.click();
+          }
         };
       });
     };
     renderVisibleConfig();
-    syncEngine();
+    syncEngine(false);
 
     const antigravityConfig = () => ({ ...AiPanel.getConfig(), engine: 'antigravity', antigravityProjectMcpEnabled: document.getElementById('ai-cfg-antigravity-project-mcp').checked, antigravityPath: document.getElementById('ai-cfg-antigravity').value.trim(), antigravityProxy: document.getElementById('ai-cfg-antigravity-proxy').value.trim() });
     document.getElementById('ai-antigravity-pick').onclick = async () => {
@@ -2615,13 +3036,13 @@ const Settings = (() => {
       if (!aiAlive()) return;
       if (file) { document.getElementById('ai-cfg-dsh').value = file; syncDirty(); }
     };
-    const checkDsh = async () => {
+    const checkDsh = async (explicitEngine = '') => {
       const status = document.getElementById('ai-dsh-status');
       const dot = document.getElementById('ai-dsh-dot');
       const button = document.getElementById('ai-dsh-detect');
       if (button.disabled) return;
       const seq = ++dshReqSeq;
-      const targetEngine = engineSel.value === 'dsh-cli' ? 'dsh-cli' : 'dsh';
+      const targetEngine = explicitEngine || (engineSel.value === 'dsh-cli' ? 'dsh-cli' : 'dsh');
       button.disabled = true;
       setDotTone(dot, 'warn');
       status.textContent = '正在检查…';
@@ -2644,7 +3065,7 @@ const Settings = (() => {
         if (button.isConnected) button.disabled = false;
       }
     };
-    document.getElementById('ai-dsh-detect').onclick = checkDsh;
+    document.getElementById('ai-dsh-detect').onclick = () => checkDsh();
 
     const urlInput = document.getElementById('ai-cfg-url');
     const keyInput = document.getElementById('ai-cfg-key');
@@ -3180,9 +3601,11 @@ const Settings = (() => {
     provSel.value = curProv ? curProv.id : 'custom';
     fillProv(curProv, true, null);
     renderModelParams();
-    savedSnapshot = readAiFormSnapshot();
+    savedTextState = captureTextState();
+    savedSnapshot = JSON.stringify(savedTextState);
     syncHeroBadge();
     syncDirty();
+    if (initSub) setSubPage(initSub);
     const onAiFieldChange = (e) => {
       if (!aiAlive()) {
         list.removeEventListener('input', onAiFieldChange);
@@ -3687,11 +4110,16 @@ const Settings = (() => {
     const renderToolkitsList = () => {
       const box = document.getElementById('ai-std-toolkits-list');
       const meta = document.getElementById('ai-std-toolkits-meta');
+      const countEl = document.getElementById('ai-toolkits-count');
       if (!box) return;
       const enabledCnt = TOOLKIT_DOMAIN_ITEMS.filter(d => toolkitPolicy[d.id] === 'enabled').length;
       const roCnt = TOOLKIT_DOMAIN_ITEMS.filter(d => toolkitPolicy[d.id] === 'readonly').length;
+      const activeCnt = enabledCnt + roCnt;
       if (meta) {
-        meta.textContent = `${enabledCnt} 全开 · ${roCnt} 只读 · ${TOOLKIT_DOMAIN_ITEMS.length - enabledCnt - roCnt} 禁用`;
+        meta.textContent = `${enabledCnt} 全开 · ${roCnt} 只读 · ${TOOLKIT_DOMAIN_ITEMS.length - activeCnt} 禁用`;
+      }
+      if (countEl) {
+        countEl.textContent = `${activeCnt}/${TOOLKIT_DOMAIN_ITEMS.length}`;
       }
       box.innerHTML = TOOLKIT_DOMAIN_ITEMS.map(d => {
         const curVal = toolkitPolicy[d.id] || 'enabled';
@@ -3714,7 +4142,7 @@ const Settings = (() => {
           if (!dom || !['enabled', 'readonly', 'disabled'].includes(val)) return;
           toolkitPolicy = { ...toolkitPolicy, [dom]: val };
           renderToolkitsList();
-          syncDirty();
+          queueInstantSave({ toolkitPolicy: { ...toolkitPolicy } });
         };
       });
     };
@@ -3723,13 +4151,35 @@ const Settings = (() => {
     void renderSkillsList();
     void renderMemoryList();
 
-    const SETTINGS_PERM_PRESETS = {
-      ask: { permWrite: 'confirm', permRun: 'confirm', codexPermission: 'read-only', antigravityPermission: 'ask' },
-      auto: { permWrite: 'auto', permRun: 'auto', codexPermission: 'workspace-write', antigravityPermission: 'workspace-auto' },
-      full: { permWrite: 'full', permRun: 'full', codexPermission: 'danger-full-access', antigravityPermission: 'full-access' },
-    };
+    document.getElementById('ai-cfg-discard')?.addEventListener('click', () => {
+      if (!savedTextState) return;
+      document.getElementById('ai-cfg-antigravity').value = savedTextState.antigravityPath;
+      document.getElementById('ai-cfg-antigravity-proxy').value = savedTextState.antigravityProxy;
+      document.getElementById('ai-cfg-dsh').value = savedTextState.dshPath;
+      document.getElementById('ai-cfg-codex').value = savedTextState.codexPath;
+      document.getElementById('ai-cfg-codex-desktop').value = savedTextState.codexDesktopPath;
+      if (provSel) provSel.value = savedTextState.provider;
+      if (protocolSel) protocolSel.value = savedTextState.protocol;
+      urlInput.value = savedTextState.baseUrl;
+      keyInput.value = savedTextState.apiKey;
+      modelInput.value = savedTextState.model;
+      selectedModels = [...savedTextState.selectedModels];
+      modelSettings = cloneMap(savedTextState.modelSettings);
+      if (maxRoundsInput) maxRoundsInput.value = savedTextState.maxRounds;
+      if (ctxWindowInput) ctxWindowInput.value = savedTextState.customContextWindow;
+      const sysEl = document.getElementById('ai-cfg-sys');
+      if (sysEl) sysEl.value = savedTextState.systemPrompt;
+      if (saveStateEl) { saveStateEl.textContent = ''; saveStateEl.classList.remove('is-ok', 'is-err'); }
+      syncDatalist();
+      renderSelectedModels();
+      renderModelParams();
+      syncHeroBadge();
+      syncDirty();
+    });
+
     document.getElementById('ai-cfg-save').onclick = async (event) => {
       const button = event.currentTarget; if (button.disabled) return; button.disabled = true;
+      cancelPendingInstant();
       const saveState = document.getElementById('ai-cfg-save-state');
       try {
         const adjustNotes = [];
@@ -3755,7 +4205,7 @@ const Settings = (() => {
         if (typedModel && !finalModels.includes(typedModel)) finalModels.push(typedModel);
         const finalDefaultModel = typedModel || finalModels[0] || '';
         const defaultEffort = modelSettings[finalDefaultModel]?.reasoningEffort || '';
-        await AiPanel.setConfig({
+        const payload = {
           engine: engineSel.value,
           antigravityPath: document.getElementById('ai-cfg-antigravity').value.trim(),
           antigravityProxy: document.getElementById('ai-cfg-antigravity-proxy').value.trim(),
@@ -3780,8 +4230,10 @@ const Settings = (() => {
           autoIdeContext: document.getElementById('ai-cfg-auto-context').checked,
           injectMyideRules: document.getElementById('ai-cfg-inject-rules').checked,
           ...permPatch,
-        });
+        };
+        await AiPanel.setConfig(payload);
         if (!aiAlive()) return;
+        Object.assign(cfg, payload);
         if (permChanged) permBaselineTier = permTier;
         modelInput.value = finalDefaultModel;
         selectedModels = [...finalModels];
@@ -3791,25 +4243,31 @@ const Settings = (() => {
         } else {
           renderSelectedModels();
         }
-        savedSnapshot = readAiFormSnapshot();
+        savedTextState = captureTextState();
+        savedSnapshot = JSON.stringify(savedTextState);
+        const advMeta = document.getElementById('ai-cfg-adv-meta');
+        if (advMeta) advMeta.textContent = `${maxRounds} 轮${payload.inlineComplete ? ' · 行内补全已开' : ''}`;
         syncHeroBadge();
-        syncDirty();
-        void refreshModelMetaHint();
         if (saveState) {
-          const text = adjustNotes.length ? `已保存（${adjustNotes.join('；')}）` : '已保存';
-          saveState.textContent = text;
-          saveState.classList.remove('is-err');
-          saveState.classList.add('is-ok');
-          if (!adjustNotes.length) {
-            setTimeout(() => { if (saveState.isConnected && saveState.textContent === '已保存') { saveState.textContent = ''; saveState.classList.remove('is-ok'); } }, 1800);
+          if (adjustNotes.length) {
+            saveState.textContent = `已保存（${adjustNotes.join('；')}）`;
+            saveState.classList.remove('is-err');
+            saveState.classList.add('is-ok');
+          } else {
+            saveState.textContent = '';
+            saveState.classList.remove('is-err', 'is-ok');
           }
         }
+        syncDirty();
+        flashSaved('已保存');
+        void refreshModelMetaHint();
       } catch (error) {
         if (saveState && saveState.isConnected) {
           saveState.textContent = error.message || 'AI 配置未保存';
           saveState.classList.remove('is-ok');
           saveState.classList.add('is-err');
         }
+        if (footEl) footEl.hidden = false;
         MI.toast(error.message || 'AI配置未保存', 'err');
       } finally { if (button.isConnected) button.disabled = false; }
     };
@@ -3866,7 +4324,7 @@ const Settings = (() => {
       } finally {
         if (testBtn?.isConnected) {
           testBtn.disabled = false;
-          testBtn.textContent = engineSel.value === 'standard' ? '测试连接' : (engineSel.value === 'antigravity' ? '连接' : '检查安装');
+          testBtn.textContent = '测试连接';
         }
       }
     };
@@ -3896,7 +4354,7 @@ const Settings = (() => {
     if (!bar) {
       bar = document.createElement('div');
       bar.id = 'set-keys-modules';
-      bar.className = 'set-keys-modules';
+      bar.className = 'set-keys-modules set-mod-tabs';
       bar.setAttribute('role', 'tablist');
       bar.setAttribute('aria-label', '快捷键模块筛选');
       bar.addEventListener('wheel', (e) => {
@@ -3921,7 +4379,7 @@ const Settings = (() => {
       const btn = document.createElement('button');
       btn.type = 'button';
       const isActive = keysModule === id;
-      btn.className = 'set-keys-mod-btn' + (isActive ? ' active' : '');
+      btn.className = 'set-keys-mod-btn set-mod-tab' + (isActive ? ' active' : '');
       btn.dataset.keyModule = id;
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', String(isActive));
@@ -3940,6 +4398,7 @@ const Settings = (() => {
       activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     }
     syncKeysModulesOverflow(bar);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => syncKeysModulesOverflow(bar));
   }
   function renderList() {
     const list = document.getElementById('set-list');
@@ -4227,7 +4686,7 @@ const Settings = (() => {
     if (conflicts.length && !await confirmKeys('替换冲突快捷键', esc(combos.join(' / ')) + ' 当前由「' + conflicts.map(c => esc(c.desc + (c.scope ? '（' + c.scope + '）' : ''))).join('」、「') + '」使用。确认后只移除这些动作的冲突键，保留其余键；取消则不改键位。')) { if (keysCurrent(box)) renderList(); return; }
     if (!keysCurrent(box)) return;
     if (before !== JSON.stringify(Shortcuts.bindings())) { renderList(); keyStatus('动作或键位已改变，请重新选择后确认。', true); return; }
-    try { apply(); renderList(); keyStatus('已保存有效键位到本地设置；磁盘镜像状态见「本地设置」。'); }
+    try { apply(); renderList(); flashSaved(); keyStatus('已保存有效键位到本地设置；磁盘镜像状态见「本地设置」。'); }
     catch (error) { renderList(); keyStatus(error.message, true); }
   }
 

@@ -6251,15 +6251,21 @@ const AiPanel = (() => {
       frame.src=lease.url;
       expand.disabled=false;
       if(!visualizationObserver){
-        visualizationObserver=new MutationObserver(()=>{
+        const visRoot=document.getElementById('ai-messages')||document.getElementById('ai-panel')||document.body;
+        visualizationObserver=new MutationObserver((mutations)=>{
+          if(visualizationLeases.size===0||!mutations.some(m=>m.removedNodes&&m.removedNodes.length>0))return;
           for(const [preview,lease] of visualizationLeases){
             if(!preview.isConnected)lease.syncExpanded();
             if(preview.closest('.ai-msg')?.parentNode)continue;
             visualizationLeases.delete(preview);
             window.myIDE.htmlPreview.close(lease.id);
           }
+          if(visualizationLeases.size===0){
+            visualizationObserver.disconnect();
+            visualizationObserver=null;
+          }
         });
-        visualizationObserver.observe(document.body,{childList:true,subtree:true});
+        visualizationObserver.observe(visRoot,{childList:true,subtree:true});
       }
     });
     return widget;
