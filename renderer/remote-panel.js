@@ -3084,13 +3084,15 @@ window.RemotePanel = (() => {
 
     // ── 跟随：每 2 秒拉一次增量（用 --since 时间戳续读，不重复不丢） ──
     let followTimer = null;
+    let followInFlight = false;
     let lastCount = lines.length;
     const stopFollow = () => { if (followTimer) { clearInterval(followTimer); followTimer = null; } };
     const startFollow = () => {
       stopFollow();
       followTimer = setInterval(async () => {
         if (!document.body.contains(box)) { stopFollow(); return; }
-        if (!connected()) { stopFollow(); return; }
+        if (document.visibilityState === 'hidden' || followInFlight || !connected()) return;
+        followInFlight = true;
         try {
           // 只取最近 50 行做增量比较：.log 的 --since 需要时间戳，
           // 这里用「重新拉尾部 + 按已有行数截取」更稳（不依赖服务端时钟精度）
@@ -3113,6 +3115,7 @@ window.RemotePanel = (() => {
             paint();
           }
         } catch { /* 跟随失败静默重试，不打断阅读 */ }
+        finally { followInFlight = false; }
       }, 2000);
     };
 
@@ -3354,7 +3357,7 @@ window.RemotePanel = (() => {
     stopOverviewTimer();
     // 5 秒一档；交互中降到 20 秒一档（每 4 跳只刷 1 次）
     overviewTimer = setInterval(() => {
-      if (!(mode === 'overview' && visible && connected() && !Modal.stack.length)) return;
+      if (document.visibilityState === 'hidden' || !(mode === 'overview' && visible && connected() && !Modal.stack.length)) return;
       overviewTick++;
       if (overviewBusy()) {
         if (overviewTick % 4 !== 0) return;   // 降频：20 秒一次

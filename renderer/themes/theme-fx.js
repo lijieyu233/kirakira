@@ -68,7 +68,7 @@ const ThemeFX = (() => {
       setInterval(fn, ms) {
         if (disposed) return 0;
         const id = window.setInterval(() => {
-          if (!disposed) fn();
+          if (!disposed && !document.hidden) fn();
         }, ms);
         intervals.add(id);
         return id;
@@ -77,7 +77,7 @@ const ThemeFX = (() => {
         if (disposed || typeof requestAnimationFrame !== 'function') return 0;
         const id = requestAnimationFrame((ts) => {
           rafs.delete(id);
-          if (!disposed) fn(ts);
+          if (!disposed && !document.hidden) fn(ts);
         });
         rafs.add(id);
         return id;

@@ -1333,8 +1333,13 @@ const LaunchPanel = (() => {
     L()?.onChanged?.(change => { if(isOpen())selectEntry(change?.id); });
     load();
     if (timer) clearInterval(timer);
-    // 未显示的面板无需不断起CIM查询，操作后及重新显示时仍主动核验状态。
-    timer = setInterval(() => { if (isOpen()) pollOnce(); }, 1500);
+    // 未显示或窗口隐藏时无需起 CIM 查询，操作后及重新显示时仍主动核验状态。
+    let lpPolling = false;
+    timer = setInterval(() => {
+      if (document.visibilityState === 'hidden' || lpPolling || !isOpen()) return;
+      lpPolling = true;
+      Promise.resolve(pollOnce()).finally(() => { lpPolling = false; });
+    }, 1500);
   }
 
   function isOpen() { return !!(q('panel-launch') && !q('panel-launch').classList.contains('hidden')); }

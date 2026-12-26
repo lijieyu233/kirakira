@@ -3361,29 +3361,53 @@ const ProjectHub = (() => {
   }
 
   /* ---------- Polling & Global Listeners ---------- */
+  let logPollInFlight = false;
+  let lastConsoleSig = '';
+  let lastCodeConsoleSig = '';
+  function logLinesSig(id, lines) {
+    const arr = Array.isArray(lines) ? lines : [];
+    const tail = arr.length ? arr[arr.length - 1] : '';
+    const tailText = typeof tail === 'string' ? tail : (tail && (tail.text || tail.raw || tail.msg || tail.line || String(tail.ts || ''))) || '';
+    return String(id || '') + '\0' + arr.length + '\0' + tailText;
+  }
   function syncPolling() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     const needLogs = (state.visible && state.selectedEntryId && (state.layoutMode === 'list' || state.drawerOpen)) || (!state.visible && state.codeLogOpen);
-    if (!needLogs) return;
+    if (!needLogs) { lastConsoleSig = ''; lastCodeConsoleSig = ''; return; }
     pollTimer = setInterval(async () => {
-      if (state.visible) {
-        await refreshLaunchState();
-        const targetId = state.selectedEntryId;
-        if (targetId) await refreshLogsFor(targetId);
-        updateStripBadge();
-        if (state.layoutMode === 'list' || state.drawerOpen) {
-          const box = $('ph-console-body');
-          if (box && targetId) {
-            box.innerHTML = renderLogLines(state.logsByEntryId[targetId] || []);
-            if (state.logPinned) box.scrollTop = box.scrollHeight;
+      if (document.visibilityState === 'hidden' || logPollInFlight) return;
+      logPollInFlight = true;
+      try {
+        if (state.visible) {
+          await refreshLaunchState();
+          const targetId = state.selectedEntryId;
+          if (targetId) await refreshLogsFor(targetId);
+          updateStripBadge();
+          if (state.layoutMode === 'list' || state.drawerOpen) {
+            const box = $('ph-console-body');
+            if (box && targetId) {
+              const lines = state.logsByEntryId[targetId] || [];
+              const sig = logLinesSig(targetId, lines);
+              if (sig !== lastConsoleSig) {
+                lastConsoleSig = sig;
+                box.innerHTML = renderLogLines(lines);
+                if (state.logPinned) box.scrollTop = box.scrollHeight;
+              }
+            }
+          }
+        } else if (state.codeLogOpen) {
+          const e = activeCodeEntry();
+          if (e && e.raw) {
+            await refreshLogsFor(e.id);
+            const sig = logLinesSig(e.id, state.logsByEntryId[e.id] || []);
+            if (sig !== lastCodeConsoleSig) {
+              lastCodeConsoleSig = sig;
+              renderCodeLogDrawer();
+            }
           }
         }
-      } else if (state.codeLogOpen) {
-        const e = activeCodeEntry();
-        if (e && e.raw) {
-          await refreshLogsFor(e.id);
-          renderCodeLogDrawer();
-        }
+      } finally {
+        logPollInFlight = false;
       }
     }, 2600);
   }

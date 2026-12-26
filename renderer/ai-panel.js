@@ -10628,7 +10628,7 @@ const AiPanel = (() => {
       return;
     }
     historyCatalogTimer ??= setInterval(() => {
-      if (!document.hidden) {
+      if (document.visibilityState !== 'hidden' && !document.hidden) {
         visibleHistoryRefresh()?.({ background: true });
         void refreshCodexGoal();
       }

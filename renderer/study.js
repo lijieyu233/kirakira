@@ -8032,6 +8032,7 @@ const StudyPanel = (() => {
     if ((visible || centerStageMode || popoutMode) && state.mode === 'bilibili') {
       if (!skipImmediate) void syncFromBilibili({ silent: true });
       biliPollTimer = setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
         if (scopeSwitching || !isStudyHostSpaceAllowed() || (scopeInitialized && normPath(projectRoot()) !== normPath(loadedScopeRoot))) {
           return;
         }
