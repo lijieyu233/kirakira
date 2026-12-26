@@ -1212,13 +1212,21 @@ function loadState() {
 const SETTINGS_MIRROR = () => path.join(UI_CHECK ? app.getPath('userData') : path.join(os.homedir(), '.myide'), 'settings.json');
 
 const aiHistoryFiles = require('./src/main/ai/ai-history-files');
+const aiHistoryWriter = aiHistoryFiles.createCoalescedHistoryWriter(() => path.join(path.dirname(SETTINGS_MIRROR()), 'ai-history'));
 ipcMain.on('settings:ai-history', (event, op, key, value) => {
   try {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
       throw Error('无效的会话来源');
-    const directory = path.join(path.dirname(SETTINGS_MIRROR()), 'ai-history');
-    event.returnValue = { ok: true, value: aiHistoryFiles.access(directory, op, key, value) };
+    const out = op === 'read' ? aiHistoryWriter.readSync(key) : aiHistoryWriter.writeSync(key, value);
+    event.returnValue = { ok: true, value: out };
   } catch (error) { event.returnValue = { ok: false, error: error.message, ...(error.code ? { code: error.code } : {}) }; }
+});
+ipcMain.handle('settings:ai-history-write', async (event, key, value, marker) => {
+  try {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw Error('无效的会话来源');
+    return await aiHistoryWriter.write(key, value, marker);
+  } catch (error) { return { ok: false, error: error.message, ...(error.code ? { code: error.code } : {}) }; }
 });
 
 function readMirror() {
@@ -5858,6 +5866,7 @@ function disposeStandardRuntime() {
 }
 app.on('before-quit', () => {
   try { mirrorWriter.flushSyncPending(); } catch {}
+  try { aiHistoryWriter.flushSyncPending(); } catch {}
   try { usageLogger.flushSync(); } catch {}
   void disposeStandardRuntime().catch(() => {});
 });

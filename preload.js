@@ -100,6 +100,7 @@ contextBridge.exposeInMainWorld('myIDE', {
   settings: {
     probe: () => ipcRenderer.invoke('settings:probe'),
     aiHistory: (op, key, value) => ipcRenderer.sendSync('settings:ai-history', op, key, value),
+    aiHistoryWriteAsync: (key, value, marker) => ipcRenderer.invoke('settings:ai-history-write', key, value, marker),
     mirrorWrite: (data) => ipcRenderer.invoke('settings:mirror-write', data),
     mirrorRead: () => ipcRenderer.invoke('settings:mirror-read'),
     // ⚠ 同步版：启动自愈必须在**任何模块读设置之前**完成（theme/tree/git-panel 在脚本加载期

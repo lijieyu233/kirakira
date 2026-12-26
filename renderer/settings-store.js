@@ -50,6 +50,8 @@ const SettingsStore = (() => {
   const pointerPrefix = '@myide-ai-history/v1:';
   const historyCache = new Map();
   const unreadableHistory = new Set();
+  const inFlightHistoryWrites = new Map();
+  let historyWriteSeq = 0;
   function isMissingHistoryError(error) {
     if (!error) return false;
     if (error.code === 'ENOENT') return true;
@@ -92,9 +94,29 @@ const SettingsStore = (() => {
   function storeValue(key, value) {
     if (!isHistory(key) || !bridge()?.aiHistory) return raw.setItem.call(LS, key, value);
     if (unreadableHistory.has(key)) throw Error('原对话历史无法读取，请重试后保存');
+    if (typeof bridge()?.aiHistoryWriteAsync === 'function') {
+      const seq = ++historyWriteSeq;
+      const marker = pointerPrefix + 'a' + seq + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+      raw.setItem.call(LS, key, marker);
+      cacheHistory(key, marker, value);
+      inFlightHistoryWrites.set(key, { value, seq });
+      Promise.resolve(bridge().aiHistoryWriteAsync(key, value, marker))
+        .catch(() => {})
+        .finally(() => {
+          if (inFlightHistoryWrites.get(key)?.seq === seq) inFlightHistoryWrites.delete(key);
+        });
+      return;
+    }
     const marker = pointerPrefix + historyFile('write', key, value);
     raw.setItem.call(LS, key, marker);
     cacheHistory(key, marker, value);
+  }
+  function flushPendingHistorySync() {
+    if (!inFlightHistoryWrites.size || !bridge()?.aiHistory) return;
+    for (const [k, entry] of [...inFlightHistoryWrites.entries()]) {
+      inFlightHistoryWrites.delete(k);
+      try { historyFile('write', k, entry.value); } catch {}
+    }
   }
 
   const read = (k) => { try { return raw.getItem.call(LS, k); } catch { return null; } };
@@ -350,8 +372,8 @@ const SettingsStore = (() => {
     }
     // 丢失窗口兜底：页面隐藏/卸载时把镜像补上（仅在有脏改动时触发，不重复序列化）
     try {
-      window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushMirror(false); });
-      window.addEventListener('pagehide', () => { flushMirror(false); });
+      window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushPendingHistorySync(); flushMirror(false); } });
+      window.addEventListener('pagehide', () => { flushPendingHistorySync(); flushMirror(false); });
     } catch {}
   }
 
