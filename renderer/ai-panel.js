@@ -6047,13 +6047,15 @@ const AiPanel = (() => {
     // 流式突发不能逐条读取scrollHeight，否则每个chunk都迫使整栏重新布局。
     pendingScrolls.add(box);setTimeout(()=>{pendingScrolls.delete(box);if(box===msgsEl&&!backgroundView&&box.isConnected&&!replayDepth&&!messageNavigation?.paused())box.scrollTop=box.scrollHeight;},16);
   }
-  const livePaints=new WeakMap(),LIVE_TEXT_LIMIT=8192;
+  const livePaints=new WeakMap(),LIVE_TEXT_LIMIT=8192,LIVE_PAINT_INTERVAL_MS=32;
+  const liveNow=()=>typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();
   function paintLiveText(row,text,{final=false,plain=false,cursor=false}={}){
-    let state=livePaints.get(row);if(!state){state={timer:null,text:null,plain,cursor};livePaints.set(row,state);}
+    let state=livePaints.get(row);if(!state){state={timer:null,text:null,plain,cursor,paintedOnce:false,lastPaintAt:0};livePaints.set(row,state);}
     if(state.text===text&&state.plain===plain&&state.cursor===cursor&&(!final||state.final))return;
     state.text=text;state.plain=plain;state.cursor=cursor;state.final=final;
     const paint=()=>{
-      state.timer=null;const md=row.querySelector('.ai-md')||row;
+      state.timer=null;state.paintedOnce=true;state.lastPaintAt=liveNow();
+      const md=row.querySelector('.ai-md')||row;
       // 长回复尚未完成时仅显示原文；反复全量Markdown解析和自动识别代码是秒级卡顿源。
       const raw=state.plain||!final&&state.text.length>LIVE_TEXT_LIMIT;
       if(raw){if(!md.classList.contains('ai-stream-plain'))md.replaceChildren();md.classList.add('ai-stream-plain');if(!md.firstChild)md.appendChild(document.createTextNode(state.text));else md.firstChild.textContent=state.text;}
@@ -6066,8 +6068,10 @@ const AiPanel = (() => {
       if(row.isConnected&&msgsEl.contains(row))scrollBottom();
     };
     if(final){if(state.timer)clearTimeout(state.timer);paint();return;}
-    if(text.length<=LIVE_TEXT_LIMIT&&!state.timer){paint();return;}
-    if(!state.timer)state.timer=setTimeout(paint,40);
+    // 首字保持 0ms TTFT；plain（纯文本 textContent）开销极低维持实时；
+    // Markdown 富文本后续突发 chunk 按 32ms 合并，避免首 8KB 每 token 全量重解析 Markdown
+    if(!state.paintedOnce||(text.length<=LIVE_TEXT_LIMIT&&!state.timer&&(plain||(liveNow()-state.lastPaintAt)>=LIVE_PAINT_INTERVAL_MS))){paint();return;}
+    if(!state.timer)state.timer=setTimeout(paint,text.length>LIVE_TEXT_LIMIT?40:LIVE_PAINT_INTERVAL_MS);
   }
   function finishLiveText(row){const state=livePaints.get(row);if(state)paintLiveText(row,state.text,{final:true,plain:state.plain});}
   function cancelLiveText(row){const state=livePaints.get(row);if(state?.timer)clearTimeout(state.timer);livePaints.delete(row);}
@@ -13146,7 +13150,7 @@ const AiPanel = (() => {
         if(thinkingGroupOpen!==undefined)toolRows.get(watch.thinking).group.open=thinkingGroupOpen;
       }
       paintLiveText(watch.thinking.querySelector('pre'),state.preview.thinking,{plain:true,final:state.running!==true});
-      const member=toolRows.get(watch.thinking);member.tx.textContent=' · '+firstActivityLine(state.preview.thinking);
+      const member=toolRows.get(watch.thinking);member.tx.textContent=' · '+firstActivityLine(state.preview.thinking.slice(0,512));
       const status=state.running?'running':'completed';if(member.state!==status)setDshToolState(watch.thinking,state.running?'in_progress':'completed');
     }else{if(watch.thinking)cancelLiveText(watch.thinking.querySelector('pre'));removeDshThought(watch.thinking);watch.thinking=null;}
     if(state.preview?.text){
@@ -13173,8 +13177,9 @@ const AiPanel = (() => {
       usageSum.dshSize = state.usage.size;
       renderUsage();
     }
-    if (catalogUsable()) { const item = dshCatalog.items.find(item => item.sessionId === watch.hostId); if (item) { if (state.connected !== false) item.running = state.running; if (state.title&&item.title!==state.title) {item.title=state.title;renderCurrentSessionTitle();} } }
-    refreshHistInPlace();
+    let histChanged = state.historyUnchanged !== true;
+    if (catalogUsable()) { const item = dshCatalog.items.find(item => item.sessionId === watch.hostId); if (item) { if (state.connected !== false && item.running !== state.running) { item.running = state.running; histChanged = true; } if (state.title&&item.title!==state.title) {item.title=state.title;renderCurrentSessionTitle();histChanged=true;} } }
+    if (histChanged) refreshHistInPlace();
     if (watch.needsSync && !dshOwnRun() && state.connected !== false) { updateDshWatchStatus(watch);syncDshWatch(watch);return; }
     renderDshWatch(watch);
   }

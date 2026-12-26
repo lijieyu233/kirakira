@@ -379,6 +379,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
   await test('旁听预览复用正文与思考节点，展开选择和复制始终对应最新原文',async()=>{
     const f=fixture();f.enableWatch();await f.openHost();f.watchPush({running:true,preview:{text:'初始正文',thinking:'初始思考'}});const body=f.element('.ai-assistant'),thought=f.element('.ai-dsh-thought');thought.open=true;const group=thought.closest('.ai-tool-group');group.open=true;let copied;f.w.MI.copyText=text=>copied=text;
     for(let i=0;i<40;i++){const {turns,...state}=f.watchStates.values().next().value;f.watchEvent({...state,historyUnchanged:true,revision:100+i,preview:{text:'新正文'+i,thinking:'新思考'+i}});}
+    await new Promise(resolve=>f.w.setTimeout(resolve,50));
     assert.equal(f.element('.ai-dsh-thought'),thought);assert(thought.open);assert(group.open);assert(f.element('#ai-msgs').textContent.includes('新正文39'));assert(thought.querySelector('pre').textContent.includes('新思考39'));f.element('#ai-msgs .ai-assistant:last-child .ai-copy').click();assert.equal(copied,'新正文39');assert.equal(f.calls.length+f.aborts.length,0);
   });
   await test('大代码块和未知语言保留全文但不自动猜高亮，小型明确语言仍高亮',async()=>{
@@ -644,7 +645,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
     const f=fixture();await f.w.AiPanel.setConfig({engine:'dsh'});f.hold=true;f.send('保留后台原节点');await until(()=>f.calls.length===1);f.chunk(0,'前台文字');
     const container=f.element('#ai-msgs'),rows=[...container.children],append=container.appendChild.bind(container);f.switchRoot(f.B);f.chunk(0,'后台追加文字');let appended=0;
     container.appendChild=node=>{appended++;return append(node);};f.switchRoot(f.A);
-    assert.equal(appended,0);assert.deepEqual([...container.children],rows);assert(f.text().includes('前台文字后台追加文字'));assert.equal(f.aborts.length,0);assert.equal(f.element('#ai-send').textContent,'⏹');
+    assert.equal(appended,0);assert.deepEqual([...container.children],rows);await until(()=>f.text().includes('前台文字后台追加文字'));assert.equal(f.aborts.length,0);assert.equal(f.element('#ai-send').textContent,'⏹');
     f.stop();await until(()=>f.element('#ai-send').textContent==='➤');
   });
   await test('大历史分批让出事件循环，全部消息顺序保留且只在最终结算布局',async()=>{
@@ -672,7 +673,7 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
   });
   await test('watch仅明确historyUnchanged沿用原历史，预览不序列化/重建，显式空历史仍清空',async()=>{
     const f=fixture();f.enableWatch();await f.openHost();const route=f.watches.at(-1),turns=[{parts:[{kind:'text',role:'user',text:'保留历史用户'},{kind:'text',role:'assistant',text:'保留历史正文'}]}];f.watchPush({turns,running:true});const row=f.element('.ai-user'),stringify=f.w.JSON.stringify;let serializations=0;f.w.JSON.stringify=function(value,...args){if(value===turns)serializations++;return stringify.call(this,value,...args);};
-    try{for(let i=0;i<30;i++){const previous=f.watchStates.get(route.watchId),full={...previous,revision:previous.revision+1,preview:{text:'实时预览'+i}};f.watchStates.set(route.watchId,full);const partial={...full,historyUnchanged:true};delete partial.turns;f.watchEvent(partial);}assert.equal(f.element('.ai-user'),row);assert(f.text().includes('保留历史正文'));assert(f.text().includes('实时预览29'));assert.equal(serializations,0);
+    try{for(let i=0;i<30;i++){const previous=f.watchStates.get(route.watchId),full={...previous,revision:previous.revision+1,preview:{text:'实时预览'+i}};f.watchStates.set(route.watchId,full);const partial={...full,historyUnchanged:true};delete partial.turns;f.watchEvent(partial);}await until(()=>f.text().includes('实时预览29'));assert.equal(f.element('.ai-user'),row);assert(f.text().includes('保留历史正文'));assert.equal(serializations,0);
       const state=f.watchStates.get(route.watchId),invalid={...state,revision:state.revision+1};delete invalid.turns;delete invalid.historyUnchanged;f.watchEvent(invalid);assert.equal(f.w.AiPanel.aiState().dshWatch.revision,state.revision);f.watchPush({turns:[],preview:null,running:false});assert(!f.text().includes('保留历史正文'));assert(!f.element('.ai-user'));assert.equal(f.calls.length+f.aborts.length,0);
     }finally{f.w.JSON.stringify=stringify;}
   });
