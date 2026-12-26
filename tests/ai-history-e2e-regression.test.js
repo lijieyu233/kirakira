@@ -792,8 +792,20 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
     assert.doesNotMatch(cssSrc, /#panel-sessions\s+\.ai-hist-row\.cur::before\s*\{/);
     assert.doesNotMatch(cssSrc, /\.ai-history-pop-group-items\s*\{/);
     assert.match(cssSrc, /\.ai-history-pop-row\.is-grouped\s*\{\s*padding-left:\s*33px/);
-    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-open\s*\{[\s\S]*padding:\s*0 6px 0 33px/);
+    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-open\s*\{[\s\S]*padding:\s*0 0 0 33px/);
     assert.doesNotMatch(cssSrc, /\.ai-history-pop-group\.is-collapsed\s+\.ai-history-pop-group-chev\s*\{[\s\S]*rotate/);
+    assert.match(cssSrc, /#sidebar\s*\{[\s\S]*min-width:\s*220px/);
+    assert.match(cssSrc, /#content\s*\{[\s\S]*min-width:\s*360px/);
+    assert.match(cssSrc, /#ai-panel\s*\{[\s\S]*min-width:\s*300px/);
+    const appSrc = fs.readFileSync(path.join(__dirname, '../renderer/app.js'), 'utf8');
+    assert.match(appSrc, /sidebar:\s*\{\s*def:\s*340,\s*min:\s*220\s*\}/);
+    assert.match(appSrc, /content:\s*\{\s*min:\s*360\s*\}/);
+    assert.match(appSrc, /ai:\s*\{\s*def:\s*380,\s*min:\s*300\s*\}/);
+    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-group-head\s*\{[\s\S]*padding:\s*0 10px 0 0/);
+    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-row\s*\{[\s\S]*padding-right:\s*10px/);
+    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-group-title\s*\{[\s\S]*padding:\s*0 0 0 4px/);
+    assert.match(cssSrc, /#panel-sessions\s+\.ai-hist-workspace-count\s*\{[\s\S]*padding-right:\s*0/);
+    assert.match(cssSrc, /\.ai-hist-group-head:has\(> \[data-hist-toggle\]\[aria-expanded="true"\]\) > \.ai-hist-indicator > :is\(\.ai-hist-run, \.ai-hist-unread\)\s*\{\s*display:\s*none/);
 
     const now = Date.now();
     const { w } = createMinimalPanelDom(ls => {

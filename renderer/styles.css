@@ -705,8 +705,8 @@ body.tool-dock-dragging #tool-strip-bottom.is-drag-over {
   --sidebar-tree-branch: color-mix(in srgb, var(--accent) 44%, var(--text));
   --sidebar-tree-branch-hover: color-mix(in srgb, var(--accent) 78%, var(--text-bright));
   --sidebar-tree-selected: color-mix(in srgb, var(--text) 9%, transparent);
-  /* 默认宽度与 App.LAYOUT 同源；flex 只在窗口空间不足时收缩，不设置阅读宽度下限。 */
-  width: 340px; min-width: 0; max-width: none; flex-shrink: 1;
+  /* 默认宽度与 App.LAYOUT 同源；最低 220px 避免左侧栏被压成细条。 */
+  width: 340px; min-width: 220px; max-width: none; flex-shrink: 1;
   background: var(--bg-panel);
   border-radius: var(--island-radius);
   box-shadow: inset 0 0 0 1px var(--island-ring);
@@ -949,7 +949,7 @@ body.rsb-collapsed #ai-panel { display: none !important; }
 
 /* ---------- 内容区 ---------- */
 #content {
-  flex: 1; display: flex; flex-direction: column; min-width: 0;
+  flex: 1; display: flex; flex-direction: column; min-width: 360px;
   background: var(--bg); position: relative; z-index: 0;
   border-radius: var(--island-radius); overflow: hidden;
   box-shadow: inset 0 0 0 1px var(--island-ring);
@@ -8562,8 +8562,8 @@ table.db-grid td.db-cb, table.db-grid th.db-cb { width: 30px; text-align: center
 /* ---------- AI 助手对话面板（ai-panel.js，右侧停靠） ---------- */
 #ai-panel {
   anchor-name: --myide-ai-panel;
-  /* 窗口缩小或恢复超宽偏好时自然收缩，编辑区可以缩到零，不预留固定宽度。 */
-  flex-shrink: 1; width: 380px; min-width: 0; max-width: none;
+  /* 与 App.LAYOUT 同源；最低 300px 保障对话区与输入框完整可用。 */
+  flex-shrink: 1; width: 380px; min-width: 300px; max-width: none;
   display: flex; flex-direction: column; position: relative;
   background: var(--bg-panel, var(--bg));
   border-left: 0;
@@ -9141,7 +9141,7 @@ body[data-workbench-layout="study-right"] #sidebar { order: 4; }
   border: 1px solid var(--text-dim); border-right-color: var(--text-bright);
   animation: ai-hist-spin .75s linear infinite;
 }
-.ai-hist-group-head:has(> [data-hist-toggle][aria-expanded="true"]) > .ai-hist-indicator > .ai-hist-run { display: none; }
+.ai-hist-group-head:has(> [data-hist-toggle][aria-expanded="true"]) > .ai-hist-indicator > :is(.ai-hist-run, .ai-hist-unread) { display: none; }
 .ai-hist-unread {
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--green);
@@ -11247,7 +11247,7 @@ body.theme-light-family .ai-history-pop {
 /* 分组头：纯字阶明度与组间距区分层级，无多余图标与竖线 */
 .ai-history-pop-group {
   display: flex; align-items: center; gap: 6px; width: 100%; height: 24px;
-  padding: 0 6px 0 4px; margin-top: 14px; border: 0; border-radius: 6px;
+  padding: 0 8px 0 4px; margin-top: 14px; border: 0; border-radius: 6px;
   background: transparent; color: var(--text-dim); font: inherit; font-size: 11.5px; font-weight: 500; letter-spacing: .03em;
   text-align: left; cursor: pointer; transition: background-color .12s, color .12s;
 }
@@ -11278,7 +11278,7 @@ body.theme-light-family .ai-history-pop {
 /* 单行：组内明确左缩进；状态点/置顶放右侧紧邻时间戳；Hover ⋯ 绝对覆盖零占位 */
 .ai-history-pop-row {
   position: relative; display: flex; align-items: center; gap: 4px;
-  height: 30px; min-height: 30px; padding: 0 6px 0 10px; border-radius: 6px;
+  height: 30px; min-height: 30px; padding: 0 8px 0 10px; border-radius: 6px;
   font-size: 13px; color: var(--text-bright);
   transition: background-color .12s;
 }
@@ -11331,6 +11331,7 @@ body.theme-light-family .ai-history-pop {
 }
 .ai-history-pop-dot.unread {
   background: var(--green);
+  margin-inline: 2.5px;
   box-shadow: none;
 }
 @media (prefers-reduced-motion: reduce) { .ai-history-pop-dot.running { animation: none; } }
@@ -12005,7 +12006,7 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
 #panel-sessions .ai-hist-group-head {
   height: 24px;
   margin-inline: 0;
-  padding: 0 4px 0 0;
+  padding: 0 10px 0 0;
   border-radius: 6px;
   gap: 2px;
   transition: background-color .12s;
@@ -12014,7 +12015,7 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   background: color-mix(in srgb, var(--text) 4.5%, transparent);
 }
 #panel-sessions .ai-hist-group-title {
-  padding: 0 4px 0 4px;
+  padding: 0 0 0 4px;
   gap: 6px;
   font-size: 11.5px;
   font-weight: 500;
@@ -12052,7 +12053,7 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   color: var(--text-dim);
   opacity: .48;
   margin-left: 2px;
-  padding-right: 4px;
+  padding-right: 0;
 }
 #panel-sessions .ai-hist-group-head:hover .ai-hist-workspace-count,
 #panel-sessions .ai-hist-group-head:has(:focus-visible) .ai-hist-workspace-count {
@@ -12088,7 +12089,7 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   position: relative;
   height: 30px;
   margin-inline: 0;
-  padding-right: 4px;
+  padding-right: 10px;
   border-radius: 6px;
   color: var(--text-bright);
   transition: background-color .12s, color .12s;
@@ -12107,7 +12108,7 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 #panel-sessions .ai-hist-open {
-  padding: 0 6px 0 33px;
+  padding: 0 0 0 33px;
   gap: 6px;
   font-size: 13px;
 }
@@ -12120,6 +12121,13 @@ body.theme-light-family #ctx-menu.ai-history-ctx-menu {
 }
 #panel-sessions .ai-hist-pin svg.ic {
   width: 11px; height: 11px;
+}
+#panel-sessions .ai-hist-indicator {
+  width: 12px;
+  flex: 0 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 #panel-sessions .ai-hist-indicator:empty {
   display: none;

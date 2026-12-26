@@ -3040,10 +3040,11 @@ const App = (() => {
   }
 
   // ---------- 布局尺寸的唯一来源 ----------
-  // 这里只定义初始/双击恢复宽度；用户拖动不受固定上下限或编辑区保留宽度约束。
+  // 定义三栏默认/最低宽度；拖动与窗口缩放均保留最低可用宽度。
   const LAYOUT = {
-    sidebar: { def: 340 },
-    ai: { def: 380 },
+    sidebar: { def: 340, min: 220 },
+    content: { min: 360 },
+    ai: { def: 380, min: 300 },
   };
   function resizeColumn(id, requested) {
     if (!Number.isFinite(requested)) return;
@@ -3053,7 +3054,9 @@ const App = (() => {
       if (id !== 'sidebar' || !document.body.classList.contains('editor-sidebars-split')) return;
       const total = target.getBoundingClientRect().width + other.getBoundingClientRect().width;
       if (total <= 0) return;
-      const left = Math.max(0, Math.min(requested, total));
+      const minLeft = LAYOUT.sidebar.min, minRight = LAYOUT.ai.min;
+      const maxLeft = Math.max(minLeft, total - minRight);
+      const left = Math.round(Math.max(minLeft, Math.min(requested, maxLeft)));
       const main = document.getElementById('main');
       // 收起时拖动只改左右比例，普通布局仍使用各自保存的宽度。
       main.style.setProperty('--editor-sidebar-left', String(left));
@@ -3068,21 +3071,31 @@ const App = (() => {
       const aiStyle = getComputedStyle(target);
       const aiGap = (parseFloat(aiStyle.marginLeft) || 0) + (parseFloat(aiStyle.marginRight) || 0);
       const mainW = mainEl?.clientWidth || window.innerWidth;
-      const maxW = Math.max(280, mainW - mainPad - aiGap - 340);
-      target.style.width = Math.max(260, Math.min(requested, maxW)) + 'px';
+      const minW = LAYOUT.ai.min;
+      const maxW = Math.max(minW, mainW - mainPad - aiGap - LAYOUT.content.min);
+      target.style.width = Math.round(Math.max(minW, Math.min(requested, maxW))) + 'px';
       return;
     }
     // 窗口缩小后 flex 会按比例收缩。开始拖动时以当前实际宽度为准，避免旧的宽度偏好让分隔线偏离鼠标。
-    if (other && getComputedStyle(other).display !== 'none') other.style.width = other.getBoundingClientRect().width + 'px';
+    const minW = id === 'sidebar' ? LAYOUT.sidebar.min : LAYOUT.ai.min;
+    const otherMinW = id === 'sidebar' ? LAYOUT.ai.min : LAYOUT.sidebar.min;
+    const otherVisible = !!(other && getComputedStyle(other).display !== 'none');
+    const otherRectW = otherVisible ? other.getBoundingClientRect().width : 0;
+    if (otherVisible && otherRectW > 0) other.style.width = Math.round(Math.max(otherMinW, otherRectW)) + 'px';
     const mainEl = document.getElementById('main');
     const mainStyle = mainEl ? getComputedStyle(mainEl) : null;
     const mainPad = (parseFloat(mainStyle?.paddingLeft) || 0) + (parseFloat(mainStyle?.paddingRight) || 0);
     const aiEl = document.getElementById('ai-panel');
     const aiStyle = aiEl && getComputedStyle(aiEl).display !== 'none' ? getComputedStyle(aiEl) : null;
     const aiGap = aiStyle ? ((parseFloat(aiStyle.marginLeft) || 0) + (parseFloat(aiStyle.marginRight) || 0)) : 0;
+    const contentEl = document.getElementById('content');
+    const contentVisible = !!(contentEl && getComputedStyle(contentEl).display !== 'none');
+    const reserveContent = contentVisible ? LAYOUT.content.min : 0;
+    const effectiveOtherW = otherVisible && otherRectW > 0 ? Math.max(otherMinW, otherRectW) : 0;
     const fixed = ['tool-strip', 'sidebar-resizer'].reduce((sum, key) => sum + (document.getElementById(key)?.getBoundingClientRect().width || 0), 0) + mainPad + aiGap;
-    const available = (mainEl?.clientWidth || window.innerWidth) - fixed - (other?.getBoundingClientRect().width || 0);
-    target.style.width = Math.max(0, Math.min(requested, available)) + 'px';
+    const available = (mainEl?.clientWidth || window.innerWidth) - fixed - effectiveOtherW - reserveContent;
+    const maxW = Math.max(minW, available);
+    target.style.width = Math.round(Math.max(minW, Math.min(requested, maxW))) + 'px';
   }
   function saveColumnWidths() {
     if (editorCollapsed) return;
@@ -3112,7 +3125,7 @@ const App = (() => {
     if (!sidebar || !resizer) return;
     try {
       const saved = parseFloat(localStorage.getItem(SIDEBAR_KEY) ?? '');
-      if (Number.isFinite(saved) && saved >= 0) sidebar.style.width = saved + 'px';
+      if (Number.isFinite(saved) && saved >= 0) sidebar.style.width = Math.max(LAYOUT.sidebar.min, saved) + 'px';
     } catch {}
     // 双击分隔线恢复默认宽度（VS Code / PyCharm 同款习惯：拖歪了有个确定性的退路）
     resizer.addEventListener('dblclick', () => {

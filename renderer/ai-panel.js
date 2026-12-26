@@ -14974,7 +14974,7 @@ const AiPanel = (() => {
     });
     try {
       const w = parseFloat(localStorage.getItem(LS_W) ?? '');
-      if (Number.isFinite(w) && w >= 0) panel.style.width = w + 'px';
+      if (Number.isFinite(w) && w >= 0) panel.style.width = Math.max(window.App?.LAYOUT?.ai?.min || 300, w) + 'px';
     } catch {}
   }
 
