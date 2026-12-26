@@ -218,22 +218,58 @@ const QuickLaunch = (() => {
     window.App?.showTool?.('browser');
     window.BrowserPanel?.newTab?.(entry.target, entry.name);
   }
+  const MENU_ICONS = {
+    open: '<path d="M5 3.4l7.6 4.6L5 12.6z"/>',
+    browser: '<circle cx="8" cy="8" r="5.5"/><path d="M2.6 8h10.8M8 2.5c1.7 1.8 1.7 9.2 0 11M8 2.5c-1.7 1.8-1.7 9.2 0 11"/>',
+    external: '<path d="M6.8 3.6H4.2a1.2 1.2 0 0 0-1.2 1.2v7a1.2 1.2 0 0 0 1.2 1.2h7a1.2 1.2 0 0 0 1.2-1.2V9.2M9.6 3h3.4v3.4M12.8 3.2L7.4 8.6"/>',
+    folder: '<path d="M2.2 4.2h4l1.2 1.6h6.4v6a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1z"/>',
+    copy: '<rect x="5.4" y="5.4" width="8" height="8" rx="1"/><path d="M10.6 5.4V3.4a1 1 0 0 0-1-1H3.4a1 1 0 0 0-1 1v6.2a1 1 0 0 0 1 1h2"/>',
+    key: '<rect x="1.8" y="4" width="12.4" height="8" rx="1.4"/><path d="M4.2 6.8h1M7 6.8h1M9.8 6.8h2M4.5 9.4h7"/>',
+    up: '<path d="M9.8 3.8L5.6 8l4.2 4.2"/>',
+    down: '<path d="M6.2 3.8L10.4 8l-4.2 4.2"/>',
+    edit: '<path d="M11.2 2.8l2 2L5.5 12.5H3.5v-2z"/>',
+    del: '<path d="M3.2 4.5h9.6M6 4.5V3.2h4v1.3M4.8 4.5l.6 8.3h5.2l.6-8.3"/>',
+    groupAdd: '<path d="M2.2 4.2h4l1.2 1.6h6.4v6a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1z"/><path d="M8 7.5v3.4M6.3 9.2h3.4"/>',
+    import: '<path d="M8 2.4v7.4M5.4 7.2L8 9.8l2.6-2.6M2.8 11.2v1.6a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1v-1.6"/>',
+    export: '<path d="M8 9.8V2.4M5.4 5L8 2.4 10.6 5M2.8 11.2v1.6a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1v-1.6"/>',
+    reload: '<path d="M12.6 8a4.6 4.6 0 1 1-1.2-3.1M12.6 2.8v2.6H10"/>',
+  };
+  const menuIconSvg = name => '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (MENU_ICONS[name] || '') + '</svg>';
   function openEntryMenu(id, x, y) {
     const e = config?.entries.find(item => item.id === id);
     const menu = document.getElementById('ctx-menu');
     if (!e || !menu) return;
-    window.App?.resetCtxMenu?.();
+    if (window.App?.resetCtxMenu) window.App.resetCtxMenu();
+    else {
+      const prevCleanup = menu.__ctxCleanup;
+      if (typeof prevCleanup === 'function') { menu.__ctxCleanup = null; try { prevCleanup(); } catch {} }
+      menu.className = 'hidden';
+      menu.replaceChildren();
+    }
+    menu.classList.add('ql-ctx-menu');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', '入口操作菜单');
     const closeMenu = () => {
       menu.classList.add('hidden');
+      menu.classList.remove('ql-ctx-menu');
+      if (menu.__ctxCleanup === cleanupOwner) menu.__ctxCleanup = null;
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onEsc, true);
     };
+    const cleanupOwner = () => {
+      menu.classList.remove('ql-ctx-menu');
+      document.removeEventListener('pointerdown', onOutside, true);
+      document.removeEventListener('keydown', onEsc, true);
+    };
+    menu.__ctxCleanup = cleanupOwner;
     const onOutside = ev => { if (!menu.contains(ev.target)) closeMenu(); };
     const onEsc = ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeMenu(); } };
     const addItem = (label, fn, opts = {}) => {
       const btn = document.createElement('div');
-      btn.className = 'ctx-item' + (opts.danger ? ' danger' : '');
-      btn.textContent = label;
+      btn.className = 'ctx-item with-icon' + (opts.danger ? ' danger' : '');
+      btn.setAttribute('role', 'menuitem');
+      btn.innerHTML = '<span class="ctx-item-ic">' + menuIconSvg(opts.icon) + '</span><span class="ctx-label"></span>';
+      btn.querySelector('.ctx-label').textContent = label;
       btn.onclick = () => { closeMenu(); fn(); };
       menu.appendChild(btn);
     };
@@ -243,43 +279,43 @@ const QuickLaunch = (() => {
       menu.appendChild(sep);
     };
     if (e.type === 'web' && e.openInInternalBrowser === true && window.BrowserPanel?.newTab) {
-      addItem('🧭 在内置浏览器中打开', () => openInInternalBrowser(e));
-      addItem('🌐 在系统浏览器中打开', () => open(e.id, null, { external: true }));
+      addItem('在内置浏览器中打开', () => openInInternalBrowser(e), { icon: 'browser' });
+      addItem('在系统浏览器中打开', () => open(e.id, null, { external: true }), { icon: 'external' });
     } else {
-      addItem(e.type === 'web' ? '🌐 在系统浏览器中打开' : '▶ 打开 / 启动', () => open(e.id, null, { external: true }));
+      addItem(e.type === 'web' ? '在系统浏览器中打开' : '打开 / 启动', () => open(e.id, null, { external: true }), { icon: e.type === 'web' ? 'external' : 'open' });
       if (e.type === 'web' && window.BrowserPanel?.newTab) {
-        addItem('🧭 在内置浏览器中打开', () => openInInternalBrowser(e));
+        addItem('在内置浏览器中打开', () => openInInternalBrowser(e), { icon: 'browser' });
       }
     }
     if (e.type !== 'web' && api()?.reveal) {
-      addItem('📂 打开所在文件夹', async () => {
+      addItem('打开所在文件夹', async () => {
         const r = await api().reveal(e.target);
         if (!r?.ok) message(r?.error || '无法打开所在目录', true);
-      });
+      }, { icon: 'folder' });
     }
-    addItem(e.type === 'web' ? '📋 复制网址' : '📋 复制目标路径', async () => {
+    addItem(e.type === 'web' ? '复制网址' : '复制目标路径', async () => {
       try {
         if (!window.MI?.copyText) throw Error('剪贴板不可用');
         if (await window.MI.copyText(e.target) !== true) throw Error('剪贴板未确认成功');
         message('已复制：' + e.target);
       } catch { message('复制失败', true); }
-    });
-    addItem('⌨️ 设置快捷键', () => {
+    }, { icon: 'copy' });
+    addItem('设置快捷键', () => {
       if (!dialog && !saving && !confirming) window.Settings?.open('keys', e.name);
-    });
+    }, { icon: 'key' });
     if (!query && config) {
       const peers = config.entries.filter(x => x.groupId === e.groupId), index = peers.findIndex(x => x.id === e.id);
       if (index > 0 || index < peers.length - 1) {
         addSep();
-        if (index > 0) addItem('⬅️ 前移', () => action('up', e.id));
-        if (index < peers.length - 1) addItem('➡️ 后移', () => action('down', e.id));
+        if (index > 0) addItem('前移', () => action('up', e.id), { icon: 'up' });
+        if (index < peers.length - 1) addItem('后移', () => action('down', e.id), { icon: 'down' });
       }
     }
     addSep();
-    addItem('✏️ 编辑入口', () => edit(e.id));
-    addItem('🗑 删除入口', () => remove(e.id), { danger: true });
+    addItem('编辑入口', () => edit(e.id), { icon: 'edit' });
+    addItem('删除入口', () => remove(e.id), { icon: 'del', danger: true });
     menu.classList.remove('hidden');
-    const mw = menu.offsetWidth || 180, mh = menu.offsetHeight || 220;
+    const mw = menu.offsetWidth || 184, mh = menu.offsetHeight || 220;
     menu.style.left = Math.max(6, Math.min(x, window.innerWidth - mw - 8)) + 'px';
     menu.style.top = Math.max(6, Math.min(y, window.innerHeight - mh - 8)) + 'px';
     setTimeout(() => {
@@ -324,9 +360,13 @@ const QuickLaunch = (() => {
     if (q('ql-search-clear')) q('ql-search-clear').hidden = !query;
     if (q('ql-search-kbd')) q('ql-search-kbd').hidden = !!query;
     if (q('ql-config-path')) {
-      q('ql-config-path').textContent = configFile ? '复制配置路径' : '';
-      q('ql-config-path').title = configFile ? '点击复制：' + configFile : '';
-      q('ql-config-path').dataset.path = configFile || '';
+      const btn = q('ql-config-path');
+      const tx = btn.querySelector('.ql-menu-tx');
+      if (tx) tx.textContent = configFile ? '复制配置路径' : '';
+      else btn.textContent = configFile ? '复制配置路径' : '';
+      btn.hidden = !configFile;
+      btn.title = configFile ? '点击复制：' + configFile : '';
+      btn.dataset.path = configFile || '';
     }
     const visible = orderedVisible();
     if (kbIdx >= visible.length) kbIdx = visible.length - 1;
@@ -845,14 +885,14 @@ const QuickLaunch = (() => {
       + '<button id="ql-add" data-focus="add" class="ql-primary" title="添加入口" aria-label="添加入口"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>添加入口</span></button>'
       + '<div id="ql-more-wrap" class="ql-more-wrap"><button type="button" id="ql-more-btn" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="ql-more-menu"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.2"/><circle class="fill" cx="8" cy="8" r="1.2"/><circle class="fill" cx="12.5" cy="8" r="1.2"/></svg></button>'
       + '<div id="ql-more-menu" class="ql-more-menu" role="menu" aria-label="快速启动管理菜单">'
-      + '<button type="button" id="ql-group-add" role="menuitem">添加分组</button>'
+      + '<button type="button" id="ql-group-add" role="menuitem"><span class="ql-menu-ic">' + menuIconSvg('groupAdd') + '</span><span class="ql-menu-tx">添加分组</span></button>'
       + '<span class="ql-menu-sep" aria-hidden="true"></span>'
-      + '<button type="button" id="ql-import" role="menuitem">导入</button>'
-      + '<button type="button" id="ql-export" role="menuitem">导出</button>'
-      + '<button type="button" id="ql-keys" role="menuitem">快捷键</button>'
-      + '<button type="button" id="ql-reload" role="menuitem">重新加载</button>'
+      + '<button type="button" id="ql-import" role="menuitem"><span class="ql-menu-ic">' + menuIconSvg('import') + '</span><span class="ql-menu-tx">导入</span></button>'
+      + '<button type="button" id="ql-export" role="menuitem"><span class="ql-menu-ic">' + menuIconSvg('export') + '</span><span class="ql-menu-tx">导出</span></button>'
+      + '<button type="button" id="ql-keys" role="menuitem"><span class="ql-menu-ic">' + menuIconSvg('key') + '</span><span class="ql-menu-tx">快捷键</span></button>'
+      + '<button type="button" id="ql-reload" role="menuitem"><span class="ql-menu-ic">' + menuIconSvg('reload') + '</span><span class="ql-menu-tx">重新加载</span></button>'
       + '<span class="ql-menu-sep" aria-hidden="true"></span>'
-      + '<button type="button" id="ql-config-path" class="ql-config-path" title="点击复制配置文件路径"></button>'
+      + '<button type="button" id="ql-config-path" class="ql-config-path" role="menuitem" title="点击复制配置文件路径"><span class="ql-menu-ic">' + menuIconSvg('copy') + '</span><span class="ql-menu-tx"></span></button>'
       + '</div></div>'
       + '</div>'
       + '</header>'
@@ -937,9 +977,10 @@ const QuickLaunch = (() => {
     q('ql-groups').addEventListener('dragstart', ev => {
       const card = ev.target.closest('[data-entry]');
       if (!card || ev.target.closest('.ql-card-tools') || query || loading || saving || confirming || loadError) { ev.preventDefault(); return; }
-      dragId = card.dataset.entry; ev.dataTransfer.setData('text/plain', dragId); ev.dataTransfer.effectAllowed = 'move';
+      dragId = card.dataset.entry; card.classList.add('is-dragging'); ev.dataTransfer.setData('text/plain', dragId); ev.dataTransfer.effectAllowed = 'move';
     });
     const clearDrop = () => q('ql-groups').querySelectorAll('.ql-drop').forEach(el => el.classList.remove('ql-drop'));
+    const clearDragging = () => q('ql-groups').querySelectorAll('.ql-card.is-dragging').forEach(el => el.classList.remove('is-dragging'));
     q('ql-groups').addEventListener('dragover', ev => {
       if (dragId) {
         const target = ev.target.closest('[data-entry], [data-group]');
@@ -966,7 +1007,7 @@ const QuickLaunch = (() => {
         if (prefill) { ev.preventDefault(); edit(null, group?.dataset.group || config?.groups[0]?.id, prefill); }
       }
     });
-    q('ql-groups').addEventListener('dragend', () => { dragId = null; clearDrop(); });
+    q('ql-groups').addEventListener('dragend', () => { dragId = null; clearDrop(); clearDragging(); });
     window.Shortcuts?.onChanged(render);
     // 只读加载使已保存入口的应用内键位在重启后直接可用，不自动打开任何入口。
     if (api()) load();

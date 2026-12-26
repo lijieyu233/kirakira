@@ -299,6 +299,13 @@ const test = async (name, fn) => { await fn(); passed++; console.log('  ok ' + n
       assert.equal(iconSlot.dataset.qlTone, 'orange');
       assert.ok(iconSlot.querySelector('.ql-badge-svg'));
       assert.equal(f.sel('.ql-card').getAttribute('draggable'), 'true', '非搜索态卡片应直接可拖拽');
+      f.sel('[data-action="menu"]').click();
+      const ctxMenu = f.q('ctx-menu');
+      assert.ok(ctxMenu.classList.contains('ql-ctx-menu'), '右键菜单应挂上 ql-ctx-menu 统一样式类');
+      const items = [...ctxMenu.querySelectorAll('.ctx-item')];
+      assert.ok(items.length >= 4 && items.every(el => el.classList.contains('with-icon') && el.querySelector('.ctx-item-ic svg.ic')), '菜单项应统一使用单色线性 SVG 图标');
+      assert.ok(!/[📂📋✏️🗑🌐🧭⌨️⬅️➡️]/u.test(ctxMenu.textContent), '右键菜单不应残留彩色系统 Emoji');
+      f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       f.q('ql-search').value = 'Ditto'; f.q('ql-search').dispatchEvent(new f.w.Event('input'));
       assert.equal(f.sel('.ql-card').getAttribute('draggable'), 'false', '搜索态卡片应禁用拖拽');
     });
