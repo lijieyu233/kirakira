@@ -479,17 +479,34 @@ function createEventTailer({ geminiDir = defaultGeminiDir(), onEvent, pollMs = 1
   let lastOffset = 0;
   let initialized = false;
   let timer = null;
+  let polling = false;
+  let stopped = true;
+  let idleTicks = 0;
+  const baseMs = Math.max(500, pollMs);
+  const maxIdleMs = Math.min(2500, baseMs * 4);
+
+  function scheduleNext() {
+    if (stopped) return;
+    const delay = idleTicks >= 10 ? maxIdleMs : baseMs;
+    timer = setTimeout(() => {
+      timer = null;
+      void tick();
+    }, delay);
+    timer.unref?.();
+  }
 
   async function poll() {
+    let hadActivity = false;
     try {
       const st = await fsp.stat(paths.eventsFile);
       if (!initialized) {
         lastOffset = st.size;
         initialized = true;
-        return;
+        return false;
       }
       if (st.size < lastOffset) lastOffset = 0;
-      if (st.size === lastOffset) return;
+      if (st.size === lastOffset) return false;
+      hadActivity = true;
       const len = Math.min(st.size - lastOffset, 128 * 1024);
       const fh = await fsp.open(paths.eventsFile, 'r');
       try {
@@ -506,20 +523,35 @@ function createEventTailer({ geminiDir = defaultGeminiDir(), onEvent, pollMs = 1
       } finally {
         await fh.close();
       }
+      return hadActivity;
     } catch {
       initialized = true;
+      return false;
+    }
+  }
+
+  async function tick() {
+    if (stopped || polling) return;
+    polling = true;
+    try {
+      const active = await poll();
+      idleTicks = active ? 0 : idleTicks + 1;
+    } finally {
+      polling = false;
+      scheduleNext();
     }
   }
 
   function start() {
-    if (timer) return;
-    void poll();
-    timer = setInterval(() => { void poll(); }, Math.max(500, pollMs));
-    timer.unref?.();
+    if (!stopped) return;
+    stopped = false;
+    idleTicks = 0;
+    void tick();
   }
 
   function stop() {
-    if (timer) { clearInterval(timer); timer = null; }
+    stopped = true;
+    if (timer) { clearTimeout(timer); timer = null; }
   }
 
   return { start, stop };
