@@ -1,7 +1,7 @@
 const path = require('path'), fs = require('fs');
 const codex = require('../codex/codex-permissions');
 const antigravity = require('../antigravity/antigravity-permissions');
-function createBridge({ ipcMain, WebContentsView, tools, ownerOf, windowFor, policyFile, stopRequest, onAntigravityPermissionChange }) {
+function createBridge({ ipcMain, WebContentsView, tools, ownerOf, windowFor, policyFile, stopRequest, onAntigravityPermissionChange, onClearSession }) {
   let store, ready; const sessionOwners = new Map();
   const ui = require('./ai-approval-ui').createUI({ ipcMain, WebContentsView, getWindow: windowFor,stopRequest:(owner,context)=>{stopRequest(owner,context);authority.revoke(owner);},
     getAppearance: async owner => {
@@ -93,7 +93,24 @@ function createBridge({ ipcMain, WebContentsView, tools, ownerOf, windowFor, pol
     if (!answer.approved) return { ok: false, error: '用户取消了本次对话授权' };
     store.grantSession(owner, context); authority.revoke(owner); return { ok: true };
   });
-  handle('clearSession', owner => { ui.cancelOwner(owner); authority.revoke(owner); store.clearSession(owner); sessionOwners.delete(owner); return { ok: true }; });
+  handle('clearSession', (owner, _event, arg) => {
+    let sessionId = typeof arg === 'string' ? arg : (arg && typeof arg.sessionId === 'string' ? arg.sessionId : undefined);
+    const prevKey = sessionOwners.get(owner);
+    if (!sessionId && prevKey) {
+      try {
+        const parsed = JSON.parse(prevKey);
+        if (Array.isArray(parsed) && typeof parsed[1] === 'string') sessionId = parsed[1];
+      } catch {}
+    }
+    ui.cancelOwner(owner);
+    authority.revoke(owner);
+    store.clearSession(owner);
+    sessionOwners.delete(owner);
+    if (typeof onClearSession === 'function') {
+      try { onClearSession(sessionId); } catch {}
+    }
+    return { ok: true };
+  });
   handle('authorize', async(owner, event, context, call) => { const result = await authority.authorize(owner, context, call); broadcast(owner, context.rootId); return { ...result, permissions: view(context.rootId) }; });
   return {pending:(owner,root)=>ui.status(windowFor(owner),root), getApprovalViews: win => ui.getApprovalViews(win), getApprovalView: win => ui.getApprovalView(win), initialize, authority, cancel: owner => { authority.revoke(owner); ui.cancelOwner(owner); }, reset: owner => { authority.revoke(owner); ui.cancelOwner(owner); store?.clearSession(owner); sessionOwners.delete(owner); },
     newSession: ensureSession,

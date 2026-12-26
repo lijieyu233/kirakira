@@ -1188,6 +1188,7 @@ const aiPermissionsBridge = require('./src/main/ai/ai-permission-bridge').create
   ownerOf: (event,context) => aiSender(event,context), windowFor: owner => mainWindow && mainWindow.webContents.id === aiOwners.host(owner) ? mainWindow : null,
   policyFile: () => path.join(UI_CHECK ? app.getPath('userData') : path.join(os.homedir(), '.myide'), 'ai-permissions.json'),
   onAntigravityPermissionChange: () => ANTIGRAVITY.syncPermissionMode(),
+  onClearSession: (sessionId) => { if (sessionId && typeof standardAgentRuntime !== 'undefined') standardAgentRuntime.clearSessionApprovals(sessionId); },
   stopRequest: (owner,context)=>{const result=aiRuns.finish(owner,context,'cancelled');if(result.ok){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.abort(context.requestId);CODEX_CLI.abort(context.requestId);cancelAiSearch(context.requestId);mainWindow?.webContents.send('ai:stopped',context);}},
 });
 
@@ -1217,7 +1218,7 @@ ipcMain.on('settings:ai-history', (event, op, key, value) => {
       throw Error('无效的会话来源');
     const directory = path.join(path.dirname(SETTINGS_MIRROR()), 'ai-history');
     event.returnValue = { ok: true, value: aiHistoryFiles.access(directory, op, key, value) };
-  } catch (error) { event.returnValue = { ok: false, error: error.message }; }
+  } catch (error) { event.returnValue = { ok: false, error: error.message, ...(error.code ? { code: error.code } : {}) }; }
 });
 
 function readMirror() {
@@ -1414,7 +1415,7 @@ function createWindow() {
   launchExit.bindWindow(mainWindow);
   const aiHost = mainWindow.webContents;
   const aiHostId = aiHost.id;
-  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} if(typeof dshWatches!=='undefined'){for(const [key,slot] of [...dshWatches]){let parsed;try{parsed=JSON.parse(key);}catch{continue;}if(parsed?.[0]===aiHostId)slot?.close?.();}} antigravityQueueReady.clear(); standardRunAuthMap.clear(); standardAuthGenBySender.delete(aiHostId); };
+  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} if(typeof dshWatches!=='undefined'){for(const [key,slot] of [...dshWatches]){let parsed;try{parsed=JSON.parse(key);}catch{continue;}if(parsed?.[0]===aiHostId)slot?.close?.();}} antigravityQueueReady.clear(); if(typeof standardAgentRuntime!=='undefined'){for(const [sid] of [...standardRunAuthMap]){const st=standardAgentRuntime.getRunState?.(sid);if(!st||!['running','waiting_question','waiting_approval','max_rounds'].includes(st.status))standardRunAuthMap.delete(sid);}}else{standardRunAuthMap.clear();} standardAuthGenBySender.delete(aiHostId); };
   // ── 宿主窗口不许被导航走（2026-10-29）────────────────────────────────
   // 事故：用户点击 AI 回复里的普通 <a href="..."> 链接，整个窗口从
   // file:///.../index.html 导航到外网地址 —— 应用界面全消失，只剩一片空白，
@@ -5090,38 +5091,51 @@ async function codexHistoryConfig(event, cfg) {
   if (!isCodexEngine(engine) || cfg?.engine !== engine) throw Error('当前未连接 Codex');
   return codexServiceOf(engine);
 }
-ipcMain.handle('ai:codex-accounts', async (event, cfg) =>
-  (await codexHistoryConfig(event, cfg)).listAccounts());
+ipcMain.handle('ai:codex-accounts', async (event, cfg) => {
+  const service = await codexHistoryConfig(event, cfg);
+  try { return await service.listAccounts(); }
+  catch (error) { return { ok: false, error: error.message || String(error), ...(error.code ? { errorCode: error.code } : {}) }; }
+});
 ipcMain.handle('ai:codex-import-accounts', async (event, cfg, source) => {
   await codexHistoryConfig(event, cfg);
-  let json;
-  if (source === 'clipboard') {
-    json = clipboard.readText();
-    if (json.length > 4 * 1024 * 1024) throw Error('请从文件导入较大的账号列表');
-  }
-  else if (source === 'file') {
-    const pick = await dialog.showOpenDialog(mainWindow, { title: '导入账号', properties: ['openFile'],
-      filters: [{ name: 'JSON', extensions: ['json'] }] });
-    if (pick.canceled || !pick.filePaths.length) return { cancelled: true };
-    const file = pick.filePaths[0];
-    json = await fs.promises.readFile(file, 'utf8');
-  } else throw Error('导入方式无效');
-  return { count: await codexAccountVault.importJson(json) };
+  try {
+    let json;
+    if (source === 'clipboard') {
+      json = clipboard.readText();
+      if (json.length > 4 * 1024 * 1024) throw Error('请从文件导入较大的账号列表');
+    }
+    else if (source === 'file') {
+      const pick = await dialog.showOpenDialog(mainWindow, { title: '导入账号', properties: ['openFile'],
+        filters: [{ name: 'JSON', extensions: ['json'] }] });
+      if (pick.canceled || !pick.filePaths.length) return { cancelled: true };
+      const file = pick.filePaths[0];
+      json = await fs.promises.readFile(file, 'utf8');
+    } else throw Error('导入方式无效');
+    return { count: await codexAccountVault.importJson(json) };
+  } catch (error) { return { ok: false, error: error.message || String(error), ...(error.code ? { errorCode: error.code } : {}) }; }
 });
 ipcMain.handle('ai:codex-export-accounts', async (event, cfg) => {
   await codexHistoryConfig(event, cfg);
-  const pick = await dialog.showSaveDialog(mainWindow, { title: '导出账号（含登录凭据）',
-    defaultPath: 'codex-accounts.json', buttonLabel: '导出', filters: [{ name: 'JSON', extensions: ['json'] }] });
-  if (pick.canceled || !pick.filePath) return { cancelled: true };
-  return (await codexHistoryConfig(event, cfg)).exportAccounts(pick.filePath);
+  try {
+    const pick = await dialog.showSaveDialog(mainWindow, { title: '导出账号（含登录凭据）',
+      defaultPath: 'codex-accounts.json', buttonLabel: '导出', filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (pick.canceled || !pick.filePath) return { cancelled: true };
+    const service = await codexHistoryConfig(event, cfg);
+    return await service.exportAccounts(pick.filePath);
+  } catch (error) { return { ok: false, error: error.message || String(error), ...(error.code ? { errorCode: error.code } : {}) }; }
 });
 ipcMain.handle('ai:codex-switch-account', async (event, cfg, key) => {
   const service = await codexHistoryConfig(event, cfg);
-  if (key !== null && typeof key !== 'string') throw Error('请选择账号');
-  return service.chooseAccount(cfg, key);
+  try {
+    if (key !== null && typeof key !== 'string') throw Error('请选择账号');
+    return await service.chooseAccount(cfg, key);
+  } catch (error) { return { ok: false, error: error.message || String(error), ...(error.code ? { errorCode: error.code } : {}) }; }
 });
-ipcMain.handle('ai:codex-cancel-account-login', async (event, cfg) =>
-  (await codexHistoryConfig(event, cfg)).cancelAccountLogin());
+ipcMain.handle('ai:codex-cancel-account-login', async (event, cfg) => {
+  const service = await codexHistoryConfig(event, cfg);
+  try { return await service.cancelAccountLogin(); }
+  catch (error) { return { ok: false, error: error.message || String(error), ...(error.code ? { errorCode: error.code } : {}) }; }
+});
 ipcMain.handle('ai:codex-skills', async (event, cfg, target) => {
   try {
     aiSender(event);
@@ -5246,8 +5260,8 @@ ipcMain.handle('ai:codex-fork',async (event, cfg, threadId) => {
     return { ok: true, ...await svc.forkHistory(cfg, threadId) };
   } catch (error) { return { ok: false, error: error.message }; }
 });
-ipcMain.handle('ai:codex-status',async(event,launcher)=>{
-  try{aiSender(event);return await CODEX.status(launcher);}catch(error){return {ok:false,error:error.message};}
+ipcMain.handle('ai:codex-status',async(event,launcher,engine)=>{
+  try{aiSender(event);return await (engine==='codex-cli'?CODEX_CLI:CODEX).status(launcher);}catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 ipcMain.handle('ai:codex-lifecycle', async (event, action) => {
   try {
@@ -5349,18 +5363,18 @@ ipcMain.handle('ai:dsh-sessions',async(event,cfg)=>{
     const svc=dshServiceOf(cfg?.engine);
     const [items, registry] = await Promise.all([svc.listSessions(cfg), svc.workspaceRegistry()]);
     return {ok:true, items, ...registry};
-  } catch (error) { return {ok:false, error:error.message}; }
+  } catch (error) { return {ok:false, error:error.message, errorCode:error.code}; }
 });
 ipcMain.handle('ai:dsh-workspace',async(event,cfg,operation,target)=>{
-  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).manageWorkspace(cfg,operation,target)};}catch(error){return {ok:false,error:error.message};}
+  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).manageWorkspace(cfg,operation,target)};}catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 ipcMain.handle('ai:dsh-rename',async(event,cfg,sessionId,title)=>{
-  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).rename(cfg,sessionId,title)};}catch(error){return {ok:false,error:error.message};}
+  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).rename(cfg,sessionId,title)};}catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 // 历史正文：历史列表里的会话能点开、能把 DSH 那边已经发生的对话读回来。
 // 之前点一条只在 DSH 里存在的会话，界面只改了 curSessionId，正文永远空着。
 ipcMain.handle('ai:dsh-history',async(event,cfg,sessionId)=>{
-  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).history(cfg,sessionId)};}catch(error){return {ok:false,error:error.message};}
+  try{aiSender(event);return {ok:true,...await dshServiceOf(cfg?.engine).history(cfg,sessionId)};}catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 ipcMain.handle('ai:dsh-bind',async(event,cfg,state,sessionId)=>{
   try {
@@ -5372,7 +5386,7 @@ ipcMain.handle('ai:dsh-bind',async(event,cfg,state,sessionId)=>{
       return {ok:true,...await svc.bindSession(cfg,{...view,foreign:true},sessionId)};
     }
     return {ok:true,...await svc.bindSession(cfg,{sessionId,...state},sessionId)};
-  } catch(error) { return {ok:false,error:error.message}; }
+  } catch(error) { return {ok:false,error:error.message,errorCode:error.code}; }
 });
 // 外部 DSH 轮次没有本地 aiRuns 身份：独立观察通道只展示宿主状态，不能冒充一次 chat。
 const dshWatches=new Map();
@@ -5401,12 +5415,13 @@ ipcMain.handle('ai:dsh-watch',async(event,cfg,state)=>{
     slot.enrich=value=>{slot.latest={...slot.latest,...value};return {...value,...slot.state};};
     slot.handle=await dshServiceOf(page.engine).watch(cfg,state,value=>{if(!slot.controller.signal.aborted&&!event.sender.isDestroyed())event.sender.send('ai:dsh-watch',slot.enrich(value));},slot.controller.signal);
     if(slot.controller.signal.aborted){slot.handle.close();throw Error('DSH 实时订阅已解除');}
+    slot.handle.completion?.finally(close);
     return {ok:true,watchId:state.watchId};
-  }catch(error){slot?.close?.();return {ok:false,error:error.message};}
+  }catch(error){slot?.close?.();return {ok:false,error:error.message,errorCode:error.code};}
 });
-ipcMain.handle('ai:dsh-unwatch',(event,id)=>{try{aiSender(event);dshWatches.get(dshWatchKey(event.sender,id))?.close();return {ok:true};}catch(error){return {ok:false,error:error.message};}});
-ipcMain.handle('ai:dsh-sync',async(event,id)=>{try{const slot=await ownedDshWatch(event,id);return {ok:true,state:slot.enrich(await slot.handle.sync())};}catch(error){return {ok:false,error:error.message};}});
-ipcMain.handle('ai:dsh-host-control',async(event,id,action)=>{try{const slot=await ownedDshWatch(event,id);if(!action||Object.keys(action).some(k=>!['operation','runId','id','answers','optionId'].includes(k)))throw Error('会话操作参数无效');return {ok:true,...await slot.handle.control(action)};}catch(error){return {ok:false,error:error.message};}});
+ipcMain.handle('ai:dsh-unwatch',(event,id)=>{try{aiSender(event);dshWatches.get(dshWatchKey(event.sender,id))?.close();return {ok:true};}catch(error){return {ok:false,error:error.message,errorCode:error.code};}});
+ipcMain.handle('ai:dsh-sync',async(event,id)=>{try{const slot=await ownedDshWatch(event,id);return {ok:true,state:slot.enrich(await slot.handle.sync())};}catch(error){return {ok:false,error:error.message,errorCode:error.code};}});
+ipcMain.handle('ai:dsh-host-control',async(event,id,action)=>{try{const slot=await ownedDshWatch(event,id);if(!action||Object.keys(action).some(k=>!['operation','runId','id','answers','optionId'].includes(k)))throw Error('会话操作参数无效');return {ok:true,...await slot.handle.control(action)};}catch(error){return {ok:false,error:error.message,errorCode:error.code};}});
 async function ownedDshInput(event,cfg,target){
   aiSender(event);
   if(!isDshEngine(cfg?.engine)||!target||!['run','watch'].includes(target.kind))throw Error('原生输入目标无效');
@@ -5450,7 +5465,7 @@ ipcMain.handle('ai:dsh-permission-presets',async(event,target,preset)=>{
     const owned=await ownedDshInput(event,{engine},target);
     const state=await (owned.context?dshServiceOf(owned.engine).permissionPresets(owned.context,preset):owned.slot.handle.permissionPresets(preset));
     return {ok:true,...state};
-  }catch(error){return {ok:false,error:error.message};}
+  }catch(error){return {ok:false,error:error.message,errorCode:error.code};}
 });
 ipcMain.handle('ai:abort', async (e, context) => {
   try {

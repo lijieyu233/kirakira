@@ -55,7 +55,41 @@ function createService(options={}){
   let connection=null,starting=null,loaded=false,loading=null,disposed=false,saving=Promise.resolve();
   let stoppingBackend = false;
   let accountLogin = null;
+  let activeAccountKey = null, accountSwitched = false;
   let workspaceBindings;
+  const CROSS_ACCOUNT_ERROR = '该会话属于其他 Codex 账号，请切回原账号或新建对话';
+  const currentAccountKey = conn => conn?.externalAccountKey || activeAccountKey || undefined;
+  function resetAccountState(nextAccountKey) {
+    if (nextAccountKey) activeAccountKey = nextAccountKey;
+    accountSwitched = true;
+    pendingChoices.clear();
+    for (const session of sessions.values()) session.attached = false;
+  }
+  async function assertRecordAccount(conn, record, session, skipThreadRead = false) {
+    if (!record?.id) return;
+    const activeKey = currentAccountKey(conn);
+    const recordAccountKey = record.accountKey || session?.accountKey;
+    if (recordAccountKey && activeKey && recordAccountKey !== activeKey) {
+      throw Error(CROSS_ACCOUNT_ERROR);
+    }
+    if (skipThreadRead) return;
+    if (session?.attached && session.conn === conn && (!recordAccountKey || !activeKey || recordAccountKey === activeKey)) {
+      return;
+    }
+    if (!recordAccountKey && (accountSwitched || activeKey)) {
+      const request = historyRequest(conn);
+      if (typeof request === 'function') {
+        try {
+          await history.readProjectThread(request, record.id);
+        } catch (error) {
+          if (/当前 Codex 账号|找不到此会话|会话身份不匹配|会话身份无效/.test(error?.message || '')) {
+            throw Error(CROSS_ACCOUNT_ERROR);
+          }
+          throw error;
+        }
+      }
+    }
+  }
   const mapping=()=>valueOf(options.mappingFile),explicitHome=()=>valueOf(options.homeDir)||options.home;
   const observeDesktop=desktopState.createDesktopStatusReader();
   const desktopTurns = new Map();
@@ -611,16 +645,22 @@ function createService(options={}){
     if (JSON.stringify(before) !== JSON.stringify(old)) throw Error('当前登录已更新，请重新选择账号');
     await accounts.atomic(authFile(), JSON.stringify(row.auth));
     let primaryApplied = false;
+    const peerService = options.accountPeer?.();
     try {
       if (shared) {
         await publishAccount(shared, row);
         primaryApplied = true;
       }
-      const peer = await options.accountPeer?.().accountConnection(cfg, true);
+      const peer = await peerService?.accountConnection(cfg, true);
       if (peer && peer !== shared) await publishAccount(peer, row);
+      resetAccountState(row.key);
+      if (peerService && peerService !== serviceApi) peerService.resetAccountState?.(row.key);
       return { unchanged: false, offline: !shared && !peer };
     } catch {
-      if (primaryApplied) return { peerFailed: true };
+      if (primaryApplied) {
+        resetAccountState(row.key);
+        return { peerFailed: true };
+      }
       if (old) await accounts.atomic(authFile(), JSON.stringify(old));
       else await fs.rm(authFile(), { force: true });
       throw Error('后台未确认账号切换');
@@ -886,7 +926,7 @@ function createService(options={}){
   async function openHistory(cfg, threadId, archived = false) {
     const conn = await connect(cfg), request = historyRequest(conn);
     const thread = await history.readProjectThread(request, threadId, archived);
-    const { asyncQuestions, latestQuestionId, ...view } = await adoptHistory(request, thread, await projectThreadRoot(thread));
+    const { asyncQuestions, latestQuestionId, ...view } = await adoptHistory(request, thread, await projectThreadRoot(thread), currentAccountKey(conn));
     if (!archived) {
       const pending = asyncQuestions.filter(question => asyncAnswers.get(asyncAnswerKey(threadId, question.id)) !== true);
       view.asyncQuestions = pending.map(question => ({ ...question, desktopOnly: desktopAvailable() }));
@@ -1026,7 +1066,7 @@ function createService(options={}){
       branched.name = title;
     } catch {}
     try {
-      const { asyncQuestions, latestQuestionId, ...view } = await adoptHistory(request, branched, rootDir);
+      const { asyncQuestions, latestQuestionId, ...view } = await adoptHistory(request, branched, rootDir, currentAccountKey(conn));
       return view;
     }
     catch { throw Error('分叉已创建，请刷新会话栏后打开。'); }
@@ -1036,7 +1076,7 @@ function createService(options={}){
     }
   }
 
-  async function adoptHistory(request, thread, rootDir) {
+  async function adoptHistory(request, thread, rootDir, accountKey) {
     const threadId = thread.id;
     const localId = localHistoryId(threadId, rootDir);
     const key = JSON.stringify([localId, norm(rootDir), 'project']);
@@ -1044,9 +1084,15 @@ function createService(options={}){
     await locked(key, async () => {
       const record = saved.get(key);
       if (record && record.id !== threadId) throw Error('Codex 本地会话身份不匹配');
-      if (record) return;
+      if (record) {
+        if (accountKey && !record.accountKey) {
+          record.accountKey = accountKey;
+          await persist();
+        }
+        return;
+      }
       // 保存可验证的宿主身份，回到原线程时禁止 thread/start 回退。
-      const binding = { id: threadId, cwd: rootDir, external: true, model: thread.model, effort: thread.reasoningEffort };
+      const binding = { id: threadId, cwd: rootDir, external: true, model: thread.model, effort: thread.reasoningEffort, ...(accountKey ? { accountKey } : {}) };
       saved.set(key, binding);
       try { await persist(); } catch (error) { saved.delete(key); throw error; }
     });
@@ -1135,6 +1181,7 @@ function createService(options={}){
       if(session.run||session.stopping)throw Error('此 Codex 会话上一轮仍在运行或停止中');
       if(record&&norm(await canonical(record.cwd))!==norm(info.cwd))throw Error('Codex 持久会话工作目录身份失配，已拒绝创建替代会话');
       const expected=context.expectedThreadId||context.expectedHostId;if(expected&&expected!==session.id)throw Error('Codex 历史会话身份失配，已拒绝创建替代会话');
+      await assertRecordAccount(conn, record, session, session.external);
       if (session.external) {
         const request = historyRequest(conn);
         const native = await history.readProjectThread(request, session.id);
@@ -1168,13 +1215,15 @@ function createService(options={}){
         if(mismatch||fresh&&requested&&response.model!==requested){
           session.blocked=mismatch?'Codex 返回了不匹配的会话或工作目录，已拒绝发送；此身份不会新建替代线程':'Codex 未采用所选模型，已拒绝发送；此身份不会新建替代线程';
           const returnedId = response.thread?.id;
+          const accountKey = currentAccountKey(conn) || record?.accountKey || session.accountKey;
           if (response.thread?.status?.type !== 'active' && typeof returnedId === 'string' &&
               (fresh || returnedId === session.id)) await releaseIdleThread({ id: returnedId, conn, attached: true });
-          saved.set(info.key,{id:session.id||returnedId||'invalid-thread',cwd:info.cwd,external:session.external,blocked:session.blocked});await persist();throw Error(session.blocked);
+          saved.set(info.key,{id:session.id||returnedId||'invalid-thread',cwd:info.cwd,external:session.external,blocked:session.blocked,...(accountKey?{accountKey}:{})});await persist();throw Error(session.blocked);
         }
-        session.id=response.thread.id;session.model=response.model;session.effort=(fresh?cfg.codexReasoning:null)||response.reasoningEffort||null;session.attached=true;session.conn=conn;
+        const accountKey = currentAccountKey(conn) || record?.accountKey || session.accountKey;
+        session.id=response.thread.id;session.model=response.model;session.effort=(fresh?cfg.codexReasoning:null)||response.reasoningEffort||null;session.attached=true;session.conn=conn;if(accountKey)session.accountKey=accountKey;
         if(fresh)session.toolNames=specs.map(t=>t.name);
-        saved.set(info.key,{id:session.id,cwd:info.cwd,model:session.model,effort:session.effort,toolNames:session.toolNames,...(session.external?{external:true}:{})});
+        saved.set(info.key,{id:session.id,cwd:info.cwd,model:session.model,effort:session.effort,toolNames:session.toolNames,...(session.external?{external:true}:{}),...(accountKey?{accountKey}:{})});
       }
       // thread/resume reuses the tools registered at thread/start. Adding a MyIDE tool must not block existing chats.
       const registered=Array.isArray(session.toolNames)?new Set(session.toolNames):new Set();
@@ -1196,6 +1245,7 @@ function createService(options={}){
     const info=await identity(context),conn=await connect(cfg),data=await catalog(conn),record=saved.get(info.key),session=sessions.get(info.key);
     if(session?.blocked||record?.blocked)throw Error(session?.blocked||record.blocked);
     const expected=context.expectedThreadId||context.expectedHostId;if(expected&&expected!==(session?.id||record?.id))throw Error('Codex 历史会话身份失配');
+    await assertRecordAccount(conn, record, session);
     const desktopOwned = info.scope === 'project' && !!record?.id && desktopAvailable();
     let model=session?.model||record?.model||cfg.codexModel||data.models.find(m=>m.isDefault)?.model||'',effort=session?.effort||record?.effort||cfg.codexReasoning||null;
     if(apply && !desktopOwned){if(session?.run||session?.stopping)throw Error('此 Codex 会话仍在运行');model=cfg.codexModel||model;effort=cfg.codexReasoning||data.models.find(m=>m.model===model)?.defaultReasoningEffort||null;validateChoice(data.models,model,effort);pendingChoices.set(info.key,{model,effort});}
@@ -1417,7 +1467,8 @@ function createService(options={}){
       run.accepting=true;
       const started=await conn.rpc.request('turn/start',{threadId:session.id,input,...(pending?{model}:{}),...(effort?{effort}:{}),...permission.turn},options.requestTimeoutMs||45000);
       if(typeof started?.turn?.id!=='string')throw Error('Codex 未返回有效 turn 身份；不会重发本次请求');run.turnId=started.turn.id;statusEvent(run,'accepted','Codex 原生已确认接受本轮，等待回复或工具活动');activity(run);
-      session.model=model;session.effort=effort;saved.set(info.key,{id:session.id,cwd:info.cwd,model,effort,toolNames:session.toolNames,...(session.external?{external:true}:{})});if(pendingChoices.get(info.key)===pending)pendingChoices.delete(info.key);await persist();
+      const accountKey = session.accountKey || currentAccountKey(conn) || saved.get(info.key)?.accountKey;
+      session.model=model;session.effort=effort;if(accountKey)session.accountKey=accountKey;saved.set(info.key,{id:session.id,cwd:info.cwd,model,effort,toolNames:session.toolNames,...(session.external?{external:true}:{}),...(accountKey?{accountKey}:{})});if(pendingChoices.get(info.key)===pending)pendingChoices.delete(info.key);await persist();
       while(run.queue.length){const {kind,message}=run.queue.shift();if(kind==='request')serverRequest(conn,message,true);else notification(conn,message,true);}run.buffering=false;run.queuedBytes=0;
       if(['completed','failed','interrupted'].includes(started.turn.status)&&!run.settled)finishTurn(run,started.turn);
       if(run.aborted&&!run.settled)interrupt(run);
@@ -1726,6 +1777,7 @@ function createService(options={}){
   }
   function hasRun(context){return [...runs.values()].some(run=>run.context.sessionId===context?.sessionId&&run.context.rootId===context?.rootId);}
   async function dispose(){if(disposed)return;disposed=true;cancelAccountLogin();for(const run of runs.values()){run.aborted=true;run.detached=run.conn?.shared;discardPending(run);resolveRun(run,{status:'interrupted'});}const conn=connection;conn?.rpc.close();conn?.child.kill();if(starting)try{const own=await starting;own.rpc.close();own.child.kill();}catch{}await saving;}
-  return {chat,inspect,switchAccount,chooseAccount,accountConnection,listAccounts,exportAccounts,readAccount,cancelAccountLogin,listSkills,listHistory,getHistoryProjectRoot,renameProject,openHistory,openInDesktop,forkHistory,renameHistory,setHistoryArchived,changeInput,changeGoal,status,abort,detach,toolResult,permissionResult,questionResult,dispose,hasRun,stopSharedBackend};
+  const serviceApi = {chat,inspect,switchAccount,chooseAccount,accountConnection,listAccounts,exportAccounts,readAccount,cancelAccountLogin,resetAccountState,listSkills,listHistory,getHistoryProjectRoot,renameProject,openHistory,openInDesktop,forkHistory,renameHistory,setHistoryArchived,changeInput,changeGoal,status,abort,detach,toolResult,permissionResult,questionResult,dispose,hasRun,stopSharedBackend};
+  return serviceApi;
 }
 module.exports={createService,promptContent,toolSpecs,configOptions};

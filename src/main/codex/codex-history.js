@@ -15,6 +15,63 @@ const maxThreadPages = 10;
 const maxHistoryPages = 6;
 const maxMessages = 120;
 const maxHistoryChars = 600000;
+const maxToolOutputChars = 4000;
+const maxToolItems = 32;
+const sensitiveKeyRe = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|secret|authorization)$/i;
+
+function sanitizeForLog(value, depth = 0) {
+  if (value == null || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value === 'string') return value;
+  if (depth >= 4) return '[truncated]';
+  if (Array.isArray(value)) return value.slice(0, 50).map(item => sanitizeForLog(item, depth + 1));
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value).slice(0, 50)) {
+      out[k] = sensitiveKeyRe.test(k) ? '[redacted]' : sanitizeForLog(v, depth + 1);
+    }
+    return out;
+  }
+  return String(value);
+}
+
+function safeSerialize(value) {
+  if (typeof value === 'string') return value;
+  if (value == null) return '';
+  try { return JSON.stringify(sanitizeForLog(value)) || ''; }
+  catch { return String(value); }
+}
+
+function joinTextParts(value) {
+  if (typeof value === 'string') return value.trim();
+  if (!Array.isArray(value)) return '';
+  return value.filter(part => typeof part === 'string' && part.trim()).map(part => part.trim()).join('\n\n');
+}
+
+function extractUsage(thread) {
+  const raw = thread?.tokenUsage ?? thread?.usage;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const last = raw.last || raw.lastTokenUsage;
+  const total = raw.total || raw.totalTokenUsage;
+  const rawUsed = last?.totalTokens ?? last?.inputTokens ?? total?.totalTokens ?? total?.inputTokens ?? raw.used;
+  const rawSize = raw.modelContextWindow ?? raw.size ?? raw.contextWindow;
+  const used = rawUsed === null || rawUsed === undefined || rawUsed === '' ? NaN : Number(rawUsed);
+  const size = rawSize === null || rawSize === undefined || rawSize === '' ? NaN : Number(rawSize);
+  if (Number.isFinite(used) && used >= 0 && Number.isFinite(size) && size > 0) {
+    return { sessionUpdate: 'usage_update', used, size };
+  }
+  return undefined;
+}
+
+function clipText(value, max = maxToolOutputChars) {
+  return typeof value === 'string' && max > 0 ? value.slice(0, max) : '';
+}
+
+function normalizeStatus(item, defaultStatus = 'failed') {
+  if (item?.status === 'inProgress') return 'in_progress';
+  if (item?.status === 'completed') return 'completed';
+  if (item?.status === 'failed') return 'failed';
+  return defaultStatus;
+}
 
 function isProjectThread(thread) {
   return typeof thread?.id === 'string' && nativeId.test(thread.id) &&
@@ -133,7 +190,8 @@ function activityTitle(summary) {
 }
 
 async function readMessages(request, thread, redact) {
-  let chars = 0, commands = 0, titles = 0, deferredReads = 0, activity = '', activityId = '', latestTurn, inLatestTurn = true, runningCommand = false;
+  let chars = 0, commands = 0, fileChanges = 0, otherTools = 0, titles = 0, deferredReads = 0, activity = '', activityId = '', latestTurn, inLatestTurn = true, runningCommand = false;
+  let usage = extractUsage(thread);
   const messages = [], readMedia = createMediaReader();
   const asyncQuestions = [], answered = new Map();
   let latestQuestionId;
@@ -145,13 +203,20 @@ async function readMessages(request, thread, redact) {
     if (latest && item.type === 'commandExecution' && item.status === 'inProgress') runningCommand = true;
     if (item.type === 'reasoning') {
       if (titles >= 32) return true;
-      const label = redact(activityTitle(item.summary));
+      const summaryText = redact(joinTextParts(item.summary));
+      const contentText = redact(joinTextParts(item.content));
+      const label = redact(activityTitle(item.summary)) || redact(activityTitle(contentText));
       const id = typeof item.id === 'string' ? item.id.slice(0, 200) : '';
-      if (!label || !id) return true;
-      if (latest && !activityId) { activity = label; activityId = id; }
-      messages.push({ role: 'assistant', content: '', _codexActivity: { id, label, turnId } });
+      const full = contentText.length >= summaryText.length ? contentText : summaryText;
+      if ((!label && !full) || !id) return true;
+      const displayLabel = label || full.slice(0, 120);
+      if (latest && !activityId) { activity = displayLabel; activityId = id; }
+      const budget = Math.min(maxToolOutputChars, Math.max(0, maxHistoryChars - chars));
+      const detail = full.length > displayLabel.length && budget > 0 ? clipText(full, budget) : '';
+      messages.push({ role: 'assistant', content: '', _codexActivity: { id, label: displayLabel, turnId, ...(detail ? { text: detail } : {}) } });
+      chars += detail.length;
       titles++;
-      return messages.length < maxMessages;
+      return messages.length < maxMessages && chars < maxHistoryChars;
     }
     const imgs = await readMedia(item);
     if (imgs.length && item.type !== 'userMessage') {
@@ -160,13 +225,76 @@ async function readMessages(request, thread, redact) {
       return messages.length < maxMessages;
     }
     if (item?.type === 'commandExecution' && typeof item.id === 'string' && typeof item.command === 'string') {
-      if (commands >= 32) return true;
+      if (commands >= maxToolItems) return true;
       const command = redact(item.command).slice(0, 1600);
-      const status = item.status === 'inProgress' ? 'in_progress' : item.status === 'completed' ? 'completed' : 'failed';
+      const status = normalizeStatus(item);
+      const outputBudget = Math.min(maxToolOutputChars, Math.max(0, maxHistoryChars - chars));
+      const output = typeof item.aggregatedOutput === 'string' && item.aggregatedOutput && outputBudget > 0
+        ? clipText(redact(item.aggregatedOutput), outputBudget) : '';
       messages.push({ role: 'assistant', content: '', _codexCommand: JSON.stringify([item.id, status, command]),
-        _dshTimeline: [{ kind: 'tool', call: { id: item.id, name: 'commandExecution', args: { command } }, status, turnId }] });
+        _dshTimeline: [{ kind: 'tool', call: { id: item.id, name: 'commandExecution', args: { command } }, status, ...(output ? { output } : {}), turnId }] });
+      chars += output.length;
       commands++;
-      return messages.length < maxMessages;
+      return messages.length < maxMessages && chars < maxHistoryChars;
+    }
+    if (item?.type === 'fileChange' && typeof item.id === 'string' && item.id) {
+      if (fileChanges >= maxToolItems) return true;
+      const rawChanges = Array.isArray(item.changes) ? item.changes : [];
+      const files = rawChanges.slice(0, 50)
+        .map(change => typeof change?.path === 'string' ? redact(change.path).slice(0, 500) : '')
+        .filter(Boolean);
+      const diffText = rawChanges.slice(0, 50)
+        .map(change => {
+          const filePath = typeof change?.path === 'string' ? redact(change.path).slice(0, 500) : '';
+          const kind = typeof change?.kind === 'string' ? change.kind
+            : typeof change?.kind?.type === 'string' ? change.kind.type : '';
+          const diff = typeof change?.diff === 'string' ? change.diff : '';
+          if (!filePath && !diff) return '';
+          const header = [kind, filePath].filter(Boolean).join(' ');
+          return header && diff ? `${header}\n${diff}` : (diff || header);
+        })
+        .filter(Boolean)
+        .join('\n\n');
+      const outputBudget = Math.min(maxToolOutputChars, Math.max(0, maxHistoryChars - chars));
+      const output = diffText && outputBudget > 0 ? clipText(redact(diffText), outputBudget) : '';
+      const status = normalizeStatus(item);
+      messages.push({ role: 'assistant', content: '',
+        _dshTimeline: [{ kind: 'tool', call: { id: item.id, name: 'fileChange', args: { files } }, status, ...(output ? { output } : {}), turnId }] });
+      chars += output.length;
+      fileChanges++;
+      return messages.length < maxMessages && chars < maxHistoryChars;
+    }
+    if ((item?.type === 'mcpToolCall' || item?.type === 'webSearch' || item?.type === 'dynamicToolCall') && typeof item.id === 'string' && item.id) {
+      if (otherTools >= maxToolItems) return true;
+      let name, args = {}, rawOutput = '', status;
+      if (item.type === 'mcpToolCall') {
+        name = redact(item.server && item.tool ? `${item.server}:${item.tool}` : (item.tool || 'mcpToolCall')).slice(0, 120);
+        if (item.arguments != null) args = { summary: clipText(redact(safeSerialize(item.arguments)), 1600) };
+        rawOutput = item.error != null ? item.error : item.result;
+        status = normalizeStatus(item, item.error != null ? 'failed' : 'completed');
+      } else if (item.type === 'webSearch') {
+        name = 'webSearch';
+        const query = typeof item.query === 'string' ? item.query : typeof item.action?.query === 'string' ? item.action.query : '';
+        if (query) args.query = redact(query).slice(0, 1000);
+        if (typeof item.action?.url === 'string' && item.action.url) args.url = redact(item.action.url).slice(0, 500);
+        rawOutput = item.results ?? item.output ?? (Array.isArray(item.action?.queries) ? item.action.queries.join('\n') : '');
+        status = normalizeStatus(item, 'completed');
+      } else {
+        name = typeof item.tool === 'string' && item.tool ? redact(item.tool).slice(0, 120) : 'dynamicToolCall';
+        if (item.arguments != null) args = { summary: clipText(redact(safeSerialize(item.arguments)), 1600) };
+        rawOutput = Array.isArray(item.contentItems)
+          ? item.contentItems.map(entry => typeof entry?.text === 'string' ? entry.text : safeSerialize(entry)).filter(Boolean).join('\n')
+          : (item.error ?? item.result ?? item.output ?? '');
+        status = normalizeStatus(item, item.success === false ? 'failed' : 'completed');
+      }
+      const outputBudget = Math.min(maxToolOutputChars, Math.max(0, maxHistoryChars - chars));
+      const serialized = rawOutput != null && rawOutput !== '' ? safeSerialize(rawOutput) : '';
+      const output = serialized && outputBudget > 0 ? clipText(redact(serialized), outputBudget) : '';
+      messages.push({ role: 'assistant', content: '',
+        _dshTimeline: [{ kind: 'tool', call: { id: item.id, name, args }, status, ...(output ? { output } : {}), turnId }] });
+      chars += output.length;
+      otherTools++;
+      return messages.length < maxMessages && chars < maxHistoryChars;
     }
     const role = item?.type === 'userMessage' ? 'user' : item?.type === 'agentMessage' ? 'assistant' : '';
     if (!role) return true;
@@ -208,6 +336,7 @@ async function readMessages(request, thread, redact) {
   } else {
     const result = await request('thread/read', { threadId: thread.id, includeTurns: true });
     if (result.thread?.id !== thread.id || !Array.isArray(result.thread.turns)) throw Error('Codex 会话历史格式不兼容');
+    if (!usage) usage = extractUsage(result.thread);
     turns: for (const turn of result.thread.turns.toReversed()) {
       for (const item of (turn.items || []).toReversed()) {
         if (!await append(item, turn.id)) break turns;
@@ -215,7 +344,7 @@ async function readMessages(request, thread, redact) {
     }
   }
   return { messages: messages.reverse(), asyncQuestions, latestQuestionId,
-    activity: activity || (runningCommand ? '正在执行命令' : ''), activityId };
+    activity: activity || (runningCommand ? '正在执行命令' : ''), activityId, ...(usage ? { usage } : {}) };
 }
 
 module.exports = { provisionalProjectKey, isProjectThread, listProjects, listProjectThreads, findProjectThread, readProjectThread, threadSummary, readMessages, activityTitle, readLatestTurn, assertThreadIdle, assertIdle, inputId };

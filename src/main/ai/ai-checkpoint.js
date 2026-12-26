@@ -162,7 +162,7 @@ function createCheckpointStore({ baseDir } = {}) {
   }
 
   function serializeManifest(turnCtx) {
-    return {
+    const out = {
       schema: MANIFEST_SCHEMA,
       turnId: turnCtx.turnId,
       sessionId: turnCtx.sessionId,
@@ -182,6 +182,11 @@ function createCheckpointStore({ baseDir } = {}) {
         deletions: entry.deletions,
       })),
     };
+    if (turnCtx.rolledBack) {
+      out.rolledBack = true;
+      if (Number.isFinite(turnCtx.rolledBackAt)) out.rolledBackAt = turnCtx.rolledBackAt;
+    }
+    return out;
   }
 
   function persistManifest(turnCtx) {
@@ -217,6 +222,8 @@ function createCheckpointStore({ baseDir } = {}) {
       manifestPath: paths.manifestPath,
       createdAt: existing && Number.isFinite(existing.createdAt) ? existing.createdAt : now,
       updatedAt: existing && Number.isFinite(existing.updatedAt) ? existing.updatedAt : now,
+      rolledBack: Boolean(existing && existing.rolledBack),
+      rolledBackAt: existing && Number.isFinite(existing.rolledBackAt) ? existing.rolledBackAt : undefined,
       files: filesMap,
     };
   }
@@ -331,7 +338,7 @@ function createCheckpointStore({ baseDir } = {}) {
         if (!tEntry.isDirectory()) continue;
         const manifest = readJsonSafe(path.join(sDir, tEntry.name, 'manifest.json'));
         if (manifest && manifest.turnId && Array.isArray(manifest.files)) {
-          results.push(manifest);
+          results.push({ ...manifest, rolledBack: Boolean(manifest.rolledBack) });
         }
       }
     }
@@ -494,16 +501,51 @@ function createCheckpointStore({ baseDir } = {}) {
     }
 
     const results = plans.map((plan) => applySingleRollback(plan));
+    const allOk = results.every((r) => r.ok);
+    if (allOk) {
+      const updatedManifest = {
+        ...manifest,
+        rolledBack: true,
+        rolledBackAt: Date.now(),
+      };
+      try {
+        writeFileAtomic(paths.manifestPath, JSON.stringify(updatedManifest, null, 2));
+      } catch {}
+    }
     const restoredCount = results.filter((r) => r.ok && r.action === 'restored').length;
     const deletedCount = results.filter((r) => r.ok && (r.action === 'deleted' || r.action === 'already_absent')).length;
     return {
-      ok: results.every((r) => r.ok),
+      ok: allOk,
       turnId,
       sessionId,
       restoredCount,
       deletedCount,
+      rolledBack: allOk,
       results,
     };
+  }
+
+  function deleteSessionCheckpoints(projectRoot, sessionId) {
+    if (!projectRoot || typeof projectRoot !== 'string' || !sessionId) {
+      return { ok: true, removed: false };
+    }
+    const projectHash = hashProjectRoot(projectRoot);
+    const safeSessionId = sanitizeSegment(sessionId, 'sessionId');
+    const sessionDir = path.resolve(rootBaseDir, projectHash, safeSessionId);
+    const rootCmp = process.platform === 'win32' ? rootBaseDir.toLowerCase() : rootBaseDir;
+    const sessCmp = process.platform === 'win32' ? sessionDir.toLowerCase() : sessionDir;
+    const rel = path.relative(rootCmp, sessCmp);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw Object.assign(
+        new Error(`Checkpoint 会话目录越界，拒绝删除: ${sessionDir}`),
+        { code: 'PATH_OUTSIDE_PROJECT' }
+      );
+    }
+    if (!fs.existsSync(sessionDir)) {
+      return { ok: true, removed: false };
+    }
+    fs.rmSync(sessionDir, { recursive: true, force: true });
+    return { ok: true, removed: true };
   }
 
   return {
@@ -515,11 +557,17 @@ function createCheckpointStore({ baseDir } = {}) {
     listCheckpoints,
     rollbackFile,
     rollbackTurn,
+    deleteSessionCheckpoints,
   };
+}
+
+function deleteSessionCheckpoints(projectRoot, sessionId, baseDir) {
+  return createCheckpointStore(baseDir ? { baseDir } : undefined).deleteSessionCheckpoints(projectRoot, sessionId);
 }
 
 module.exports = {
   createCheckpointStore,
+  deleteSessionCheckpoints,
   writeFileAtomic,
   sha256,
   hashProjectRoot,

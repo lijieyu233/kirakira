@@ -489,7 +489,8 @@ async function runWithConcurrency(items, concurrency, worker) {
 function createStandardAgentRuntime(deps = {}) {
   const aiService = deps.aiService || defaultAiService;
   const searchService = deps.searchService || createSearchService();
-  const checkpointStore = deps.checkpointStore || createCheckpointStore();
+  const checkpointModule = deps.checkpointModule || deps.checkpoints || null;
+  const checkpointStore = deps.checkpointStore || checkpointModule?.createCheckpointStore?.() || createCheckpointStore();
   const mcpManager = deps.mcpManager || createMcpManager({ fetcher: deps.fetcher });
   const memoryStore = deps.memoryStore || defaultSkillsMemory.createMemoryStore();
   const shellJobs = deps.shellJobs || createShellJobManager();
@@ -595,7 +596,7 @@ function createStandardAgentRuntime(deps = {}) {
       if (!Array.isArray(run.eventBuffer)) run.eventBuffer = [];
       if (run.eventBuffer.length >= 600) run.eventBuffer.shift();
       run.eventBuffer.push(stamped);
-      if (sessionStore && PERSISTED_EVENT_TYPES.has(stamped.type)) {
+      if (sessionStore && run.projectRoot != null && PERSISTED_EVENT_TYPES.has(stamped.type)) {
         try {
           sessionStore.appendEvent(run.projectRoot, run.sessionId, stamped);
         } catch {}
@@ -2212,6 +2213,8 @@ function createStandardAgentRuntime(deps = {}) {
       compacted: res.compacted,
       method: res.method,
       summary: res.summary,
+      compactedSummary: res.summary || '',
+      keptCount: Array.isArray(res.messages) ? res.messages.length : run.messages.length,
       beforeTokens: res.beforeTokens,
       afterTokens: res.afterTokens,
     });
@@ -2651,9 +2654,14 @@ function createStandardAgentRuntime(deps = {}) {
     });
 
     // 组装消息列表：固定将最新 system prompt 放首位，后续接历史与本轮用户输入
-    const prior = Array.isArray(params.messages)
-      ? params.messages.filter(m => m && typeof m === 'object' && String(m.role || '').toLowerCase() !== 'system')
-      : (params.continueHistory && existing ? existing.messages.filter(m => String(m.role || '').toLowerCase() !== 'system') : []);
+    const useExistingHistory = params.continueHistory === true
+      && existing
+      && Array.isArray(existing.messages)
+      && existing.messages.length > 1;
+    const priorSource = useExistingHistory
+      ? existing.messages
+      : (Array.isArray(params.messages) ? params.messages : []);
+    const prior = priorSource.filter(m => m && typeof m === 'object' && String(m.role || '').toLowerCase() !== 'system');
 
     const initialMessages = [{ role: 'system', content: systemPrompt }, ...prior];
     const promptText = params.prompt !== undefined ? String(params.prompt) : '';
@@ -2696,7 +2704,16 @@ function createStandardAgentRuntime(deps = {}) {
       shellCwd: existing?.shellCwd || null,
       pendingPlan: null,
       eventBuffer: [],
-      eventSeq: 0,
+      eventSeq: (() => {
+        let seq = Number.isSafeInteger(existing?.eventSeq) ? existing.eventSeq : 0;
+        if (!seq && sessionStore && projectRoot != null && typeof sessionStore.readEvents === 'function') {
+          try {
+            const persisted = sessionStore.readEvents(projectRoot, sessionId, 0);
+            if (Number.isSafeInteger(persisted?.lastSeq) && persisted.lastSeq > seq) seq = persisted.lastSeq;
+          } catch {}
+        }
+        return seq;
+      })(),
       todoState: existing?.todoState ? { ...existing.todoState, items: [...existing.todoState.items] } : { goal: '', items: [], updatedAt: Date.now() },
       lastUsage: null,
       totalUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, cacheWriteTokens: 0 },
@@ -2966,6 +2983,17 @@ function createStandardAgentRuntime(deps = {}) {
     return { ok: true, sessionId, approvalId: pending.approvalId, approved: normalized.approved };
   }
 
+  function toUiSafeMessages(msgs) {
+    if (!Array.isArray(msgs)) return [];
+    return msgs.filter(m => {
+      if (!m || typeof m !== 'object') return false;
+      const role = String(m.role || '').toLowerCase();
+      if (role === 'tool' || role === 'system') return false;
+      if (role === 'assistant' && m.tool_calls && !m.content) return false;
+      return true;
+    });
+  }
+
   async function compactSession(sessionId, opts = {}) {
     const run = runs.get(sessionId);
     if (run) {
@@ -2977,12 +3005,21 @@ function createStandardAgentRuntime(deps = {}) {
           error: '当前会话正在运行，请停止后再压缩上下文',
         };
       }
+      if (opts.syncFromMessages && Array.isArray(opts.messages)) {
+        const systemMsg = Array.isArray(run.messages)
+          ? run.messages.find(m => m && String(m.role || '').toLowerCase() === 'system')
+          : null;
+        const filtered = opts.messages.filter(m => m && typeof m === 'object' && String(m.role || '').toLowerCase() !== 'system');
+        run.messages = systemMsg ? [systemMsg, ...filtered] : filtered;
+      }
       const res = await performCompaction(run, {
         reason: 'manual',
         cfgOverride: opts.cfg,
         keepRecent: opts.keepRecent,
       });
-      return { ok: true, sessionId, ...res };
+      const uiMessages = toUiSafeMessages(res.messages || run.messages);
+      const outMessages = opts.uiSafe ? uiMessages : res.messages;
+      return { ok: true, sessionId, ...res, messages: outMessages, uiMessages };
     }
     if (Array.isArray(opts.messages)) {
       const res = await compactMessages({
@@ -2991,7 +3028,9 @@ function createStandardAgentRuntime(deps = {}) {
         aiService,
         keepRecent: opts.keepRecent ?? 6,
       });
-      return { ok: true, sessionId, ...res };
+      const uiMessages = toUiSafeMessages(res.messages);
+      const outMessages = opts.uiSafe ? uiMessages : res.messages;
+      return { ok: true, sessionId, ...res, messages: outMessages, uiMessages };
     }
     return { ok: false, sessionId, error: `未找到会话 ${sessionId}，且未传入 messages` };
   }
@@ -3029,7 +3068,7 @@ function createStandardAgentRuntime(deps = {}) {
       const lastSeq = run.eventSeq || 0;
       return { ok: true, sessionId, events, lastSeq };
     }
-    if (sessionStore && projectRoot) {
+    if (sessionStore && projectRoot != null) {
       return { ok: true, sessionId, ...sessionStore.readEvents(projectRoot, sessionId, minSeq) };
     }
     return { ok: true, sessionId, events: [], lastSeq: 0 };
@@ -3045,8 +3084,17 @@ function createStandardAgentRuntime(deps = {}) {
     if (shellJobs && typeof shellJobs.disposeSession === 'function') {
       try { await shellJobs.disposeSession(sessionId); } catch {}
     }
-    if (sessionStore && projectRoot) {
+    if (sessionStore && projectRoot != null) {
       try { sessionStore.deleteSession(projectRoot, sessionId); } catch {}
+    }
+    if (projectRoot) {
+      try {
+        if (typeof checkpointStore?.deleteSessionCheckpoints === 'function') {
+          checkpointStore.deleteSessionCheckpoints(projectRoot, sessionId);
+        } else if (typeof checkpointModule?.deleteSessionCheckpoints === 'function') {
+          checkpointModule.deleteSessionCheckpoints(projectRoot, sessionId);
+        }
+      } catch {}
     }
     return { ok: true, sessionId };
   }

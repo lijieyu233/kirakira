@@ -317,7 +317,7 @@ async function mcpPost(server, method, params = {}) {
         await delay(80);
         const insp3 = await service.inspect({}, ctx2);
         assert.deepEqual(insp3.lastUsage, { sessionUpdate: 'usage_update', used: 9999, size: 1000000 });
-        assert.ok(bgEvents.some(e => e.type === 'backgroundUpdate' && e.update?.sessionUpdate === 'usage_update' && e.update.used === 9999));
+        assert.ok(bgEvents.some(e => e.type === 'backgroundUsage' && e.usage?.sessionUpdate === 'usage_update' && e.usage.used === 9999));
         assert.ok(!bgEvents.some(e => e.type === 'backgroundReply' || e.type === 'backgroundCompleted'), 'must not emit phantom reply/completion for usage_update');
 
         // Model switch: changing thought_level must NOT clear lastUsage

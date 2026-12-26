@@ -46,13 +46,22 @@ const SettingsStore = (() => {
 
   // 小型活动会话、草稿标识仍属于设置。只有会话列表正文需要独立存储。
   const isHistory = k => typeof k === 'string' && (k === 'myide-ai-sessions' ||
-    k.startsWith('myide-ai-sessions:') && !/:(active|draft|draft-project)$/.test(k));
+    k.startsWith('myide-ai-sessions:') && !/:(active|draft|draft-project|last-active)$/.test(k));
   const pointerPrefix = '@myide-ai-history/v1:';
   const historyCache = new Map();
   const unreadableHistory = new Set();
+  function isMissingHistoryError(error) {
+    if (!error) return false;
+    if (error.code === 'ENOENT') return true;
+    return /\bENOENT\b|no such file or directory|不存在/i.test(String(error.message || ''));
+  }
   function historyFile(op, key, value) {
     const result = bridge().aiHistory(op, key, value);
-    if (!result?.ok) throw Error(result?.error || '无法访问对话历史');
+    if (!result?.ok) {
+      const err = new Error(result?.error || '无法访问对话历史');
+      if (result?.code) err.code = result.code;
+      throw err;
+    }
     return result.value;
   }
   function cacheHistory(key, marker, value) {
@@ -70,6 +79,12 @@ const SettingsStore = (() => {
       unreadableHistory.delete(key);
       return value;
     } catch (error) {
+      if (isMissingHistoryError(error)) {
+        historyCache.delete(key);
+        unreadableHistory.delete(key);
+        try { raw.removeItem.call(LS, key); } catch {}
+        return null;
+      }
       unreadableHistory.add(key);
       throw error;
     }
@@ -240,9 +255,11 @@ const SettingsStore = (() => {
       // 同机镜像保留引用。旧版镜像中仍是正文，按新格式写入。
       if (isHistory(k) && mine[k].startsWith(pointerPrefix)) {
         try {
-          logicalValue(k, mine[k]);
-          raw.setItem.call(LS, k, mine[k]);
-          healed++;
+          const val = logicalValue(k, mine[k]);
+          if (val !== null) {
+            raw.setItem.call(LS, k, mine[k]);
+            healed++;
+          }
         } catch {}
       } else if (write(k, mine[k])) healed++;
     }

@@ -190,6 +190,7 @@ async function createDaemonServer({
     }
     worker.activeTurns.clear();
     worker.pendingInbound.clear();
+    worker.toolsBySession.clear();
     if (worker.client && !worker.client.destroyed) {
       try { worker.client.destroy(); } catch {}
       worker.client = null;
@@ -389,6 +390,7 @@ async function createDaemonServer({
         if (entry.method === 'session/prompt' && entry.sessionId) {
           const turn = w.activeTurns.get(entry.sessionId);
           w.activeTurns.delete(entry.sessionId);
+          w.toolsBySession.delete(entry.sessionId);
           const delivered = w.client === entry.clientSocket && w.client && !w.client.destroyed
             ? writeJsonLine(w.client, { ...msg, id: entry.clientId })
             : false;

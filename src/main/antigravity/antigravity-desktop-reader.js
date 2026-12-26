@@ -357,9 +357,15 @@ async function listConversations({ geminiDir = defaultGeminiDir(), workspaceRoot
   const { rows, ftsIds, dbAvailable } = await querySummariesDb(dbPath, { query });
 
   const byId = new Map();
+  const deletedIds = new Set();
   for (const row of rows) {
     const id = safeConversationId(String(row.conversation_id || ''));
     if (!id) continue;
+    const status = String(row.status || '');
+    if (/DELETED/i.test(status)) {
+      deletedIds.add(id);
+      continue;
+    }
     const rowSource = String(row.source || '');
     if (!includeCli && rowSource === 'CORTEX_TRAJECTORY_SOURCE_CLI') continue;
     const parentId = String(row.parent_conversation_id || '');
@@ -374,7 +380,7 @@ async function listConversations({ geminiDir = defaultGeminiDir(), workspaceRoot
       preview: clipText(stripUserPromptWrappers(String(row.preview || '')), 180),
       stepCount: Number(row.step_count) || 0,
       updatedAt: parseTimeMs(row.last_modified_time) || parseTimeMs(row.last_user_input_time) || 0,
-      status: String(row.status || ''),
+      status,
       running: Boolean(row.not_fully_idle),
       projectId,
       projectName: project?.name || (roots[0] ? path.basename(roots[0]) : ''),
@@ -417,7 +423,7 @@ async function listConversations({ geminiDir = defaultGeminiDir(), workspaceRoot
   for (const entry of brainEntries) {
     if (!entry.isDirectory()) continue;
     const id = safeConversationId(entry.name);
-    if (!id) continue;
+    if (!id || deletedIds.has(id)) continue;
     const tPath = path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
     const head = await inspectTranscriptHead(tPath);
     if (!head) continue;
@@ -667,6 +673,26 @@ function extractStepMediaImages(media) {
   return images;
 }
 
+function extractStepThought(step) {
+  const raw = step?.thinking !== undefined ? step.thinking : step?.thought;
+  if (typeof raw === 'string') return raw.trim();
+  if (Array.isArray(raw)) {
+    const parts = [];
+    for (const block of raw) {
+      if (typeof block === 'string') {
+        if (block.trim()) parts.push(block.trim());
+      } else if (block && typeof block === 'object') {
+        const txt = typeof block.text === 'string' ? block.text
+          : typeof block.thought === 'string' ? block.thought
+            : typeof block.thinking === 'string' ? block.thinking : '';
+        if (txt.trim()) parts.push(txt.trim());
+      }
+    }
+    return parts.join('\n').trim();
+  }
+  return '';
+}
+
 function parseTranscriptLines(text, { maxSteps = 400, mtimeMs = 0, fullByStepIndex = null, fullByLineIndex = null, baseLineIndex = 0 } = {}) {
   const lines = String(text || '').split(/\r?\n/).filter(Boolean);
   const totalLines = lines.length;
@@ -727,6 +753,15 @@ function parseTranscriptLines(text, { maxSteps = 400, mtimeMs = 0, fullByStepInd
 
     if (type === 'PLANNER_RESPONSE') {
       pendingTools.length = 0;
+      const thoughtText = extractStepThought(step);
+      if (thoughtText) {
+        entries.push({
+          kind: 'thought',
+          stepIndex,
+          createdAt,
+          text: clipText(thoughtText, 8000),
+        });
+      }
       const assistantText = typeof step.content === 'string' ? step.content.trim()
         : typeof step.response === 'string' ? step.response.trim()
           : typeof step.text === 'string' ? step.text.trim() : '';
@@ -828,21 +863,22 @@ async function listArtifacts(brainConvDir) {
   return artifacts;
 }
 
+function resolveBrainConvDir(geminiDir, id) {
+  const desktopDir = path.join(geminiDir, 'antigravity', 'brain', id);
+  const desktopTranscript = path.join(desktopDir, '.system_generated', 'logs', 'transcript.jsonl');
+  if (fs.existsSync(desktopTranscript)) return { brainConvDir: desktopDir, transcriptPath: desktopTranscript };
+  const cliDir = path.join(geminiDir, 'antigravity-cli', 'brain', id);
+  const cliTranscript = path.join(cliDir, '.system_generated', 'logs', 'transcript.jsonl');
+  if (fs.existsSync(cliTranscript)) return { brainConvDir: cliDir, transcriptPath: cliTranscript };
+  return { brainConvDir: desktopDir, transcriptPath: desktopTranscript };
+}
+
 async function readConversation({ geminiDir = defaultGeminiDir(), conversationId, maxSteps = 400 } = {}) {
   const id = safeConversationId(conversationId);
   if (!id) return { ok: false, errorCode: 'INVALID_CONVERSATION_ID', error: '桌面会话标识无效' };
 
   const appDataDir = path.join(geminiDir, 'antigravity');
-  const cliDataDir = path.join(geminiDir, 'antigravity-cli');
-  let brainConvDir = path.join(appDataDir, 'brain', id);
-  let transcriptPath = path.join(brainConvDir, '.system_generated', 'logs', 'transcript.jsonl');
-  if (!fs.existsSync(transcriptPath)) {
-    const cliCandidate = path.join(cliDataDir, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
-    if (fs.existsSync(cliCandidate)) {
-      brainConvDir = path.join(cliDataDir, 'brain', id);
-      transcriptPath = cliCandidate;
-    }
-  }
+  const { brainConvDir, transcriptPath } = resolveBrainConvDir(geminiDir, id);
 
   let ann = {};
   try {
@@ -922,15 +958,19 @@ async function readArtifact({ geminiDir = defaultGeminiDir(), conversationId, fi
   const id = safeConversationId(conversationId);
   const name = safeArtifactName(filename);
   if (!id || !name) return { ok: false, errorCode: 'INVALID_ARTIFACT', error: '产物文件名无效' };
-  const target = path.join(geminiDir, 'antigravity', 'brain', id, name);
-  try {
-    const stat = await fsp.stat(target);
-    if (!stat.isFile()) return { ok: false, errorCode: 'ARTIFACT_NOT_FOUND', error: '产物不存在' };
-    const text = await fsp.readFile(target, 'utf8');
-    return { ok: true, conversationId: id, filename: name, content: clipText(text, 128000), updatedAt: stat.mtimeMs };
-  } catch {
-    return { ok: false, errorCode: 'ARTIFACT_NOT_FOUND', error: '无法读取产物文件' };
+  const candidates = [
+    path.join(geminiDir, 'antigravity', 'brain', id, name),
+    path.join(geminiDir, 'antigravity-cli', 'brain', id, name),
+  ];
+  for (const target of candidates) {
+    try {
+      const stat = await fsp.stat(target);
+      if (!stat.isFile()) continue;
+      const text = await fsp.readFile(target, 'utf8');
+      return { ok: true, conversationId: id, filename: name, content: clipText(text, 128000), updatedAt: stat.mtimeMs };
+    } catch {}
   }
+  return { ok: false, errorCode: 'ARTIFACT_NOT_FOUND', error: '无法读取产物文件' };
 }
 
 function createWatcher({ geminiDir = defaultGeminiDir(), onUpdate, pollMs = 700 } = {}) {
@@ -950,7 +990,7 @@ function createWatcher({ geminiDir = defaultGeminiDir(), onUpdate, pollMs = 700 
 
   async function check(id) {
     if (!id || id !== activeId) return;
-    const tPath = path.join(geminiDir, 'antigravity', 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+    const { transcriptPath: tPath } = resolveBrainConvDir(geminiDir, id);
     let sig = '';
     try {
       const st = await fsp.stat(tPath);
@@ -971,7 +1011,8 @@ function createWatcher({ geminiDir = defaultGeminiDir(), onUpdate, pollMs = 700 
     stop();
     if (!id) return { ok: true, watching: '' };
     activeId = id;
-    const logsDir = path.join(geminiDir, 'antigravity', 'brain', id, '.system_generated', 'logs');
+    const { brainConvDir } = resolveBrainConvDir(geminiDir, id);
+    const logsDir = path.join(brainConvDir, '.system_generated', 'logs');
     const schedule = () => {
       if (debounce) clearTimeout(debounce);
       debounce = setTimeout(() => { debounce = null; void check(id); }, 250);

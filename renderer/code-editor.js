@@ -236,7 +236,8 @@ window.CodeEditor = (() => {
       { role: 'system', content: '你是代码补全引擎。根据光标前后的代码补全光标处应插入的内容。只输出要插入的代码本身，不要解释、不要代码块围栏、不要重复光标前的内容，最多 3 行。' },
       { role: 'user', content: '光标前：\n' + prefix + '\n⟨光标⟩\n光标后：\n' + suffix },
     ];
-    window.myIDE.ai.chat(cfg, msgs, []).then((r) => {
+    const ghostCtx = { requestId: 'ghost-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7), sessionId: 'inline-ghost', rootId: (window.App && window.App.root) || '', engine: cfg.engine || 'standard', generation: 0 };
+    window.myIDE.ai.chat(cfg, msgs, [], ghostCtx).then((r) => {
       ghostBusy = false;
       if (!r || r.error || !r.text) return;
       let sug = String(r.text).replace(/^```[\w]*\n?|```$/g, '').trimEnd();

@@ -104,17 +104,26 @@ async function observe(rpc,params,onState,signal,foldHistory){
     if(item.type==='projection'&&item.key==='title'){title=item.value||title;changed();}
     if(item.type==='projection'&&item.key==='inbox'){if(!setQueue(item.value,item.asOfSeq??item.seq??cursor)&&!item.value)inputQueue=null;changed(true);}
   }
-  const disconnected=()=>{if(closed)return;failure='DSH 连接已断开，请重新连接';connected=false;questions=[];permissions=[];publish();readyReject(Error(failure));controller.abort();};
+  const disconnected=()=>{if(closed)return;failure='DSH 连接已断开，请重新连接';connected=false;questions=[];permissions=[];try{publish();}finally{readyReject(Error(failure));controller.abort();}};
   rpc.once?.('closed',disconnected);
+  let onAbort;
+  const aborted=new Promise(resolve=>{onAbort=()=>resolve({aborted:true});if(controller.signal.aborted)onAbort();else controller.signal.addEventListener('abort',onAbort,{once:true});});
   let reader;
   const completion=(async()=>{
     try{
-      const response=await rpc.raw('observe',{sessionId:params.hostId,cwd:params.cwd},controller.signal);
+      const rawPromise=rpc.raw('observe',{sessionId:params.hostId,cwd:params.cwd},controller.signal);
+      rawPromise.catch(()=>{});
+      const response=await Promise.race([rawPromise,aborted]);
+      if(response?.aborted||controller.signal.aborted)return;
       reader=response.body.getReader();const decoder=new TextDecoder();let fragments=[],bufferedBytes=0,processed=0,sliceStarted=performance.now();
       const budget=32*1024*1024;
       const yieldTurn=async()=>{await new Promise(resolve=>setImmediate(resolve));processed=0;sliceStarted=performance.now();};
       while(!controller.signal.aborted){
-        const {done,value}=await reader.read();if(done)throw Error('DSH 实时订阅已断开');
+        const readPromise=reader.read();
+        readPromise.catch(()=>{});
+        const next=await Promise.race([readPromise,aborted]);
+        if(next?.aborted||controller.signal.aborted)break;
+        const {done,value}=next;if(done)throw Error('DSH 实时订阅已断开');
         const decoded=decoder.decode(value,{stream:true});let start=0,end;
         // 巨帧按网络片段保存，只扫描新字节；反复拼接并 byteLength/indexOf 全缓冲会让 24MiB 帧扫描数 GiB。
         while((end=decoded.indexOf('\n',start))>=0){
@@ -135,8 +144,24 @@ async function observe(rpc,params,onState,signal,foldHistory){
         if(start<decoded.length){const rest=decoded.slice(start);bufferedBytes+=Buffer.byteLength(rest);if(bufferedBytes>budget)throw Error('DSH 实时快照超过读取预算');fragments.push(rest);}
         if(performance.now()-sliceStarted>=8)await yieldTurn();
       }
-    }catch(error){if(!controller.signal.aborted){failure=error.message;connected=false;questions=[];permissions=[];publish();readyReject(error);}}
-    finally{clearTimeout(readyTimer);rpc.removeListener?.('closed',disconnected);controller.abort();await reader?.cancel().catch(()=>{});for(const waiter of waiters){clearTimeout(waiter.timer);waiter.reject(Error('DSH 实时订阅已断开'));}waiters.clear();}
+    }catch(error){if(!controller.signal.aborted){failure=error.message;connected=false;questions=[];permissions=[];try{publish();}finally{readyReject(error);}}}
+    finally{
+      clearTimeout(readyTimer);
+      controller.signal.removeEventListener('abort',onAbort);
+      signal?.removeEventListener('abort',abort);
+      rpc.removeListener?.('closed',disconnected);
+      controller.abort();
+      if(reader){
+        let cancelTimer;
+        await Promise.race([
+          Promise.resolve().then(()=>reader.cancel()).catch(()=>{}),
+          new Promise(resolve=>{cancelTimer=setTimeout(resolve,500);cancelTimer.unref?.();}),
+        ]);
+        clearTimeout(cancelTimer);
+      }
+      for(const waiter of waiters){clearTimeout(waiter.timer);waiter.reject(Error('DSH 实时订阅已断开'));}
+      waiters.clear();
+    }
   })();
   // 后台泵的异常已在上面转成明确断线状态，不能成为未处理 rejection。
   completion.catch(()=>{});

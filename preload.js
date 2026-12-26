@@ -362,7 +362,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     chat: (cfg, messages, tools, context) => ipcRenderer.invoke('ai:chat', cfg, messages, tools, context),
     ...Object.fromEntries(Object.entries({
       antigravityStatus: 'status', antigravityConnect: 'connect', antigravityOptions: 'options', antigravityLifecycle: 'lifecycle', antigravityAccount: 'account',
-      antigravitySessions: 'sessions', antigravityHistory: 'history', antigravityInput: 'input',
+      antigravitySessions: 'sessions', antigravityHistory: 'history', antigravityRename: 'rename', antigravityArchive: 'archive', antigravityInput: 'input',
       antigravityQueue: 'queue', antigravityReview: 'review', antigravityQuestionResult: 'question-result',
       antigravityOpenApp: 'open-app',
       antigravityDesktopList: 'desktop-list', antigravityDesktopRead: 'desktop-read',
@@ -402,7 +402,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     codexRename:(cfg,threadId,title,archived)=>ipcRenderer.invoke('ai:codex-rename',cfg,threadId,title,archived),
     codexArchive:(cfg,threadId,archived)=>ipcRenderer.invoke('ai:codex-archive',cfg,threadId,archived),
     codexFork:(cfg,threadId)=>ipcRenderer.invoke('ai:codex-fork',cfg,threadId),
-    codexStatus:launcher=>ipcRenderer.invoke('ai:codex-status',launcher),
+    codexStatus:(launcher,engine)=>ipcRenderer.invoke('ai:codex-status',launcher,engine),
     codexLifecycle:action=>ipcRenderer.invoke('ai:codex-lifecycle',action),
     dshToolResult:(context,id,result)=>ipcRenderer.invoke('ai:dsh-tool-result',context,id,result),
     dshPermissionResult:(context,id,optionId)=>ipcRenderer.invoke('ai:dsh-permission-result',context,id,optionId),

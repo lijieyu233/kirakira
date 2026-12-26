@@ -143,14 +143,35 @@ async function createViaLsApi(req) {
   return { ok: true, via: 'conversation_service', conversationId: id };
 }
 
+function escapeWinCmdMeta(s) {
+  return String(s).replace(/([()\\][%!^"\`<>&|;, *?])/g, '^$1');
+}
+
+function escapeWinCmdArg(arg) {
+  let s = String(arg).replace(/\\0/g, '').replace(/[\\r\\n]+/g, ' ');
+  s = s.replace(/(\\\\*)\\"/g, '$1$1\\\\"').replace(/(\\\\*)$/, '$1$1');
+  s = '"' + s + '"';
+  return escapeWinCmdMeta(escapeWinCmdMeta(s));
+}
+
+function resolveWinAgentApi() {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const ext of ['.exe', '.bat', '.cmd']) {
+    for (const dir of dirs) {
+      const candidate = path.join(dir, 'agentapi' + ext);
+      try { if (fs.statSync(candidate).isFile()) return { bin: candidate, isScript: ext !== '.exe' }; } catch {}
+    }
+  }
+  return { bin: 'agentapi.bat', isScript: true };
+}
+
 function createViaAgentApi(req) {
   return new Promise((resolve, reject) => {
     const args = ['new-conversation'];
     if (req.title) args.push('--title=' + String(req.title).slice(0, 120));
     if (req.model) args.push('--model=' + String(req.model));
     args.push('--', String(req.prompt));
-    const bin = process.platform === 'win32' ? 'agentapi.bat' : 'agentapi';
-    execFile(bin, args, { windowsHide: true, timeout: 15000, maxBuffer: 512 * 1024 }, (error, stdout, stderr) => {
+    const onDone = (error, stdout, stderr) => {
       if (error) return reject(new Error(String(stderr || error.message || 'agentapi failed').slice(0, 300)));
       let conversationId = '';
       try {
@@ -162,7 +183,28 @@ function createViaAgentApi(req) {
           || '';
       } catch {}
       resolve({ ok: true, via: 'agentapi', conversationId });
-    });
+    };
+    try {
+      if (process.platform === 'win32') {
+        const resolved = resolveWinAgentApi();
+        if (!resolved.isScript) {
+          execFile(resolved.bin, args, { windowsHide: true, timeout: 15000, maxBuffer: 512 * 1024 }, onDone);
+          return;
+        }
+        const safeBin = resolved.bin.replace(/\\0/g, '').replace(/[\\r\\n]+/g, ' ');
+        const cmdLine = escapeWinCmdMeta('"' + safeBin + '"') + ' ' + args.map(escapeWinCmdArg).join(' ');
+        execFile(
+          process.env.ComSpec || 'cmd.exe',
+          ['/d', '/s', '/c', '"' + cmdLine + '"'],
+          { windowsHide: true, windowsVerbatimArguments: true, timeout: 15000, maxBuffer: 512 * 1024 },
+          onDone
+        );
+        return;
+      }
+      execFile('agentapi', args, { windowsHide: true, timeout: 15000, maxBuffer: 512 * 1024 }, onDone);
+    } catch (error) {
+      reject(new Error(String(error?.message || 'agentapi failed').slice(0, 300)));
+    }
   });
 }
 

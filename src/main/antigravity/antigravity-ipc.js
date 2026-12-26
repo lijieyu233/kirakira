@@ -169,6 +169,22 @@ function createIpc({ ipcMain, service, sender, readView, assertRun, openApproval
       ...(nativeSessionId === undefined ? {} : { nativeSessionId: identifier(nativeSessionId, '原生会话标识无效') }),
     });
   });
+  register('rename', async (event, cfg, target, title) => {
+    const context = await currentTarget(event, cfg, target);
+    const nativeSessionId = target?.nativeSessionId;
+    return service.renameHistory(cfg, {
+      ...context,
+      ...(nativeSessionId === undefined ? {} : { nativeSessionId: identifier(nativeSessionId, '原生会话标识无效') }),
+    }, title);
+  });
+  register('archive', async (event, cfg, target, archived) => {
+    const context = await currentTarget(event, cfg, target);
+    const nativeSessionId = target?.nativeSessionId;
+    return service.setHistoryArchived(cfg, {
+      ...context,
+      ...(nativeSessionId === undefined ? {} : { nativeSessionId: identifier(nativeSessionId, '原生会话标识无效') }),
+    }, archived === true);
+  });
   register('queue', async (event, cfg, target) => service.changeInput(
     cfg, await currentTarget(event, cfg, target), { kind: 'list' }
   ));

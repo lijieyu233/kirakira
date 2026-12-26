@@ -3,14 +3,14 @@ const {Rpc}=require('./ai-dsh-rpc'),{resolveRuntime}=require('./dsh-runtime');
 const {absoluteCatalogRoot,catalogEntry}=require('./dsh-native');
 const {queueAction}=require('./dsh-session-watch');
 const catalogItems=value=>Array.isArray(value)?value:Array.isArray(value?.items)?value.items:[];
-const directoryKey = value => (process.platform === 'win32' ? value.toLowerCase() : value).replace(/[\\/]+$/, '');
+const directoryKey = value => (process.platform === 'win32' ? String(value || '').replace(/\\/g, '/').toLowerCase() : String(value || '')).replace(/[\\/]+$/, '');
 function assertNotCatalogConfig(cfg){if(cfg?.catalogScope!==undefined||cfg?.catalogRoot!==undefined)throw Error('全局会话目录参数仅可用于只读目录与历史预览，不能绑定、发送或操作会话');}
 function catalogScope(cfg){
   if(cfg?.catalogScope!==undefined&&cfg.catalogScope!=='all')throw Error('会话目录范围无效');
   return cfg?.catalogScope==='all';
 }
 const IDE_STATE={type:'function',function:{name:'ide_state',description:'读取 MyIDE 当前页面、当前项目和未保存的编辑内容。独立页面不返回后台项目文件。管理启动面板用 launch_*，操作内置浏览器用 browser_*。ssh_* 可操作 MyIDE 已连接的 SSH 会话；也可按任务需要使用本地 SSH 客户端或其他 SSH 工具连接服务器，不要求先在 MyIDE 页面连接。',parameters:{type:'object',properties:{},additionalProperties:false}}};
-const same=(a,b)=>a&&b&&['requestId','sessionId','rootId','generation','round'].every(k=>a[k]===b[k]);
+const same=(a,b)=>a&&b&&['requestId','sessionId','rootId','generation','round'].every(k=>k==='rootId'?directoryKey(a[k])===directoryKey(b[k]):a[k]===b[k]);
 function promptContent(messages,page){
   // DSH 自己保存上下文、运行 Agent 循环；续聊只追加这次请求，不能重放历史工具操作。
   const latest=messages.findLast(message=>message.role==='user');if(!latest)throw Error('没有用户请求');
@@ -32,7 +32,10 @@ function promptContent(messages,page){
   return blocks;
 }
 function createService(options={}){
-  const runs=new Map(),sessions=new Map(),saved=new Map(),blocked=new Map(),identities=new Map(),observers=new Set();
+  const runs=new Map(),sessions=new Map(),saved=new Map(),savedKeys=new Map(),blocked=new Map(),identities=new Map(),observers=new Set();
+  const getSaved=key=>saved.get(savedKeys.get(key)??key);
+  const hasSaved=key=>saved.has(savedKeys.get(key)??key);
+  const setSaved=(key,record,rawKey=key)=>{const stored=savedKeys.get(key)??rawKey;savedKeys.set(key,stored);saved.set(stored,record);};
   const engineName=options.engine||'dsh',profileName=options.profileName||'desktop',skipInstall=options.skipInstall===true;
   let connection=null,starting=null,server=null,token=null,disposed=false,loaded=false,disposal=null;
   const emit=(run,event)=>{if(!run.controller.signal.aborted)run.onEvent({...event,context:run.context});};
@@ -42,16 +45,17 @@ function createService(options={}){
   // 页面只是本轮上下文，不能改变对话身份；项目仍隔离，防止把另一项目历史带进来。
   // 阅读页不能复用项目会话的历史与cwd，否则原生Harness会继续在后台项目中工作。
   const reader=context=>['reader','bookshelf'].includes(context.page?.id);
-  const keyOf=context=>JSON.stringify(reader(context)?[context.sessionId,context.rootId,'reader']:[context.sessionId,context.rootId]);
+  const rawKeyOf=context=>JSON.stringify(reader(context)?[context.sessionId,context.rootId,'reader']:[context.sessionId,context.rootId]);
+  const keyOf=context=>JSON.stringify(reader(context)?[context.sessionId,directoryKey(context.rootId),'reader']:[context.sessionId,directoryKey(context.rootId)]);
   const workspaceOf=context=>!reader(context)&&context.rootId?context.rootId:path.join(home(),'myide-detached-workspace');
   // bind 与 attach 共用身份锁；不让慢的旧 attach 在改绑后覆盖映射或把运行中的 run.session 改名。
   async function identity(key,task){const next=(identities.get(key)||Promise.resolve()).catch(()=>{}).then(task);identities.set(key,next);try{return await next;}finally{if(identities.get(key)===next)identities.delete(key);}}
   async function load(){if(loaded)return;const file=mapping();if(file)try{
     const entries=Object.entries(JSON.parse(await fs.readFile(file,'utf8')));
-    for(const [key,value] of entries){const parts=JSON.parse(key);if(!Array.isArray(parts))continue;const canonical=JSON.stringify(parts[2]==='reader'?parts.slice(0,3):parts.slice(0,2));const record=typeof value==='string'?{id:value,cwd:parts[3]?parts[1]:path.join(home(),'myide-detached-workspace')}:value;if(typeof record?.id!=='string')continue;
+    for(const [key,value] of entries){const parts=JSON.parse(key);if(!Array.isArray(parts))continue;const rawCanonical=JSON.stringify(parts[2]==='reader'?parts.slice(0,3):parts.slice(0,2));const canonical=JSON.stringify(parts[2]==='reader'?[parts[0],directoryKey(parts[1]),'reader']:[parts[0],directoryKey(parts[1])]);const record=typeof value==='string'?{id:value,cwd:parts[3]?parts[1]:path.join(home(),'myide-detached-workspace')}:value;if(typeof record?.id!=='string')continue;
       // 这里不做 id 形状过滤：ACP 链路（options.spawn）的会话 id 是宿主任意的 'native-*'，
       // 按 myide-* 一刀切会把它的映射也丢掉。宿主会话的毒化项在 attach 时按真实准入结论处理。
-      if(!saved.has(canonical)||parts.length===2||parts[2]==='project')saved.set(canonical,record);}
+      if(!savedKeys.has(canonical)||parts.length===2||parts[2]==='project'){const prev=savedKeys.get(canonical);if(prev&&prev!==rawCanonical)saved.delete(prev);savedKeys.set(canonical,rawCanonical);saved.set(rawCanonical,record);}}
   }catch(error){if(error.code!=='ENOENT')throw Error('Harness 会话映射读取失败');}loaded=true;}
   let saving=Promise.resolve();
   async function persist(){const file=mapping();if(!file)return;const data=JSON.stringify(Object.fromEntries(saved));saving=saving.catch(()=>{}).then(async()=>{await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file+'.tmp',data);await fs.rename(file+'.tmp',file);});await saving;}
@@ -101,7 +105,7 @@ function createService(options={}){
         if(!run||run.controller.signal.aborted)return;
         if(update?.sessionUpdate==='myide_input_state')run.nativeActive=update.active===true;
         if(update?.sessionUpdate==='agent_message_chunk'&&update.content?.type==='text'){const delta=(run.lastMessage&&update.messageId&&run.lastMessage!==update.messageId?'\n\n':'')+update.content.text;run.lastMessage=update.messageId;run.text+=delta;emit(run,{type:'text',delta,messageId:update.messageId});}
-        else if(update?.sessionUpdate==='config_option_update'){session.configOptions=update.configOptions;emit(run,{type:'config',configOptions:update.configOptions});}
+        else if(update?.sessionUpdate==='config_option_update'){session.configOptions=update.configOptions;emit(run,{type:'config',configOptions:update.configOptions,...(session.id?{hostId:session.id}:{})});}
         else if(update)emit(run,{type:'native',update});
       });
       own.rpc.on('request',request=>{
@@ -120,7 +124,7 @@ function createService(options={}){
     const conn=await connect(cfg),key=keyOf(context);
     return identity(key,async()=>{let session=sessions.get(key);
     if(blocked.has(key))throw Error('此会话尚未绑定，不能发送或新建替代会话：'+blocked.get(key));
-    if(!session){const record=saved.get(key);session={key,id:record?.id,cwd:record?.cwd,token:crypto.randomBytes(24).toString('hex'),tools:new Map(),attached:false,run:null};sessions.set(key,session);}
+    if(!session){const record=getSaved(key);session={key,id:record?.id,cwd:record?.cwd,token:crypto.randomBytes(24).toString('hex'),tools:new Map(),attached:false,run:null};sessions.set(key,session);}
     // 旧版曾把宿主 G 的本地身份绑到新建 H；这种冲突必须重新选择，不能继续发给 H。
     const expected=String(context.sessionId||'').replace(/^host:/,'');
     if(conn.capabilities?.native&&/^(session-|myide-)/.test(expected)&&!['reader','bookshelf'].includes(context.page?.id)&&session.id!==expected)throw Error('历史会话身份已失配，请从历史列表重新打开后再发送');
@@ -135,7 +139,7 @@ function createService(options={}){
     session.tools=new Map((foreign ? [] : [...tools,IDE_STATE]).map(tool=>[tool.function.name,tool.function]));
     const cwd=session.cwd||workspaceOf(context);
     if (foreign) {
-      if (cwd !== workspaceOf(context) || !(await fs.stat(cwd)).isDirectory()) throw Error('会话工程不可用');
+      if (directoryKey(cwd) !== directoryKey(workspaceOf(context)) || !(await fs.stat(cwd)).isDirectory()) throw Error('会话工程不可用');
       await verifiedCatalogLocation(conn,session.id,absoluteCatalogRoot(cwd));
     } else await fs.mkdir(cwd,{recursive:true});
     const mcpServers=[{type:'http',name:'myide',url:'http://127.0.0.1:'+server.address().port+'/mcp',headers:[{name:'Authorization',value:'Bearer '+token},{name:'X-MyIDE-Session',value:session.token}]}];
@@ -148,7 +152,7 @@ function createService(options={}){
       const response=await conn.rpc.request(session.id?'session/resume':'session/new',{...(session.id?{sessionId:session.id}:{}),cwd,mcpServers},90000);
       if(session.id&&response.sessionId&&response.sessionId!==session.id)throw Error('宿主返回了另一条会话，已拒绝继续发送');
       session.id=response.sessionId||session.id;session.cwd=cwd;session.configOptions=response.configOptions||[];session.attached=true;
-      saved.set(key,{id:session.id,cwd});await persist();
+      setSaved(key,{id:session.id,cwd},rawKeyOf(context));await persist();
     })().finally(()=>{session.attaching=null;});await session.attaching;}
     if(run){live(run);if(session.run)throw Error('此 Harness 会话仍在停止上一轮，请稍后再试');session.run=run;run.session=session;run.conn=conn;}
     return {session,conn};
@@ -157,17 +161,17 @@ function createService(options={}){
   async function chat(cfg,messages,tools,context,onEvent,onTool){
     if(runs.has(context.requestId))throw Error('Harness 请求身份重复');
     const run={context,onEvent,onTool,controller:new AbortController(),tools:new Map(),permissions:new Map(),sequence:0,text:'',session:null,nativeActive:false};runs.set(context.requestId,run);
-    const result=(status,extra={})=>({ok:status==='completed',status,complete:status==='completed',aborted:status==='aborted',finishReason:status==='completed'?'stop':null,toolCalls:[],engine:engineName,text:run.text,context,...extra});
+    const result=(status,extra={})=>({ok:status==='completed',status,complete:status==='completed',aborted:status==='aborted',finishReason:status==='completed'?'stop':null,toolCalls:[],engine:engineName,text:run.text,context,...(run.session?.id?{hostId:run.session.id}:{}),...extra});
     try{
       assertNotCatalogConfig(cfg);
       emit(run,{type:'status',text:'正在连接本机 Harness'});const prompt=promptContent(messages,context.page),{session,conn}=await attach(cfg,context,tools,run);live(run);
       if(cfg.dshInputMode!==undefined&&!conn.capabilities?.native)throw Error('当前连接不支持原生输入队列或插入');
       if(cfg.dshInputMode!==undefined&&!['queue','steer'].includes(cfg.dshInputMode))throw Error('原生输入模式无效');
-      emit(run,{type:'config',configOptions:session.configOptions});
+      emit(run,{type:'config',configOptions:session.configOptions,hostId:session.id});
       // 旧会话的模型下架后，不能把全局缓存的另一项目模型当成这次明确改选而自动重发任务。
       const model=session.configOptions.find(option=>option.id==='model');
       if(model?.available===false)throw Error(model.unavailableReason||'原会话模型已不可用，请先选择可用模型；未发送本次请求');
-      for(const [configId,value] of [['model',cfg.dshModel],['reasoning_effort',cfg.dshReasoning]])if(value!==undefined&&value!==null&&session.configOptions.some(option=>option.id===configId&&option.currentValue!==value&&(option.options||[]).flatMap(choice=>choice.options||[choice]).some(choice=>choice.value===value))){const updated=await conn.rpc.request('session/set_config_option',{sessionId:session.id,configId,value});session.configOptions=updated.configOptions;live(run);emit(run,{type:'config',configOptions:updated.configOptions});}
+      for(const [configId,value] of [['model',cfg.dshModel],['reasoning_effort',cfg.dshReasoning]])if(value!==undefined&&value!==null&&session.configOptions.some(option=>option.id===configId&&option.currentValue!==value&&(option.options||[]).flatMap(choice=>choice.options||[choice]).some(choice=>choice.value===value))){const updated=await conn.rpc.request('session/set_config_option',{sessionId:session.id,configId,value});session.configOptions=updated.configOptions;live(run);emit(run,{type:'config',configOptions:updated.configOptions,hostId:session.id});}
       emit(run,{type:'status',text:'Harness 正在处理 · 原生工具与 KiraKira 工具已连接'});
       const answer=await conn.rpc.request('session/prompt',{sessionId:session.id,prompt,...(cfg.dshInputMode!==undefined?{inputMode:cfg.dshInputMode,expectedRunId:cfg.expectedRunId}: {})},0);live(run);
       return result(answer.stopReason==='end_turn'?'completed':answer.stopReason==='cancelled'?'aborted':'incomplete',{...(answer.stopReason==='end_turn'?{}:{message:'Harness 未正常完成：'+answer.stopReason})});
@@ -183,7 +187,7 @@ function createService(options={}){
     if(!run.session||run.session.run!==run||run.conn.rpc.closed)throw Error('原生输入会话尚未连接或已结束');
     return run;
   }
-  function hasRun(context){return [...runs.values()].some(run=>run.context.sessionId===context?.sessionId&&run.context.rootId===context?.rootId);}
+  function hasRun(context){return [...runs.values()].some(run=>run.context.sessionId===context?.sessionId&&directoryKey(run.context.rootId)===directoryKey(context?.rootId));}
   async function submitInput(context,requestId,mode,messages,inputPage=context.page){
     const run=ownedInputRun(context);
     if(typeof requestId!=='string'||!requestId||requestId.length>200||!['queue','steer'].includes(mode))throw Error('原生输入身份或模式无效');
@@ -227,12 +231,12 @@ function createService(options={}){
     const connection=await connect(cfg),key=keyOf(context);
     if(blocked.has(key))throw Error('此会话尚未绑定：'+blocked.get(key));
     if (context.foreign) {
-      const record = saved.get(key);
-      if (!connection.capabilities?.native || !record || record.id !== context.expectedHostId || record.cwd !== workspaceOf(context)) throw Error('跨工程会话尚未绑定');
+      const record = getSaved(key);
+      if (!connection.capabilities?.native || !record || record.id !== context.expectedHostId || directoryKey(record.cwd) !== directoryKey(workspaceOf(context))) throw Error('跨工程会话尚未绑定');
       return readConfigOptions(cfg,connection,{id:record.id},apply);
     }
     // 打开面板和页面切换只读取目录，第一次真正发送时才创建原生对话。
-    if(!apply&&connection.capabilities?.native&&!sessions.has(key)&&!saved.has(key))return {ok:true,...await connection.rpc.request('session/catalog',{})};
+    if(!apply&&connection.capabilities?.native&&!sessions.has(key)&&!hasSaved(key))return {ok:true,...await connection.rpc.request('session/catalog',{})};
     // 读取选项也检验宿主，不能把缓存目录当作仍然连接；只重试读取，不重发任务。
     for(let attempt=0;attempt<2;attempt++){
       const {session,conn}=await attach(cfg,context,tools);
@@ -386,7 +390,7 @@ function createService(options={}){
     }
     const value=await conn.rpc.request('session/history',{sessionId:id});
     if(value?.sessionId&&value.sessionId!==id)throw Error('宿主返回了另一条会话，已拒绝加载历史');
-    return {sessionId:id,...location,turns:Array.isArray(value?.turns)?value.turns:[],count:Array.isArray(value?.records)?value.records.length:0,truncated:value?.truncated===true};
+    return {sessionId:id,...location,turns:Array.isArray(value?.turns)?value.turns:[],count:Array.isArray(value?.records)?value.records.length:0,truncated:value?.truncated===true,...(value?.usage?{usage:value.usage}:{})};
   }
   /**
    * 把当前项目在 MyIDE 里的对话身份绑定到一条**已存在**的宿主会话上。
@@ -411,7 +415,7 @@ function createService(options={}){
     try{if(conn.capabilities?.native){const result=await conn.rpc.request('session/check',{sessionId:id,cwd});if(result?.canContinue!==true)throw Error('DSH 连接器尚未确认会话绑定，请重新连接');}}
     catch(cause){canContinue=false;error=cause.message;}
     if(!canContinue){blocked.set(key,error);return {sessionId:id,cwd,canContinue,error};}
-    saved.set(key,{id,cwd});await persist();blocked.delete(key);
+    setSaved(key,{id,cwd},rawKeyOf(context));await persist();blocked.delete(key);
     if(current){current.id=id;current.cwd=cwd;current.attached=false;}
     return {sessionId:id,cwd,canContinue,error};
     });

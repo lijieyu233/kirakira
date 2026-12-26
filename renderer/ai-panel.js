@@ -220,16 +220,16 @@ const AiPanel = (() => {
     const curRoot = normalizeConversationRoot(workspaceRoot());
     const curKey = pathKey(curRoot);
     const baseList = all.slice();
-    // 空书库独立阅读会话（myide-ai-sessions:reader）不在工程目录列表中，补入弹层以便原生切换与管理
-    if (isStandardEngine(engine) && !curRoot && sessKey() === LS_SESS + ':reader') {
-      const seenIds = new Set(baseList.filter(x => !normalizeConversationRoot(x?.rootDir || x?.cwd)).map(x => x.id));
+    // 独立阅读会话（myide-ai-sessions:reader 或 <root>:reader:<bookId>:standard）不在工程目录列表中，补入弹层以便原生切换与管理
+    if (isStandardEngine(engine) && isReaderSessionKey(sessKey())) {
+      const seenIds = new Set(baseList.filter(x => x?.readerScope || !normalizeConversationRoot(x?.rootDir || x?.cwd)).map(x => x.id));
       for (const s of loadSessions(sessKey())) {
         if (!s?.id || Boolean(s.archived) !== !!archivedOnly || deletedSessionIds.has(s.id) || seenIds.has(s.id)) continue;
         seenIds.add(s.id);
         baseList.push({
           ...s,
-          rootDir: '',
-          cwd: '',
+          rootDir: curRoot,
+          cwd: curRoot,
           localOnly: true,
           standardCrossProject: false,
           readerScope: true,
@@ -291,8 +291,9 @@ const AiPanel = (() => {
     for (const it of list) {
       const r = normalizeConversationRoot(it.rootDir || it.cwd) || normalizeConversationRoot(workspaceRoot());
       const rk = pathKey(r);
-      const targetKey = std ? (r ? (LS_SESS + ':' + r) : scope) : scope;
-      const keys = std ? (r ? standardStorageKeysForRoot(r) : [scope]) : [targetKey];
+      const isReaderScope = isReaderSessionKey(scope);
+      const targetKey = std ? ((r && !isReaderScope) ? (LS_SESS + ':' + r) : scope) : scope;
+      const keys = std ? ((r && !isReaderScope) ? standardStorageKeysForRoot(r) : [scope]) : [targetKey];
       const localCopies = [];
       for (const k of keys) {
         const arr = loadSessions(k);
@@ -399,8 +400,11 @@ const AiPanel = (() => {
       } else if (isDsh(engine) && item.hostId && !item.localOnly) {
         await manageHistory(isPinned ? 'unpin' : 'pin', { id: item.hostId, rootDir: item.rootDir });
       } else if (engine === 'antigravity') {
-        const all = loadSessions(), old = all.find(x => x.id === item.id);
-        saveSessions([{ ...item, ...old, pinned: !isPinned, msgs: old?.msgs || [] }, ...all.filter(x => x.id !== item.id)]);
+        const targetRoot = normalizeConversationRoot(item.rootDir || item.cwd || '');
+        const curRoot = normalizeConversationRoot(workspaceRoot());
+        const targetKey = (targetRoot && pathKey(targetRoot) !== pathKey(curRoot)) ? (LS_SESS + ':' + targetRoot + ':antigravity') : sessKey();
+        const all = loadSessions(targetKey), old = all.find(x => x.id === item.id);
+        saveSessions([{ ...item, ...old, pinned: !isPinned, msgs: old?.msgs || [] }, ...all.filter(x => x.id !== item.id)], targetKey);
       }
       if (!skipRender) refreshHistInPlace();
       return;
@@ -420,12 +424,33 @@ const AiPanel = (() => {
       if (isStandardEngine(engine)) {
         await setStandardSessionArchived(item, !isArchived, false);
       } else if (item.codexThreadId) {
-        await manageCodexArchive(item, !isArchived, false);
+        if (isArchived && !item.archived && item.codexProjectId && codexArchivedProjects.has(item.codexProjectId)) {
+          codexArchivedProjects.delete(item.codexProjectId);
+          try { localStorage.setItem(codexArchivedProjectsKey, JSON.stringify([...codexArchivedProjects])); } catch {}
+          refreshHistInPlace();
+        } else {
+          await manageCodexArchive(item, !isArchived, false);
+        }
       } else if (isDsh(engine) && item.hostId && !item.localOnly) {
         await manageHistory(isArchived ? 'unarchive' : 'archive', { id: item.hostId, rootDir: item.rootDir });
       } else if (engine === 'antigravity') {
-        const all = loadSessions(), old = all.find(x => x.id === item.id);
-        saveSessions([{ ...item, ...old, archived: !isArchived, msgs: old?.msgs || [] }, ...all.filter(x => x.id !== item.id)]);
+        const targetRoot = normalizeConversationRoot(item.rootDir || item.cwd || '');
+        const nativeId = item.nativeSessionId || '';
+        if (nativeId && typeof window.myIDE?.ai?.antigravityArchive === 'function') {
+          const res = await window.myIDE.ai.antigravityArchive(
+            { ...getConfig(), ...dshView() },
+            { sessionId: item.id, rootId: targetRoot || sessionRoot(), projectId: item.antigravityProjectId || '', nativeSessionId: nativeId },
+            !isArchived
+          ).catch(e => ({ ok: false, error: e.message }));
+          if (res?.ok && antigravityCatalog.items) {
+            const cHit = antigravityCatalog.items.find(x => x.id === item.id || x.nativeSessionId === nativeId);
+            if (cHit) cHit.archived = !isArchived;
+          }
+        }
+        const curRoot = normalizeConversationRoot(workspaceRoot());
+        const targetKey = (targetRoot && pathKey(targetRoot) !== pathKey(curRoot)) ? (LS_SESS + ':' + targetRoot + ':antigravity') : sessKey();
+        const all = loadSessions(targetKey), old = all.find(x => x.id === item.id);
+        saveSessions([{ ...item, ...old, archived: !isArchived, msgs: old?.msgs || [] }, ...all.filter(x => x.id !== item.id)], targetKey);
       }
       historyPopSelected.delete(historyRowKey(item.id, item.rootDir || item.cwd || ''));
       if (!skipRender) refreshHistInPlace();
@@ -487,7 +512,7 @@ const AiPanel = (() => {
         e.stopPropagation();
         if (btn.disabled) return;
         closeHistoryPopCtxMenu();
-        void it.act?.();
+        Promise.resolve(it.act?.()).catch(err => MI.toast(err?.message || String(err), 'err'));
       };
       menu.appendChild(btn);
     }
@@ -599,11 +624,9 @@ const AiPanel = (() => {
         historyPopKbdIndex = -1;
         const nextSnap = historyPopItems({ archivedOnly: historyPopArchiveOnly });
         historyPopScope = (nextSnap.currentItems.length === 0 && nextSnap.allItems.length > 0) ? 'all' : 'current';
-        if (historyPopArchiveOnly && isAgyDesktop()) {
-          const prevAgyDeskArch = agyDesktopArchiveOnly;
-          agyDesktopArchiveOnly = true;
-          void refreshAntigravityDesktopCatalog?.().finally(() => {
-            agyDesktopArchiveOnly = prevAgyDeskArch;
+        if (isAgyDesktop()) {
+          agyDesktopArchiveOnly = historyPopArchiveOnly;
+          void refreshAntigravityDesktopCatalog?.({ background: true })?.finally(() => {
             renderHistoryPopList();
           });
         }
@@ -636,7 +659,8 @@ const AiPanel = (() => {
     }
     const isPinned = isHistoryPopItemPinned(item);
     const isArchived = !!item.archived || historyPopArchiveOnly;
-    const canDelete = !item.foreign && (!item.virtual || isStandardEngine());
+    const isDesktopRO = isAgyDesktop();
+    const canDelete = !isDesktopRO && !item.foreign && (!item.virtual || isStandardEngine()) && !(getConfig().engine === 'antigravity' && item.nativeSessionId);
     const entries = [];
     let hasSection = false;
     const add = (entry) => { entries.push(entry); hasSection = true; };
@@ -649,18 +673,20 @@ const AiPanel = (() => {
     if (canForkHistoryPopItem(item)) {
       add({ actKey: 'fork', icon: 'fork', label: '分叉会话', act: () => runHistoryPopAction(item, 'fork') });
     }
-    sep();
-    add({
-      actKey: 'ren',
-      icon: 'ren',
-      label: '重命名',
-      act: () => {
-        const targetRow = (rowEl?.isConnected && rowEl)
-          || [...(historyPop?.querySelectorAll('.ai-history-pop-row') || [])].find(r => r.dataset.rowKey === selKey || r.dataset.sessionId === item.id);
-        if (targetRow) startHistoryPopRename(targetRow, item);
-        else void actOnHistorySession(item, 'ren');
-      },
-    });
+    if (!isDesktopRO) {
+      sep();
+      add({
+        actKey: 'ren',
+        icon: 'ren',
+        label: '重命名',
+        act: () => {
+          const targetRow = (rowEl?.isConnected && rowEl)
+            || [...(historyPop?.querySelectorAll('.ai-history-pop-row') || [])].find(r => r.dataset.rowKey === selKey || r.dataset.sessionId === item.id);
+          if (targetRow) startHistoryPopRename(targetRow, item);
+          else void actOnHistorySession(item, 'ren');
+        },
+      });
+    }
     if (canArchiveHistoryPopItem(item)) {
       add({
         actKey: 'archive',
@@ -1133,19 +1159,21 @@ const AiPanel = (() => {
           renderHistoryPopList();
         };
         const archBtn = batchBar.querySelector('[data-batch-archive]');
+        const archable = selectedVisible.filter(it => canArchiveHistoryPopItem(it));
         archBtn.textContent = historyPopArchiveOnly ? '取消归档' : '归档';
-        archBtn.disabled = !selectedVisible.length;
+        archBtn.disabled = !archable.length;
         archBtn.onclick = async () => {
-          for (const it of selectedVisible) {
-            await runHistoryPopAction(it, 'archive', { skipRender: true });
+          for (const it of archable) {
+            await runHistoryPopAction(it, 'archive', { skipRender: true }).catch(err => MI.toast(err?.message || String(err), 'err'));
           }
           refreshHistInPlace();
         };
         const delBtn = batchBar.querySelector('[data-batch-del]');
-        delBtn.disabled = !selectedVisible.length;
+        const deletable = selectedVisible.filter(it => !isAgyDesktop() && !it.foreign && (!it.virtual || isStandardEngine()) && !(getConfig().engine === 'antigravity' && it.nativeSessionId));
+        delBtn.disabled = !deletable.length;
         delBtn.onclick = () => {
-          if (!selectedVisible.length) return;
-          deleteHistoryPopItemsWithUndo(selectedVisible, `已删除 ${selectedVisible.length} 条会话`);
+          if (!deletable.length) return;
+          deleteHistoryPopItemsWithUndo(deletable, `已删除 ${deletable.length} 条会话`);
           historyPopSelected.clear();
           renderHistoryPopList();
         };
@@ -3504,14 +3532,15 @@ const AiPanel = (() => {
 
   // 撤销最近一次 AI 写入（优先走普通模式磁盘 Checkpoint 整轮回滚，降级栈式内存撤回）
   async function undoCheckpoint() {
-    const projectRoot = (window.App && App.root) || '';
+    const projectRoot = sessionRoot() || (window.App && App.root) || '';
     if (useStandardRuntime() && projectRoot && curSessionId && typeof window.myIDE?.ai?.standard?.rollbackTurn === 'function') {
       try {
         let turnId = standardLastTurns.get(curSessionId) || '';
         if (!turnId && typeof window.myIDE.ai.standard.checkpoints === 'function') {
           const listed = await window.myIDE.ai.standard.checkpoints({ projectRoot, sessionId: curSessionId });
           const turns = Array.isArray(listed?.checkpoints) ? listed.checkpoints : [];
-          const activeTurn = [...turns].reverse().find(t => !t.rolledBack && Array.isArray(t.files) && t.files.length > 0);
+          // listCheckpoints() 已按最新 -> 最旧排序，直接取第一条未回滚且含文件的轮次
+          const activeTurn = turns.find(t => !t.rolledBack && Array.isArray(t.files) && t.files.length > 0);
           turnId = activeTurn?.turnId || '';
         }
         if (turnId) {
@@ -3541,7 +3570,8 @@ const AiPanel = (() => {
             try { if (window.App && App.refreshAll) App.refreshAll(); } catch {}
             return;
           }
-          if (res?.error) { MI.toast('回滚失败：' + res.error, 'err'); return; }
+          const reason = res?.error || res?.reason;
+          if (reason) { MI.toast('回滚失败：' + reason, 'err'); return; }
         }
       } catch (err) {
         MI.toast('回滚失败：' + (err?.message || err), 'err');
@@ -4405,7 +4435,16 @@ const AiPanel = (() => {
     if (!target.forceReload && curSessionId === id && (!targetRoot || pathKey(targetRoot) === pathKey(sessionRoot()))
         && ((currentRun?.engine === 'antigravity' && runIsLive(currentRun))
           || (dshSessionAccess?.sessionId === id && dshSessionAccess?.state === 'ready' && dshSessionAccess?.hasHistory))) return;
-    const parked=parkedRecordOf(id);if(parked){restoreBackgroundRun({sessionId:id,hit:parked});return;}
+    const parked = parkedRecordOf(id) || (() => {
+      for (const [key, record] of backgroundRuns) {
+        if (record.run?.engine === 'antigravity' && record.run.identity?.sessionId === id
+            && (!targetRoot || pathKey(record.run.identity?.rootId) === pathKey(targetRoot))) {
+          return { key, record };
+        }
+      }
+      return null;
+    })();
+    if (parked) { restoreBackgroundRun({ sessionId: id, hit: parked }); return; }
     saveAntigravityComposer();persistSession();detachRun();
     if (targetRoot && pathKey(targetRoot) !== pathKey(workspaceRoot())) {
       const sameEditor = pathKey(targetRoot) === pathKey(editorRoot());
@@ -4450,6 +4489,13 @@ const AiPanel = (() => {
         ...prevState,
         availableCommands: result.availableCommands,
       });
+    }
+    if (result.lastUsage?.sessionUpdate === 'usage_update' && Number.isFinite(result.lastUsage.used) && Number.isFinite(result.lastUsage.size) && result.lastUsage.used >= 0 && result.lastUsage.size > 0) {
+      usageSum.dshUsed = result.lastUsage.used;
+      usageSum.dshSize = result.lastUsage.size;
+    } else if (result.lastUsage === null) {
+      delete usageSum.dshUsed;
+      delete usageSum.dshSize;
     }
     if (result.backgroundRunning === true) {
       agyDetachedRun = { nativeSessionId: resolvedNativeId, sessionId: id, rootDir: sessionRoot(), stopping: false, label: 'Antigravity 后台运行中…', live: null, queuedUpdates: [] };
@@ -4653,6 +4699,8 @@ const AiPanel = (() => {
           _text: entry.text || '',
           ...(Array.isArray(entry.images) && entry.images.length ? { _imgs: entry.images } : {}),
         });
+      } else if (entry.kind === 'thought') {
+        (timeline ||= []).push({ kind: 'thought', text: entry.text || '' });
       } else if (entry.kind === 'message' && entry.role === 'assistant') {
         (timeline ||= []).push({ kind: 'text', text: entry.text || '' });
       } else if (entry.kind === 'tool') {
@@ -4814,6 +4862,8 @@ const AiPanel = (() => {
         ts: toEpochMs(item.updatedAt),
         rootDir: item.roots?.[0] || '',
         cwd: item.roots?.[0] || '',
+        roots: Array.isArray(item.roots) ? item.roots.slice() : (item.roots ? [item.roots] : []),
+        inCurrentProject: !!item.inCurrentProject,
         projectName: item.projectName || '',
         archived,
         pinned: !!item.pinned,
@@ -5292,7 +5342,7 @@ const AiPanel = (() => {
           if (action === 'start-cli') void refreshCodexOptions().then(() => refreshCodexCatalog()).catch(error => MI.toast(error.message, 'err'));
           else void refreshCodexOptions();
         } else if (target.engine === 'dsh-cli' && getConfig().engine === 'dsh-cli') {
-          if (action === 'start-cli') void refreshDshOptions().then(() => refreshDshCatalog()).catch(error => MI.toast(error.message, 'err'));
+          if (action === 'start-cli') void refreshDshOptions(false, true).then(() => refreshDshCatalog()).catch(error => MI.toast(error.message, 'err'));
           else void refreshDshOptions();
         }
       });
@@ -5504,7 +5554,7 @@ const AiPanel = (() => {
       }
     }
     if (v && inputEl) {inputEl.focus();restoreBackgroundRun();refreshDshOptions();ensureDshWatch();}
-    if (['codex','codex-cli','antigravity'].includes(getConfig().engine)) syncHistoryCatalog();
+    if (['codex','codex-cli','antigravity','antigravity-desktop','dsh','dsh-cli'].includes(getConfig().engine)) syncHistoryCatalog();
     if (v) refreshHistInPlace();
   }
 
@@ -6888,10 +6938,14 @@ const AiPanel = (() => {
     setBusyUI(true);
     if (useStandardRuntime()) {
       const lastUser = msgs[lastUserAt];
-      const text = lastUser._text ?? (typeof lastUser.content === 'string' ? lastUser.content : '');
+      const rawText = lastUser._text ?? (typeof lastUser.content === 'string' ? lastUser.content : '');
+      const stdFiles = Array.isArray(lastUser._stdFiles) ? lastUser._stdFiles.slice() : [];
+      const text = !stdFiles.length && typeof lastUser.content === 'string' && lastUser.content.length > rawText.length
+        ? lastUser.content
+        : rawText;
       const imgs = Array.isArray(lastUser._imgs) ? lastUser._imgs.slice() : [];
       const historyBefore = buildStandardHistoryMessages(msgs.slice(0, lastUserAt));
-      await runStandardTurn(beginRun(), { text, files: [], imgs, userMessage: lastUser, historyBefore });
+      await runStandardTurn(beginRun(), { text, files: stdFiles, imgs, userMessage: lastUser, historyBefore, continueHistory: false });
       return;
     }
     await continueStream(beginRun());
@@ -6899,19 +6953,20 @@ const AiPanel = (() => {
   function editUserMsg(mid) {
     if (!mid) { MI.toast('找不到这条消息', 'err'); return; }
     if (busy) { MI.toast('正在生成中，先点停止再编辑', 'err'); return; }
-    const idx = msgs.findIndex((m) => m._ui === mid);
+    const idx = msgs.findIndex((m, i) => (m._ui || ('u-hist-' + i)) === mid);
     if (idx < 0) { MI.toast('找不到这条消息', 'err'); return; }
     const text = msgs[idx]._text || (typeof msgs[idx].content === 'string' ? msgs[idx].content : '');
+    const savedImgs = Array.isArray(msgs[idx]?._imgs) ? msgs[idx]._imgs.slice() : null;
     const rows = [...msgsEl.children].filter(row => row.matches('.ai-msg, .ai-tool, .ai-tool-group'));
     // ACP 不提供历史回退；本地删气泡不能伪装成原生会话已经回滚。
-    if(nativeEngine()){inputEl.value=text;pendingImages=(msgs[idx]._imgs||[]).filter(s=>typeof s==='string'&&s.startsWith('data:image/'));renderImages();autoGrowInput();inputEl.focus();return;}
+    if(nativeEngine()){inputEl.value=text;pendingImages=(savedImgs||[]).filter(s=>typeof s==='string'&&s.startsWith('data:image/'));renderImages();autoGrowInput();inputEl.focus();return;}
     const at = rows.findIndex((r) => r.dataset.mid === mid);
     msgs.length = idx;                        // 这条及其之后全部丢弃（重发会重新生成）
     for (let i = rows.length - 1; i >= at && at >= 0; i--) rows[i].remove();
     removeRegen();
     lastUserAt = null;
     inputEl.value = text;
-    pendingImages = (msgs[idx] && msgs[idx]._imgs) ? msgs[idx]._imgs.slice() : pendingImages;
+    pendingImages = savedImgs || pendingImages;
     renderImages();
     autoGrowInput();
     inputEl.focus();
@@ -7138,7 +7193,7 @@ const AiPanel = (() => {
     { cmd: '/提炼要点', tip: '归纳成简洁列表', prompt: '提炼当前内容的要点，用简洁的列表整理。' },
     { cmd: '/转表格', tip: '把并列信息变成表格', prompt: '把当前内容里并列的信息整理成表格。' },
     { cmd: '/生成提交信息', tip: '按当前改动写 commit message', action: 'commitmsg' },
-    { cmd: '/压缩上下文', alias: 'compact', tip: '智能压缩对话历史，释放上下文窗口', action: 'compact' },
+    { cmd: '/压缩上下文', alias: 'compact', tip: '智能压缩对话历史，释放上下文窗口', action: 'compact', standardOnly: true },
     { cmd: '/yolo', tip: '本次对话内改文件 / 跑命令都不再询问', action: 'yolo' },
   ];
   const AGY_BUILTIN_CMD_TIPS = {
@@ -7351,6 +7406,10 @@ const AiPanel = (() => {
         } catch (err) {
           MI.toast('上下文压缩失败：' + (err?.message || err), 'err');
         }
+        return;
+      }
+      if (!isStandardEngine()) {
+        MI.toast('当前引擎暂不支持手动压缩上下文', 'err');
         return;
       }
       const before = msgs.reduce((n, m) => n + msgChars(m), 0);
@@ -8552,18 +8611,41 @@ const AiPanel = (() => {
     };
   }
   function buildStandardHistoryMessages(limitMsgs = msgs) {
+    let start = 0;
+    const list = limitMsgs || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?._isCompactSummary) { start = i; break; }
+    }
     const out = [];
-    for (const m of limitMsgs || []) {
+    for (let i = start; i < list.length; i++) {
+      const m = list[i];
       if (!m || m._dshTool || m.role === 'tool' || m.role === 'system') continue;
+      if (m._isCompactSummary) {
+        const sumText = typeof m.content === 'string' && m.content ? m.content : (m._text || '');
+        if (sumText) out.push({ role: 'user', content: sumText });
+        continue;
+      }
       if (m.role === 'user') {
         const content = m._hasProjectContext && !usesProjectContext()
           ? plainUserContent(m)
           : (m.content !== undefined ? m.content : userContent(m._text || '', m._imgs));
         if (content) out.push({ role: 'user', content });
       } else if (m.role === 'assistant') {
-        const text = typeof m.content === 'string' && m.content
-          ? m.content
-          : (Array.isArray(m._dshTimeline) ? m._dshTimeline.filter(p => p.kind === 'text').map(p => p.text || '').join('\n') : '');
+        let text = '';
+        if (typeof m.content === 'string' && m.content) {
+          text = m.content;
+        } else if (Array.isArray(m._dshTimeline)) {
+          const parts = [];
+          for (const p of m._dshTimeline) {
+            if (!p) continue;
+            if (p.kind === 'text' && p.text) parts.push(p.text);
+            else if (p.kind === 'plan' && p.plan?.title) parts.push('【执行计划】' + p.plan.title);
+            else if (p.kind === 'edit' && (p.relPath || p.path)) parts.push('【已修改文件】' + (p.relPath || p.path) + (p.undone ? '（已撤销）' : ''));
+            else if (p.kind === 'tool' && p.call?.name) parts.push('【工具】' + p.call.name + (p.status === 'failed' ? '（失败）' : ''));
+            else if (p.kind === 'codexMedia' && p.label) parts.push('【媒体】' + p.label);
+          }
+          text = parts.join('\n');
+        }
         if (text) out.push({ role: 'assistant', content: text });
       }
     }
@@ -8634,7 +8716,7 @@ const AiPanel = (() => {
           res = await window.myIDE.ai.standard.rollbackFile({ projectRoot, sessionId, turnId, relPath: rel, force: true });
         }
         if (!res?.ok) {
-          MI.toast('回滚失败：' + (res?.error || '未知错误'), 'err');
+          MI.toast('回滚失败：' + (res?.error || res?.reason || '未知错误'), 'err');
           undoBtn.disabled = false;
           return;
         }
@@ -8949,6 +9031,19 @@ const AiPanel = (() => {
         if (!usageSum.stdSize) {
           const win = standardModelMetaSync().contextWindow;
           if (win > 0) usageSum.stdSize = win;
+        }
+        const summaryText = typeof (ev.summary ?? ev.compactedSummary) === 'string' ? (ev.summary ?? ev.compactedSummary) : '';
+        if (summaryText) {
+          const compactMsg = {
+            role: 'user',
+            content: summaryText,
+            _text: summaryText,
+            _isCompactSummary: true,
+            _compactMeta: { beforeTokens: ev.beforeTokens || 0, afterTokens: ev.afterTokens || 0 },
+          };
+          msgs.push(compactMsg);
+          renderCompactDivider(compactMsg);
+          persistSession();
         }
         renderUsage();
         setRunState(run, '已压缩上下文（' + fmtK(ev.beforeTokens || 0) + ' → ' + fmtK(ev.afterTokens || 0) + ' tok）');
@@ -9271,7 +9366,7 @@ const AiPanel = (() => {
       endRun(run, endStatus);
     }
   }
-  async function runStandardTurn(run, { text, files, imgs, userMessage, historyBefore }) {
+  async function runStandardTurn(run, { text, files, imgs, userMessage, historyBefore, continueHistory = true }) {
     const cfg = getConfig();
     deletedSessionIds.delete(run.identity.sessionId);
     run.standardRuntime = true;
@@ -9307,16 +9402,18 @@ const AiPanel = (() => {
       const appPage = window.App?.getPageContext?.() || null;
       const inStudy = appPage?.spaceMode === 'study' || appPage?.studyActive === true || page.spaceMode === 'study' || page.studyActive === true;
       const studyRoot = inStudy ? (window.StudyPanel?.getStudyRoot?.() || window.App?.getStudyRoot?.() || '') : '';
-      const effectiveProjectRoot = studyRoot || (usesProjectContext() ? sessionRoot() : '');
+      const lockedOtherRoot = conversationRoot && (!studyRoot || pathKey(conversationRoot) !== pathKey(studyRoot));
+      const effectiveProjectRoot = lockedOtherRoot ? sessionRoot() : (studyRoot || (usesProjectContext() ? sessionRoot() : ''));
       res = await window.myIDE.ai.standard.run({
         sessionId: run.identity.sessionId,
         projectRoot: effectiveProjectRoot,
-        spaceMode: inStudy ? 'study' : (appPage?.spaceMode || page.spaceMode || 'dev'),
+        spaceMode: inStudy && !lockedOtherRoot ? 'study' : (appPage?.spaceMode || page.spaceMode || 'dev'),
         cfg: buildStandardCfg(cfg),
         mode: standardMode,
         prompt: text,
         attachments,
         messages: historyBefore,
+        continueHistory: continueHistory !== false,
         maxRounds: Number(cfg.maxRounds) || 30,
         turnId: run.standardTurnId,
         userMsgId: userMessage._ui,
@@ -9426,6 +9523,7 @@ const AiPanel = (() => {
     const contextFreeText = clips.concat(readerBlocks, text).join('\n\n');
     const hasProjectContext = files.some(f=>f.special !== 'clip' && f.special !== 'reader');
     const userMessage = { role: 'user', content, _ui: mid, _text: text, _imgs: imgs,
+      ...(useStandardRuntime(cfg.engine) && files.length ? { _stdFiles: files.map(f => ({ path: f.path, content: f.content, isDir: f.isDir, special: f.special })) } : {}),
       ...skills,
       ...(nativeEngine(cfg.engine)?{_dshAttachments:files.map(f=>({path:f.path,kind:f.special==='clip'?'clipboard':f.isDir?'directory':'file',content:f.content}))}:{}),
       _hasProjectContext:hasProjectContext,
@@ -9567,6 +9665,9 @@ const AiPanel = (() => {
       MI.toast(note, 'err');
     }
     for(const row of msgsEl.querySelectorAll('.ai-msg.ai-assistant'))decorateCodeBlocks(row);
+    if (isDsh(run.engine) && r?.hostId && dshSessionAccess?.sessionId === run.identity?.sessionId && !dshSessionAccess.hostId) {
+      dshSessionAccess.hostId = r.hostId;
+    }
     if(stream.timeline.length)msgs.push({role:'assistant',content:stream.partText??stream.text,_dshTimeline:stream.timeline});
     curStream=null;curText='';scrollBottom();
     endRun(run,isErr?'failed':r?.aborted?'cancelled':complete?'completed':'incomplete');
@@ -9688,6 +9789,7 @@ const AiPanel = (() => {
     const external = !b && (dshObservedRunning() || !!sharedTurn || agyDetached);
     const stopping = !!currentRun?.antigravityStopping || (agyDetachedRunning() && !!agyDetachedRun?.stopping) || !!dshWatch?.stopping || !!sharedTurn && nativeInputPending;
     const codexArchived = !b && codexSelectedHistoryItem()?.archived;
+    const stdArchived = !b && standardSelectedSessionArchived();
     const queueMode = !b && codexPrimaryQueues();
     const continuation = !b && !queueMode && !codexArchived && codexContinuationId();
     const submitting = !b && isCodex() && nativeInputPending;
@@ -9695,12 +9797,12 @@ const AiPanel = (() => {
     sendBtn.setAttribute('aria-busy', String(submitting || agyDesktopLive));
     sendBtn.classList.toggle('running', agyDesktopLive);
     sendBtn.disabled = queueMode ? !hasInputDraft() || submitting || !nativeInputTarget()
-      : codexArchived || stopping || agyDesktopLive || !b && !external && (!dshCanSend() || submitting);
+      : codexArchived || stdArchived || stopping || agyDesktopLive || !b && !external && (!dshCanSend() || submitting);
     sendBtn.innerHTML = '<svg class="ic' + (agyDesktopLive ? ' ai-run-ico' : '') + '" viewBox="0 0 16 16" aria-hidden="true">' + (agyDesktopLive ? '<circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="20 11"/>' : b || external ? '<rect x="4" y="4" width="8" height="8" rx="1"/>' : continuation ? '<path d="M5 3v10l8-5z" fill="currentColor" stroke="none"/>' : '<path d="M8 13V3M4 7l4-4 4 4"/>') + '</svg><span class="hidden" aria-hidden="true">' + (agyDesktopLive ? '⏳' : b || external ? '⏹' : '➤') + '</span>';
     const continuationTitle = continuation && (codexDesktopOwnsCurrentSession() || codexConflictForCurrentDraft()?.turnId === continuation)
       ? '加入待发，沿用原会话的设置和权限' : '继续上一次中断的任务';
-    sendBtn.title = isAgyDesktop() ? (agyDesktopLive ? 'Antigravity 桌面端正在运行（只读跟看，如需停止请点顶部 Remote Control 或在桌面端停止）' : agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点「+」新建桌面会话或点「Remote Control」' : agyDesktopBridgeStatus?.sidecarAlive ? '在 Antigravity 桌面端新建会话（Enter）' : '请先点击左下角「桌面端只读」安装联动插件') : getConfig().engine==='antigravity' ? (b || agyDetached) ? '停止 Antigravity 当前轮次，等待原生回执' : !sessionRoot() ? (isReaderMode() ? '请先打开一本书籍或选择书库目录' : '请先在左侧打开本地项目目录') : antigravityCanSend() ? '发送到 Antigravity 原会话（Enter）' : dshSessionAccess?.unknown ? '原输入提交状态待核对，请点击上方「放弃未确认输入」后继续发送' : '当前会话不可发送，请检查连接和权限' : continuation ? continuationTitle : queueMode ? '发送到原 Codex 会话，沿用原会话权限（Enter）' : codexArchived ? '请先取消归档再发送' : b && isCodex(currentRun?.engine) ? '请求中断当前 Codex 轮次，不影响其他会话' : b ? currentRun?.inputTransport?.dshInputMode==='steer'?'停止本次补充；原外部 DSH 任务不会被中止':'请求停止生成并撤回本次运行尚未消费的补充消息；结果以 DSH 为准' : sharedTurn ? '停止 Codex 当前轮次' : external ? '停止 DSH 当前会话；Enter 排队，Ctrl+Enter 插入' : codexDesktopOwnsCurrentSession() ? '由 Codex 桌面端发送，沿用原会话设置和权限（Enter）' : '发送（Enter）';
-    sendBtn.setAttribute('aria-label', codexArchived ? sendBtn.title : b || external ? '停止生成' : continuation ? '继续' : '发送消息');
+    sendBtn.title = stdArchived ? '请先取消归档再发送' : isAgyDesktop() ? (agyDesktopLive ? 'Antigravity 桌面端正在运行（只读跟看，如需停止请点顶部 Remote Control 或在桌面端停止）' : agyDesktopActiveId ? '桌面端已有会话仅支持只读跟看；点「+」新建桌面会话或点「Remote Control」' : agyDesktopBridgeStatus?.sidecarAlive ? '在 Antigravity 桌面端新建会话（Enter）' : '请先点击左下角「桌面端只读」安装联动插件') : getConfig().engine==='antigravity' ? (b || agyDetached) ? '停止 Antigravity 当前轮次，等待原生回执' : !sessionRoot() ? (isReaderMode() ? '请先打开一本书籍或选择书库目录' : '请先在左侧打开本地项目目录') : antigravityCanSend() ? '发送到 Antigravity 原会话（Enter）' : dshSessionAccess?.unknown ? '原输入提交状态待核对，请点击上方「放弃未确认输入」后继续发送' : '当前会话不可发送，请检查连接和权限' : continuation ? continuationTitle : queueMode ? '发送到原 Codex 会话，沿用原会话权限（Enter）' : codexArchived ? '请先取消归档再发送' : b && isCodex(currentRun?.engine) ? '请求中断当前 Codex 轮次，不影响其他会话' : b ? currentRun?.inputTransport?.dshInputMode==='steer'?'停止本次补充；原外部 DSH 任务不会被中止':'请求停止生成并撤回本次运行尚未消费的补充消息；结果以 DSH 为准' : sharedTurn ? '停止 Codex 当前轮次' : external ? '停止 DSH 当前会话；Enter 排队，Ctrl+Enter 插入' : codexDesktopOwnsCurrentSession() ? '由 Codex 桌面端发送，沿用原会话设置和权限（Enter）' : '发送（Enter）';
+    sendBtn.setAttribute('aria-label', (codexArchived || stdArchived) ? sendBtn.title : b || external ? '停止生成' : continuation ? '继续' : '发送消息');
   }
 
   // ---------- 历史会话（保存 / 切换 / 重命名 / 删除）----------
@@ -9912,8 +10014,8 @@ const AiPanel = (() => {
     const isReaderKey = isReaderSessionKey(targetKey);
     if (!isReaderKey && isStandardEngine() && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
       const rawRoot = targetKey.startsWith(LS_SESS + ':') ? targetKey.slice(LS_SESS.length + 1) : workspaceRoot();
-      const root = (rawRoot === 'reader' || rawRoot.includes(':reader:')) ? '' : rawRoot;
-      if (root) {
+      const root = (rawRoot === 'reader' || rawRoot.includes(':reader:')) ? null : rawRoot;
+      if (root !== null) {
         const rk = pathKey(root);
         const summary = {
           id: nextEntry.id,
@@ -9921,11 +10023,15 @@ const AiPanel = (() => {
           projectRoot: root,
           ts: nextEntry.ts,
           updatedAt: nextEntry.ts,
+          ...(nextEntry.renamed ? { renamed: true } : {}),
+          ...(nextEntry.archived ? { archived: true } : {}),
+          ...(nextEntry.pinned ? { pinned: true } : {}),
+          ...(nextEntry.mode ? { mode: nextEntry.mode } : {}),
           usage: nextEntry.usage,
         };
         standardDiskSessionsCache = [
           summary,
-          ...standardDiskSessionsCache.filter(x => !(x?.id === nextEntry.id && pathKey(x?.projectRoot) === rk)),
+          ...standardDiskSessionsCache.filter(x => !(x?.id === nextEntry.id && pathKey(x?.projectRoot || x?.rootDir) === rk)),
         ];
         Promise.resolve(window.myIDE.ai.standard.sessions.save(root, nextEntry)).catch(() => {});
       }
@@ -9981,7 +10087,7 @@ const AiPanel = (() => {
         if (m.role === 'user') {
           const t = m._text ?? (typeof m.content === 'string' ? m.content : '（含图片的消息）');
           const row = addMsg('user', t, { imgs: m._imgs || [] });
-          if (m._ui) row.dataset.mid = m._ui;
+          row.dataset.mid = m._ui || ('u-hist-' + i);
           lastUserAt = i;
         } else if (m._codexMedia) {
           replayActivityPosition = [i, 0];
@@ -10032,7 +10138,7 @@ const AiPanel = (() => {
         if (m.role === 'user') {
           const t = m._text ?? (typeof m.content === 'string' ? m.content : '（含图片的消息）');
           const row = addMsg('user', t, { imgs: m._imgs || [] });
-          if (m._ui) row.dataset.mid = m._ui;
+          row.dataset.mid = m._ui || ('u-hist-' + i);
           lastUserAt = i;
         } else if (m._codexMedia) {
           replayActivityPosition = [i, 0];
@@ -10078,7 +10184,7 @@ const AiPanel = (() => {
             else if (m._codexActivity) renderCodexHistoryActivity(m._codexActivity);
             else if(!m._dshTool&&m.role!=='tool'&&!m.tool_calls){
               if(m._isCompactSummary){renderCompactDivider(m);}
-              else if(m.role==='user'){const row=addMsg('user',m._text??(typeof m.content==='string'?m.content:'（含图片的消息）'),{imgs:m._imgs||[]});if(m._ui)row.dataset.mid=m._ui;lastUserAt=i;}
+              else if(m.role==='user'){const row=addMsg('user',m._text??(typeof m.content==='string'?m.content:'（含图片的消息）'),{imgs:m._imgs||[]});row.dataset.mid=m._ui||('u-hist-'+i);lastUserAt=i;}
               else if(m._codexMedia){replayActivityPosition=[i,0];renderCodexMedia(m._imgs, m._codexMedia, m._codexMediaId);}
               else if(m.role==='assistant')decorateCodeBlocks(addMsg('assistant', m.content || '', { imgs: m._imgs }));
             }
@@ -10207,11 +10313,13 @@ const AiPanel = (() => {
     const stdRootForName = isStandardEngine(engine) ? workspaceRoot() : '';
     const saved = id && !access?.foreign
       ? (isStandardEngine(engine)
-          ? (stdRootForName
-              ? (loadStandardLocalSessions(stdRootForName).find(item => item.id === id)
-                  || standardDiskSessionsCache.find(item => item?.id === id && pathKey(item?.projectRoot || item?.rootDir) === pathKey(stdRootForName))
-                  || null)
-              : (loadSessions().find(item => item.id === id) || null))
+          ? (isReaderSessionKey(sessKey())
+              ? (loadSessions(sessKey()).find(item => item.id === id) || null)
+              : (stdRootForName
+                  ? (loadStandardLocalSessions(stdRootForName).find(item => item.id === id)
+                      || standardDiskSessionsCache.find(item => item?.id === id && pathKey(item?.projectRoot || item?.rootDir) === pathKey(stdRootForName))
+                      || null)
+                  : (loadSessions().find(item => item.id === id) || null)))
           : loadSessions().find(item => item.id === id))
       : null;
     const codex = isCodex(engine) ? codexSelectedHistoryItem() : null;
@@ -10317,9 +10425,10 @@ const AiPanel = (() => {
     return null;
   }
   function parkedCodexRecordOf(sessionId, root) {
+    const eng = getConfig().engine;
     for (const [key, record] of backgroundRuns) {
       const { identity } = record.run;
-      if (/:codex(?:-cli)?$/.test(record.scope) && identity.sessionId === sessionId && pathKey(identity.rootId) === pathKey(root)) return { key, record };
+      if (/:codex(?:-cli)?$/.test(record.scope) && record.run?.engine === eng && identity.sessionId === sessionId && pathKey(identity.rootId) === pathKey(root)) return { key, record };
     }
     return null;
   }
@@ -10443,6 +10552,7 @@ const AiPanel = (() => {
         message.role === next[index].role && message.content === next[index].content && message._codexCommand === next[index]._codexCommand &&
         message._codexInputId === next[index]._codexInputId &&
         message._codexActivity?.id === next[index]._codexActivity?.id && message._codexActivity?.label === next[index]._codexActivity?.label &&
+        message._codexActivity?.text === next[index]._codexActivity?.text &&
         message._codexMedia === next[index]._codexMedia && message._codexMediaId === next[index]._codexMediaId && (message._imgs?.length || 0) === (next[index]._imgs?.length || 0) &&
         (!message._imgs || message._imgs.every((image, i) => image === next[index]._imgs[i])));
       if (!samePrefix || msgs.length !== next.length) {
@@ -10524,7 +10634,7 @@ const AiPanel = (() => {
   function visibleHistoryRefresh() {
     if(isAgyDesktop() && (histSidebarVisible || panel&&!panel.classList.contains('hidden')))return refreshAntigravityDesktopCatalog;
     if(getConfig().engine==='antigravity' && (histSidebarVisible || panel&&!panel.classList.contains('hidden')))return refreshAntigravityCatalog;
-    if (histSidebarVisible && isDsh()) return refreshDshCatalog;
+    if (isDsh() && (histSidebarVisible || panel && !panel.classList.contains('hidden'))) return refreshDshCatalog;
     if (codexProjectHistory() && (histSidebarVisible || panel && !panel.classList.contains('hidden'))) return refreshCodexCatalog;
     return null;
   }
@@ -10672,7 +10782,7 @@ const AiPanel = (() => {
     const prefix = LS_SESS + ':';
     if (!key || !key.startsWith(prefix)) return null;
     const rest = key.slice(prefix.length);
-    if (!rest) return null;
+    if (rest === '') return '';
     if (!/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(rest)) return null;
     if (/:(?:active|draft|draft-project|last-active|reader|dsh|dsh-cli|codex|codex-cli|antigravity|antigravity-desktop)(?::.*)?$/.test(rest)) {
       return null;
@@ -10712,7 +10822,8 @@ const AiPanel = (() => {
     const running = new Set();
     const addEntry = (item, rootDir) => {
       if (!item || !item.id || deletedSessionIds.has(item.id)) return;
-      const r = normalizeConversationRoot(rootDir || item.projectRoot || item.rootDir) || curRoot;
+      const isExplicitGlobal = rootDir === '' && !(item.projectRoot || item.rootDir);
+      const r = isExplicitGlobal ? '' : (normalizeConversationRoot(rootDir || item.projectRoot || item.rootDir) || curRoot);
       const k = pathKey(r) + '::' + item.id;
       const prev = byKey.get(k);
       const ts = toEpochMs(item.ts || item.updatedAt);
@@ -10916,11 +11027,13 @@ const AiPanel = (() => {
   async function setStandardSessionArchived(target, archived, refresh = true) {
     const id = target?.id;
     if (!id || !isStandardEngine()) return { ok: false, error: '无效会话' };
+    const isReaderKey = isReaderSessionKey(sessKey()) && (!target?.rootDir || pathKey(target.rootDir) === pathKey(workspaceRoot()));
     const targetRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
     const rk = pathKey(targetRoot);
     const nextArchived = Boolean(archived);
     let updatedLocal = null;
-    for (const k of standardStorageKeysForRoot(targetRoot)) {
+    const keysToTouch = isReaderKey ? [sessKey()] : (targetRoot ? standardStorageKeysForRoot(targetRoot) : [LS_SESS + ':']);
+    for (const k of keysToTouch) {
       const latest = loadSessions(k);
       const existing = latest.find(x => x.id === id);
       if (existing) {
@@ -10930,7 +11043,7 @@ const AiPanel = (() => {
       }
     }
     if (!updatedLocal) {
-      const canonicalKey = LS_SESS + ':' + targetRoot;
+      const canonicalKey = isReaderKey ? sessKey() : (LS_SESS + ':' + targetRoot);
       const latest = loadSessions(canonicalKey);
       const created = {
         id,
@@ -10943,20 +11056,22 @@ const AiPanel = (() => {
       saveSessions([created, ...latest.filter(x => x.id !== id)], canonicalKey);
       updatedLocal = created;
     }
-    const cached = standardDiskSessionsCache.find(x => x?.id === id && pathKey(x?.projectRoot || x?.rootDir) === rk);
-    if (cached) cached.archived = nextArchived;
-    if (nextArchived) clearLastStandardSession(new Set([id]));
+    if (!isReaderKey) {
+      const cached = standardDiskSessionsCache.find(x => x?.id === id && pathKey(x?.projectRoot || x?.rootDir) === rk);
+      if (cached) cached.archived = nextArchived;
+      if (nextArchived) clearLastStandardSession(new Set([id]));
+    }
     if (refresh) {
       refreshHistInPlace();
       renderCurrentSessionTitle();
     }
-    if (typeof window.myIDE?.ai?.standard?.sessions?.get === 'function' && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
+    if (!isReaderKey && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function' && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
       try {
         const got = await window.myIDE.ai.standard.sessions.get(targetRoot, id);
         const record = (got?.ok && got.session)
           ? { ...got.session, archived: nextArchived }
-          : { ...updatedLocal, archived: nextArchived };
-        await window.myIDE.ai.standard.sessions.save(targetRoot, record);
+          : (Array.isArray(updatedLocal?.msgs) && updatedLocal.msgs.length ? { ...updatedLocal, archived: nextArchived } : null);
+        if (record) await window.myIDE.ai.standard.sessions.save(targetRoot, record);
       } catch {}
     }
     return { ok: true };
@@ -10980,11 +11095,13 @@ const AiPanel = (() => {
   async function setStandardSessionPinned(target, pinned, refresh = true) {
     const id = target?.id;
     if (!id || !isStandardEngine()) return { ok: false, error: '无效会话' };
+    const isReaderKey = isReaderSessionKey(sessKey()) && (!target?.rootDir || pathKey(target.rootDir) === pathKey(workspaceRoot()));
     const targetRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
     const rk = pathKey(targetRoot);
     const nextPinned = Boolean(pinned);
     let updatedLocal = null;
-    for (const k of standardStorageKeysForRoot(targetRoot)) {
+    const keysToTouch = isReaderKey ? [sessKey()] : (targetRoot ? standardStorageKeysForRoot(targetRoot) : [LS_SESS + ':']);
+    for (const k of keysToTouch) {
       const latest = loadSessions(k);
       const existing = latest.find(x => x.id === id);
       if (existing) {
@@ -10994,7 +11111,7 @@ const AiPanel = (() => {
       }
     }
     if (!updatedLocal) {
-      const canonicalKey = LS_SESS + ':' + targetRoot;
+      const canonicalKey = isReaderKey ? sessKey() : (LS_SESS + ':' + targetRoot);
       const latest = loadSessions(canonicalKey);
       const created = {
         id,
@@ -11008,16 +11125,18 @@ const AiPanel = (() => {
       saveSessions([created, ...latest.filter(x => x.id !== id)], canonicalKey);
       updatedLocal = created;
     }
-    const cached = standardDiskSessionsCache.find(x => x?.id === id && pathKey(x?.projectRoot || x?.rootDir) === rk);
-    if (cached) cached.pinned = nextPinned;
+    if (!isReaderKey) {
+      const cached = standardDiskSessionsCache.find(x => x?.id === id && pathKey(x?.projectRoot || x?.rootDir) === rk);
+      if (cached) cached.pinned = nextPinned;
+    }
     if (refresh) refreshHistInPlace();
-    if (typeof window.myIDE?.ai?.standard?.sessions?.get === 'function' && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
+    if (!isReaderKey && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function' && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
       try {
         const got = await window.myIDE.ai.standard.sessions.get(targetRoot, id);
         const record = (got?.ok && got.session)
           ? { ...got.session, pinned: nextPinned }
-          : { ...updatedLocal, pinned: nextPinned };
-        await window.myIDE.ai.standard.sessions.save(targetRoot, record);
+          : (Array.isArray(updatedLocal?.msgs) && updatedLocal.msgs.length ? { ...updatedLocal, pinned: nextPinned } : null);
+        if (record) await window.myIDE.ai.standard.sessions.save(targetRoot, record);
       } catch {}
     }
     return { ok: true };
@@ -11026,10 +11145,11 @@ const AiPanel = (() => {
   async function forkStandardSession(target) {
     const id = target?.id;
     if (!id || !isStandardEngine()) return null;
+    const isReaderKey = isReaderSessionKey(sessKey()) && (!target?.rootDir || pathKey(target.rootDir) === pathKey(workspaceRoot()));
     const targetRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
     const rk = pathKey(targetRoot);
-    let source = loadStandardLocalSessions(targetRoot).find(x => x.id === id) || null;
-    if ((!source || !Array.isArray(source.msgs) || !source.msgs.length) && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function') {
+    let source = (isReaderKey ? loadSessions(sessKey()) : loadStandardLocalSessions(targetRoot)).find(x => x.id === id) || null;
+    if (!isReaderKey && (!source || !Array.isArray(source.msgs) || !source.msgs.length) && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function') {
       try {
         const got = await window.myIDE.ai.standard.sessions.get(targetRoot, id);
         if (got?.ok && got.session) source = { ...source, ...got.session };
@@ -11055,14 +11175,16 @@ const AiPanel = (() => {
       pinned: false,
       renamed: true,
     };
-    const canonicalKey = LS_SESS + ':' + targetRoot;
+    const canonicalKey = isReaderKey ? sessKey() : (LS_SESS + ':' + targetRoot);
     saveSessions([forked, ...loadSessions(canonicalKey).filter(x => x.id !== forkId)], canonicalKey);
-    standardDiskSessionsCache = [
-      { id: forked.id, title: forked.title, projectRoot: targetRoot, ts: now, updatedAt: now, archived: false, pinned: false, usage: forked.usage },
-      ...standardDiskSessionsCache.filter(x => !(x?.id === forkId && pathKey(x?.projectRoot || x?.rootDir) === rk)),
-    ];
-    if (typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
-      try { await window.myIDE.ai.standard.sessions.save(targetRoot, forked); } catch {}
+    if (!isReaderKey) {
+      standardDiskSessionsCache = [
+        { id: forked.id, title: forked.title, projectRoot: targetRoot, ts: now, updatedAt: now, archived: false, pinned: false, usage: forked.usage },
+        ...standardDiskSessionsCache.filter(x => !(x?.id === forkId && pathKey(x?.projectRoot || x?.rootDir) === rk)),
+      ];
+      if (typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
+        try { await window.myIDE.ai.standard.sessions.save(targetRoot, forked); } catch {}
+      }
     }
     standardArchiveOnly = false;
     await openStandardSession({ ...forked, rootDir: targetRoot });
@@ -11368,7 +11490,7 @@ const AiPanel = (() => {
     // 新建和分叉直接将用户带到新会话，继续沿用跨工程绑定。
     App.showAi();
     const host = { hostId: result.sessionId, rootDir: result.rootDir, title: catalogOf(result.sessionId)?.title };
-    if (pathKey(result.rootDir) === pathKey(window.App?.root)) openSession(result.sessionId);
+    if (pathKey(result.rootDir) === pathKey(workspaceRoot())) openSession(result.sessionId);
     else await openForeignSession(host);
   }
 
@@ -11956,7 +12078,7 @@ const AiPanel = (() => {
         const projectId = addBtn.dataset.codexProject || '';
         const engine = getConfig().engine;
         if (isDsh(engine)) {
-          await manageHistory('new', { rootDir });
+          await manageHistory('new', { rootDir }).catch(e => MI.toast(e?.message || '新建会话失败', 'err'));
         } else if (isCodex(engine) && projectId) {
           const project = currentCodexCatalog()?.projects.find(item => item.id === projectId);
           startNewSession(project || (rootDir ? { roots: [rootDir], title: sessionRootLabel(rootDir) } : null));
@@ -12166,11 +12288,19 @@ const AiPanel = (() => {
     const target = findHistorySession(row);
     if (!target || target.unknownRoot) return false;
     const scope = sessKey(), engine = getConfig().engine;
+    if (isAgyDesktop(engine)) {
+      const actions = [{ label: '打开会话', run: () => openAntigravityDesktopSession(target, true) }];
+      showAiContextMenu(anchor, x, y, { kind: 'session', label: '会话操作', actions, isCurrent: () => histSidebarVisible && scope === sessKey() && isAgyDesktop() });
+      return true;
+    }
     if(engine==='antigravity'){
-      const save=changes=>{if(scope!==sessKey()||getConfig().engine!=='antigravity')return;const all=loadSessions(),old=all.find(item=>item.id===target.id);saveSessions([{...target,...old,...changes,msgs:old?.msgs || []},...all.filter(item=>item.id!==target.id)]);refreshHistInPlace();renderCurrentSessionTitle();setBusyUI(busy);};
+      const targetRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
+      const targetKey = targetRoot ? (LS_SESS + ':' + targetRoot + ':antigravity') : scope;
+      const save=changes=>{if(getConfig().engine!=='antigravity')return;const all=loadSessions(targetKey),old=all.find(item=>item.id===target.id);saveSessions([{...target,...old,...changes,msgs:old?.msgs || []},...all.filter(item=>item.id!==target.id)],targetKey);refreshHistInPlace();renderCurrentSessionTitle();setBusyUI(busy);};
+      const nativeId = target.nativeSessionId || (String(target.id || '').startsWith('antigravity:') ? String(target.id).slice(12) : '');
       const list=antigravitySessionsForHist().all,index=list.findIndex(item=>item.id===target.id);
-      const actions=[{label:'打开会话',run:()=>openAntigravitySession(target,true)},{key:'ren',label:'在 KiraKira 中重命名',run:async anchor=>{const name=(await editHistoryName(anchor,'会话名称',target.title))?.trim();if(name)save({title:name,renamed:true});}},{label:target.pinned?'在 KiraKira 中取消置顶':'在 KiraKira 中置顶',run:()=>save({pinned:!target.pinned})},{label:target.archived?'在 KiraKira 中取消归档':'在 KiraKira 中归档',disabled:target.running,run:()=>save({archived:!target.archived})}];
-      if(index>0)actions.push({label:'在 KiraKira 中上移',run:()=>{list.forEach((item,i)=>{item.order=i;});[list[index-1],list[index]]=[list[index],list[index-1]];const all=loadSessions();for(let i=0;i<list.length;i++){const old=all.find(item=>item.id===list[i].id);if(old)old.order=i;else all.push({...list[i],msgs:[],order:i});}saveSessions(all);refreshHistInPlace();}});
+      const actions=[{label:'打开会话',run:()=>openAntigravitySession(target,true)},{key:'ren',label:'重命名',run:async anchor=>{const name=(await editHistoryName(anchor,'会话名称',target.title))?.trim();if(!name)return;if(nativeId&&window.myIDE?.ai?.antigravityRename){await Promise.resolve(window.myIDE.ai.antigravityRename(nativeId,name)).catch(()=>{});}save({title:name,renamed:true});}},{label:target.pinned?'取消置顶':'置顶',run:()=>save({pinned:!target.pinned})},{label:target.archived?'取消归档':'归档',disabled:target.running,run:async()=>{const nextArchived=!target.archived;if(nativeId&&window.myIDE?.ai?.antigravityArchive){await Promise.resolve(window.myIDE.ai.antigravityArchive(nativeId,nextArchived)).catch(()=>{});}save({archived:nextArchived});}}];
+      if(index>0)actions.push({label:'上移',run:()=>{list.forEach((item,i)=>{item.order=i;});[list[index-1],list[index]]=[list[index],list[index-1]];const all=loadSessions(targetKey);for(let i=0;i<list.length;i++){const old=all.find(item=>item.id===list[i].id);if(old)old.order=i;else all.push({...list[i],msgs:[],order:i});}saveSessions(all,targetKey);refreshHistInPlace();}});
       showAiContextMenu(anchor,x,y,{kind:'session',label:'会话操作',actions,isCurrent:()=>histSidebarVisible&&scope===sessKey()&&getConfig().engine==='antigravity'});return true;
     }
     const selected = selectedHistoryRows.has(rowSelectionKey(row));
@@ -12280,9 +12410,10 @@ const AiPanel = (() => {
           recRun.status = 'cancelled';
           recRun.controller?.abort();
           backgroundRuns.delete(key);
+          Promise.resolve(window.myIDE?.ai?.abort?.(recRun.stream?.context || recRun.identity)).catch(() => {});
         }
       }
-      if (resolvedRoot && !isReaderSpace && typeof window.myIDE?.ai?.standard?.sessions?.delete === 'function') {
+      if (std && !isReaderSpace && typeof window.myIDE?.ai?.standard?.sessions?.delete === 'function') {
         if (capturedDiskRecords) {
           const getFn = window.myIDE?.ai?.standard?.sessions?.get;
           Promise.resolve(typeof getFn === 'function' ? getFn(resolvedRoot, id).catch(() => null) : null)
@@ -12386,8 +12517,8 @@ const AiPanel = (() => {
       MI.toast('找不到该会话', 'err');
       return;
     }
-    releaseSessionPermissions(detachRun());
     persistSession();
+    releaseSessionPermissions(detachRun());
     switchSessionDraft(id, targetRoot, true);
     if (pathKey(targetRoot) !== pathKey(workspaceRoot())) {
       const sameEditor = pathKey(targetRoot) === pathKey(editorRoot());
@@ -12440,6 +12571,10 @@ const AiPanel = (() => {
       ? null
       : (isStandardEngine(engine) ? ((stdTargetRoot ? loadStandardLocalSessions(stdTargetRoot) : loadSessions(scope)).find(item => item.id === id) || stdDiskHit) : all2.find(item => item.id === id));
     if (act === 'del') {
+      if (isAgyDesktop(engine) || engine === 'antigravity') {
+        MI.toast('原生会话暂不支持删除记录，请使用归档', 'err');
+        return;
+      }
       if (!se) { MI.toast('该会话只在 DSH 中，KiraKira 没有本地副本可删', 'err'); return; }
       deleteHistoryRecords(new Set([id]), stdTargetRoot || workspaceRoot());
       return;
@@ -12451,22 +12586,36 @@ const AiPanel = (() => {
       const title = String(nm).trim().slice(0, 120);
       if (!title || title === target.title) return;
       if (target.codexThreadId) return manageCodexRename(target, title, !batchTitle);
+      if (engine === 'antigravity') {
+        const nativeId = target.nativeSessionId || (String(id || '').startsWith('antigravity:') ? String(id).slice(12) : '');
+        const agyRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
+        const agyKey = agyRoot ? (LS_SESS + ':' + agyRoot + ':antigravity') : scope;
+        if (nativeId && window.myIDE?.ai?.antigravityRename) {
+          await Promise.resolve(window.myIDE.ai.antigravityRename(nativeId, title)).catch(() => {});
+        }
+        const latest = loadSessions(agyKey), old = latest.find(x => x.id === id);
+        saveSessions([{ ...target, ...old, title, renamed: true, msgs: old?.msgs || [] }, ...latest.filter(x => x.id !== id)], agyKey);
+        refreshHistInPlace(); renderCurrentSessionTitle();
+        return;
+      }
       // 用户要求「这里的名称修改和 DSH 同步」：写成以宿主为准。
       // 先写 DSH，再写本地副本（本地那份只用于离线回放，不参与显示优先级）。
       if (isDsh(engine) && (!batchTitle || !target.localOnly)) {
-        const hostId = target.hostId || id;
-        const result = await window.myIDE.ai.dshRename(getConfig(), hostId, title).catch(error => ({ ok: false, error: error.message }));
-        if (scope !== sessKey() || engine !== getConfig().engine) return;
-        if (!result?.ok) { if (batchTitle) throw Error(result?.error || '重命名失败'); MI.toast('DSH 改名失败：' + (result?.error || '未返回成功'), 'err'); return; }
-        if (dshSessionAccess?.hostId === hostId) dshSessionAccess.title = title;
-        const cached = catalogUsable() && dshCatalog.items.find(item => item.sessionId === hostId);
-        if (cached) cached.title = title;
-        if (!batchTitle) await refreshDshCatalog();
+        const hostId = target.hostId || (/^(session-|myide-|host:)/.test(id || '') ? String(id).replace(/^host:/, '') : '');
+        if (hostId) {
+          const result = await window.myIDE.ai.dshRename(getConfig(), hostId, title).catch(error => ({ ok: false, error: error.message }));
+          if (scope !== sessKey() || engine !== getConfig().engine) return;
+          if (!result?.ok) { if (batchTitle) throw Error(result?.error || '重命名失败'); MI.toast('DSH 改名失败：' + (result?.error || '未返回成功'), 'err'); return; }
+          if (dshSessionAccess?.hostId === hostId) dshSessionAccess.title = title;
+          const cached = catalogUsable() && dshCatalog.items.find(item => item.sessionId === hostId);
+          if (cached) cached.title = title;
+          if (!batchTitle) await refreshDshCatalog();
+        }
       }
       if (scope !== sessKey() || engine !== getConfig().engine) return;
       if (isStandardEngine(engine)) {
         let renamedLocal = null;
-        for (const k of (stdTargetRoot ? standardStorageKeysForRoot(stdTargetRoot) : [scope])) {
+        for (const k of (isReaderSpace ? [scope] : (stdTargetRoot ? standardStorageKeysForRoot(stdTargetRoot) : [LS_SESS + ':']))) {
           const latest = loadSessions(k);
           const existing = latest.find(x => x.id === id);
           if (existing) {
@@ -12476,20 +12625,22 @@ const AiPanel = (() => {
             renamedLocal ||= existing;
           }
         }
-        const rk = pathKey(stdTargetRoot);
-        const cached = standardDiskSessionsCache.find(x => x?.id === id && pathKey(x?.projectRoot || x?.rootDir) === rk);
-        if (cached) {
-          cached.title = title;
-          cached.renamed = true;
-        }
-        const lastStd = loadLastStandardSession();
-        if (lastStd?.id === id) rememberLastStandardSession({ id, rootDir: lastStd.rootDir, title });
-        if (stdTargetRoot && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function' && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
-          try {
-            const got = await window.myIDE.ai.standard.sessions.get(stdTargetRoot, id);
-            const record = (got?.ok && got.session) ? { ...got.session, title, renamed: true } : renamedLocal ? { ...renamedLocal, title, renamed: true } : null;
-            if (record) await window.myIDE.ai.standard.sessions.save(stdTargetRoot, record);
-          } catch {}
+        if (!isReaderSpace) {
+          const rk = pathKey(stdTargetRoot);
+          const cached = standardDiskSessionsCache.find(x => x?.id === id && pathKey(x?.projectRoot || x?.rootDir) === rk);
+          if (cached) {
+            cached.title = title;
+            cached.renamed = true;
+          }
+          const lastStd = loadLastStandardSession();
+          if (lastStd?.id === id) rememberLastStandardSession({ id, rootDir: lastStd.rootDir, title });
+          if (typeof window.myIDE?.ai?.standard?.sessions?.get === 'function' && typeof window.myIDE?.ai?.standard?.sessions?.save === 'function') {
+            try {
+              const got = await window.myIDE.ai.standard.sessions.get(stdTargetRoot, id);
+              const record = (got?.ok && got.session) ? { ...got.session, title, renamed: true } : renamedLocal ? { ...renamedLocal, title, renamed: true } : null;
+              if (record) await window.myIDE.ai.standard.sessions.save(stdTargetRoot, record);
+            } catch {}
+          }
         }
       } else if (se) { const latest=loadSessions();const item=latest.find(x=>x.id===id);if(item){item.title=title;item.renamed=true;saveSessions(latest);} }
       refreshHistInPlace();renderCurrentSessionTitle();
@@ -12661,6 +12812,11 @@ const AiPanel = (() => {
       }
       const keepDraft = fork && target.id === curSessionId && pathKey(result.rootDir) === pathKey(sessionRoot());
       openSession(result.localId, false, { ...result, keepDraft });
+      if (result.usage?.sessionUpdate === 'usage_update' && Number.isFinite(result.usage.used) && Number.isFinite(result.usage.size) && result.usage.used >= 0 && result.usage.size > 0) {
+        usageSum.dshUsed = result.usage.used;
+        usageSum.dshSize = result.usage.size;
+        renderUsage();
+      }
       if (!result.archived) void refreshNativeQueue(true);
       renderCurrentSessionTitle();
       refreshHistInPlace();
@@ -12675,6 +12831,7 @@ const AiPanel = (() => {
     if(isAgyDesktop())return openAntigravityDesktopSession(sessionsForHist().all.find(item=>item.id===id)||{id},showNotice);
     if(getConfig().engine==='antigravity')return openAntigravitySession(sessionsForHist().all.find(item=>item.id===id)||{id},showNotice);
     const localRoot = workspaceRoot(), root = codexHistory?.rootDir || localRoot;
+    deletedSessionIds.delete(id);
     if (id === curSessionId && currentRun?.status === 'active' && pathKey(currentRun.identity.rootId) === pathKey(root)) return;
     const ticket = ++sessionLoadTicket;
     const foreign = codexHistory && pathKey(root) !== pathKey(localRoot);
@@ -12699,13 +12856,14 @@ const AiPanel = (() => {
       }
     }
     const host = catalogOf(id);
-    if (host && (!host.cwd || pathKey(host.cwd) !== pathKey(localRoot))) {
+    const isDetachedHost = !!(host?.cwd && /myide-detached-workspace$/i.test(String(host.cwd).replace(/[\\/]+$/, '')));
+    if (host && (!host.cwd || (pathKey(host.cwd) !== pathKey(localRoot) && !(isDetachedHost && (!localRoot || dshScope() === 'reader'))))) {
       const rootDir = host.rootDir || (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(host.cwd || '') ? host.cwd : '');
       if (rootDir) openForeignSession({hostId:host.sessionId,rootDir,title:host.title});
       else MI.toast('宿主未确认会话工作区，不能在当前工程打开','err');
       return;
     }
-    if (host && host.cwd && pathKey(host.cwd) === pathKey(localRoot)) { loadHostSession(id, host.sessionId, ticket); return; }
+    if (host && ((host.cwd && pathKey(host.cwd) === pathKey(localRoot)) || (isDetachedHost && (!localRoot || dshScope() === 'reader')))) { loadHostSession(id, host.sessionId, ticket); return; }
     const draftKey = JSON.stringify([localRoot, id]);
     const cached = loadSessions(cacheKey).find(x => x.id === id);
     const se = (codexHistory && Array.isArray(codexHistory.messages)
@@ -12790,7 +12948,7 @@ const AiPanel = (() => {
   function dshTurnsMessages(turns) {
     const list = [];
     for (const turn of turns || []) for (const part of turn.parts || []) {
-      if (part.kind === 'text' && part.role === 'user') list.push({role:'user',content:part.text,_text:part.text});
+      if (part.kind === 'text' && part.role === 'user') list.push({role:'user',content:part.text,_text:part.text,...(Array.isArray(part.imgs)&&part.imgs.length?{_imgs:part.imgs}:{})});
       else if (part.kind === 'text') list.push({role:'assistant',content:part.text});
       else if (part.kind === 'tool') list.push({role:'assistant',content:'',_dshTimeline:[{kind:'tool',call:part.call,status:part.status,output:part.output}]});
       else if (['thought','reasoning','projection'].includes(part.kind)) list.push({role:'assistant',content:'',_dshTimeline:[part]});
@@ -13097,6 +13255,7 @@ const AiPanel = (() => {
   }
   async function reconcileDshAfterOwn(run) {
     if (backgroundView || !isDsh(run.engine) || run.engine !== getConfig().engine || run.identity.sessionId !== curSessionId || pathKey(run.identity.rootId) !== pathKey(sessionRoot())) return;
+    if (dshWatch && dshWatch.state?.connected === false) resetDshWatch();
     if (dshWatch && dshWatchWanted(dshWatch)) { dshWatch.needsSync = true;updateDshWatchStatus(dshWatch); await syncDshWatch(); return; }
     const selected = curSessionId, root = sessionRoot(), scope = dshScope(), generation = dshWatchGeneration;
     await refreshDshCatalog();
@@ -13144,8 +13303,14 @@ const AiPanel = (() => {
     beginDshSessionLoad(id,'');
     await (retry ? refreshDshCatalog() : ensureDshCatalog());
     if(ticket!==sessionLoadTicket||!isDsh()||root!==workspaceRoot()||scope!==dshScope())return false;
-    const saved=loadSessions().find(item=>item.id===id),host=catalogOf(id);
-    if(host&&(!host.cwd||pathKey(host.cwd)!==pathKey(root))){
+    let saved=loadSessions().find(item=>item.id===id),host=catalogOf(id);
+    if (!host && !saved?.hostId && !/^(session-|myide-|host:)/.test(id || '') && !retry) {
+      await refreshDshCatalog();
+      if(ticket!==sessionLoadTicket||!isDsh()||root!==workspaceRoot()||scope!==dshScope())return false;
+      saved=loadSessions().find(item=>item.id===id);host=catalogOf(id);
+    }
+    const isDetachedHost = !!(host?.cwd && /myide-detached-workspace$/i.test(String(host.cwd).replace(/[\\/]+$/, '')));
+    if(host&&(!host.cwd||(pathKey(host.cwd)!==pathKey(root)&&!(isDetachedHost&&(!root||scope==='reader'))))){
       const rootDir=host.rootDir||(/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(host.cwd||'')?host.cwd:'');
       if(rootDir)return openForeignSession({hostId:host.sessionId,rootDir,title:host.title||saved?.title});
       blockDshSession('宿主未确认会话工作区，不能在当前项目续聊');clearMessageView();MI.toast(dshSessionAccess.error,'err');return false;
@@ -13514,9 +13679,10 @@ const AiPanel = (() => {
     if (!stillValid()) return;
     if (curSessionId && !currentRun && typeof window.myIDE?.ai?.standard?.runs === 'function' && typeof window.myIDE?.ai?.standard?.runEvents === 'function') {
       try {
-        const list = await window.myIDE.ai.standard.runs();
+        const rawRuns = await window.myIDE.ai.standard.runs();
+        const list = Array.isArray(rawRuns) ? rawRuns : (Array.isArray(rawRuns?.runs) ? rawRuns.runs : []);
         if (!stillValid() || currentRun) return;
-        const liveSummary = Array.isArray(list) ? list.find(r => r && r.sessionId === curSessionId && (r.status === 'running' || r.status === 'waiting_question' || r.status === 'waiting_approval' || r.status === 'max_rounds')) : null;
+        const liveSummary = list.find(r => r && r.sessionId === curSessionId && (r.status === 'running' || r.status === 'waiting_question' || r.status === 'waiting_approval' || r.status === 'max_rounds')) || null;
         if (!liveSummary) return;
         const evRes = await window.myIDE.ai.standard.runEvents(curSessionId, 0, root);
         if (!stillValid() || currentRun) return;
@@ -15185,6 +15351,18 @@ const AiPanel = (() => {
       }
       return;
     }
+    if (event.type === 'backgroundUsage') {
+      if (!backgroundView && getConfig().engine === 'antigravity' && event.nativeSessionId &&
+          event.nativeSessionId === dshSessionAccess?.hostId) {
+        const u = event.usage;
+        if (u?.sessionUpdate === 'usage_update' && Number.isFinite(u.used) && Number.isFinite(u.size) && u.used >= 0 && u.size > 0) {
+          usageSum.dshUsed = u.used;
+          usageSum.dshSize = u.size;
+          renderUsage();
+        }
+      }
+      return;
+    }
     if (event.type === 'backgroundUpdate') {
       if (!backgroundView && !busy && getConfig().engine === 'antigravity' && event.nativeSessionId &&
           event.nativeSessionId === dshSessionAccess?.hostId) {
@@ -15391,7 +15569,13 @@ const AiPanel = (() => {
       return;
     }
     if (event.type === 'codexInputConsumed') { showConsumedInput(run, event.requestId, event.content, event.queued === true || event.answer === true); return; }
-    if(event.type==='config'){if(backgroundView||getConfig().engine!==run.engine)return;dshOptionsState='ready';dshConfigOptions=event.configOptions||[];showDshConnectedInfo(dshSessionAccess?.hostId);refreshModelSel();setBusyUI(busy);return;}
+    if(event.type==='config'){
+      if (isDsh(run.engine) && event.hostId && dshSessionAccess?.sessionId === run.identity?.sessionId && dshSessionAccess.hostId !== event.hostId) {
+        dshSessionAccess.hostId = event.hostId;
+        const all = loadSessions(), prev = all.find(x => x.id === run.identity.sessionId);
+        if (prev && prev.hostId !== event.hostId) saveSessions([{ ...prev, hostId: event.hostId }, ...all.filter(x => x.id !== prev.id)]);
+      }
+      if(backgroundView||getConfig().engine!==run.engine)return;dshOptionsState='ready';dshConfigOptions=event.configOptions||[];showDshConnectedInfo(dshSessionAccess?.hostId);refreshModelSel();setBusyUI(busy);return;}
     if(event.type==='native'&&event.update?.sessionUpdate==='myide_input_state'){
       const update=event.update;run.inputReady=update.ready===true;run.inputActive=update.active===true;if(update.queue)run.inputQueue=update.queue;
       if(update.active===true&&typeof update.runId==='string'){run.timingKey='native:'+update.runId;run.timingStartedAt=Number.isFinite(update.runStartedAt)&&update.runStartedAt>=0?update.runStartedAt:null;setRunState(run,run.notice?.label||'正在生成');}
@@ -15535,8 +15719,8 @@ const AiPanel = (() => {
     sessionLoadTicket++;
     // 2026-11-01：新建对话也是「切换会话」，同样不能掐断正在跑的 DSH 任务。
     // 从会话栏选回原会话可继续查看后台输出。
-    releaseSessionPermissions(detachRun());
     persistSession();          // 先把当前这轮存进历史，再开新的
+    releaseSessionPermissions(detachRun());
     const changingRoot = pathKey(sessionRoot()) !== pathKey(root);
     switchSessionDraft(null, root, !!projectRoot || changingRoot);
     const sameEditor = !projectRoot || pathKey(projectRoot) === pathKey(editorRoot());
@@ -16097,8 +16281,8 @@ const AiPanel = (() => {
     const perform=async()=>{
       const scope=sessKey();
       if(a.operation==='new'){document.getElementById('ai-new').click();if(!curSessionId)curSessionId='s-'+crypto.randomUUID();saveSessions([{id:curSessionId,title:'新会话',ts:Date.now(),msgs:[],usage:{...usageSum}},...loadSessions()]);}
-      else if(a.operation==='switch'){persistSession();openSession(a.session);}
-      else if(a.operation==='archive'){persistSession();const all=loadSessions();if(curSessionId===a.session)document.getElementById('ai-new').click();const item=all.find(s=>s.id===a.session);item.archived=true;saveSessions(all);}
+      else if(a.operation==='switch'){persistSession();if(isStandardEngine())await openStandardSession({id:a.session});else openSession(a.session);}
+      else if(a.operation==='archive'){persistSession();if(isStandardEngine()){if(curSessionId===a.session)document.getElementById('ai-new').click();await setStandardSessionArchived({id:a.session},true);}else{const all=loadSessions();if(curSessionId===a.session)document.getElementById('ai-new').click();const item=all.find(s=>s.id===a.session);item.archived=true;saveSessions(all);}}
       else if(a.operation==='stop'){stopRun();const pending=()=>currentRun?.status==='stopping'||currentRun?.status==='active'&&currentRun.antigravityStopping;for(let n=0;n<200&&pending();n++)await new Promise(r=>setTimeout(r,25));if(pending())F('STOP_UNCONFIRMED','停止尚未结算');}
       else if(a.operation==='reconnect'){if(!nativeEngine())F('ENGINE_MISMATCH','当前不是原生连接模式');if(getConfig().engine==='antigravity'){if(currentRun?.status==='active')F('AI_BUSY','当前 Antigravity 轮次仍在运行，请等待终态后重连');App.showAi();await reconnectAntigravity();}else{if(currentRun?.status==='active')stopRun(true);App.showAi();await refreshDshOptions(false,true);}if(dshOptionsState!=='ready')F('DSH_CONNECTION','重连失败，请在连接恢复后明确重发；此操作不会自动重复旧消息');}
       else if(a.operation==='model'){if(getConfig().engine==='antigravity'){if(a.model)await changeAntigravityOption('model',a.model);if(a.reasoning)await changeAntigravityOption('reasoning_effort',a.reasoning);}else{await setConfig(nativeEngine()?{...(a.model?{[nativeModelKey()]:a.model,...(dshModelUnavailable()?{[nativeReasoningKey()]:undefined}:{})}:{}),...(a.reasoning?{[nativeReasoningKey()]:a.reasoning}:{})}:{model:a.model||getConfig().model});if(nativeEngine()){App.showAi();await refreshDshOptions(true);}}if(nativeEngine()){const actual=aiState();if(dshOptionsState!=='ready'||a.model&&actual.model!==a.model||a.reasoning&&actual.reasoning!==a.reasoning)F('NATIVE_CONFIG_UNCONFIRMED',nativeLabel()+' 未确认配置生效，请查询连接和实际值');}}

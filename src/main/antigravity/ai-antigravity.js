@@ -374,11 +374,11 @@ function createService(options = {}) {
         }).catch(() => {});
       }
       emitBackgroundEvent({
-        type: 'backgroundUpdate',
+        type: 'backgroundUsage',
         cwd: conn.cwd,
         root: conn.root,
         nativeSessionId: id,
-        update: usage,
+        usage,
       });
       return;
     }
@@ -672,12 +672,29 @@ function createService(options = {}) {
         loading.lastUsage = usage;
         return;
       }
-      // historyMessages() only renders user/assistant text; skip bulky tool_call/thought replay frames
-      // so long sessions don't hit AGY_HISTORY_LIMIT and deadlock unknown-submission reconciliation.
-      if (!['user_message_chunk', 'agent_message_chunk'].includes(update.sessionUpdate)) return;
-      const bytes = Buffer.byteLength(JSON.stringify(update));
-      if (loading.bytes + bytes > (options.maxReplayBytes || 64 * 1024 * 1024)) loading.error = error('Antigravity 历史回放内容超出本地预算，已保留上次缓存', 'AGY_HISTORY_LIMIT');
-      else { loading.bytes += bytes; loading.updates.push(clone(update)); }
+      if (!HISTORY_UPDATE_TYPES.has(update.sessionUpdate)) return;
+      const isAux = AUX_HISTORY_UPDATE_TYPES.has(update.sessionUpdate);
+      let stored = isAux ? compactTurnUpdate(update) : update;
+      if (update.sessionUpdate === 'agent_thought_chunk' && stored.content?.type === 'text' && typeof stored.content.text === 'string' && stored.content.text.length > 8000) {
+        stored = { ...stored, content: { ...stored.content, text: stored.content.text.slice(0, 8000) + '…' } };
+      }
+      const bytes = Buffer.byteLength(JSON.stringify(stored));
+      const maxReplay = options.maxReplayBytes || 64 * 1024 * 1024;
+      if (isAux) {
+        // Keep text history headroom so bulky tool/thought replays never deadlock unknown-submission reconciliation.
+        const maxAux = Math.floor(maxReplay * 0.5);
+        loading.auxBytes = loading.auxBytes || 0;
+        if (loading.bytes + bytes <= maxReplay && loading.auxBytes + bytes <= maxAux) {
+          loading.bytes += bytes;
+          loading.auxBytes += bytes;
+          loading.updates.push(clone(stored));
+        }
+      } else if (loading.bytes + bytes > maxReplay) {
+        loading.error = error('Antigravity 历史回放内容超出本地预算，已保留上次缓存', 'AGY_HISTORY_LIMIT');
+      } else {
+        loading.bytes += bytes;
+        loading.updates.push(clone(stored));
+      }
       return;
     }
     const run = nativeRuns.get(key);
@@ -773,7 +790,7 @@ function createService(options = {}) {
     const run = nativeRuns.get(nativeKey(conn, params?.sessionId));
     const cancelled = () => method === 'session/request_permission' ? { outcome: { outcome: 'cancelled' } } : { action: 'cancel' };
     if (request.generation != null && request.generation !== conn.generation || signal?.aborted) return cancelled();
-    if (!run || run.conn !== conn || run.finished || run.stopping) {
+    if (!run || run.conn !== conn || run.finished || run.stopping || run.detached) {
       const sid = params?.sessionId;
       if (method === 'session/request_permission' && opaqueId(sid) && !replay.has(nativeKey(conn, sid))
           && (conn.daemonActiveTurns?.has(sid) || conn.bgFollowups?.has(sid) || attached.has(nativeKey(conn, sid)))) {
@@ -1263,17 +1280,119 @@ function createService(options = {}) {
       attached.set(key, conn.generation); return next;
     } finally { replay.delete(key); }
   }
+  const HISTORY_UPDATE_TYPES = new Set([
+    'user_message_chunk',
+    'agent_message_chunk',
+    'agent_thought_chunk',
+    'tool_call',
+    'tool_call_update',
+  ]);
+  const AUX_HISTORY_UPDATE_TYPES = new Set([
+    'agent_thought_chunk',
+    'tool_call',
+    'tool_call_update',
+  ]);
+  function clipHistoryText(value, limit = 4000) {
+    const text = String(value == null ? '' : value);
+    return text.length > limit ? text.slice(0, limit) + '…' : text;
+  }
+  function extractToolOutputText(update) {
+    const content = Array.isArray(update?.content) ? update.content : [];
+    const fromBlocks = content.map(block =>
+      block?.content?.text
+      || (block?.type === 'text' ? block.text : '')
+      || (block?.type === 'diff' ? [block.path, '− ' + (block.oldText || ''), '+ ' + (block.newText || '')].join('\n') : '')
+    ).filter(Boolean).join('\n');
+    if (fromBlocks) return clipHistoryText(fromBlocks, 4000);
+    if (typeof update?.rawOutput === 'string' && update.rawOutput) return clipHistoryText(update.rawOutput, 4000);
+    return '';
+  }
   function historyMessages(updates) {
     const messages = [];
+    let toolParts = null;
+    let skippedToolIds = null;
+    const ensureAssistantTimeline = () => {
+      let previous = messages[messages.length - 1];
+      if (previous?.role !== 'assistant') {
+        previous = { role: 'assistant', content: '', _dshTimeline: [] };
+        messages.push(previous);
+        toolParts = new Map();
+        skippedToolIds = new Set();
+      } else if (!Array.isArray(previous._dshTimeline)) {
+        previous._dshTimeline = previous.content ? [{ kind: 'text', text: previous.content }] : [];
+        toolParts = new Map();
+        skippedToolIds = new Set();
+      } else {
+        if (!toolParts) toolParts = new Map();
+        if (!skippedToolIds) skippedToolIds = new Set();
+      }
+      return previous;
+    };
     for (const update of updates || []) {
+      if (!update || typeof update !== 'object') continue;
+      if (update.sessionUpdate === 'agent_thought_chunk') {
+        const text = update.content?.type === 'text'
+          ? String(update.content.text || '')
+          : typeof update.content?.text === 'string' ? update.content.text : '';
+        if (!text) continue;
+        const previous = ensureAssistantTimeline();
+        const lastPart = previous._dshTimeline[previous._dshTimeline.length - 1];
+        if (lastPart?.kind === 'thought') lastPart.text = clipHistoryText(lastPart.text + text, 8000);
+        else previous._dshTimeline.push({ kind: 'thought', text: clipHistoryText(text, 8000) });
+        continue;
+      }
+      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        const title = typeof update.title === 'string' ? update.title : '';
+        const callId = typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : '';
+        const previous = ensureAssistantTimeline();
+        if (title.startsWith('mcp__myide__')) {
+          if (callId) {
+            skippedToolIds.add(callId);
+            const existing = toolParts.get(callId);
+            if (existing) {
+              const idx = previous._dshTimeline.indexOf(existing);
+              if (idx >= 0) previous._dshTimeline.splice(idx, 1);
+              toolParts.delete(callId);
+            }
+          }
+          continue;
+        }
+        if (callId && skippedToolIds.has(callId)) continue;
+        let part = callId ? toolParts.get(callId) : null;
+        if (!part) {
+          const call = {
+            ...(callId ? { id: callId } : {}),
+            name: title || 'Antigravity 原生工具',
+            args: update.rawInput && typeof update.rawInput === 'object' ? clone(update.rawInput) : (update.rawInput || {}),
+          };
+          part = { kind: 'tool', call };
+          previous._dshTimeline.push(part);
+          if (callId) toolParts.set(callId, part);
+        } else {
+          if (title) part.call.name = title;
+          if (update.rawInput && (typeof update.rawInput !== 'object' || Object.keys(update.rawInput).length > 0)) {
+            part.call.args = typeof update.rawInput === 'object' ? clone(update.rawInput) : update.rawInput;
+          }
+        }
+        if (typeof update.status === 'string' && update.status) part.status = update.status;
+        const output = extractToolOutputText(update);
+        if (output) part.output = output;
+        continue;
+      }
       const role = update.sessionUpdate === 'user_message_chunk' ? 'user' : update.sessionUpdate === 'agent_message_chunk' ? 'assistant' : null;
       if (!role || !update.content || typeof update.content !== 'object') continue;
+      if (role === 'user') { toolParts = null; skippedToolIds = null; }
       if (update.content.type === 'text') {
         const text = update.content.text || '';
         const previous = messages[messages.length - 1];
         if (previous?.role === role) {
           previous.content += text;
           if (typeof previous._text === 'string') previous._text += text;
+          if (role === 'assistant' && Array.isArray(previous._dshTimeline)) {
+            const lastPart = previous._dshTimeline[previous._dshTimeline.length - 1];
+            if (lastPart?.kind === 'text') lastPart.text += text;
+            else previous._dshTimeline.push({ kind: 'text', text });
+          }
         } else {
           messages.push({ role, content: text });
         }
@@ -1622,7 +1741,7 @@ function createService(options = {}) {
       if (!status) throw error('Antigravity 轮次终态未知，需要核对原会话', 'AGY_TERMINAL_UNKNOWN', { submissionUnknown: true });
       await store.transaction(data => {
         const own = data.sessions[storeKey]; own.unknown = false; own.clean = true; delete own.unknownSince; delete own.pendingInput; delete own.unconfirmedUpdates;
-        const messageUpdates = run.updates.filter(u => ['user_message_chunk', 'agent_message_chunk'].includes(u?.sessionUpdate));
+        const messageUpdates = run.updates.filter(u => HISTORY_UPDATE_TYPES.has(u?.sessionUpdate));
         const latestTurn = [...input.map(content => ({ sessionUpdate: 'user_message_chunk', content })), ...messageUpdates];
         const nextHistory = [...(own.history || []), ...latestTurn];
         if (!own.historyCacheFull && Buffer.byteLength(JSON.stringify(nextHistory)) <= (options.maxCachedHistoryBytes || 32 * 1024 * 1024)) own.history = nextHistory;
@@ -1717,6 +1836,7 @@ function createService(options = {}) {
     run.detached = true;
     run.onEvent = () => {};
     clearTimeout(run.idleTimer);
+    settlePending(run);
     if (run.record?.id && run.info) void cliWatcher?.watch(run.record.id, { root: run.info.root, cwd: run.info.cwd, detachedActive: true });
     if (run.conn?.daemonActiveTurns && run.record?.id && !run.conn.daemonActiveTurns.has(run.record.id)) {
       run.conn.daemonActiveTurns.set(run.record.id, { sessionId: run.record.id, updates: run.updates.slice() });

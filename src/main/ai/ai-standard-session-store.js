@@ -9,6 +9,11 @@ const { createHash, randomUUID } = require('crypto');
 
 const MAX_SESSIONS_PER_PROJECT = 60;
 const MAX_EVENTS_FILE_BYTES = 2 * 1024 * 1024;
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function syncBackoff(ms) {
+  try { Atomics.wait(SLEEP_BUF, 0, 0, ms); } catch {}
+}
 
 function sha256(data) {
   return createHash('sha256').update(String(data || '')).digest('hex');
@@ -47,7 +52,18 @@ function writeFileAtomic(targetPath, data) {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
-    fs.renameSync(tmp, abs);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        fs.renameSync(tmp, abs);
+        break;
+      } catch (renameErr) {
+        if (attempt < 4 && renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EBUSY')) {
+          syncBackoff(20 * (attempt + 1));
+          continue;
+        }
+        throw renameErr;
+      }
+    }
   } catch (err) {
     if (fd !== null) {
       try { fs.closeSync(fd); } catch {}
@@ -77,14 +93,73 @@ function createStandardSessionStore({ baseDir } = {}) {
     return path.join(projectDir(projectRoot), safeSessionFileName(sessionId) + '.events.jsonl');
   }
 
+  function buildSummary(record, prevSummary = null) {
+    const id = String(record.id);
+    const updatedAt = Number(record.updatedAt) || Number(record.ts) || Date.now();
+    const createdAt = Number(record.createdAt) || Number(record.ts) || updatedAt;
+    const messageCount = Array.isArray(record.msgs)
+      ? record.msgs.length
+      : (Number(record.messageCount) || 0);
+    return {
+      id,
+      title: String(record.title || prevSummary?.title || '新对话').slice(0, 120),
+      projectRoot: String(record.projectRoot ?? prevSummary?.projectRoot ?? ''),
+      mode: String(record.mode ?? prevSummary?.mode ?? 'agent'),
+      status: String(record.status || prevSummary?.status || 'idle'),
+      createdAt,
+      updatedAt,
+      ts: updatedAt,
+      messageCount,
+      usage: record.usage !== undefined ? (record.usage || null) : (prevSummary?.usage || null),
+      compactedSummary: record.compactedSummary !== undefined
+        ? (record.compactedSummary ? String(record.compactedSummary).slice(0, 600) : '')
+        : (prevSummary?.compactedSummary ? String(prevSummary.compactedSummary).slice(0, 600) : ''),
+      pendingPlan: record.pendingPlan !== undefined ? (record.pendingPlan || null) : (prevSummary?.pendingPlan || null),
+      archived: record.archived !== undefined ? Boolean(record.archived) : Boolean(prevSummary?.archived),
+      pinned: record.pinned !== undefined ? Boolean(record.pinned) : Boolean(prevSummary?.pinned),
+      renamed: record.renamed !== undefined ? Boolean(record.renamed) : Boolean(prevSummary?.renamed),
+    };
+  }
+
+  function rebuildIndexFromFiles(projectRoot) {
+    const pDir = projectDir(projectRoot);
+    let entries;
+    try {
+      entries = fs.readdirSync(pDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const rebuilt = [];
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      if (!ent.name.endsWith('.json') || ent.name === 'index.json') continue;
+      try {
+        const raw = fs.readFileSync(path.join(pDir, ent.name), 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.id) {
+          rebuilt.push(buildSummary(parsed));
+        }
+      } catch {}
+    }
+    rebuilt.sort((a, b) => (Number(b.updatedAt) || Number(b.ts) || 0) - (Number(a.updatedAt) || Number(a.ts) || 0));
+    try {
+      writeIndex(projectRoot, rebuilt);
+    } catch {}
+    return rebuilt;
+  }
+
   function readIndex(projectRoot) {
     try {
       const raw = fs.readFileSync(indexPath(projectRoot), 'utf8');
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
+      if (Array.isArray(parsed)) return parsed;
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        const rebuilt = rebuildIndexFromFiles(projectRoot);
+        return rebuilt;
+      }
     }
+    return rebuildIndexFromFiles(projectRoot);
   }
 
   function writeIndex(projectRoot, list) {
@@ -122,29 +197,32 @@ function createStandardSessionStore({ baseDir } = {}) {
     };
     writeFileAtomic(sessionPath(projectRoot, id), JSON.stringify(record));
 
-    const summary = {
-      id,
-      title: String(record.title || '新对话').slice(0, 120),
-      projectRoot: record.projectRoot,
-      mode: String(record.mode || 'agent'),
-      status: String(record.status || 'idle'),
-      createdAt: record.createdAt,
-      updatedAt: record.updatedAt,
-      ts: record.updatedAt,
-      messageCount: Array.isArray(record.msgs) ? record.msgs.length : (Number(record.messageCount) || 0),
-      usage: record.usage || null,
-      compactedSummary: record.compactedSummary ? String(record.compactedSummary).slice(0, 600) : '',
-      pendingPlan: record.pendingPlan || null,
-      archived: Boolean(record.archived),
-      pinned: Boolean(record.pinned),
-    };
+    const allExisting = readIndex(projectRoot);
+    const prevSummary = allExisting.find((item) => item && item.id === id) || null;
+    const summary = buildSummary(record, prevSummary);
 
-    const existing = readIndex(projectRoot).filter((item) => item && item.id !== id);
+    const existing = allExisting.filter((item) => item && item.id !== id);
     existing.unshift(summary);
     existing.sort((a, b) => (Number(b.updatedAt) || Number(b.ts) || 0) - (Number(a.updatedAt) || Number(a.ts) || 0));
 
-    const kept = existing.slice(0, MAX_SESSIONS_PER_PROJECT);
-    const pruned = existing.slice(MAX_SESSIONS_PER_PROJECT);
+    let kept;
+    let pruned;
+    if (existing.length <= MAX_SESSIONS_PER_PROJECT) {
+      kept = existing;
+      pruned = [];
+    } else {
+      const pinned = existing.filter((item) => Boolean(item && item.pinned));
+      const unpinned = existing.filter((item) => !item || !item.pinned);
+      if (pinned.length >= MAX_SESSIONS_PER_PROJECT) {
+        kept = pinned.slice(0, MAX_SESSIONS_PER_PROJECT);
+        pruned = [...pinned.slice(MAX_SESSIONS_PER_PROJECT), ...unpinned];
+      } else {
+        const keepUnpinnedCount = MAX_SESSIONS_PER_PROJECT - pinned.length;
+        kept = [...pinned, ...unpinned.slice(0, keepUnpinnedCount)];
+        pruned = unpinned.slice(keepUnpinnedCount);
+      }
+      kept.sort((a, b) => (Number(b.updatedAt) || Number(b.ts) || 0) - (Number(a.updatedAt) || Number(a.ts) || 0));
+    }
     writeIndex(projectRoot, kept);
     for (const old of pruned) {
       try { fs.unlinkSync(sessionPath(projectRoot, old.id)); } catch {}

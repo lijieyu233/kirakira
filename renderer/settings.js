@@ -2555,11 +2555,15 @@ const Settings = (() => {
       setDotTone(dot, 'warn');
       status.textContent = '正在检查本机 Codex…';
       try {
-        const result = await window.myIDE.ai.codexStatus(document.getElementById('ai-cfg-codex').value.trim());
+        const launcher = document.getElementById('ai-cfg-codex').value.trim();
+        const [result, cliResult] = await Promise.all([
+          window.myIDE.ai.codexStatus(launcher, 'codex'),
+          window.myIDE.ai.codexStatus(launcher, 'codex-cli').catch(() => null),
+        ]);
         if (!aiAlive() || seq !== codexReqSeq) return;
         status.textContent = result.ok ? '已找到本机 Codex' + (result.version ? '：' + result.version : '') : result.error || '未找到可用的 Codex';
         probeState.codex = result.ok ? 'ok' : 'err';
-        probeState['codex-cli'] = result.ok ? 'ok' : 'err';
+        probeState['codex-cli'] = cliResult ? (cliResult.ok ? 'ok' : 'err') : (result.ok ? 'ok' : 'err');
         setDotTone(dot, result.ok ? '' : 'err');
         syncHeroBadge();
       } catch (error) {

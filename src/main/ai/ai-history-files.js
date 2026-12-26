@@ -8,7 +8,18 @@ function access(directory, op, key, value) {
     throw Error('无效的会话键');
   const name = createHash('sha256').update(key).digest('hex');
   const target = path.join(directory, name + '.json');
-  if (op === 'read') return fs.readFileSync(target, 'utf8');
+  if (op === 'read') {
+    try {
+      return fs.readFileSync(target, 'utf8');
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        const missing = new Error(`ENOENT: 会话历史文件不存在 (${name}.json)`);
+        missing.code = 'ENOENT';
+        throw missing;
+      }
+      throw err;
+    }
+  }
   if (op !== 'write' || typeof value !== 'string') throw Error('无效的会话写入');
   fs.mkdirSync(directory, { recursive: true });
   const temporary = path.join(directory, name + '.' + randomUUID() + '.tmp');
