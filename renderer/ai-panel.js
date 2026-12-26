@@ -6276,17 +6276,34 @@ const AiPanel = (() => {
     }
   }
   // marked 输出的 <code> 块套 hljs 高亮（失败静默）
+  let hljsBackfillScheduled = false;
+  function highlightAiCodeBlocks(root) {
+    if (!window.hljs || !root) return;
+    let budget = 16000;
+    root.querySelectorAll('pre code:not(.hljs)').forEach((b) => {
+      const size = b.textContent.length;
+      // 高亮只是装饰：大代码块/无语言自动检测会占满UI线程，保留完整原文而不猜语言。
+      if (size > 4000 || size > budget || ![...b.classList].some(name => name.startsWith('language-') && window.hljs.getLanguage?.(name.slice(9)))) return;
+      budget -= size;
+      try { window.hljs.highlightElement(b); } catch {}
+    });
+  }
+  function scheduleAiHljsBackfill() {
+    if (hljsBackfillScheduled || !window.VendorLoader?.load) return;
+    hljsBackfillScheduled = true;
+    window.VendorLoader.load('hljs').then(() => {
+      hljsBackfillScheduled = false;
+      const box = document.getElementById('ai-msgs');
+      if (box) highlightAiCodeBlocks(box);
+    }).catch(() => { hljsBackfillScheduled = false; });
+  }
   function hljsWrap(html) {
     const div = document.createElement('div');
     div.innerHTML = html;
     if (window.hljs) {
-      let budget=16000;
-      div.querySelectorAll('pre code').forEach((b) => {
-        const size=b.textContent.length;
-        // 高亮只是装饰：大代码块/无语言自动检测会占满UI线程，保留完整原文而不猜语言。
-        if(size>4000||size>budget||![...b.classList].some(name=>name.startsWith('language-')&&window.hljs.getLanguage?.(name.slice(9))))return;
-        budget-=size;try { hljs.highlightElement(b); } catch {}
-      });
+      highlightAiCodeBlocks(div);
+    } else if (div.querySelector('pre code')) {
+      scheduleAiHljsBackfill();
     }
     return div.innerHTML;
   }

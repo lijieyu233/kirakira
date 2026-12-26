@@ -2366,7 +2366,17 @@ MI.registerRenderer(['md', 'markdown'], ({ path, content }) => {
   const RUNNABLE = ['js', 'javascript', 'node', 'py', 'python', 'bat', 'cmd', 'batch', 'powershell', 'ps1', 'pwsh', 'sh', 'bash'];
   wrap.querySelectorAll('pre code').forEach((el) => {
     if (/(?:^|\s)(?:language|lang)-mermaid(?:\s|$)/i.test(el.className)) return;
-    if (window.hljs) { try { window.hljs.highlightElement(el); } catch {} }
+    if (window.hljs) {
+      try { window.hljs.highlightElement(el); } catch {}
+    } else if (window.VendorLoader?.load) {
+      el.dataset.hljsPending = '1';
+      window.VendorLoader.load('hljs').then(() => {
+        if (el.isConnected && el.dataset.hljsPending === '1') {
+          delete el.dataset.hljsPending;
+          try { window.hljs.highlightElement(el); } catch {}
+        }
+      }).catch(() => { delete el.dataset.hljsPending; });
+    }
     const lang = (el.className.match(/(?:language|lang)-([\w-]+)/) || [])[1] || '';
     const pre = el.parentElement;
     const card = document.createElement('div');

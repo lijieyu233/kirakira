@@ -7,6 +7,7 @@ window.VendorLoader = (() => {
     xlsx: ['vendor/xlsx.min.js', 'XLSX'],
     pptx: ['vendor/pptx-preview.min.js', 'pptxPreview'],
     pdfjs: ['vendor/pdf.min.js', 'pdfjsLib'],
+    hljs: ['vendor/highlight.min.js', 'hljs'],
   };
   const groups = {
     drawio: {

@@ -503,13 +503,13 @@ function createFixture({ saved = {}, reducedMedia = false, withViewTransition = 
       'styles.css',
       'motion.css',
       'themes/base-controls.css',
-      'themes/family-geometric.css',
-      'themes/family-artistic.css',
-      'themes/family-scifi.css',
     ];
     for (let i = 1; i < orderCss.length; i++) {
       assert(html.indexOf(orderCss[i - 1]) < html.indexOf(orderCss[i]), `${orderCss[i]} 应在 ${orderCss[i - 1]} 之后引入`);
     }
+    const themeSrc = read('renderer/theme.js');
+    assert(themeSrc.includes("themes/family-geometric.css") && themeSrc.includes("themes/family-artistic.css") && themeSrc.includes("themes/family-scifi.css"), 'theme.js 应登记三大主题族 CSS 按需加载映射');
+    assert(themeSrc.includes("link[rel=\"stylesheet\"][href=\"themes/base-controls.css\"]"), 'theme.js 应在 themes/base-controls.css 之后插入按需主题族 CSS');
     const orderJs = [
       'theme.js',
       'themes/theme-fx.js',

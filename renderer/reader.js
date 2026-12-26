@@ -1305,6 +1305,21 @@ window.Reader=(()=>{
     }
   }
   const READER_MERMAID_RE=/^(?:---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$))?(?:(?:%%\{[\s\S]*?\}%%|%%[^\n]*)\s*)*(?:(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)\b|(?:sequenceDiagram|classDiagram(?:-v2)?|stateDiagram(?:-v2)?|erDiagram|gantt|pie(?:\s+showData|\s+title\b)?|journey|gitGraph|mindmap|timeline|quadrantChart|requirementDiagram|C4Context|sankey-beta|xychart-beta|block-beta)\b)/;
+  function applyReaderCodeHighlight(code,rawCode,lang,autoLangs){
+    const run=()=>{
+      try{
+        const res=lang&&window.hljs.getLanguage?.(lang)
+          ? window.hljs.highlight(rawCode,{language:lang,ignoreIllegals:true})
+          : window.hljs.highlightAuto(rawCode,autoLangs);
+        code.innerHTML=res.value;
+        code.classList.add('hljs');
+      }catch{}
+    };
+    if(window.hljs){run();return;}
+    window.VendorLoader?.load?.('hljs').then(()=>{
+      if(code.isConnected&&!code.classList.contains('hljs'))run();
+    }).catch(()=>{});
+  }
   function renderMarkdownArticle(article,rawMarkdown,tab,view){
     let src=String(rawMarkdown||'').replace(/\r\n?/g,'\n');
     let frontMeta=null;
@@ -1384,15 +1399,7 @@ window.Reader=(()=>{
       pre.classList.add('reader-code-block');
       const m=/(?:language-|lang-)([a-z0-9_+-]+)/i.exec(cls);
       const lang=m?m[1].toLowerCase():'';
-      if(window.hljs){
-        try{
-          const res=lang&&window.hljs.getLanguage?.(lang)
-            ? window.hljs.highlight(rawCode,{language:lang,ignoreIllegals:true})
-            : window.hljs.highlightAuto(rawCode,['python','javascript','typescript','java','cpp','c','go','rust','bash','sql','json','xml','css','markdown']);
-          code.innerHTML=res.value;
-          code.classList.add('hljs');
-        }catch{}
-      }
+      applyReaderCodeHighlight(code,rawCode,lang,['python','javascript','typescript','java','cpp','c','go','rust','bash','sql','json','xml','css','markdown']);
     });
     frag.querySelectorAll('a[href]').forEach(a=>{
       const href=a.getAttribute('href')||'';
@@ -1498,17 +1505,8 @@ window.Reader=(()=>{
         const code=document.createElement('code');
         const rawCode=String(block.text||'');
         if(block.lang)code.className='language-'+block.lang;
-        if(window.hljs){
-          try{
-            const res=block.lang&&window.hljs.getLanguage?.(block.lang)
-              ? window.hljs.highlight(rawCode,{language:block.lang,ignoreIllegals:true})
-              : window.hljs.highlightAuto(rawCode,['python','javascript','typescript','java','cpp','c','go','rust','bash','sql','json','xml','css']);
-            code.innerHTML=res.value;
-            code.classList.add('hljs');
-          }catch{code.textContent=rawCode;}
-        }else{
-          code.textContent=rawCode;
-        }
+        code.textContent=rawCode;
+        applyReaderCodeHighlight(code,rawCode,block.lang,['python','javascript','typescript','java','cpp','c','go','rust','bash','sql','json','xml','css']);
         pre.append(code);
         article.append(pre);
         continue;

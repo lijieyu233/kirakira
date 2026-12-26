@@ -264,14 +264,57 @@ const Theme = (() => {
     const ut = findUser(t.slice(5));
     return ut && ORDER.includes(ut.base) ? ut.base : DEFAULT;
   }
+  const FAMILY_CSS = {
+    'style-construct': 'themes/family-geometric.css',
+    'style-pixel': 'themes/family-geometric.css',
+    'style-pop': 'themes/family-geometric.css',
+    'style-impress': 'themes/family-artistic.css',
+    'style-washi': 'themes/family-artistic.css',
+    'style-atom': 'themes/family-scifi.css',
+    'style-cyber': 'themes/family-scifi.css',
+    'style-tactical': 'themes/family-scifi.css',
+    'style-sora': 'themes/family-anime-bright.css',
+    'style-y2k': 'themes/family-anime-bright.css',
+    'style-arcana': 'themes/family-anime-edge.css',
+    'style-phantom': 'themes/family-anime-edge.css',
+  };
+  function syncFamilyStylesheet(styleClass) {
+    if (typeof document === 'undefined' || !document.head) return;
+    const targetHref = (styleClass && FAMILY_CSS[styleClass]) || null;
+    const links = document.head.querySelectorAll('link[data-theme-family], link[rel="stylesheet"][href^="themes/family-"]');
+    let found = false;
+    for (const link of links) {
+      const href = link.dataset.themeFamily || link.getAttribute('href') || '';
+      const active = !!targetHref && href === targetHref;
+      if (link.disabled === active) link.disabled = !active;
+      if (active) found = true;
+    }
+    if (!targetHref || found) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = targetHref;
+    link.disabled = false;
+    link.dataset.themeFamily = targetHref;
+    const baseAnchor = document.head.querySelector('link[rel="stylesheet"][href="themes/base-controls.css"]');
+    const petAnchor = document.head.querySelector('link[rel="stylesheet"][href="pet.css"]');
+    if (baseAnchor && baseAnchor.parentNode === document.head) {
+      document.head.insertBefore(link, baseAnchor.nextSibling);
+    } else if (petAnchor && petAnchor.parentNode === document.head) {
+      document.head.insertBefore(link, petAnchor);
+    } else {
+      document.head.appendChild(link);
+    }
+  }
   function applyBase(b) {
     const resolved = ORDER.includes(b) ? b : DEFAULT;
     const kept = [...document.body.classList].filter(
       (c) => !c.startsWith('theme-') && !c.startsWith('style-') && c !== 'has-visual-style'
     );
     if (CLS[resolved]) kept.push(CLS[resolved]);
-    if (STYLE_CLS[resolved]) {
-      kept.push(STYLE_CLS[resolved]);
+    const styleCls = STYLE_CLS[resolved] || null;
+    syncFamilyStylesheet(styleCls);
+    if (styleCls) {
+      kept.push(styleCls);
       kept.push('has-visual-style');
     }
     if (isLightBase(resolved)) kept.push('theme-light-family');
