@@ -56,6 +56,7 @@ const AiPanel = (() => {
   let historyPopMenuAbort = null, historyPopMenuObs = null;
   let historyPopUndoTimer = null, historyPopPendingUndo = null;
   const historyPopSelected = new Set(), historyPopCollapsedGroups = new Set();
+  let historyPopDefaultCollapseReady = false;
 
   const HIST_POP_IC = {
     pin: '<path d="M5.5 2.5h5l-.8 4.2 2 1.8H4.3l2-1.8zM8 8.5v5"/>',
@@ -145,6 +146,8 @@ const AiPanel = (() => {
     historyPopKbdIndex = -1;
     historyPopVisibleRows = [];
     historyPopSelected.clear();
+    historyPopCollapsedGroups.clear();
+    historyPopDefaultCollapseReady = false;
     if (historyOutside) {
       document.removeEventListener('pointerdown', historyOutside);
       historyOutside = null;
@@ -846,7 +849,7 @@ const AiPanel = (() => {
     const itemRoot = item.rootDir || item.cwd || '';
     const itemRootKey = pathKey(itemRoot);
     const selKey = historyRowKey(item.id, itemRoot);
-    const isSelected = item.id === curSessionId && itemRootKey === curKey;
+    const isSelected = isHistorySessionSelected(item);
     const isChecked = historyPopSelected.has(selKey);
     const isRunning = item.running === true || running.has(item.id);
     const isUnread = !isRunning && historyReplyUnread(getConfig().engine, item);
@@ -901,7 +904,7 @@ const AiPanel = (() => {
     if (activeTab === 'all' && itemRoot && ((forceWorkspaceTag) || (showWorkspaceTag && itemRootKey !== curKey))) {
       const scopeTag = document.createElement('span');
       scopeTag.className = 'ai-history-pop-ws';
-      scopeTag.textContent = sessionRootLabel(itemRoot);
+      scopeTag.textContent = historyPopGroupInfo(item).label;
       openBtn.appendChild(scopeTag);
     }
 
@@ -978,6 +981,33 @@ const AiPanel = (() => {
     return row;
   }
 
+  function historyPopGroupInfo(item) {
+    const engine = getConfig().engine;
+    const r = item?.rootDir || item?.cwd || '';
+    const rk = pathKey(r);
+    if (isAgyDesktop(engine)) {
+      const projName = item?.projectName
+        || agyDesktopCatalog.projects?.find(p => (p.roots || []).some(rt => pathKey(rt) === rk))?.title
+        || '';
+      if (projName) return { key: 'agyd-proj:' + projName, label: projName, rootKey: rk };
+      if (!r) return { key: '__empty__', label: '会话列表', rootKey: '' };
+      return { key: rk, label: sessionRootLabel(r), rootKey: rk };
+    }
+    if (isDsh(engine)) {
+      const wsTitle = catalogUsable() ? dshCatalog.workspaces.get(rk)?.title : '';
+      return { key: rk || '__empty__', label: wsTitle || item?.projectName || (r ? sessionRootLabel(r) : '未归属目录'), rootKey: rk };
+    }
+    if (isCodex(engine)) {
+      const projTitle = currentCodexCatalog()?.projects?.find(p => p.id === item?.codexProjectId || (p.roots || []).some(rt => pathKey(rt) === rk))?.title;
+      return { key: item?.codexProjectId ? 'codex:' + item.codexProjectId : (rk || '__empty__'), label: projTitle || item?.projectName || (r ? sessionRootLabel(r) : '未归属目录'), rootKey: rk };
+    }
+    if (engine === 'antigravity') {
+      const projTitle = antigravityCatalog.projects?.find(p => (p.roots || [p.rootDir]).some(rt => pathKey(rt) === rk))?.title;
+      return { key: rk || '__empty__', label: projTitle || item?.projectName || (r ? sessionRootLabel(r) : '未归属目录'), rootKey: rk };
+    }
+    return { key: rk || '__empty__', label: item?.projectName || (r ? sessionRootLabel(r) : '未归属目录'), rootKey: rk };
+  }
+
   function renderHistoryPopList() {
     if (!historyPop || !historyPop.isConnected || historyPopEditingId) return;
     const { currentItems, allItems, running } = historyPopItems();
@@ -1007,6 +1037,7 @@ const AiPanel = (() => {
       const curBtn = tabsEl.querySelector('[data-history-scope="current"]');
       const allBtn = tabsEl.querySelector('[data-history-scope="all"]');
       if (curBtn) {
+        curBtn.hidden = currentItems.length === 0 && hasCross;
         curBtn.textContent = `当前 (${currentItems.length})`;
         curBtn.classList.toggle('is-active', activeTab === 'current');
         curBtn.setAttribute('aria-selected', String(activeTab === 'current'));
@@ -1063,8 +1094,9 @@ const AiPanel = (() => {
     const filtered = q
       ? source.filter(item => {
           const title = String(item?.title || '').toLowerCase();
+          const groupLabel = historyPopGroupInfo(item).label.toLowerCase();
           const rootLabel = item?.rootDir ? sessionRootLabel(item.rootDir).toLowerCase() : '';
-          return title.includes(q) || (activeTab === 'all' && rootLabel.includes(q));
+          return title.includes(q) || (activeTab === 'all' && (groupLabel.includes(q) || rootLabel.includes(q)));
         })
       : source;
 
@@ -1110,20 +1142,24 @@ const AiPanel = (() => {
       const engine = getConfig().engine;
       for (const it of normalItems) {
         const r = it.rootDir || it.cwd || '';
-        const rk = pathKey(r) || '__empty__';
-        if (!groups.has(rk)) {
-          groups.set(rk, {
-            key: rk,
+        const info = historyPopGroupInfo(it);
+        if (!groups.has(info.key)) {
+          groups.set(info.key, {
+            key: info.key,
             root: r,
-            label: r ? sessionRootLabel(r) : '未归属目录',
+            roots: new Set(),
+            label: info.label,
             items: [],
+            hasSelected: false,
             hasLive: false,
             hasRunning: false,
             latestTs: 0,
           });
         }
-        const g = groups.get(rk);
+        const g = groups.get(info.key);
+        if (info.rootKey) g.roots.add(info.rootKey);
         g.items.push(it);
+        if (isHistorySessionSelected(it)) g.hasSelected = true;
         const itemRunning = it.running === true || running.has(it.id);
         const itemUnread = !itemRunning && historyReplyUnread(engine, it);
         if (itemRunning) g.hasRunning = true;
@@ -1131,11 +1167,23 @@ const AiPanel = (() => {
         g.latestTs = Math.max(g.latestTs, toEpochMs(it.ts || it.updatedAt));
       }
       const orderedGroups = [...groups.values()].sort((a, b) => {
-        const aCur = a.key === (curKey || '__empty__') ? 0 : 1;
-        const bCur = b.key === (curKey || '__empty__') ? 0 : 1;
+        if (a.hasSelected !== b.hasSelected) return a.hasSelected ? -1 : 1;
+        const aCur = (a.key === (curKey || '__empty__') || (curKey && a.roots.has(curKey))) ? 0 : 1;
+        const bCur = (b.key === (curKey || '__empty__') || (curKey && b.roots.has(curKey))) ? 0 : 1;
         if (aCur !== bCur) return aCur - bCur;
         return b.latestTs - a.latestTs;
       });
+      if (!historyPopDefaultCollapseReady && orderedGroups.length >= 2) {
+        historyPopDefaultCollapseReady = true;
+        const keepOpen = new Set();
+        for (const g of orderedGroups) {
+          if (g.hasSelected || (curKey && (g.key === curKey || g.roots.has(curKey)))) keepOpen.add(g.key);
+        }
+        if (!keepOpen.size) keepOpen.add(orderedGroups[0].key);
+        for (const g of orderedGroups) {
+          if (!keepOpen.has(g.key)) historyPopCollapsedGroups.add(g.key);
+        }
+      }
 
       for (const g of orderedGroups) {
         const collapsed = historyPopCollapsedGroups.has(g.key);
@@ -1229,6 +1277,8 @@ const AiPanel = (() => {
     historyPopKbdIndex = -1;
     historyPopVisibleRows = [];
     historyPopSelected.clear();
+    historyPopCollapsedGroups.clear();
+    historyPopDefaultCollapseReady = false;
     const initialSnap = historyPopItems({ archivedOnly: false });
     if (initialSnap.currentItems.length === 0 && initialSnap.allItems.length > 0) {
       historyPopScope = 'all';

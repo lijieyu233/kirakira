@@ -781,6 +781,51 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
     assert.ok(cfgBlock.includes('const runScope = loadedSessionKey || sessKey();'), 'DSH config 落盘必须显式绑定 runScope');
   });
 
+  await test('UI 统一: 右侧历史弹层复用中文项目分组名、隐藏当前(0)、跨工程高亮选中并默认折叠非活跃组', async () => {
+    const cssSrc = fs.readFileSync(path.join(__dirname, '../renderer/styles.css'), 'utf8');
+    assert.match(cssSrc, /\.ai-history-pop-dot\.running\s*\{[\s\S]*animation:\s*ai-hist-spin/);
+    assert.match(cssSrc, /\.ai-history-pop-dot\.unread\s*\{[\s\S]*background:\s*var\(--green\)/);
+    assert.match(cssSrc, /\.ai-history-pop-row\.is-active::before\s*\{/);
+    assert.match(cssSrc, /\.ai-history-pop-row\.is-running\s+\.ai-history-pop-ts[\s\S]*display:\s*none/);
+
+    const now = Date.now();
+    const { w } = createMinimalPanelDom(ls => {
+      ls.setItem('myide-ai-cfg', JSON.stringify({ engine: 'antigravity-desktop' }));
+    }, {
+      ai: {
+        antigravityDesktopBridgeStatus: async () => ({ ok: true, installed: false }),
+        antigravityDesktopWatch: async () => ({ ok: true }),
+        antigravityDesktopTranscript: async () => ({ ok: true, entries: [] }),
+        antigravityDesktopList: async () => ({
+          ok: true,
+          projects: [
+            { id: 'p-mh', title: '心理项目', roots: ['C:/work/mh_admin_suite'] },
+            { id: 'p-my', title: '我的项目', roots: ['C:/work/my_project'] },
+          ],
+          items: [
+            { id: 'd1', title: '司令部-机构入驻', projectName: '心理项目', roots: ['C:/work/mh_admin_suite'], updatedAt: now - 1000, running: true, archived: false },
+            { id: 'd2', title: 'KIRAKIRA 优化', projectName: '我的项目', roots: ['C:/work/my_project'], updatedAt: now - 5000, running: false, archived: false },
+          ],
+        }),
+      },
+    });
+    w.AiPanel.onProjectChange(true);
+    await tick();
+    // 触发目录加载
+    w.document.getElementById('ai-history').click();
+    await until(() => Boolean(w.document.querySelector('.ai-history-pop')?.textContent.includes('心理项目')), 2000);
+    const pop = w.document.querySelector('.ai-history-pop');
+    assert.ok(pop.textContent.includes('心理项目'), '弹层分组名应显示中文项目名 心理项目');
+    assert.ok(!pop.textContent.includes('mh_admin_suite'), '不应退回原始文件夹名 mh_admin_suite');
+    const curTab = pop.querySelector('[data-history-scope="current"]');
+    assert.equal(curTab.hidden, true, '当前目录 0 条会话时应隐藏 当前 (0) 标签');
+    const groups = [...pop.querySelectorAll('.ai-history-pop-group')];
+    assert.equal(groups.length, 2);
+    const collapsedGroups = groups.filter(g => g.classList.contains('is-collapsed'));
+    assert.equal(collapsedGroups.length, 1, '默认应只展开 1 个活跃/当前分组，其余分组折叠');
+    assert.ok(pop.querySelector('.ai-history-pop-row.is-active'), '跨工程当前会话应在弹层内保持选中高亮');
+  });
+
   console.log('ai-history-e2e-regression: ' + passed + ' passed, 0 failed');
   allDone = true;
   process.exit(0);
