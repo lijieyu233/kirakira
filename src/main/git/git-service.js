@@ -1,5 +1,16 @@
 // git-service.js —— isomorphic-git 封装（纯 Node，不依赖 Electron，可独立测试）
-const git = require('isomorphic-git');
+let _git = null;
+function getGit() { return _git || (_git = require('isomorphic-git')); }
+const git = new Proxy({}, {
+  get(_t, prop) {
+    const target = getGit();
+    const val = target[prop];
+    return typeof val === 'function' ? val.bind(target) : val;
+  },
+  has(_t, prop) { return prop in getGit(); },
+  ownKeys() { return Reflect.ownKeys(getGit()); },
+  getOwnPropertyDescriptor(_t, prop) { return Object.getOwnPropertyDescriptor(getGit(), prop); },
+});
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -1246,7 +1257,9 @@ function needNativeRemote(url) {
   return !/^https?:\/\//i.test(u);
 }
 
-const rawHttp = require('isomorphic-git/http/node');
+let _rawHttp = null;
+function getRawHttp() { return _rawHttp || (_rawHttp = require('isomorphic-git/http/node')); }
+const rawHttp = { request: (req) => getRawHttp().request(req) };
 // 原生 git 后端（M2）：只承担 credential / proxy 这类"必须问命令行"的能力
 const nativeGit = require('./git-native');
 const netHttp = require('http');

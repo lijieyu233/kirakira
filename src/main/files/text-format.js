@@ -1,5 +1,6 @@
 // 编码不是“成功写盘”的附带选项：有损转换会让原文件在用户没察觉时变成问号。
-const iconv = require('iconv-lite');
+let _iconv = null;
+const getIconv = () => _iconv || (_iconv = require('iconv-lite'));
 function error(code, message) { return Object.assign(new Error(message), { code }); }
 const supported = new Set(['utf8', 'utf16le', 'utf16be', 'gbk']);
 const normalize = (value) => String(value).toLowerCase().replace(/[-_]/g, '');
@@ -15,9 +16,19 @@ function detectEncoding(bytes) {
   catch { return { encoding: 'gbk', bom: false, detection: 'fallback' }; }
 }
 function eolOf(content) {
-  const list = content.match(/\r\n|\r|\n/g) || [];
-  const kinds = new Set(list);
-  return kinds.size > 1 ? 'MIXED' : list[0] === '\r\n' ? 'CRLF' : list[0] === '\r' ? 'CR' : list.length ? 'LF' : null;
+  let r = content.indexOf('\r');
+  let n = content.indexOf('\n');
+  if (r === -1) return n === -1 ? null : 'LF';
+  if (n === -1) return 'CR';
+  for (;;) {
+    if (n !== -1 && (r === -1 || n < r)) return 'MIXED';
+    if (r === -1) break;
+    if (r + 1 !== n) return 'MIXED';
+    const next = n + 1;
+    r = content.indexOf('\r', next);
+    n = content.indexOf('\n', next);
+  }
+  return 'CRLF';
 }
 function validUnicode(content) {
   for (let i = 0; i < content.length; i++) {
@@ -47,11 +58,12 @@ function decodeText(bytes, override) {
     try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(payload); }
     catch { throw error('INVALID_ENCODING', '文件不是有效UTF-8，请重新选择文件编码'); }
   } else {
-    content = iconv.decode(payload, 'gbk');
+    content = getIconv().decode(payload, 'gbk');
     if (content.includes('\ufffd')) throw error('INVALID_ENCODING', '文件无法完整解码为GBK，请重新选择文件编码');
-    format.canonical = iconv.encode(content, 'gbk').equals(payload);
+    format.canonical = getIconv().encode(content, 'gbk').equals(payload);
   }
-  if (!validUnicode(content)) throw error('INVALID_ENCODING', '文件包含无效Unicode代理项，请重新选择文件编码');
+  // utf8 分支刚通过 TextDecoder({ fatal: true }) 严格校验，RFC 3629 保证无孤立代理项，跳过逐字符扫描
+  if (format.encoding !== 'utf8' && !validUnicode(content)) throw error('INVALID_ENCODING', '文件包含无效Unicode代理项，请重新选择文件编码');
   format.eol = eolOf(content);
   return { content, encoding: format.encoding, textFormat: format };
 }
@@ -63,8 +75,8 @@ function encodeText(content, input = { encoding: 'utf8', bom: false }) {
   if (format.encoding === 'gbk') {
     if (format.bom) throw error('INVALID_FORMAT', 'GBK不支持BOM');
     if (format.canonical === false) throw error('ENCODING_LOSS', '原GBK字节存在非规范映射，请明确选择UTF-8保存');
-    const bytes = iconv.encode(content, 'gbk');
-    if (iconv.decode(bytes, 'gbk') !== content) throw error('ENCODING_LOSS', 'GBK无法无损保存这些字符，请选择UTF-8保存；原文件未修改');
+    const bytes = getIconv().encode(content, 'gbk');
+    if (getIconv().decode(bytes, 'gbk') !== content) throw error('ENCODING_LOSS', 'GBK无法无损保存这些字符，请选择UTF-8保存；原文件未修改');
     return bytes;
   }
   let bytes = Buffer.from(content, format.encoding === 'utf8' ? 'utf8' : 'utf16le');

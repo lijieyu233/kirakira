@@ -4,8 +4,10 @@ const p = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
-const yauzl = require('yauzl');
-const { DOMParser } = require('@xmldom/xmldom');
+let _yauzl = null;
+const getYauzl = () => _yauzl || (_yauzl = require('yauzl'));
+let _DOMParser = null;
+const getDOMParser = () => _DOMParser || (_DOMParser = require('@xmldom/xmldom').DOMParser);
 const FileWrite = require('../files/file-write');
 
 const CORE_EXT_RE = /\.(txt|epub|cbz|cbr|zip|mobi|azw3)$/i;
@@ -421,7 +423,7 @@ async function hasComicImagesInZip(filePath) {
     const st = await p.stat(filePath);
     if (!st.isFile() || st.size <= 0 || st.size > 512 * 1024 * 1024) return false;
     zip = await new Promise((resolve, reject) => {
-      yauzl.open(filePath, { lazyEntries: true, autoClose: false, validateEntrySizes: true }, (err, z) => (err ? reject(err) : resolve(z)));
+      getYauzl().open(filePath, { lazyEntries: true, autoClose: false, validateEntrySizes: true }, (err, z) => (err ? reject(err) : resolve(z)));
     });
     return await new Promise((resolve) => {
       let count = 0;
@@ -456,7 +458,7 @@ async function hasComicImagesInZip(filePath) {
 
 function openZipEntries(filePath) {
   return new Promise((resolve, reject) => {
-    yauzl.open(filePath, { lazyEntries: true, autoClose: false, validateEntrySizes: true }, (err, zip) => {
+    getYauzl().open(filePath, { lazyEntries: true, autoClose: false, validateEntrySizes: true }, (err, zip) => {
       if (err) return reject(err);
       const map = new Map();
       let count = 0;
@@ -500,7 +502,7 @@ function safeParseXml(bytes) {
   const txt = bytes.toString('utf8');
   if (/<!ENTITY|<!DOCTYPE[\s\S]*?\[/i.test(txt)) return null;
   let broken = false;
-  const doc = new DOMParser({ errorHandler: { warning() {}, error() { broken = true; }, fatalError() { broken = true; } } }).parseFromString(txt, 'application/xml');
+  const doc = new (getDOMParser())({ errorHandler: { warning() {}, error() { broken = true; }, fatalError() { broken = true; } } }).parseFromString(txt, 'application/xml');
   return broken ? null : doc;
 }
 

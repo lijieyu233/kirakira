@@ -2,7 +2,15 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const git = require('isomorphic-git');
+let _git = null;
+const getGit = () => _git || (_git = require('isomorphic-git'));
+const git = new Proxy({}, {
+  get(_t, prop) {
+    const target = getGit();
+    const val = target[prop];
+    return typeof val === 'function' ? val.bind(target) : val;
+  },
+});
 const gitNative = require('./git-native');
 
 const posix = (p) => String(p || '').split(path.sep).join('/');

@@ -2,7 +2,8 @@ const fs = require('fs'), path = require('path'), os = require('os');
 const { randomUUID, createHash } = require('crypto');
 const { StringDecoder } = require('string_decoder');
 const { Transform } = require('stream');
-const { Client, utils } = require('ssh2');
+let _ssh2 = null;
+const getSsh2 = () => _ssh2 || (_ssh2 = require('ssh2'));
 const Local = require('./remote-local');
 const Ops = require('./remote-ops');
 const { createSftpExt } = require('./remote-sftp-ext');
@@ -36,7 +37,7 @@ async function walkSize(dir, budget) {
   return total;
 }
 
-function createService({ file, crypto, verifyHost, emit = () => {}, clientFactory = () => new Client(), local = Local, transferConcurrency = 2 } = {}) {
+function createService({ file, crypto, verifyHost, emit = () => {}, clientFactory = () => new (getSsh2().Client)(), local = Local, transferConcurrency = 2 } = {}) {
   const sessions = new Map(), jobs = new Map(), terminalHistory = new Map(); let disposed = false;
   const read = () => {
     try { const value = JSON.parse(fs.readFileSync(file, 'utf8')); if (!Array.isArray(value.profiles) || !value.hosts || typeof value.hosts !== 'object') throw Error('结构无效'); return value; }
@@ -227,7 +228,7 @@ function createService({ file, crypto, verifyHost, emit = () => {}, clientFactor
             const known = config.hosts[endpoint];
             if (known === fingerprint) return callback(true);
             if (known) s.hostMismatch = true;
-            Promise.resolve(verifyHost({ host: hopProfile.host, port: hopProfile.port, fingerprint, previous: known || '', keyType: utils.parseKey(key)?.type || '' })).then(accepted => {
+            Promise.resolve(verifyHost({ host: hopProfile.host, port: hopProfile.port, fingerprint, previous: known || '', keyType: getSsh2().utils.parseKey(key)?.type || '' })).then(accepted => {
               if (!accepted || known || s.state !== 'connecting') return callback(false);
               // 提示期间别的连接可能已经记住了指纹；迟到确认不能覆盖新的记录。
               const latest = read(); if (latest.hosts[endpoint] && latest.hosts[endpoint] !== fingerprint) return callback(false);
