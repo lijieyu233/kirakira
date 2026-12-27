@@ -1,6 +1,6 @@
 const assert=require('assert/strict'),fs=require('fs'),path=require('path'),{JSDOM}=require('jsdom');
 const read=file=>fs.readFileSync(path.join(__dirname,'../renderer',file),'utf8'),tick=()=>new Promise(r=>setTimeout(r,0));
-const readAllThemeCss=()=>['styles.css','themes/base-controls.css','themes/family-geometric.css','themes/family-artistic.css','themes/family-scifi.css'].map(read).join('\n');
+const readAllThemeCss=()=>['styles.css','themes/base-controls.css','themes/family-geometric.css','themes/family-artistic.css','themes/family-scifi.css','themes/family-anime-bright.css','themes/family-anime-edge.css'].map(read).join('\n');
 let passed=0;
 function fixture(saved){
  const dom=new JSDOM(read('index.html'),{url:'https://tools.test',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window,d=w.document,calls=[],notices=[];
@@ -206,7 +206,7 @@ async function test(name,fn){const f=fixture();try{await fn(f);passed++;console.
  await test('styles.css：#tool-sidebar-r .sr-only 不覆盖 #tool-ai，且各视觉风格均含 #btn-editor-collapse 高亮',async ()=>{
   const css=readAllThemeCss();
   assert(css.includes('#tool-strip-right .tool-btn.sr-only'),'包含右侧隐藏按钮降维规则');
-  for(const family of ['theme-antigravity','style-jelly','style-construct','style-pixel','style-pop','style-atom','style-cyber']){
+  for(const family of ['theme-antigravity','style-construct','style-impress','style-pixel','style-pop','style-atom','style-cyber','style-sora','style-y2k','style-washi','style-tactical','style-arcana','style-phantom']){
    const m=css.match(new RegExp(`body\\.${family}[^\\n]*#btn-editor-collapse`));
    assert(m,`${family} 应同步包含 #btn-editor-collapse 激活高亮`);
   }
@@ -607,7 +607,7 @@ async function test(name,fn){const f=fixture();try{await fn(f);passed++;console.
   assert(/#tool-strip-bottom\s*\{[^}]*position:\s*absolute[^}]*left:\s*50%[^}]*translateX\(-50%\)/.test(css),'#tool-strip-bottom 在状态栏中严格水平居中');
   assert(/body\.tool-dock-dragging\s+#tool-strip-bottom/.test(css),'拖拽态提示规则存在');
   assert(/#tool-strip-bottom\s+\.tool-btn\.active::before/.test(css),'底部停靠图标使用水平底部激活指示条');
-  for(const family of ['theme-antigravity','style-jelly','style-construct','style-pixel','style-pop','style-atom','style-cyber']){
+  for(const family of ['theme-antigravity','style-construct','style-impress','style-pixel','style-pop','style-atom','style-cyber','style-sora','style-y2k','style-washi','style-tactical','style-arcana','style-phantom']){
    assert(css.includes(`#tool-strip-bottom .tool-btn.active`)&&new RegExp(`body\\.${family}[^\\n]*#tool-strip-bottom`).test(css),`${family} 兼容 #tool-strip-bottom`);
   }
   // 空间切换菜单展开时，即使鼠标往下移入菜单（离开顶栏 y 区域），顶部自动收起也必须锁定不收缩

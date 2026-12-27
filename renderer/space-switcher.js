@@ -225,7 +225,7 @@ window.SpaceSwitcher = (() => {
     // 展开期间必须把键盘事件截在宿主层，不能让方向/回车穿透到编辑器或终端
     event.preventDefault();
     event.stopPropagation();
-    if (event.isComposing) return;
+    if (event.isComposing || event.keyCode === 229) return;
     if (key === 'escape') { cancel(); return; }
     // 弹窗展开后 Q 继续在本轮固定快照内循环；真实宿主已由 Shortcuts 的 toolJump 先拦走，
     // 这里同时兜住未初始化 ToolStrip 的场景（否则捕获层 stopPropagation 会吞掉第二次 Q）。

@@ -13,8 +13,14 @@
     return 'text';
   }
 
+  // 无 <code> 时操作栏会被塞进 <pre>，直接取 pre.textContent 会把「复制 / 插入到编辑器」按钮文字一起复制出去。
   function extractCodeText(pre, codeEl) {
-    return String(codeEl ? codeEl.textContent : pre.textContent || '');
+    if (codeEl) return String(codeEl.textContent || '');
+    if (!pre) return '';
+    if (!pre.querySelector || !pre.querySelector('.ai-code-acts')) return String(pre.textContent || '');
+    const clone = pre.cloneNode(true);
+    clone.querySelectorAll('.ai-code-acts').forEach((node) => node.remove());
+    return String(clone.textContent || '');
   }
 
   function makeActionButton(doc, label, title, action, onClick) {
@@ -66,7 +72,13 @@
         '插入到编辑器',
         '插入到当前编辑器的光标处（有选区则替换选区）',
         'insert',
-        () => insertIntoEditor(getText()),
+        async () => {
+          try {
+            await insertIntoEditor(getText());
+          } catch (_e) {
+            if (toast) toast('插入失败', 'err');
+          }
+        },
       ));
     }
     return bar;
@@ -122,6 +134,7 @@
   const api = {
     decorate,
     detectLang,
+    extractCodeText,
     COPY_FEEDBACK_MS,
   };
 

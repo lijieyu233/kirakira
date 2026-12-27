@@ -352,11 +352,15 @@ const Tree = (() => {
   async function loadDir(p) {
     const needStat = sortNeedsStat();
     if (!nodeCache[p] || (needStat && nodeCacheLite[p])) {
+      const startRoot = rootPath;
       const includeHidden = showHidden || hideMode === 'all';
       const lite = !needStat;
       // 配合主进程轻量 readDir 契约：按名称/类型排序时不依赖 mtime/ctime/size，传 { showHidden, lite: true } 跳过逐项 stat
       const opts = { showHidden: includeHidden, lite };
-      let items = await window.myIDE.fs.readDir(p, opts);
+      let items;
+      try { items = await window.myIDE.fs.readDir(p, opts); }
+      catch { return []; }
+      if (rootPath !== startRoot) return [];
       if (includeHidden !== (showHidden || hideMode === 'all') || lite !== !sortNeedsStat()) return loadDir(p);
       if (!Array.isArray(items)) items = [];
       // 兼容旧主进程/mock（忽略对象内 showHidden 字段时）：前端兜底过滤隐藏点文件，保留 .env*
@@ -2008,7 +2012,7 @@ const Tree = (() => {
     document.getElementById('ctx-submenu')?.classList.add('hidden');
   }
   document.addEventListener('click', (e) => { if (!menu.contains(e.target)) hideCtxMenu(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) hideCtxMenu(); });
 
   async function renameItem(item, suppliedName) {
     const operationRoot=rootPath;
@@ -2336,7 +2340,7 @@ const Tree = (() => {
   }
   // 无输入焦点时接管方向键（输入框 / CM6 编辑器内不干扰）
   document.addEventListener('keydown', (e) => {
-    if (isOpenView() || e.defaultPrevented || e.isComposing || e.target?.closest?.('#tree-head button, #panel-project > .panel-title button')) return;
+    if (isOpenView() || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.target?.closest?.('#tree-head button, #panel-project > .panel-title button')) return;
     if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Delete'].includes(e.key)) return;
     // 有弹窗打开（设置 / 确认框等）时方向键归弹窗，目录树不接管
@@ -2407,7 +2411,7 @@ const Tree = (() => {
       searchInput.addEventListener('compositionend', () => { searchComposing = false; updateTreeSearch(); });
       searchInput.addEventListener('keydown', (e) => {
         if (searchComposing || e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Escape') { e.preventDefault(); endSearch(); searchInput.blur(); return; }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endSearch(); searchInput.blur(); return; }
         if (isOpenView()) {
           const first = el.querySelector('.tree-open-file');
           if (e.key === 'Enter' && first) { e.preventDefault(); first.click(); }

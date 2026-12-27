@@ -76,7 +76,7 @@ const QuickOpen = (() => {
       empty.textContent = query ? (state.loading ? '正在读取项目文件…' : '没有匹配的文件') : '输入关键字开始搜索…';
       state.list.appendChild(empty);
     }
-    state.status.textContent = state.loading ? '正在读取项目文件…' : state.error ? ''
+    state.status.textContent = state.loading ? '正在读取项目文件…' : state.error ? '读取失败：' + state.error
       : state.index?.truncated ? '仅索引前 5 万个文件；结果可能不完整' : query ? '显示 ' + state.results.length + ' 项，最多 30 项' : '';
     state.retry.hidden = !state.error; state.input.setAttribute('aria-busy', String(state.loading));
     setSelection(state, resetSelection ? 0 : Math.max(0, state.results.findIndex(file => file.key === selectedKey)));
@@ -158,10 +158,11 @@ const QuickOpen = (() => {
     state.inert = [...document.body.children, ...Modal.stack].filter(element => element.id !== 'modal-mask' && element.id !== 'message-overlay')
       .map(element => [element, element.hasAttribute('inert')]);
     state.inert.forEach(([element]) => element.setAttribute('inert', ''));
-    box.onModalHide = () => cleanup(state); Modal.show(box);
-    state.input.addEventListener('input', () => render(state, true));
+    box.onModalHide = () => cleanup(state); box.onModalCancel = () => close(state); Modal.show(box);
+    // 输入法组合期间的拼音中间态不参与 5 万文件评分；上屏后再统一刷新一次（与 TabPicker 一致）。
+    state.input.addEventListener('input', event => { if (!state.composing && !event.isComposing) render(state, true); });
     state.input.addEventListener('compositionstart', () => { state.composing = true; });
-    state.input.addEventListener('compositionend', () => { state.composing = false; });
+    state.input.addEventListener('compositionend', () => { state.composing = false; render(state, true); });
     state.onKey = event => {
       if (!current(state) || !top(box)) return;
       if (state.composing || event.isComposing || event.keyCode === 229) { event.stopImmediatePropagation(); return; }

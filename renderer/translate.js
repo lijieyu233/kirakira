@@ -63,13 +63,22 @@ const Translate = (() => {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   let box = null;
   let requestSerial=0;
-  function closeBox() {
+  function closeBox(replacing = false) {
     if (!box) return;
-    // 栈顶时用 Modal.hide 弹栈；被覆盖时直接移除（防错杀上层面板）
-    if (window.Modal && Modal.stack[Modal.stack.length - 1] === box) Modal.hide();
-    else box.remove();
+    const closing = box;
+    closing._trReplacing = !!replacing;
+    closing._trDispose?.();
     box = null;
     requestSerial++;
+    // 栈顶时用 Modal.hide 弹栈；被覆盖时直接移除（防错杀上层面板），同时摘掉栈里的残留项，
+    // 否则后续 Modal.hide / 全局 Esc 会把已脱离文档的旧翻译框当成栈顶。
+    if (window.Modal && Modal.stack[Modal.stack.length - 1] === closing) Modal.hide();
+    else {
+      const at = window.Modal ? Modal.stack.indexOf(closing) : -1;
+      if (at >= 0) Modal.stack.splice(at, 1);
+      closing.remove();
+      if (window.Modal && !Modal.stack.length) document.getElementById('modal-mask')?.classList.add('hidden');
+    }
   }
 
   const IC_X = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
@@ -79,7 +88,7 @@ const Translate = (() => {
   const IC_CHECK = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.5l3.1 3.1 6.5-6.8"/></svg>';
 
   function showBox(initialSrc) {
-    closeBox();
+    closeBox(true);
     const initCfg = getConfig();
     const srcLangs = ['自动检测', ...LANGUAGES, ...(LANGUAGES.includes(initCfg.source) || initCfg.source === '自动检测' ? [] : [initCfg.source])];
     box = document.createElement('div');
@@ -138,15 +147,39 @@ const Translate = (() => {
       if (copyBtn) { copyBtn.classList.remove('copied'); copyBtn.textContent = '复制'; }
     }
     syncUtilityButtons();
+    currentBox._trDispose = () => { if (copyTimer) { clearTimeout(copyTimer); copyTimer = null; } };
+    currentBox.onModalCancel = () => closeBox();
+    // 即使被外部直接调用 Modal.hide() 关闭，也清理定时器、作废在途请求并按 app.js 规则还焦。
+    currentBox.onModalHide = () => {
+      currentBox._trDispose?.();
+      if (box === currentBox) { box = null; requestSerial++; }
+      if (!currentBox._trReplacing && currentBox.modalOrigin?.isConnected && !currentBox.modalOrigin.closest('.hidden,[hidden]')) {
+        const nextTop = window.Modal?.stack?.at?.(-1);
+        if (!nextTop || nextTop.contains(currentBox.modalOrigin)) {
+          try { currentBox.modalOrigin.focus({ preventScroll: true }); } catch {}
+        }
+      }
+    };
+    const clearResult = () => { dstEl.classList.remove('tr-pending', 'tr-error'); dstEl.textContent = ''; };
 
     async function doTranslate() {
       const src = srcEl.value.trim();
       if (!src) { MI.toast('请输入要翻译的文本', 'err'); srcEl.focus(); return; }
       const cfg = getConfig();
-      if(!cfg.baseUrl||!cfg.model){MI.toast('请先配置翻译服务','err');return;}
-      const target = cfg.target || '中文';
-      const ticket=++requestSerial;translated=false;button.disabled=true;
+      // 先作废在途请求再检查配置，避免切到未配完整的服务时被上一个服务的迟到响应覆盖。
+      const ticket = ++requestSerial;
+      translated = false;
       resetCopyFeedback();
+      if (!cfg.baseUrl || !cfg.model) {
+        button.disabled = false;
+        clearResult();
+        syncUtilityButtons();
+        MI.toast('请先配置翻译服务', 'err');
+        return;
+      }
+      const target = cfg.target || '中文';
+      button.disabled = true;
+      dstEl.classList.remove('tr-error');
       dstEl.classList.add('tr-pending');
       dstEl.textContent = '翻译中…';
       syncUtilityButtons();
@@ -164,8 +197,11 @@ const Translate = (() => {
       if(ticket!==requestSerial||box!==currentBox||!currentBox.isConnected)return;
       button.disabled=false;
       dstEl.classList.remove('tr-pending');
-      if (r?.error || !r?.text) MI.toast('翻译失败：' + (r?.error || '服务没有返回结果'), 'err');
-      else dstEl.textContent = r.text;
+      // 失败时把占位「翻译中…」换成明确的错误态，避免看起来像一直在请求。
+      if (r?.error || !r?.text) {
+        const message = '翻译失败：' + (r?.error || '服务没有返回结果');
+        dstEl.classList.add('tr-error'); dstEl.textContent = message; MI.toast(message, 'err');
+      } else dstEl.textContent = r.text;
       translated=!!(r&&!r.error&&r.text);
       syncUtilityButtons();
     }
@@ -173,7 +209,7 @@ const Translate = (() => {
     function copyResult() {
       const txt = dstEl.textContent || '';
       if (!translated || !txt.trim() || dstEl.classList.contains('tr-pending')) { MI.toast('还没有译文', 'err'); return; }
-      MI.copyText(txt);
+      Promise.resolve(MI.copyText(txt)).catch(() => {});
       resetCopyFeedback();
       if (copyIcBtn) { copyIcBtn.classList.add('copied'); copyIcBtn.innerHTML = IC_CHECK; }
       if (copyBtn) { copyBtn.classList.add('copied'); copyBtn.innerHTML = IC_CHECK + '<span>已复制</span>'; }
@@ -190,7 +226,7 @@ const Translate = (() => {
         requestSerial++; button.disabled = false; translated = false;
         resetCopyFeedback();
         srcEl.value = '';
-        dstEl.classList.remove('tr-pending'); dstEl.textContent = '';
+        clearResult();
         syncUtilityButtons();
         srcEl.focus();
       };
@@ -215,6 +251,7 @@ const Translate = (() => {
       if (srcEl.value.trim()) doTranslate();
     };
     box.querySelector('#tr-settings').onclick=()=>{
+      if(!window.Settings)return;
       const before=JSON.stringify(getConfig());
       // 设置覆盖在翻译上方，返回时更新实际选用的服务，原文和已完成的译文仍留在原弹窗。
       currentBox.style.display='none';
@@ -225,7 +262,7 @@ const Translate = (() => {
         service.innerHTML=getProfiles().map(p=>`<option value="${esc(p.id)}">${esc(p.name||p.model||'翻译服务')}</option>`).join('');service.value=cfg.id||'';
         targetEl.value=cfg.target;
         if(before!==JSON.stringify(cfg)){
-          requestSerial++;button.disabled=false;translated=false;resetCopyFeedback();dstEl.classList.remove('tr-pending');dstEl.textContent='';syncUtilityButtons();
+          requestSerial++;button.disabled=false;translated=false;resetCopyFeedback();clearResult();syncUtilityButtons();
           if(srcEl.value.trim())doTranslate();
         }
       });
@@ -233,18 +270,20 @@ const Translate = (() => {
     const changeLanguage=()=>{setLanguages(sourceEl.value,targetEl.value.trim());if(srcEl.value.trim())doTranslate();};
     sourceEl.onchange=changeLanguage;targetEl.onchange=changeLanguage;
     box.querySelector('#tr-provider').onchange=e=>{selectProfile(e.target.value);if(srcEl.value.trim())doTranslate();};
-    srcEl.addEventListener('input',()=>{requestSerial++;button.disabled=false;translated=false;resetCopyFeedback();dstEl.classList.remove('tr-pending');dstEl.textContent='';syncUtilityButtons();});
+    srcEl.addEventListener('input',()=>{requestSerial++;button.disabled=false;translated=false;resetCopyFeedback();clearResult();syncUtilityButtons();});
+    let composing = false;
+    box.addEventListener('compositionstart', () => { composing = true; });
+    box.addEventListener('compositionend', () => { composing = false; });
     box.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeBox(); }
+      if (composing || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!e.repeat) closeBox(); }
     });
     srcEl.addEventListener('keydown', (e) => {
       // 回车直接翻译（2026-11-03 用户要求），Ctrl+Enter 保留。
       // ⚠ 必须排除输入法组合态：中文输入时按回车是「上屏候选词」，
-      //   不排除的话打「你好」按回车就会直接触发翻译（isComposing / keyCode 229 是
-      //   Chromium 在组合态下的两种标记，两者都要判）。
+      //   不排除的话打「你好」按回车就会直接触发翻译（composing / isComposing / keyCode 229 均判）。
       // Shift+Enter 留给换行 —— 多行原文（尤其是粘贴的段落）需要它。
-      if (e.isComposing || e.keyCode === 229) return;
+      if (composing || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); doTranslate(); }
     });
 

@@ -22,7 +22,7 @@
           total += child.offsetHeight;
         }
       }
-      void window.aiApproval.resize(request.id, Math.max(120, Math.ceil(total))).catch(() => {});
+      void Promise.resolve().then(() => window.aiApproval.resize(request.id, Math.max(120, Math.ceil(total)))).catch(() => {});
     };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(send));
     else send();
@@ -30,8 +30,9 @@
   async function answer(approved, scope = 'once') {
     if (!request || settled) return; settled = true;
     document.querySelectorAll('button').forEach(b => b.disabled = true);
-    const result = await window.aiApproval.answer(request.id, approved, scope).catch(() => ({ ok: false }));
-    if (!result.ok) { settled = false; $('note').textContent = '确认已失效，请拒绝后重新申请'; $('close').disabled = false; $('reject').disabled = false; }
+    const result = await Promise.resolve().then(() => window.aiApproval.answer(request.id, approved, scope)).catch(() => ({ ok: false }));
+    // 主进程可能返回 undefined（通道断开/页面重载），不能在这里抛 TypeError 把窗口锁死在全禁用态。
+    if (!result?.ok) { settled = false; $('note').textContent = '确认已失效，请拒绝后重新申请'; $('close').disabled = false; $('reject').disabled = false; }
   }
   window.aiApproval.show(data => {
     if (request) return; request = data;
@@ -52,7 +53,7 @@
       $('accept').hidden = !data.review.canAllow;
       $('note').textContent = data.review.canAllow ? '批准仅作用于上方项目的当前会话。' : '请求缺少可完整核对的操作详情。';
       line(data.review.title);
-      for (const detail of data.review.details) line(detail);
+      for (const detail of data.review.details || []) line(detail);
     } else if (data.type === 'session') {
       $('title').textContent = '放行本次 AI 对话'; $('accept').textContent = '放行本次对话';
       $('note').textContent = '允许本次对话修改项目文件、执行命令。危险命令、清空文件和禁止项仍受保护；关闭面板、切项目或开始新对话时恢复。';
@@ -157,7 +158,7 @@
       $('title').textContent = data.danger ? '危险命令，请确认' : 'AI 请求执行命令'; $('accept').textContent = data.danger ? '仍然执行' : '运行一次';
       $('note').textContent = data.danger ? '这条命令可能是破坏性的，必须逐次批准。' : '在上方项目目录执行。';
       line(data.effect.command);
-      if (!data.danger) { $('always').hidden = false; $('always').textContent = '总是允许「' + data.call.args.command.trim().split(/\s+/)[0] + '」'; $('always').onclick = () => answer(true, 'command'); }
+      if (!data.danger) { $('always').hidden = false; $('always').textContent = '总是允许「' + String(data.call?.args?.command || data.effect.command || '').trim().split(/\s+/)[0] + '」'; $('always').onclick = () => answer(true, 'command'); }
     } else {
       $('title').textContent = data.effect.wipe ? '确认清空文件' : 'AI 请求修改文件'; $('accept').textContent = data.effect.wipe ? '确认清空' : '应用修改';
       $('note').textContent = data.effect.wipe ? '已有内容将被清空，这一步不提供永久授权。' : '批准仅对应本次正文与原文件版本。';
@@ -173,11 +174,20 @@
       if (!data.danger) { $('always').hidden = false; $('always').textContent = '本项目内都允许'; $('always').onclick = () => answer(true, 'project'); }
       $('fold').hidden = false;
     }
+    $('target').title = $('target').textContent || '';
     $('reject').focus();
     syncHeight();
   });
   $('accept').onclick = () => answer(true); $('reject').onclick = $('close').onclick = () => answer(false);
-  $('stop').onclick=()=>{if(request&&!settled){settled=true;window.aiApproval.stop(request.id).catch(()=>{});}};
+  $('stop').onclick=async()=>{
+    if(!request||settled)return;settled=true;$('stop').disabled=true;
+    const result=await Promise.resolve().then(()=>window.aiApproval.stop(request.id)).catch(()=>({ok:false}));
+    // 停止失败时必须解锁，否则 settled 卡死后拒绝/Esc 全部失效，确认窗只能等超时。
+    if(!result?.ok){settled=false;$('stop').disabled=false;$('note').textContent='停止任务失败，请重试或直接拒绝';}
+  };
   $('fold').onclick=()=>{const hidden=$('preview').hidden=!$('preview').hidden;$('fold').textContent=hidden?'展开 diff':'收起 diff';syncHeight();};
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); answer(false); } });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.repeat) return;
+    e.preventDefault(); answer(false);
+  });
 })();

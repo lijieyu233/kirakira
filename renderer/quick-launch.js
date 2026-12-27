@@ -249,7 +249,9 @@ const QuickLaunch = (() => {
     menu.classList.add('ql-ctx-menu');
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', '入口操作菜单');
+    let menuClosed = false;
     const closeMenu = () => {
+      menuClosed = true;
       menu.classList.add('hidden');
       menu.classList.remove('ql-ctx-menu');
       if (menu.__ctxCleanup === cleanupOwner) menu.__ctxCleanup = null;
@@ -257,13 +259,17 @@ const QuickLaunch = (() => {
       document.removeEventListener('keydown', onEsc, true);
     };
     const cleanupOwner = () => {
+      menuClosed = true;
       menu.classList.remove('ql-ctx-menu');
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onEsc, true);
     };
     menu.__ctxCleanup = cleanupOwner;
     const onOutside = ev => { if (!menu.contains(ev.target)) closeMenu(); };
-    const onEsc = ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeMenu(); } };
+    const onEsc = ev => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeMenu(); }
+    };
     const addItem = (label, fn, opts = {}) => {
       const btn = document.createElement('div');
       btn.className = 'ctx-item with-icon' + (opts.danger ? ' danger' : '');
@@ -289,8 +295,12 @@ const QuickLaunch = (() => {
     }
     if (e.type !== 'web' && api()?.reveal) {
       addItem('打开所在文件夹', async () => {
-        const r = await api().reveal(e.target);
-        if (!r?.ok) message(r?.error || '无法打开所在目录', true);
+        try {
+          const r = await api().reveal(e.target);
+          if (!r?.ok) message(r?.error || '无法打开所在目录', true);
+        } catch (err) {
+          message(err?.message || '无法打开所在目录', true);
+        }
       }, { icon: 'folder' });
     }
     addItem(e.type === 'web' ? '复制网址' : '复制目标路径', async () => {
@@ -319,7 +329,7 @@ const QuickLaunch = (() => {
     menu.style.left = Math.max(6, Math.min(x, window.innerWidth - mw - 8)) + 'px';
     menu.style.top = Math.max(6, Math.min(y, window.innerHeight - mh - 8)) + 'px';
     setTimeout(() => {
-      if (!menu.classList.contains('hidden')) {
+      if (!menuClosed && menu.__ctxCleanup === cleanupOwner && !menu.classList.contains('hidden')) {
         document.addEventListener('pointerdown', onOutside, true);
         document.addEventListener('keydown', onEsc, true);
       }
@@ -941,10 +951,16 @@ const QuickLaunch = (() => {
         return;
       }
       if (ev.key === 'Enter') { ev.preventDefault(); const e = (kbIdx >= 0 && list[kbIdx]) || list[0]; if (e) open(e.id); }
-      if (ev.key === 'Escape') { ev.preventDefault(); action('clear'); }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (moreOpen) { setMoreOpen(false); return; }
+        action('clear');
+      }
     };
     root.addEventListener('keydown', ev => {
-      if (ev.key === 'Escape' && moreOpen) { ev.preventDefault(); setMoreOpen(false); q('ql-more-btn')?.focus(); return; }
+      if (composing || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape' && moreOpen) { ev.preventDefault(); ev.stopPropagation(); setMoreOpen(false); q('ql-more-btn')?.focus(); return; }
       if (ev.key === '/' && !dialog && !blockedByModal() && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.target.matches('input,textarea,select')) {
         ev.preventDefault();
         q('ql-search').focus();

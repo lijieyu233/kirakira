@@ -236,6 +236,8 @@ body.style-tactical :is(
   background: var(--bg-selected);
   color: var(--text-bright);
 }
+/* 收起编辑区按钮与工具条激活态同步（单行保留 #btn-editor-collapse 契约） */
+body.style-tactical #btn-editor-collapse:is([aria-expanded="false"], .active) { border-radius: 2px; background: var(--bg-selected); color: var(--text-bright); }
 body.style-tactical.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active),
 body.style-tactical.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
   box-shadow: inset 4px 0 0 0 var(--accent), inset 0 1px 0 var(--tac-hi);
@@ -495,6 +497,8 @@ body.style-arcana.style-level-l1 :is(.proj-btn.active, #tool-strip .tool-btn.act
   background: var(--bg-selected);
   color: var(--accent);
 }
+/* 收起编辑区按钮与工具条激活态同步（单行保留 #btn-editor-collapse 契约；不挂菱形 ::after，避免顶栏小按钮拥挤） */
+body.style-arcana #btn-editor-collapse:is([aria-expanded="false"], .active) { border-radius: 2px; background: var(--bg-selected); color: var(--accent); box-shadow: inset 0 0 0 1px var(--arc-gold-soft); }
 body.style-arcana .tab.active {
   color: var(--text-bright);
   box-shadow: inset 0 -2px 0 0 var(--arc-gold);
@@ -704,6 +708,8 @@ body.style-phantom :is(
   color: var(--accent);
   border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
 }
+/* 收起编辑区按钮与工具条激活态同步（单行保留 #btn-editor-collapse 契约） */
+body.style-phantom #btn-editor-collapse:is([aria-expanded="false"], .active) { border-radius: 2px; background: var(--bg-selected); color: var(--accent); }
 body.style-phantom.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active),
 body.style-phantom.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
   box-shadow: 2px 2px 0 color-mix(in srgb, var(--accent) 46%, transparent);

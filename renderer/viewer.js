@@ -955,8 +955,11 @@ const Viewer = (() => {
       if(!detached)updateTabStateDom(tab);if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
     }
     if(tab.reader||window.Reader?.archive(tab.path)){
+      const readPath = tab.path, generation = tab.pathGeneration || 0;
       tab.reader=true;tab.binary=true;tab.content='';tab.mode='reader';
       try{await Reader.load(tab);}catch(e){tab.error=e.message;}
+      if (!detached && !tabs.includes(tab)) return;
+      if (tab.path !== readPath || (tab.pathGeneration || 0) !== generation) return;
       if(!detached)updateTabStateDom(tab);if(tab===currentTab())renderView();else renderVisibleTab(tab);return;
     }
     // 图片 / 音视频 / Office 新格式：二进制无需读取文本，直接走预览渲染器
@@ -2659,6 +2662,7 @@ const Viewer = (() => {
       viewer.prepend(loading);return;
     }
     // 切换视图前保存 CM 编辑器状态（撤销历史/光标）
+    clearTimeout(cmOutlineTimer);
     if (cmApi) {
       rememberPaneEditor();
       cmApi.destroy();
@@ -2779,7 +2783,7 @@ const Viewer = (() => {
       let previewPane = null;
       let mdRefreshTimer = null;
       const refreshPreview = () => {
-        if (!previewPane) return;
+        if (!previewPane || !previewPane.isConnected) return;
         const fn = MI.renderFor({ path: tab.path, name: tab.name, ext: extOf(tab.name) });
         previewPane.innerHTML = '';
         const node = fn ? fn({ path: tab.path, name: tab.name, ext: extOf(tab.name), content: ta.value }) : null;
@@ -2845,8 +2849,14 @@ const Viewer = (() => {
           const savedRatio = parseFloat(localStorage.getItem('myide-md-split'));
           if (savedRatio >= 0.2 && savedRatio <= 0.8) wrap.style.flex = '0 0 ' + (savedRatio * 100) + '%';
         } catch {}
+        let splitDragCtrl = null;
         divider.addEventListener('mousedown', (e) => {
+          if (e.button !== 0 || window.Modal?.stack?.length) return;
           e.preventDefault();
+          splitDragCtrl?.abort();
+          splitDragCtrl = new AbortController();
+          const signal = splitDragCtrl.signal;
+          const originalFlex = wrap.style.flex;
           divider.classList.add('dragging');
           const overlay = document.createElement('div');
           overlay.className = 'editor-pane-drag-overlay';
@@ -2854,20 +2864,29 @@ const Viewer = (() => {
           document.body.appendChild(overlay);
           const rect = split.getBoundingClientRect();
           const apply = (x) => {
+            if (!rect.width) return;
             const ratio = Math.min(0.8, Math.max(0.2, (x - rect.left) / rect.width));
             wrap.style.flex = '0 0 ' + (ratio * 100) + '%';
           };
-          const onMove = (ev) => apply(ev.clientX);
-          const onUp = () => {
+          const stop = (cancel) => {
+            splitDragCtrl?.abort();
+            splitDragCtrl = null;
             overlay.remove();
             divider.classList.remove('dragging');
-            document.removeEventListener('mousemove', onMove);
-            document.removeEventListener('mouseup', onUp);
+            if (cancel) { wrap.style.flex = originalFlex; return; }
             const m = /^([\d.]+)%$/.exec(wrap.style.flexBasis || wrap.style.flex || '');
             if (m) { try { localStorage.setItem('myide-md-split', String(parseFloat(m[1]) / 100)); } catch {} }
           };
-          document.addEventListener('mousemove', onMove);
-          document.addEventListener('mouseup', onUp);
+          signal.addEventListener('abort', () => { overlay.remove(); divider.classList.remove('dragging'); }, { once: true });
+          document.addEventListener('mousemove', (ev) => {
+            if (!split.isConnected) { stop(true); return; }
+            apply(ev.clientX);
+          }, { signal });
+          document.addEventListener('mouseup', () => stop(false), { signal, once: true });
+          window.addEventListener('blur', () => stop(true), { signal, once: true });
+          window.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Escape') { ev.preventDefault(); stop(true); }
+          }, { signal, capture: true });
         });
         split.appendChild(wrap);
         split.appendChild(divider);
@@ -2886,11 +2905,18 @@ const Viewer = (() => {
         viewer.appendChild(split);
         refreshPreview();
         const navCtrl = mountMdHeadingNav(previewWrap, tab, { scroller: previewPane, getContent: () => ta.value });
+        let splitNavTimer = null;
         if (navCtrl) {
-          let splitNavTimer = null;
           ta.addEventListener('input', () => { clearTimeout(splitNavTimer); splitNavTimer = setTimeout(() => navCtrl.sync(), 220); });
-          split.previewDispose = () => { clearTimeout(splitNavTimer); navCtrl.dispose(); };
         }
+        split.previewDispose = () => {
+          splitDragCtrl?.abort();
+          splitDragCtrl = null;
+          clearTimeout(mdRefreshTimer);
+          clearTimeout(previewScrollTimer);
+          clearTimeout(splitNavTimer);
+          navCtrl?.dispose();
+        };
       } else {
         viewer.appendChild(wrap);
       }
@@ -3271,33 +3297,53 @@ const Viewer = (() => {
     const rp = String(root).replace(/\\/g, '/');
     if (fp.toLowerCase().indexOf(rp.toLowerCase() + '/') !== 0) { MI.toast('文件不在当前项目内', 'err'); return; }
     const rel = fp.slice(rp.length + 1);
-    const r = await window.myIDE.git.blame(root, rel);
-    if (r.error) { MI.toast(r.error, 'err'); return; }
+    const group = activePane, epoch = viewGeneration, targetApi = cmApi;
+    let r;
+    try { r = await window.myIDE.git.blame(root, rel); }
+    catch (err) { MI.toast('读取 Blame 失败: ' + String((err && err.message) || err), 'err'); return; }
+    // 异步返回前用户可能已切标签、切分屏、切项目或重建编辑器：旧文件 blame 绝不能贴到新编辑器上
+    if (activePane !== group || viewGeneration !== epoch || currentTab() !== tab || cmApi !== targetApi || !targetApi.view?.dom?.isConnected) return;
+    if (!r || r.error) { MI.toast((r && r.error) || '读取 Blame 失败', 'err'); return; }
     blameOn = true;
-    cmApi.setBlame(r.lines);
+    targetApi.setBlame(r.lines);
   }
   function closeBlame() { blameOn = false; if (cmApi && cmApi.setBlame) cmApi.setBlame(null); }
 
-  // 编辑器右键菜单（代码编辑区）：Blame 注解 / 文件历史
+  // 编辑器右键菜单（代码编辑区）：Blame 注解 / 文件历史 / AI 动作（1.4px 线性 SVG，不用 emoji）
+  const ED_SVG = (d) => '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">' + d + '</svg>';
+  const ED_IC = {
+    close: ED_SVG('<path d="M4 4l8 8M12 4l-8 8"/>'),
+    blame: ED_SVG('<circle cx="4.5" cy="4.2" r="1.5"/><circle cx="4.5" cy="11.8" r="1.5"/><circle cx="11.5" cy="7.2" r="1.5"/><path d="M4.5 5.7v4.6M6 11.5h2.2a3.3 3.3 0 0 0 3.3-2.8"/>'),
+    history: ED_SVG('<circle cx="8" cy="8" r="5.4"/><path d="M8 4.8V8l2.4 1.5"/>'),
+    explain: ED_SVG('<path d="M8 2.2l1.2 3.3L12.5 6.7l-3.3 1.2L8 11.2l-1.2-3.3-3.3-1.2 3.3-1.2z"/><path d="M12.3 10.6l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6z"/>'),
+    fix: ED_SVG('<path d="M11.6 2.8l1.6 1.6-7.4 7.4-2.4.8.8-2.4z"/><path d="M10.1 4.3l1.6 1.6"/>'),
+    improve: ED_SVG('<path d="M10.8 2.8a3.2 3.2 0 0 0-3.9 4.3L3.1 10.9a1.4 1.4 0 1 0 2 2l3.8-3.8a3.2 3.2 0 0 0 4.3-3.9l-1.9 1.9-2.4-2.4z"/>'),
+    doc: ED_SVG('<path d="M4 2.4h5.4L12.6 5.6V13.6H4z"/><path d="M9.4 2.4v3.2h3.2M6 8.2h4.2M6 10.6h3"/>'),
+  };
   function showEditorMenu(x, y) {
     const menu = document.getElementById('ctx-menu');
     window.App?.resetCtxMenu?.();
     menu.innerHTML = '';
-    const mk = (label, fn) => {
+    const mk = (label, fn, icon) => {
       const d = document.createElement('div');
-      d.className = 'ctx-item';
-      d.textContent = label;
+      d.className = 'ctx-item with-icon';
+      const ic = document.createElement('span');
+      ic.className = 'ctx-item-ic';
+      ic.innerHTML = icon;
+      const text = document.createElement('span');
+      text.textContent = label;
+      d.append(ic, text);
       d.onclick = () => { menu.classList.add('hidden'); fn(); };
       menu.appendChild(d);
     };
-    mk(blameOn ? '✕ 关闭 Blame 注解' : '⑂ Git Blame 注解', () => toggleBlame());
-    mk('🕘 显示文件历史', () => { if (window.GitLog) return Shortcuts.execute('file-history'); });
+    mk(blameOn ? '关闭 Blame 注解' : 'Git Blame 注解', () => toggleBlame(), blameOn ? ED_IC.close : ED_IC.blame);
+    mk('显示文件历史', () => { if (window.GitLog) return Shortcuts.execute('file-history'); }, ED_IC.history);
     // 交给 AI：内容整理最顺手的入口 —— 选中一段右键就够，不用去面板里描述「哪一段」
     if (window.AiPanel && AiPanel.fromEditor) {
-      mk('✨ 用 AI 解释选中内容', () => AiPanel.fromEditor('explain'));
-      mk('✏️ 用 AI 修正选中内容', () => AiPanel.fromEditor('fix'));
-      mk('🔧 用 AI 改进选中内容', () => AiPanel.fromEditor('improve'));
-      mk('📄 用 AI 整理这个文件', () => AiPanel.fromEditor('doc'));
+      mk('用 AI 解释选中内容', () => AiPanel.fromEditor('explain'), ED_IC.explain);
+      mk('用 AI 修正选中内容', () => AiPanel.fromEditor('fix'), ED_IC.fix);
+      mk('用 AI 改进选中内容', () => AiPanel.fromEditor('improve'), ED_IC.improve);
+      mk('用 AI 整理这个文件', () => AiPanel.fromEditor('doc'), ED_IC.doc);
     }
     menu.classList.remove('hidden');
     const mw = menu.offsetWidth || 200, mh = menu.offsetHeight || 180;

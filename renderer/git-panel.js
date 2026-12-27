@@ -152,12 +152,14 @@ const GitPanel = (() => {
     return { active, lists };
   }
   async function loadCls() {
-    const f = CL_FILE(root);
+    const operationRoot = root, epoch = rootGeneration;
+    const f = CL_FILE(operationRoot);
     if (!f) { cls = { active: 'default', lists: [] }; return; }
     let raw = null;
     try { raw = await readConfig(f); } catch {}
     if (typeof document === 'undefined' || !document) return;
-    if (!raw) { try { raw = JSON.parse(localStorage.getItem(CL_LSKEY(root)) || 'null'); } catch {} }
+    if (root !== operationRoot || rootGeneration !== epoch) return;
+    if (!raw) { try { raw = JSON.parse(localStorage.getItem(CL_LSKEY(operationRoot)) || 'null'); } catch {} }
     cls = clNormalize(raw);
     render();
   }
@@ -2279,25 +2281,37 @@ const GitPanel = (() => {
   }
 
   async function doContinue() {
-    const r = await gitSafe('continueOp', root);
+    const operationRoot = root, epoch = rootGeneration;
+    if (!operationRoot) return;
+    const r = await gitSafe('continueOp', operationRoot);
+    if (root !== operationRoot || rootGeneration !== epoch) return;
     if (!r || !r.ok) { MI.toast((r && r.error) || '继续失败', 'err'); return; }
     await refresh();
   }
   async function doSkip() {
-    const r = await gitSafe('skipOp', root);
+    const operationRoot = root, epoch = rootGeneration;
+    if (!operationRoot) return;
+    const r = await gitSafe('skipOp', operationRoot);
+    if (root !== operationRoot || rootGeneration !== epoch) return;
     if (!r || !r.ok) { MI.toast((r && r.error) || '跳过失败', 'err'); return; }
     await refresh();
   }
   async function doAbort() {
+    const operationRoot = root, epoch = rootGeneration;
+    if (!operationRoot) return;
     const yes = await Modal.confirm('终止该操作', '会放弃这次操作的所有改动，回到开始之前的状态。确定吗？');
-    if (!yes) return;
-    const r = await gitSafe('abortOp', root);
+    if (!yes || root !== operationRoot || rootGeneration !== epoch) return;
+    const r = await gitSafe('abortOp', operationRoot);
+    if (root !== operationRoot || rootGeneration !== epoch) return;
     if (!r || !r.ok) { MI.toast((r && r.error) || '终止失败', 'err'); return; }
     await refresh();
   }
 
   async function reloadConflicts() {
-    const r = await gitSafe('conflicts', root);
+    const operationRoot = root, epoch = rootGeneration;
+    if (!operationRoot) return;
+    const r = await gitSafe('conflicts', operationRoot);
+    if (root !== operationRoot || rootGeneration !== epoch) return;
     conflictFiles = (r && Array.isArray(r.files)) ? r.files : [];
   }
 
@@ -2463,11 +2477,13 @@ const GitPanel = (() => {
   }
   let preCfg = pcNormalize(null);
   async function loadPreCfg() {
-    const f = PC_FILE(root);
+    const operationRoot = root, epoch = rootGeneration;
+    const f = PC_FILE(operationRoot);
     if (!f) { preCfg = pcNormalize(null); return; }
     let raw = null;
     try { raw = await readConfig(f); } catch {}
-    if (!raw) { try { raw = JSON.parse(localStorage.getItem(PC_LSKEY(root)) || 'null'); } catch {} }
+    if (root !== operationRoot || rootGeneration !== epoch) return;
+    if (!raw) { try { raw = JSON.parse(localStorage.getItem(PC_LSKEY(operationRoot)) || 'null'); } catch {} }
     preCfg = pcNormalize(raw);
   }
   function savePreCfg() {
@@ -2480,7 +2496,9 @@ const GitPanel = (() => {
   // 作者覆盖：只对「这一次提交」生效，**不写回 git config**（PyCharm 的 Author 下拉同语义）
   let authorOverride = null;   // { name, email }
   async function openAuthorDialog() {
-    const cur = await gitSafe('getUserConfig', root);
+    const operationRoot = root, epoch = rootGeneration;
+    const cur = await gitSafe('getUserConfig', operationRoot);
+    if (root !== operationRoot || rootGeneration !== epoch) return;
     const u = (cur && cur.config) || (cur && cur.user) || cur || {};
     const name0 = (authorOverride && authorOverride.name) || u.name || '';
     const mail0 = (authorOverride && authorOverride.email) || u.email || '';
@@ -2507,11 +2525,13 @@ const GitPanel = (() => {
     box.querySelector('#au-x').onclick = () => Modal.hide();
     box.querySelector('#au-no').onclick = () => Modal.hide();
     box.querySelector('#au-reset').onclick = () => {
+      if (root !== operationRoot || rootGeneration !== epoch) { Modal.hide(); return; }
       authorOverride = null;
       Modal.hide();
       updateAuthorBtn();
     };
     box.querySelector('#au-yes').onclick = () => {
+      if (root !== operationRoot || rootGeneration !== epoch) { Modal.hide(); return; }
       const n = box.querySelector('#au-name').value.trim();
       const e2 = box.querySelector('#au-email').value.trim();
       if (!n || !e2) { MI.toast('姓名与邮箱都要填', 'err'); return; }
@@ -2578,7 +2598,9 @@ const GitPanel = (() => {
 
   // 提交前配置弹窗（勾选项 + 命令列表）
   async function openPrecheckDialog() {
+    const operationRoot = root, epoch = rootGeneration;
     await loadPreCfg();
+    if (root !== operationRoot || rootGeneration !== epoch) return;
     const box = document.createElement('div');
     box.id = 'pc-box';
     const row = (id, label, title) => '<label class="m-check pc-row" title="' + esc(title) + '"><input type="checkbox" id="' + id + '"><span>' + esc(label) + '</span></label>';
@@ -2667,6 +2689,7 @@ const GitPanel = (() => {
     q('#pc-x').onclick = () => Modal.hide();
     q('#pc-no').onclick = () => Modal.hide();
     q('#pc-yes').onclick = () => {
+      if (root !== operationRoot || rootGeneration !== epoch) { Modal.hide(); return; }
       preCfg = pcNormalize({
         enabled: q('#pc-enabled').checked,
         runHooks: q('#pc-hooks').checked,
@@ -2931,25 +2954,32 @@ const GitPanel = (() => {
     head.title = sec.readonly ? (ro ? ro.title : sec.title) : '点击标题收起 / 展开此节';
     // 非活动变更列表的分节头：右键 = 设为活动列表 / 整节移回 Default
     if (sec.cl) {
+      const secRoot = root, secEpoch = rootGeneration;
       head.oncontextmenu = (e) => {
         e.preventDefault();
         e.stopPropagation();
         const menu = document.getElementById('ctx-menu');
+        window.App?.resetCtxMenu?.();
         menu.innerHTML = '';
-        const mk = (label, fn, danger) => {
+        const mk = (label, fn, icon) => {
           const d = document.createElement('div');
-          d.className = 'ctx-item' + (danger ? ' danger' : '');
-          d.textContent = label;
-          d.onclick = () => { menu.classList.add('hidden'); fn(); };
+          d.className = 'ctx-item with-icon';
+          const ic = document.createElement('span');
+          ic.className = 'ctx-item-ic';
+          ic.innerHTML = icon;
+          const text = document.createElement('span');
+          text.textContent = label;
+          d.append(ic, text);
+          d.onclick = () => { menu.classList.add('hidden'); if (root === secRoot && rootGeneration === secEpoch) fn(); };
           menu.appendChild(d);
         };
-        mk('✓ 设为活动列表', () => clSetActive(sec.cl));
-        mk('↩ 全部移回 Default', () => {
+        mk('设为活动列表', () => clSetActive(sec.cl), CTX_IC.check);
+        mk('全部移回 Default', () => {
           const t = cls.lists.find((l) => l.id === sec.cl);
           if (t) { const ps = sec.items.map((c) => clPath(c.file)); t.files = t.files.filter((x) => ps.indexOf(x) < 0); }
           saveCls();
           render();
-        });
+        }, CTX_IC.revert);
         menu.classList.remove('hidden');
         const mw = menu.offsetWidth, mh = menu.offsetHeight;
         menu.style.left = Math.min(e.clientX, window.innerWidth - mw - 8) + 'px';
@@ -3459,56 +3489,88 @@ const GitPanel = (() => {
   //   以前文件行少一个 caret 占位、又没有徽章占位，结果**子文件的复选框和父目录的复选框在同一列**，
   //   层级完全看不出来（用户截图："文件和文件夹缩进一样"）。
   // ⚡ 文件列表统一事件委托：3500+ 变更文件不再每行分配 5 个事件闭包
+  // 右键菜单图标统一 1.4px 线性 SVG（不用原生 emoji）
+  const CTX_SVG = (d) => '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">' + d + '</svg>';
+  const CTX_IC = {
+    diff: CTX_SVG('<circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4 13.8 13.8"/>'),
+    open: CTX_SVG('<path d="M2.2 4.4A1.2 1.2 0 0 1 3.4 3.2h3.2l1.4 1.6h4.6a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2z"/>'),
+    copy: CTX_SVG('<rect x="5.4" y="2.6" width="8" height="9.4" rx="1.2"/><path d="M10.6 12.2v1.2H3.4a1 1 0 0 1-1-1V5.6h1.2"/>'),
+    history: CTX_SVG('<circle cx="8" cy="8" r="5.4"/><path d="M8 4.8V8l2.4 1.5"/>'),
+    folder: CTX_SVG('<path d="M2.2 4.2A1.2 1.2 0 0 1 3.4 3h3l1.3 1.5h4.9A1.2 1.2 0 0 1 13.8 5.7v6.1A1.2 1.2 0 0 1 12.6 13H3.4a1.2 1.2 0 0 1-1.2-1.2z"/>'),
+    check: CTX_SVG('<path d="M3.2 8.4 6.4 11.6 12.8 4.6"/>'),
+    ignore: CTX_SVG('<circle cx="8" cy="8" r="5.4"/><path d="M4.2 4.2l7.6 7.6"/>'),
+    shelve: CTX_SVG('<rect x="2.4" y="3" width="11.2" height="10" rx="1.2"/><path d="M2.4 8h3.4l1 1.4h2.4l1-1.4h3.4"/>'),
+    del: CTX_SVG('<path d="M3.2 4.6h9.6M6.2 4.6V3.2h3.6v1.4M4.8 4.6l.6 8.2h5.2l.6-8.2"/>'),
+    revert: CTX_SVG('<path d="M5.6 4.2 2.8 7l2.8 2.8"/><path d="M3 7h6.4a3.6 3.6 0 0 1 0 7.2H7"/>'),
+  };
   function showFileCtxMenu(e, f, meta) {
     const { c, ro, isIgnoredRow, isUntracked, operationRoot, epoch } = meta;
-    const valid = () => root === operationRoot && rootGeneration === epoch && f.isConnected && allowMutation();
+    const sameProject = () => root === operationRoot && rootGeneration === epoch;
+    const valid = () => sameProject() && f.isConnected && allowMutation();
     e.preventDefault();
     e.stopPropagation();
     const menu = document.getElementById('ctx-menu');
+    window.App?.resetCtxMenu?.();
     menu.innerHTML = '';
-    const mk = (label, fn, danger) => {
+    const mk = (label, fn, danger, icon) => {
       const d = document.createElement('div');
-      d.className = 'ctx-item' + (danger ? ' danger' : '');
-      d.textContent = label;
+      d.className = 'ctx-item' + (danger ? ' danger' : '') + (icon ? ' with-icon' : '');
+      if (icon) {
+        const ic = document.createElement('span');
+        ic.className = 'ctx-item-ic';
+        ic.innerHTML = icon;
+        const text = document.createElement('span');
+        text.textContent = label;
+        d.append(ic, text);
+      } else {
+        d.textContent = label;
+      }
       d.onclick = () => { menu.classList.add('hidden'); fn(); };
       menu.appendChild(d);
     };
-    mk('🔍 查看差异', () => {
+    const fullPath = operationRoot ? operationRoot + (operationRoot.includes('\\') ? '\\' : '/') + c.file : '';
+    mk('查看差异', () => {
+      if (!sameProject()) return;
       if (filesEl) filesEl.querySelectorAll('.git-file.sel').forEach((x) => x.classList.remove('sel'));
       f.classList.add('sel');
       showFileDiff(c);
-    });
-    if (c.status !== 'deleted' && c.status !== '*deleted') mk('📂 打开文件', () => {
+    }, false, CTX_IC.diff);
+    if (c.status !== 'deleted' && c.status !== '*deleted') mk('打开文件', () => {
       cancelDiff();
-      if (root) Viewer.openFile(root + (root.includes('\\') ? '\\' : '/') + c.file);
-    });
-    mk('📋 复制完整路径', () => {
-      if (root) MI.copyText(root + (root.includes('\\') ? '\\' : '/') + c.file);
-    });
-    mk('🕘 显示历史', () => { if (window.GitLog && GitLog.showFileHistory) GitLog.showFileHistory(root + (root.includes('\\') ? '\\' : '/') + c.file); });
-    if (!isIgnoredRow && !ro) mk('📁 移入变更列表…（当前：' + clNameOf(clListOf(c.file)) + '）', () => openChangelistDialog(c.file));
+      if (fullPath) Viewer.openFile(fullPath);
+    }, false, CTX_IC.open);
+    mk('复制完整路径', () => {
+      if (fullPath) MI.copyText(fullPath);
+    }, false, CTX_IC.copy);
+    mk('显示历史', () => { if (fullPath && window.GitLog && GitLog.showFileHistory) GitLog.showFileHistory(fullPath); }, false, CTX_IC.history);
+    if (!isIgnoredRow && !ro) mk('移入变更列表…（当前：' + clNameOf(clListOf(c.file)) + '）', () => { if (sameProject()) openChangelistDialog(c.file); }, false, CTX_IC.folder);
     if (isIgnoredRow) {
-      mk('✅ 不再忽略（从 .gitignore 移除）', async () => {
-        const r = await gitSafe('removeFromGitignore', root, c.file);
-        if (r.ok) { invalidateIgnored(); refresh(); }
-        else MI.toast('移除失败: ' + r.error, 'err');
-      });
+      mk('不再忽略（从 .gitignore 移除）', async () => {
+        if (!sameProject()) return;
+        const r = await gitSafe('removeFromGitignore', operationRoot, c.file);
+        if (!sameProject()) return;
+        if (r && r.ok) { invalidateIgnored(); refresh(); }
+        else MI.toast('移除失败: ' + ((r && r.error) || '未返回结果'), 'err');
+      }, false, CTX_IC.check);
     } else if (!ro) {
-      mk('🚫 添加到 .gitignore', async () => {
-        const r = await gitSafe('addToGitignore', root, c.file);
-        if (r.ok) { invalidateIgnored(); refresh(); }
-        else MI.toast('添加失败: ' + r.error, 'err');
-      });
+      mk('添加到 .gitignore', async () => {
+        if (!valid()) return;
+        const r = await gitSafe('addToGitignore', operationRoot, c.file);
+        if (!sameProject()) return;
+        if (r && r.ok) { invalidateIgnored(); refresh(); }
+        else MI.toast('添加失败: ' + ((r && r.error) || '未返回结果'), 'err');
+      }, false, CTX_IC.ignore);
     }
-    if (!isIgnoredRow && !ro) mk('🗄 搁置此更改（Shelve）', () => openShelveDialog(c.file));
-    if (!isIgnoredRow && !ro) mk(isUntracked ? '🗑 删除文件' : '↺ 回滚（放弃修改）', async () => {
+    if (!isIgnoredRow && !ro) mk('搁置此更改（Shelve）', () => { if (sameProject()) openShelveDialog(c.file); }, false, CTX_IC.shelve);
+    if (!isIgnoredRow && !ro) mk(isUntracked ? '删除文件' : '回滚（放弃修改）', async () => {
       const tip = isUntracked ? `确定删除未版本控制文件「${c.file}」吗？` : `确定放弃「${c.file}」的所有修改吗？此操作不可恢复。`;
       const yes = await Modal.confirm(isUntracked ? '删除文件' : '放弃修改', tip);
       if (!yes || !valid()) return;
-      const r = await window.myIDE.git.discard(operationRoot, c.file);
-      if (r.ok) refresh();
-      else MI.toast('操作失败: ' + r.error, 'err');
-    }, true);
+      const r = await gitSafe('discard', operationRoot, c.file);
+      if (!sameProject()) return;
+      if (r && r.ok) refresh();
+      else MI.toast('操作失败: ' + ((r && r.error) || '未返回结果'), 'err');
+    }, true, isUntracked ? CTX_IC.del : CTX_IC.revert);
     menu.classList.remove('hidden');
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
     menu.style.left = Math.min(e.clientX, window.innerWidth - mw - 8) + 'px';
@@ -3532,9 +3594,10 @@ const GitPanel = (() => {
         const tip = isUntracked ? `确定删除未版本控制文件「${c.file}」吗？` : `确定放弃「${c.file}」的所有修改吗？此操作不可恢复。`;
         const yes = await Modal.confirm(isUntracked ? '删除文件' : '放弃修改', tip);
         if (!yes || !valid()) return;
-        const r = await window.myIDE.git.discard(operationRoot, c.file);
-        if (r.ok) refresh();
-        else MI.toast('操作失败: ' + r.error, 'err');
+        const r = await gitSafe('discard', operationRoot, c.file);
+        if (root !== operationRoot || rootGeneration !== epoch) return;
+        if (r && r.ok) refresh();
+        else MI.toast('操作失败: ' + ((r && r.error) || '未返回结果'), 'err');
         return;
       }
       if (e.target.type === 'checkbox') return;
@@ -3956,23 +4019,28 @@ const GitPanel = (() => {
       Modal.hide();
       clMoveTo(file, id);
     };
-    ni.addEventListener('keydown', (e) => { if (e.key === 'Enter') box.querySelector('#cl-new-btn').click(); });
+    ni.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) box.querySelector('#cl-new-btn').click(); });
     setTimeout(() => { try { ni.focus(); } catch {} }, 0);
   }
 
   // ---------- 分支切换弹窗 ----------
   async function openBranchDialog() {
     if (!root) return;
-    const r = await window.myIDE.git.branches(root);
-    if (r.error) { MI.toast(r.error, 'err'); return; }
+    const operationRoot = root, epoch = rootGeneration;
+    const sameProject = () => root === operationRoot && rootGeneration === epoch;
+    const r = await gitSafe('branches', operationRoot);
+    if (!sameProject()) return;
+    if (!r || r.error) { MI.toast((r && r.error) || '读取分支失败', 'err'); return; }
     // merge / rebase / 删除 / 改名 都要本机 git（isomorphic 没有）→ 没有就少给几项，而不是点了报错
     const bi = await gitSafe('backendInfo', false);
+    if (!sameProject()) return;
     const canOps = !!(bi && bi.caps && bi.caps.merge && bi.caps.rebase);
     const afterSwitch = () => { if (window.GitLog && GitLog.isOpen()) GitLog.refresh(); };
     const box = document.createElement('div');
     box.id = 'br-box';
     box.className = 'git-branch-dialog';
     Modal.show(box);
+    const branches = Array.isArray(r.branches) ? r.branches : [];
     box.innerHTML = `
       <div class="m-head"><span class="br-head-title"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.2" cy="12" r="1.7"/><circle cx="4.2" cy="4" r="1.7"/><circle cx="11.8" cy="7" r="1.7"/><path d="M4.2 5.7v4.6M5.9 12h2.5a3.4 3.4 0 0 0 3.4-3.4v-.1"/></svg>分支与标签</span> ${closeBtn('br-x')}</div>
       <div class="br-new">
@@ -3981,7 +4049,7 @@ const GitPanel = (() => {
       </div>
       <div class="m-body br-body">
         <div class="br-sec">
-          <div class="br-sec-head"><span>本地分支</span><span class="br-sec-count">${r.branches.length}</span></div>
+          <div class="br-sec-head"><span>本地分支</span><span class="br-sec-count">${branches.length}</span></div>
           <div id="br-list" class="br-sec-list"></div>
         </div>
         <div id="br-remotes" class="br-sec"></div>
@@ -3991,25 +4059,28 @@ const GitPanel = (() => {
     const newInput = document.getElementById('br-new-input');
     const newBtn = document.getElementById('br-new-btn');
     newBtn.onclick = async () => {
+      if (!sameProject()) { Modal.hide(); return; }
       const name = newInput.value.trim();
       if (!name) { MI.toast('请输入分支名', 'err'); return; }
-      const cr = await window.myIDE.git.createBranch(root, name);
-      if (cr.ok) {
+      const cr = await gitSafe('createBranch', operationRoot, name);
+      if (!sameProject()) return;
+      if (cr && cr.ok) {
         Modal.hide();
         refresh();
         afterSwitch();
       } else {
-        MI.toast('创建失败: ' + cr.error, 'err');
+        MI.toast('创建失败: ' + ((cr && cr.error) || '未返回结果'), 'err');
       }
     };
-    newInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') newBtn.click(); });
+    newInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) newBtn.click(); });
     const list = document.getElementById('br-list');
     // 标签区（点击 checkout 到该标签，detached HEAD）
     const tagsBox = document.getElementById('br-tags');
-    const tr = await window.myIDE.git.listTags(root);
+    const tr = await gitSafe('listTags', operationRoot);
+    if (!sameProject() || !box.isConnected) return;
     if (tagsBox) {
       tagsBox.innerHTML = '';
-      const tagCount = tr.tags ? tr.tags.length : 0;
+      const tagCount = tr && tr.tags ? tr.tags.length : 0;
       const tHead = document.createElement('div');
       tHead.className = 'br-sec-head';
       tHead.innerHTML = '<span>标签</span>' + (tagCount ? '<span class="br-sec-count">' + tagCount + '</span>' : '');
@@ -4025,17 +4096,19 @@ const GitPanel = (() => {
         for (const t of tr.tags.slice(0, 50)) {
           const row = document.createElement('div');
           row.className = 'br-item';
-          row.innerHTML = `<span class="br-cur br-ic-tag">${IC.tag}</span><span class="rm-name">${esc(t.name)}</span>` +
+          row.innerHTML = `<span class="br-cur br-ic-tag">${IC.tag}</span><span class="rm-name" title="${esc(t.name)}">${esc(t.name)}</span>` +
             `<span class="rm-url" title="${esc(t.message || '')}">${esc(t.message || '')}</span><span class="gl-date br-date">${fmtDate(t.timestamp)}</span>`;
           row.title = '点击检出（detached）：' + t.name;
           row.onclick = async () => {
-            const cr = await window.myIDE.git.checkout(root, t.name);
-            if (cr.ok) {
+            if (!sameProject()) { Modal.hide(); return; }
+            const cr = await gitSafe('checkout', operationRoot, t.name);
+            if (!sameProject()) return;
+            if (cr && cr.ok) {
               Modal.hide();
               refresh();
               afterSwitch();
             } else {
-              MI.toast('检出失败: ' + cr.error, 'err');
+              MI.toast('检出失败: ' + ((cr && cr.error) || '未返回结果'), 'err');
             }
           };
           tList.appendChild(row);
@@ -4059,7 +4132,7 @@ const GitPanel = (() => {
         up.innerHTML = '<span class="br-cur br-ic-up"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5a3.2 3.2 0 0 0 4.5 0l1.8-1.8a3.2 3.2 0 0 0-4.5-4.5L7.2 4.3"/><path d="M9.5 6.5a3.2 3.2 0 0 0-4.5 0L3.2 8.3a3.2 3.2 0 0 0 4.5 4.5l1.1-1.1"/></svg></span>'
           + '<span class="rm-name br-up-text"><span>当前分支跟踪</span><code class="br-up-pill"></code></span>';
         up.querySelector('.br-up-pill').textContent = r.upstream;
-        up.title = 'pull / push 的默认去向';
+        up.title = 'pull / push 的默认去向：' + r.upstream;
         const un = document.createElement('button');
         un.type = 'button';
         un.className = 'br-more br-untrack';
@@ -4067,7 +4140,9 @@ const GitPanel = (() => {
         un.title = '解除当前分支的 upstream 跟踪';
         un.onclick = async (e) => {
           e.stopPropagation();
-          const cr = await gitSafe('unsetUpstream', root);
+          if (!sameProject()) { Modal.hide(); return; }
+          const cr = await gitSafe('unsetUpstream', operationRoot);
+          if (!sameProject()) return;
           if (!cr || !cr.ok) { MI.toast((cr && cr.error) || '解除失败', 'err'); return; }
           Modal.hide(); refresh();
         };
@@ -4091,7 +4166,9 @@ const GitPanel = (() => {
           const row = document.createElement('div');
           row.className = 'br-item';
           row.innerHTML = '<span class="br-cur br-ic-remote">' + IC.remoteBr + '</span><span class="rm-name"></span><button type="button" class="br-more" title="更多操作" aria-label="更多操作">' + IC.more + '</button>';
-          row.querySelector('.rm-name').textContent = rb;
+          const rbName = row.querySelector('.rm-name');
+          rbName.textContent = rb;
+          rbName.title = rb;
           row.title = rb + '（点击 ⋯ 看操作；检出会新建同名本地分支）';
           row.querySelector('.br-more').onclick = (e) => {
             e.stopPropagation();
@@ -4099,27 +4176,34 @@ const GitPanel = (() => {
             openFloatMenu(e.currentTarget, [
               { label: '检出为本地分支…', title: '以 ' + rb + ' 为起点新建并切换到 ' + short, run: async () => {
                   const name = await Modal.prompt('检出远程分支', '本地分支名', short);
-                  if (!name) return;
-                  const cr = await gitSafe('branchCreate', root, name, rb, true);
+                  if (!name || !sameProject()) return;
+                  const cr = await gitSafe('branchCreate', operationRoot, name, rb, true);
+                  if (!sameProject()) return;
                   if (!cr || !cr.ok) { MI.toast((cr && cr.error) || '检出失败', 'err'); return; }
                   Modal.hide(); refresh(); afterSwitch();
                 } },
               { label: '合并「' + rb + '」到当前分支', title: 'git merge ' + rb + '（出冲突进解决流程）', run: async () => {
+                  if (!sameProject()) { Modal.hide(); return; }
                   Modal.hide();
-                  const mr = await gitSafe('merge', root, rb);
+                  const mr = await gitSafe('merge', operationRoot, rb);
+                  if (!sameProject()) return;
                   if (!mr || !mr.ok) { MI.toast((mr && mr.error) || '合并失败', 'err'); await refresh(); return; }
                   await refresh();
                   if (mr.conflict) MI.toast('合并出现冲突，请在上方「解决冲突」里处理', 'err');
                 } },
               { label: '把当前分支变基到「' + rb + '」', title: 'git rebase ' + rb + '（出冲突进解决流程）', run: async () => {
+                  if (!sameProject()) { Modal.hide(); return; }
                   Modal.hide();
-                  const rr = await gitSafe('rebase', root, rb);
+                  const rr = await gitSafe('rebase', operationRoot, rb);
+                  if (!sameProject()) return;
                   if (!rr || !rr.ok) { MI.toast((rr && rr.error) || '变基失败', 'err'); await refresh(); return; }
                   await refresh();
                   if (rr.conflict) MI.toast('变基出现冲突，请在上方「解决冲突」里处理', 'err');
                 } },
               { label: '设为当前分支的 upstream', title: 'pull / push 的默认去向改为 ' + rb, run: async () => {
-                  const cr = await gitSafe('setUpstream', root, rb);
+                  if (!sameProject()) { Modal.hide(); return; }
+                  const cr = await gitSafe('setUpstream', operationRoot, rb);
+                  if (!sameProject()) return;
                   if (!cr || !cr.ok) { MI.toast((cr && cr.error) || '设置失败', 'err'); return; }
                   Modal.hide(); refresh();
                 } },
@@ -4130,26 +4214,28 @@ const GitPanel = (() => {
         remoteBox.appendChild(rList);
       }
     }
-    if (!r.branches.length) {
+    if (!branches.length) {
       list.innerHTML = '<div class="git-empty br-empty">暂无分支</div>';
       return;
     }
-    for (const b of r.branches) {
+    for (const b of branches) {
       const isCur = b === r.current;
       const row = document.createElement('div');
       row.className = 'br-item' + (isCur ? ' current' : '');
-      row.innerHTML = `<span class="br-cur">${isCur ? IC.checkSm : '<svg class="ic br-ic-local" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="11.5" r="1.4"/><circle cx="4.5" cy="4.5" r="1.4"/><path d="M4.5 5.9v4.2"/></svg>'}</span><span class="rm-name">${esc(b)}</span>${isCur ? '<span class="br-badge">当前</span>' : ''}<button type="button" class="br-more" title="更多分支操作" aria-label="更多分支操作">${IC.more}</button>`;
-      row.title = isCur ? '当前分支' : '点击切换到 ' + b;
+      row.innerHTML = `<span class="br-cur">${isCur ? IC.checkSm : '<svg class="ic br-ic-local" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="11.5" r="1.4"/><circle cx="4.5" cy="4.5" r="1.4"/><path d="M4.5 5.9v4.2"/></svg>'}</span><span class="rm-name" title="${esc(b)}">${esc(b)}</span>${isCur ? '<span class="br-badge">当前</span>' : ''}<button type="button" class="br-more" title="更多分支操作" aria-label="更多分支操作">${IC.more}</button>`;
+      row.title = isCur ? '当前分支：' + b : '点击切换到 ' + b;
       row.onclick = async (e) => {
         if (e.target.closest('.br-more')) return;  // ⋯ 自己有菜单
         if (isCur) return;
-        const cr = await window.myIDE.git.checkout(root, b);
-        if (cr.ok) {
+        if (!sameProject()) { Modal.hide(); return; }
+        const cr = await gitSafe('checkout', operationRoot, b);
+        if (!sameProject()) return;
+        if (cr && cr.ok) {
           Modal.hide();
           refresh();
           afterSwitch();
         } else {
-          MI.toast('切换失败: ' + cr.error, 'err');
+          MI.toast('切换失败: ' + ((cr && cr.error) || '未返回结果'), 'err');
         }
       };
       // M4-C：分支操作菜单（PyCharm Branches 的那套：从它新建 / 合并进来 / 变基上去 / 改名 / 删除）
@@ -4159,22 +4245,27 @@ const GitPanel = (() => {
         if (!isCur) items.push({ label: '检出 ' + b, run: () => row.click() });
         items.push({ label: '从「' + b + '」新建分支…', title: '以 ' + b + ' 为起点建新分支（不必先切过去）', run: async () => {
           const name = await Modal.prompt('从「' + b + '」新建分支', '新分支名', '');
-          if (!name) return;
-          const cr = await gitSafe('branchCreate', root, name, b, true);
+          if (!name || !sameProject()) return;
+          const cr = await gitSafe('branchCreate', operationRoot, name, b, true);
+          if (!sameProject()) return;
           if (!cr || !cr.ok) { MI.toast((cr && cr.error) || '创建失败', 'err'); return; }
           Modal.hide(); refresh(); afterSwitch();
         } });
         if (!isCur && canOps) {
           items.push({ label: '合并「' + b + '」到当前分支', title: 'git merge ' + b + '（产生冲突会进入解决流程）', run: async () => {
+            if (!sameProject()) { Modal.hide(); return; }
             Modal.hide();
-            const mr = await gitSafe('merge', root, b);
+            const mr = await gitSafe('merge', operationRoot, b);
+            if (!sameProject()) return;
             if (!mr || !mr.ok) { MI.toast((mr && mr.error) || '合并失败', 'err'); await refresh(); return; }
             await refresh();
             if (mr.conflict) MI.toast('合并出现冲突，请在上方「解决冲突」里处理', 'err');
           } });
           items.push({ label: '把当前分支变基到「' + b + '」', title: 'git rebase ' + b + '（产生冲突会进入解决流程）', run: async () => {
+            if (!sameProject()) { Modal.hide(); return; }
             Modal.hide();
-            const rr = await gitSafe('rebase', root, b);
+            const rr = await gitSafe('rebase', operationRoot, b);
+            if (!sameProject()) return;
             if (!rr || !rr.ok) { MI.toast((rr && rr.error) || '变基失败', 'err'); await refresh(); return; }
             await refresh();
             if (rr.conflict) MI.toast('变基出现冲突，请在上方「解决冲突」里处理', 'err');
@@ -4182,20 +4273,23 @@ const GitPanel = (() => {
         }
         if (canOps) items.push({ label: '重命名为…', run: async () => {
           const nn = await Modal.prompt('重命名分支', '新分支名', b);
-          if (!nn || nn === b) return;
-          const cr = await gitSafe('branchRename', root, b, nn);
+          if (!nn || nn === b || !sameProject()) return;
+          const cr = await gitSafe('branchRename', operationRoot, b, nn);
+          if (!sameProject()) return;
           if (!cr || !cr.ok) { MI.toast((cr && cr.error) || '重命名失败', 'err'); return; }
           Modal.hide(); refresh(); afterSwitch();
         } });
         if (!isCur) items.push({ label: '删除「' + b + '」', danger: true, run: async () => {
           const yes = await Modal.confirm('删除分支', '确定删除分支「' + b + '」吗？\n未合并的提交会被 git 拒绝（更安全）；确认强删会丢弃它们。');
-          if (!yes) return;
-          let cr = await gitSafe('branchDelete', root, b, false);
+          if (!yes || !sameProject()) return;
+          let cr = await gitSafe('branchDelete', operationRoot, b, false);
+          if (!sameProject()) return;
           if (!cr || !cr.ok) {
             // -d 被拒（有未合并提交）→ 问一次是否强删，不悄悄替用户做决定
             const force = await Modal.confirm('分支有未合并的提交', (cr && cr.error || '删除被拒绝') + '\n\n强删（-D）会永久丢弃这些提交。确定吗？');
-            if (!force) return;
-            cr = await gitSafe('branchDelete', root, b, true);
+            if (!force || !sameProject()) return;
+            cr = await gitSafe('branchDelete', operationRoot, b, true);
+            if (!sameProject()) return;
           }
           if (!cr || !cr.ok) { MI.toast((cr && cr.error) || '删除失败', 'err'); return; }
           Modal.hide(); refresh();
@@ -4873,12 +4967,15 @@ const GitPanel = (() => {
 
   // 「提交并推送」下拉：其他远程 / 强制推送
   async function openPushMenu(anchor) {
-    const items = [{ label: '提交并推送', run: () => doCommit(true) }];
+    const operationRoot = root, epoch = rootGeneration;
+    const sameProject = () => root === operationRoot && rootGeneration === epoch;
+    const items = [{ label: '提交并推送', run: () => { if (sameProject()) doCommit(true); } }];
     let remotes = [];
-    try { const r = await window.myIDE.git.listRemotes(root); remotes = (r && r.remotes) || []; } catch {}
+    try { const r = await window.myIDE.git.listRemotes(operationRoot); remotes = (r && r.remotes) || []; } catch {}
+    if (!sameProject() || (anchor && !anchor.isConnected)) return;
     if (remotes.length > 1) {
       items.push({ label: '提交并推送到…', header: true });
-      for (const rm of remotes) items.push({ label: rm.name, run: () => doCommit(true, { remote: rm.name }) });
+      for (const rm of remotes) items.push({ label: rm.name, run: () => { if (sameProject()) doCommit(true, { remote: rm.name }); } });
     }
     items.push({
       label: '提交并安全强推（--force-with-lease）',
@@ -4887,21 +4984,24 @@ const GitPanel = (() => {
       run: async () => {
         const yes = await Modal.confirm('安全强推（--force-with-lease）',
           '会覆盖远程分支上你本地已知的提交。若别人在你上次拉取之后推过新内容，推送会被拒绝（不会丢别人的工作）。\n\n确定继续吗？');
-        if (yes) doCommit(true, { lease: true });
+        if (yes && sameProject()) doCommit(true, { lease: true });
       },
     });
     openFloatMenu(anchor, items);
   }
 
   // ---------- 修正上次提交（amend）：勾选时自动回填上次的提交消息 ----------
+  let amendSeq = 0;
   async function onAmendToggle() {
     const el = document.getElementById('commit-amend');
     const msgEl = document.getElementById('commit-msg');
     if (!el || !msgEl) return;
     const hist = document.getElementById('commit-history');
+    const seq = ++amendSeq, operationRoot = root, epoch = rootGeneration;
     if (el.checked) {
       if (amendBackup === null) amendBackup = msgEl.value;
-      const r = await window.myIDE.git.log(root, 1).catch(() => null);
+      const r = await window.myIDE.git.log(operationRoot, 1).catch(() => null);
+      if (seq !== amendSeq || root !== operationRoot || rootGeneration !== epoch || !el.checked) return;
       const last = r && r.commits && r.commits[0] ? r.commits[0].fullMessage : '';
       if (last) {
         msgEl.value = last;
@@ -4993,8 +5093,11 @@ const GitPanel = (() => {
     doCommit, focusMessage, setAllCollapsed, openCommitMoreMenu, openViewOptionsMenu, closeFloatMenu,
     get rootDir() { return root; },
     set rootDir(v) {
-      if (v !== root) {
+      const switched = v !== root;
+      if (switched) {
         state=null;checked.clear();knownFiles.clear();op=null;conflictFiles=[];
+        cls = { active: 'default', lists: [] };
+        preCfg = pcNormalize(null);
         lastTracked=null;lastTrackedVersion=null;lastTrackedRoot=null;panelDirty=false;
         // 切项目：输入框里若还是上一个项目的草稿（用户没改过），换成新项目的草稿
         const msgEl = document.getElementById('commit-msg');
@@ -5005,8 +5108,7 @@ const GitPanel = (() => {
           lastDraft = d;
         }
         amendBackup = null;
-        // M5：提交前检查配置随项目；作者覆盖是"这一次"的临时状态 → 切项目即失效
-        loadPreCfg();
+        amendSeq++;
         authorOverride = null;
         updateAuthorBtn();
         const amd = document.getElementById('commit-amend');
@@ -5015,6 +5117,8 @@ const GitPanel = (() => {
         if (hist) hist.classList.remove('active');
       }
       root = v;rootGeneration++;refreshSeq++;refreshActive=null;refreshBusy(false);cancelDiff();closeFloatMenu();showSyncNotice(null);
+      // M5：必须在更新 root 与 rootGeneration 之后再重载新项目的提交前检查配置，避免读到旧项目配置或被旧项目异步返回覆盖
+      if (switched) loadPreCfg();
       // ⚠ 「忽略的文件」是**整个会话缓存**的（ignoredFiles/ignoredAll），不随 root 走：
       //   切项目不清会让新项目显示上一个项目的忽略清单（自检截图抓到过：新仓库里列出 48 个忽略文件）。
       invalidateIgnored();

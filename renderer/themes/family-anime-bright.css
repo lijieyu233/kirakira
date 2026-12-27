@@ -453,6 +453,8 @@ body.style-sora :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-
   background: var(--bg-selected);
   color: var(--accent);
 }
+/* 收起编辑区按钮与工具条激活态同步（单行保留 #btn-editor-collapse 契约） */
+body.style-sora #btn-editor-collapse:is([aria-expanded="false"], .active) { border-radius: var(--st-radius-sm); background: var(--bg-selected); color: var(--accent); }
 body.style-sora.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active),
 body.style-sora.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
   box-shadow: inset 0 1px 0 var(--sora-top-hi), 0 2px 8px var(--sora-glow);
@@ -895,6 +897,8 @@ body.style-y2k.style-level-l1 :is(.proj-btn.active, #tool-strip .tool-btn.active
   background: var(--bg-selected);
   color: var(--accent);
 }
+/* 收起编辑区按钮与工具条激活态同步（单行保留 #btn-editor-collapse 契约；顶栏小按钮不叠 L2/L3 光栅渐变） */
+body.style-y2k #btn-editor-collapse:is([aria-expanded="false"], .active) { border-radius: var(--st-radius-sm); background: var(--bg-selected); color: var(--accent); }
 body.style-y2k.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active),
 body.style-y2k.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
   position: relative;
@@ -1237,6 +1241,8 @@ body.style-washi :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip
   background: var(--bg-selected);
   color: var(--accent);
 }
+/* 收起编辑区按钮与工具条激活态同步（单行保留 #btn-editor-collapse 契约） */
+body.style-washi #btn-editor-collapse:is([aria-expanded="false"], .active) { border-radius: 2px; background: var(--bg-selected); color: var(--accent); }
 body.style-washi.style-level-l2 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active),
 body.style-washi.style-level-l3 :is(.proj-btn.active, #tool-strip .tool-btn.active, #tool-strip-bottom .tool-btn.active, #tool-strip-right .tool-btn.active) {
   box-shadow: inset 0 0 0 1px var(--washi-gold-soft), inset 3px 0 0 0 var(--accent);

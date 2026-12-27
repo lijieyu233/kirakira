@@ -512,20 +512,26 @@ window.CmSearchPanel = (() => {
     }
 
     // 输入与开关事件
-    const onInput = () => {
+    // 输入法组合态的拼音中间值不提交查询，避免逐键全文扫描并闪出「无结果」红字；上屏时再提交。
+    let composing = false;
+    const onInput = (e) => {
+      if (composing || (e && e.isComposing)) return;
       setFeedback('');
       commit();
     };
+    const onCompositionStart = () => { composing = true; };
+    const onCompositionEnd = () => { composing = false; onInput(); };
     const onKeyup = (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (composing || e.isComposing || e.keyCode === 229) return;
       commit();
     };
-    searchInput.addEventListener('input', onInput);
-    searchInput.addEventListener('change', commit);
-    searchInput.addEventListener('keyup', onKeyup);
-    replaceInput.addEventListener('input', onInput);
-    replaceInput.addEventListener('change', commit);
-    replaceInput.addEventListener('keyup', onKeyup);
+    for (const input of [searchInput, replaceInput]) {
+      input.addEventListener('input', onInput);
+      input.addEventListener('change', commit);
+      input.addEventListener('keyup', onKeyup);
+      input.addEventListener('compositionstart', onCompositionStart);
+      input.addEventListener('compositionend', onCompositionEnd);
+    }
 
     clearBtn.addEventListener('click', () => {
       searchInput.value = '';
@@ -571,7 +577,7 @@ window.CmSearchPanel = (() => {
     replaceAllBtn.addEventListener('click', () => { commit(); doReplaceAll(); });
 
     dom.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (composing || e.isComposing || e.keyCode === 229) return;
       const mod = e.ctrlKey || e.metaKey;
       const isEnter = e.key === 'Enter' || e.keyCode === 13;
       const lowerKey = (e.key || '').toLowerCase();
@@ -579,7 +585,7 @@ window.CmSearchPanel = (() => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        close(view);
+        if (!e.repeat) close(view);
         return;
       }
       if (mod && !e.altKey && !e.shiftKey && lowerKey === 'f') {

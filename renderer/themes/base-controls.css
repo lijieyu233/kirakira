@@ -318,28 +318,72 @@ body:is(.style-construct, .style-impress, .style-pixel, .style-pop, .style-atom,
   cursor: default;
 }
 
-/* ---------- 地址栏单层框守卫：外层 .browser-url 承载全部主题视觉，内层 #bw-url 永不再画第二层框 ---------- */
-.browser-url #bw-url {
+/* ---------- 组合式搜索框与输入框单层框守卫：外层容器承载全部主题视觉，内层 input/textarea 永不再画第二层框 ---------- */
+:is(
+  .browser-url #bw-url,
+  .ph-search-box .ph-search-input,
+  .ql-search-wrap #ql-search,
+  .ai-input-box #ai-input,
+  .cd-card #commit-msg,
+  .cm-search-input-wrap :is(.cm-textfield, .cm-search-input, .cm-search-replace-input),
+  .tr-src-box .tr-src,
+  .fl-path-bar input,
+  .git-ignore-dialog .ig-input-wrap input,
+  .bw-favs-panel-search input,
+  .bw-sb-filter .bw-sb-filter-input,
+  .be-search-bar #be-search-input,
+  .project-picker-search input,
+  .clip-limit input,
+  .remote-path-bar input
+),
+:is(
+  .browser-url #bw-url,
+  .ph-search-box .ph-search-input,
+  .ql-search-wrap #ql-search,
+  .ai-input-box #ai-input,
+  .cd-card #commit-msg,
+  .cm-search-input-wrap :is(.cm-textfield, .cm-search-input, .cm-search-replace-input),
+  .tr-src-box .tr-src,
+  .fl-path-bar input,
+  .git-ignore-dialog .ig-input-wrap input,
+  .bw-favs-panel-search input,
+  .bw-sb-filter .bw-sb-filter-input,
+  .be-search-bar #be-search-input,
+  .project-picker-search input,
+  .clip-limit input,
+  .remote-path-bar input
+):is(:focus, :focus-visible) {
   border: 0 !important;
   background: transparent !important;
+  background-image: none !important;
   box-shadow: none !important;
   outline: none !important;
   border-radius: 0 !important;
+  clip-path: none !important;
 }
-
-/* ---------- 搜索栏单层框守卫：外层容器承载主题视觉，内层输入永不再画第二层框 ---------- */
-.ph-search-box .ph-search-input,
-.ph-search-box .ph-search-input:focus,
-.ph-search-box .ph-search-input:focus-visible,
-.ql-search-wrap #ql-search,
-.ql-search-wrap #ql-search:focus,
-.ql-search-wrap #ql-search:focus-visible {
-  border: 0 !important;
-  background: transparent !important;
+:is(.ph-search-box .ph-search-input, .ql-search-wrap #ql-search),
+:is(.ph-search-box .ph-search-input, .ql-search-wrap #ql-search):is(:focus, :focus-visible) {
+  padding: 0 !important;
+}
+/* QuickOpen 顶部通栏输入贴合 #qo-box 外框：仅保留底部分割线与底部主色聚焦条，防强主题四边双框 */
+#qo-box #qo-input {
+  border-top: 0 !important;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+  border-radius: 0 !important;
+  background-image: none !important;
+  clip-path: none !important;
   box-shadow: none !important;
   outline: none !important;
-  border-radius: 0 !important;
-  padding: 0 !important;
+}
+#qo-box #qo-input:is(:focus, :focus-visible) {
+  border-top: 0 !important;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+  box-shadow: inset 0 -2px 0 var(--accent) !important;
+  outline: none !important;
 }
 
 /* ---------- 设置弹窗搜索框单框守卫（防 style-cyber / style-construct / style-pixel 等强主题双层嵌套或重边框） ---------- */

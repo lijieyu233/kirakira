@@ -263,41 +263,55 @@ const GitLog = (() => {
     return svg;
   }
 
+  const CTX_SVG = (d) => '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">' + d + '</svg>';
+  const CTX_IC = {
+    revert: CTX_SVG('<path d="M5.6 4.2 2.8 7l2.8 2.8"/><path d="M3 7h6.4a3.6 3.6 0 0 1 0 7.2H7"/>'),
+    pick: CTX_SVG('<circle cx="4.6" cy="11.4" r="2"/><circle cx="11.4" cy="11.4" r="2"/><path d="M4.6 9.4C5.4 6 7.4 3.6 10.6 2.4M11.4 9.4c-.4-2.6-.8-4.8-.8-7"/>'),
+    tag: CTX_SVG('<path d="M2.6 2.6h5l6 6-5 5-6-6z"/><circle cx="5.4" cy="5.4" r="1"/>'),
+    copy: CTX_SVG('<rect x="5.4" y="2.6" width="8" height="9.4" rx="1.2"/><path d="M10.6 12.2v1.2H3.4a1 1 0 0 1-1-1V5.6h1.2"/>'),
+  };
   function showCommitCtxMenu(e, c) {
     e.preventDefault();
     e.stopPropagation();
     const menu = document.getElementById('ctx-menu');
     window.App?.resetCtxMenu?.();
     menu.innerHTML = '';
-    const mk = (label, fn, danger) => {
+    // 图标统一 1.4px 线性 SVG（不用 emoji：字号/基线不受控，与整套菜单不是一个语言）。
+    const mk = (label, fn, danger, icon) => {
       const d = document.createElement('div');
-      d.className = 'ctx-item' + (danger ? ' danger' : '');
-      d.textContent = label;
+      d.className = 'ctx-item' + (danger ? ' danger' : '') + (icon ? ' with-icon' : '');
+      if (icon) { const ic = document.createElement('span'); ic.className = 'ctx-item-ic'; ic.innerHTML = icon; const text = document.createElement('span'); text.textContent = label; d.append(ic, text); }
+      else d.textContent = label;
       d.onclick = () => { menu.classList.add('hidden'); fn(); };
       menu.appendChild(d);
     };
-    mk('↩ 还原此提交（Revert）', async () => {
+    // 弹窗确认期间可能切了项目：旧提交 oid 绝不能落到新仓库；IPC 抛错/空返回统一走提示，不留未捕获 rejection。
+    const project = root;
+    const run = async (verb, call, after) => {
+      if (root !== project) { MI.toast('项目已切换，已取消' + verb, 'err'); return; }
+      let r;
+      try { r = await call(); } catch (err) { r = { ok: false, error: String((err && err.message) || err) }; }
+      if (r && r.ok) { if (after) after(); return; }
+      MI.toast(verb + '失败: ' + ((r && r.error) || '未返回结果'), 'err');
+    };
+    const refreshAll = () => { if (root !== project) return; refresh(); if (window.GitPanel) GitPanel.refresh(); };
+    mk('还原此提交（Revert）', async () => {
       const yes = await Modal.confirm('还原提交', `将生成一个反向提交，撤销「${c.message}」的更改。继续吗？`);
       if (!yes) return;
-      const r = await window.myIDE.git.revert(root, c.oid);
-      if (r.ok) { refresh(); if (window.GitPanel) GitPanel.refresh(); }
-      else MI.toast('还原失败: ' + r.error, 'err');
-    }, true);
-    mk('🍒 摘取此提交（Cherry-pick）', async () => {
+      await run('还原', () => window.myIDE.git.revert(project, c.oid), refreshAll);
+    }, true, CTX_IC.revert);
+    mk('摘取此提交（Cherry-pick）', async () => {
       const yes = await Modal.confirm('摘取提交', `将「${c.message}」的变更重放到当前分支并生成新提交。继续吗？`);
       if (!yes) return;
-      const r = await window.myIDE.git.cherryPick(root, c.oid);
-      if (r.ok) { refresh(); if (window.GitPanel) GitPanel.refresh(); }
-      else MI.toast('摘取失败: ' + r.error, 'err');
-    }, true);
-    mk('🏷 在此提交上新建标签', async () => {
+      await run('摘取', () => window.myIDE.git.cherryPick(project, c.oid), refreshAll);
+    }, true, CTX_IC.pick);
+    mk('在此提交上新建标签', async () => {
       const name = await Modal.prompt('新建标签', '标签名（指向提交 ' + c.short + '）', '');
-      if (!name) return;
-      const r = await window.myIDE.git.createTag(root, { name: name.trim(), oid: c.oid });
-      if (!r.ok) MI.toast('创建失败: ' + r.error, 'err');
-    });
-    mk('📋 复制完整哈希', () => { MI.copyText(c.oid); });
-    mk('📋 复制提交消息', () => { MI.copyText(c.message); });
+      if (!name || !name.trim()) return;
+      await run('创建标签', () => window.myIDE.git.createTag(project, { name: name.trim(), oid: c.oid }));
+    }, false, CTX_IC.tag);
+    mk('复制完整哈希', () => { MI.copyText(c.oid); }, false, CTX_IC.copy);
+    mk('复制提交消息', () => { MI.copyText(c.message); }, false, CTX_IC.copy);
     menu.classList.remove('hidden');
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
     menu.style.left = Math.min(e.clientX, window.innerWidth - mw - 8) + 'px';
@@ -365,7 +379,7 @@ const GitLog = (() => {
       const names = branchHeads[c.oid] || [];
       const badges = names.map((b) => {
         const bc = branchColor(b, row.lane, pal);
-        return `<span class="gl-branch${b === currentBranch ? ' cur' : ''}"`
+        return `<span class="gl-branch${b === currentBranch ? ' cur' : ''}" title="${esc(b)}"`
           + (bc ? ` style="--bc:${bc}"` : '') + `>${esc(b)}</span>`;
       }).join('');
       const headBadge = c.oid === headOid ? '<span class="gl-head">HEAD</span>' : '';
@@ -551,8 +565,11 @@ const GitLog = (() => {
     // 文件历史模式（树右键「显示历史」）：数据源换成 logFile
     const chip = document.getElementById('gl-path-chip');
     if (pathFilter) {
-      const lf = await window.myIDE.git.logFile(project, pathFilter, limit);
+      let lf;
+      try { lf = await window.myIDE.git.logFile(project, pathFilter, limit); }
+      catch (err) { lf = { isRepo: false, error: String((err && err.message) || err) }; }
       if(!valid())return;
+      lf = lf || { isRepo: false, error: '历史服务未返回结果' };
       // 多文件历史：标签显示「N 个文件」，悬停列出全部（最多 10 行，再多就是刷屏）
       const paths = Array.isArray(pathFilter) ? pathFilter : [pathFilter];
       if (chip) {
@@ -587,11 +604,12 @@ const GitLog = (() => {
     }
     if (chip) chip.classList.add('hidden');
     const refArg = refFilter === '__all__' || refFilter === null ? null : refFilter;
-    const [lg, br] = await Promise.all([
-      window.myIDE.git.logGraph(project, limit, refArg),
-      window.myIDE.git.branches(project),
+    const [lgRaw, br] = await Promise.all([
+      Promise.resolve().then(() => window.myIDE.git.logGraph(project, limit, refArg)).catch((err) => ({ isRepo: false, error: String((err && err.message) || err) })),
+      Promise.resolve().then(() => window.myIDE.git.branches(project)).catch(() => ({ branches: [] })),
     ]);
     if(!valid())return;
+    const lg = lgRaw || { isRepo: false, error: '历史服务未返回结果' };
     if (!lg.isRepo) {
       if (lg.error) MI.toast(lg.error, 'err');
         listEl.innerHTML = '<div class="git-empty">'+(lg.error ? '历史未载入' : '不是 Git 仓库')+'</div>';
@@ -691,7 +709,7 @@ const GitLog = (() => {
     if (!cmp || !cmp.data) {
       const tip = document.createElement('div');
       tip.className = 'diff-msg';
-      tip.textContent = cmp?.loading ? '对比中…' : cmp?.error ? '结果未载入' : '选择两个分支后点击「对比」';
+      tip.textContent = cmp?.loading ? '对比中…' : cmp?.error ? '结果未载入：' + cmp.error : '选择两个分支后点击「对比」';
       listEl.appendChild(tip);
       return;
     }
