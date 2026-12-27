@@ -134,4 +134,96 @@ test('keepOldAttached 切标签不提前摘旧视图，由调用方先挂新再�
   assert.deepEqual(removed, ['a'], '默认 keepOldAttached=false 仍保持原行为');
   service.dispose();
 });
-console.log('浏览器标签模型 ' + passed + ' 通过 / 0 失败');
+
+const { EventEmitter } = require('events');
+const fs = require('fs');
+const path = require('path');
+
+async function runAsyncTests() {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const makeRichView = (url, { fireBlankLoad = true, rejectLoad = false } = {}) => {
+    const wc = new EventEmitter();
+    const log = [];
+    let destroyed = false;
+    let attached = true;
+    wc.isDestroyed = () => destroyed;
+    wc.getURL = () => url;
+    wc.setAudioMuted = v => log.push('mute:' + v);
+    wc.stop = () => log.push('stop');
+    wc.debugger = {
+      isAttached: () => attached,
+      detach: () => { attached = false; log.push('detach-cdp'); },
+    };
+    wc.loadURL = target => {
+      log.push('load:' + target);
+      if (rejectLoad) return Promise.reject(Error('aborted'));
+      if (fireBlankLoad) setTimeout(() => { if (!destroyed) wc.emit('did-finish-load'); }, 10);
+      return Promise.resolve();
+    };
+    wc.close = () => {
+      log.push('close');
+      destroyed = true;
+      wc.emit('destroyed');
+    };
+    return { view: { webContents: wc }, wc, log };
+  };
+
+  {
+    const removed = [];
+    const created = new Map();
+    const service = createService({
+      getWindow: () => ({ contentView: { removeChildView: v => removed.push(v) } }),
+      createView: id => {
+        const entry = makeRichView(id === 'vid' ? 'https://example.com/video' : 'https://example.com/slow', { fireBlankLoad: id === 'vid' });
+        created.set(id, entry);
+        return entry.view;
+      },
+    });
+    const vid = service.activate('vid');
+    service.close(['vid']);
+    const vidLog = created.get('vid').log;
+    assert.deepEqual(removed, [vid], '关闭时先摘除视图');
+    assert.deepEqual(vidLog, ['mute:true', 'stop', 'detach-cdp', 'load:about:blank'], '活跃视频页不能同步直接 close，应先静音/停载/解绑 CDP/跳空白页');
+    await wait(35);
+    assert.equal(vidLog.at(-1), 'close', 'did-finish-load 后应完成关闭');
+    assert.equal(created.get('vid').wc.isDestroyed(), true);
+
+    // 未收到 did-finish-load 时由 150ms 超时兜底关闭
+    service.activate('slow');
+    service.close(['slow']);
+    const slowLog = created.get('slow').log;
+    assert.ok(!slowLog.includes('close'), '超时前不提前同步关闭');
+    await wait(200);
+    assert.equal(slowLog.at(-1), 'close', '超时兜底后应关闭');
+
+    // dispose() 走 immediate: true 立即同步关闭
+    const dispEntry = makeRichView('https://example.com/disp');
+    const dispSvc = createService({
+      getWindow: () => ({ contentView: { removeChildView() {} } }),
+      createView: () => dispEntry.view,
+    });
+    dispSvc.activate('disp');
+    dispSvc.dispose();
+    assert.deepEqual(dispEntry.log, ['mute:true', 'stop', 'close'], 'dispose() 应立即同步关闭，不留异步定时器');
+    passed++;
+    console.log('ok 活跃网页关闭走安全卸载（静音/停载/解绑CDP/about:blank/超时兜底），dispose 保持同步关闭');
+  }
+
+  {
+    const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const bwInputMatch = mainSrc.match(/wc\.on\('before-input-event',[\s\S]*?mainWindow\.webContents\.send\('browser:cmd', cmd\);[\s\S]*?\}\);/);
+    assert(bwInputMatch, '应找到 createBwView before-input-event 处理段');
+    assert.ok(bwInputMatch[0].includes("k === 'process' || k === 'unidentified'") && bwInputMatch[0].includes('/^Key[A-Z]$/'), 'Ctrl+W 等浏览器快捷键应在中文输入法下回退物理键位 input.code');
+    assert.ok(bwInputMatch[0].includes("input.isAutoRepeat && (cmd === 'close-tab' || cmd === 'new-tab' || cmd === 'reopen-tab')"), '长按 Ctrl+W 应忽略 isAutoRepeat');
+
+    const closeMatch = mainSrc.match(/ipcMain\.handle\('browser:tab-close',[\s\S]*?return \{ok:true\};\s*\}\);/);
+    assert(closeMatch, '应找到 browser:tab-close IPC 处理段');
+    assert.ok(closeMatch[0].includes('!HIDDEN_WINDOW && !browserFullscreen.active && !editorFullscreen.active && mainWindow.isFullScreen?.()') && closeMatch[0].includes('mainWindow.setFullScreen(false)'), '关闭处于 HTML5 全屏的视频标签时应复位原生窗口全屏');
+    passed++;
+    console.log('ok 主进程 Ctrl+W 物理键位回退、长按防连关与全屏复位契约');
+  }
+
+  console.log('浏览器标签模型 ' + passed + ' 通过 / 0 失败');
+}
+
+runAsyncTests().catch(err => { console.error(err); process.exit(1); });

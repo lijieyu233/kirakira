@@ -1858,8 +1858,13 @@ function createBwView(tabId) {
       return;
     }
     if (input.type !== 'keyDown') return;
-    const k = (input.key || '').toLowerCase();
+    let k = (input.key || '').toLowerCase();
     const mod = !!(input.control || input.meta);
+    if (mod && (!k || k === 'process' || k === 'unidentified')) {
+      const code = String(input.code || '');
+      if (/^Key[A-Z]$/.test(code)) k = code.slice(3).toLowerCase();
+      else if (/^Digit[0-9]$/.test(code)) k = code.slice(5);
+    }
     // 独立浏览器空间下隐藏了左侧开发工具条，Ctrl+1~9 优先用于切换浏览器标签而非落入不可见的开发工具条快捷键
     const preferBrowserTabDigit = activeAppSpace === 'browser' && mod && !input.shift && !input.alt && /^[1-9]$/.test(k);
     const tool = preferBrowserTabDigit ? null : browserToolKeys.match(input);
@@ -1900,6 +1905,7 @@ function createBwView(tabId) {
     else if (k === 'escape' && !mod && !input.alt && !input.shift && bwImmersiveActive) cmd = 'exit-immersive';
     if (cmd) {
       ev.preventDefault();
+      if (input.isAutoRepeat && (cmd === 'close-tab' || cmd === 'new-tab' || cmd === 'reopen-tab')) return;
       if ((cmd === 'focus-url' || cmd === 'find') && isMainWinAlive()) {
         // 把 OS 焦点从原生 WebContentsView 拉回宿主渲染进程，地址栏/查找框才能真正拿到键盘焦点
         try { mainWindow.webContents.focus(); } catch {}
@@ -2333,6 +2339,9 @@ ipcMain.handle('browser:tab-close', (event, ids) => {
   if (bwHtmlFullscreen) {
     bwHtmlFullscreen = false;
     sendBrowserState({ htmlFullscreen: false });
+    if (!HIDDEN_WINDOW && !browserFullscreen.active && !editorFullscreen.active && mainWindow.isFullScreen?.()) {
+      try { mainWindow.setFullScreen(false); } catch {}
+    }
   }
   for (const id of ids) bwMutedTabs.delete(id);
   browserTabViews.close(ids);

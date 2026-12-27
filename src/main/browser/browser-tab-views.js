@@ -51,6 +51,63 @@ function createService({ createView, getWindow }) {
     if (!views.has(id)) views.set(id, createView(id));
     return views.get(id);
   };
+  const safeCloseView = (view, { immediate = false } = {}) => {
+    const wc = view?.webContents;
+    if (!isWcAlive(wc)) return;
+    try { if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(true); } catch {}
+    try { if (typeof wc.stop === 'function') wc.stop(); } catch {}
+    let url = '';
+    try { url = typeof wc.getURL === 'function' ? String(wc.getURL() || '') : ''; } catch {}
+    const shouldUnloadBlank = !immediate
+      && typeof wc.loadURL === 'function'
+      && typeof wc.once === 'function'
+      && url
+      && url !== 'about:blank';
+    if (!shouldUnloadBlank) {
+      try { if (isWcAlive(wc)) wc.close(); } catch {}
+      return;
+    }
+    try {
+      const dbg = wc.debugger;
+      if (dbg && typeof dbg.isAttached === 'function' && dbg.isAttached() && typeof dbg.detach === 'function') {
+        dbg.detach();
+      }
+    } catch {}
+    let settled = false;
+    let fallbackTimer = null;
+    let postLoadTimer = null;
+    const clearTimers = () => {
+      if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+      if (postLoadTimer) { clearTimeout(postLoadTimer); postLoadTimer = null; }
+    };
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      try { wc.removeListener?.('did-finish-load', onBlank); } catch {}
+      try { wc.removeListener?.('destroyed', cleanup); } catch {}
+    };
+    const finish = () => {
+      if (settled) return;
+      cleanup();
+      try { if (isWcAlive(wc)) wc.close(); } catch {}
+    };
+    const scheduleFinish = () => {
+      if (settled || postLoadTimer) return;
+      postLoadTimer = setTimeout(finish, 0);
+      postLoadTimer.unref?.();
+    };
+    const onBlank = () => scheduleFinish();
+    fallbackTimer = setTimeout(finish, 150);
+    fallbackTimer.unref?.();
+    try { wc.once('did-finish-load', onBlank); } catch {}
+    try { wc.once('destroyed', cleanup); } catch {}
+    try {
+      Promise.resolve(wc.loadURL('about:blank')).catch(scheduleFinish);
+    } catch {
+      finish();
+    }
+  };
   return {
     ensure,
     get,
@@ -94,16 +151,14 @@ function createService({ createView, getWindow }) {
       if (activeId === id) activeId = null;
       return true;
     },
-    close(ids) {
+    close(ids, { immediate = false } = {}) {
       for (const id of ids) {
         const view = views.get(id);
         if (!view) continue;
         detach(view);
         views.delete(id);
         if (activeId === id) activeId = null;
-        try {
-          if (isWcAlive(view.webContents)) view.webContents.close();
-        } catch {}
+        safeCloseView(view, { immediate });
       }
     },
     // 后台标签节流治理：仅活跃且可见的标签或正在播放音频的后台标签关闭节流，
@@ -131,7 +186,7 @@ function createService({ createView, getWindow }) {
       }
       return updated;
     },
-    dispose() { this.close([...views.keys()]); },
+    dispose() { this.close([...views.keys()], { immediate: true }); },
   };
 }
 function shouldThrottleView({ isActive = false, isAudible = false, hidden = false } = {}) {
