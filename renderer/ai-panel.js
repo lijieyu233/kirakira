@@ -2189,6 +2189,8 @@ const AiPanel = (() => {
           sealDshSegment(run);addMsg('assistant','已停止生成');run.stream.timeline.push({kind:'text',text:'已停止生成'});
         }else{
           run.stream.element.querySelector('.ai-md').innerHTML = renderMd(text) + '<p class="ai-err">已停止生成</p>';
+          setMsgRawText(run.stream.element, text);
+          run.stream.element.classList.remove('is-streaming');
           decorateCodeBlocks(run.stream.element);
         }
         if (run.identity.rootId === sessionRoot() && (text||run.stream.timeline?.length)) msgs.push({ role: 'assistant', content: text,
@@ -4200,11 +4202,6 @@ const AiPanel = (() => {
         }
         live.replyText += String(update.content.text || '');
         paintLiveText(live.replyEl, live.replyText, { cursor: true });
-        const copyBtn = live.replyEl.querySelector('.ai-copy');
-        if (copyBtn) {
-          const textSnapshot = live.replyText;
-          copyBtn.onclick = () => MI.copyText(textSnapshot);
-        }
         touched = true;
       }
     }
@@ -6048,8 +6045,22 @@ const AiPanel = (() => {
     pendingScrolls.add(box);setTimeout(()=>{pendingScrolls.delete(box);if(box===msgsEl&&!backgroundView&&box.isConnected&&!replayDepth&&!messageNavigation?.paused())box.scrollTop=box.scrollHeight;},16);
   }
   const livePaints=new WeakMap(),LIVE_TEXT_LIMIT=8192,LIVE_PAINT_INTERVAL_MS=32;
+  const msgRawTexts = new WeakMap();
+  const COPY_ICON_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M10 5V3H3v7h2"/></svg>';
+  const CHECK_ICON_SVG = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
+  function setMsgRawText(row, text, hasImgs = false) {
+    if (!row) return;
+    const val = String(text ?? '');
+    msgRawTexts.set(row, val);
+    const empty = !val.trim() && !hasImgs;
+    if (row.dataset) row.dataset.empty = empty ? '1' : '';
+  }
   const liveNow=()=>typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();
   function paintLiveText(row,text,{final=false,plain=false,cursor=false}={}){
+    if(row?.classList?.contains?.('ai-msg')){
+      setMsgRawText(row,text,Boolean(row.querySelector?.('.ai-msg-img')));
+      row.classList.toggle('is-streaming',!final&&!!cursor);
+    }
     let state=livePaints.get(row);if(!state){state={timer:null,text:null,plain,cursor,paintedOnce:false,lastPaintAt:0};livePaints.set(row,state);}
     if(state.text===text&&state.plain===plain&&state.cursor===cursor&&(!final||state.final))return;
     state.text=text;state.plain=plain;state.cursor=cursor;state.final=final;
@@ -6390,19 +6401,42 @@ const AiPanel = (() => {
     }
     appendMessageImages(pre, opts?.imgs, opts?.imageLabel || '发送的图片');
     row.appendChild(pre);
-    // 复制按钮（PyCharm AI Assistant 式悬停出现；文本可选中 + 一键复制双通道）
+    const hasImgs = Boolean(opts?.imgs?.length);
+    setMsgRawText(row, text, hasImgs);
+    // 复制按钮：助手回答底部常驻轻入口，用户气泡保持紧凑纯图标；统一读 msgRawTexts 获取完整 Markdown 原文。
+    const isAssistant = role !== 'user';
     const cp = document.createElement('button');
+    cp.type = 'button';
     cp.className = 'ai-copy';
-    const copyLabel = opts?.imgs?.length ? '复制消息' : '复制全文';
-    cp.title = copyLabel;
-    cp.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M10 5V3H3v7h2"/></svg>';
-    cp.setAttribute('aria-label', copyLabel);
+    const copyLabel = hasImgs ? '复制消息' : (isAssistant ? '复制回答' : '复制全文');
+    const copyTitle = hasImgs ? '复制消息' : (isAssistant ? '复制回答（Markdown 原文）' : '复制全文');
+    const renderCopyIdle = () => {
+      cp.innerHTML = isAssistant ? COPY_ICON_SVG + '<span class="ai-copy-lbl">复制</span>' : COPY_ICON_SVG;
+      cp.title = copyTitle;
+      cp.setAttribute('aria-label', copyLabel);
+    };
+    renderCopyIdle();
+    let copyResetTimer = 0;
     cp.onclick = async () => {
       try {
-        const value = String(text ?? '');
+        const value = msgRawTexts.has(row) ? msgRawTexts.get(row) : (pre.innerText || pre.textContent || '');
         const dataImgs = (opts?.imgs || []).filter(s => typeof s === 'string' && s.startsWith('data:image/'));
-        const copied = dataImgs.length ? await window.myIDE.clip.copyChatMessage(value, dataImgs) : await MI.copyText(value);
+        const copied = dataImgs.length
+          ? await window.myIDE.clip.copyChatMessage(value, dataImgs)
+          : (typeof window.MI?.copyText === 'function'
+            ? await MI.copyText(value)
+            : await navigator.clipboard?.writeText?.(value));
         if (copied === false) throw Error('剪贴板未写入');
+        if (copyResetTimer) clearTimeout(copyResetTimer);
+        cp.classList.add('is-copied', 'mi-copied');
+        cp.innerHTML = isAssistant ? CHECK_ICON_SVG + '<span class="ai-copy-lbl">已复制</span>' : CHECK_ICON_SVG;
+        cp.title = '已复制';
+        cp.setAttribute('aria-label', '已复制');
+        copyResetTimer = setTimeout(() => {
+          copyResetTimer = 0;
+          cp.classList.remove('is-copied', 'mi-copied');
+          renderCopyIdle();
+        }, 1500);
       } catch (e) { MI.toast('复制失败: ' + String(e), 'err'); }
     };
     if (role === 'user') {
@@ -6885,11 +6919,19 @@ const AiPanel = (() => {
     const last = rows[rows.length - 1];
     if (!last) return;
     const b = document.createElement('button');
+    b.type = 'button';
     b.className = 'ai-regen';
-    b.innerHTML = '<svg class="ic" style="display:inline-block;width:12px;height:12px;vertical-align:-2px;margin-right:3px" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.5v2.6h-2.6"/></svg>重新生成';
+    b.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.5v2.6h-2.6"/></svg><span>重新生成</span>';
     b.title = '丢弃这个回复，让模型重新答一次';
     b.onclick = regenerate;
-    last.appendChild(b);
+    const acts = last.querySelector('.ai-msg-acts');
+    if (acts) {
+      const cp = acts.querySelector('.ai-copy');
+      if (cp && cp.nextSibling) acts.insertBefore(b, cp.nextSibling);
+      else acts.appendChild(b);
+    } else {
+      last.appendChild(b);
+    }
   }
   async function regenerate() {
     if (busy) { MI.toast('正在生成中…', 'err'); return; }
@@ -9537,7 +9579,6 @@ const AiPanel = (() => {
     if(!stream.segment){stream.segment={kind:'text',text:''};stream.timeline.push(stream.segment);}
     stream.messageId=messageId||stream.messageId;stream.segment.text+=delta;stream.text+=delta;stream.partText=(stream.partText||'')+delta;curText=stream.text;
     paintLiveText(stream.element,stream.segment.text,{cursor:true});
-    const segment=stream.segment;stream.element.querySelector('.ai-copy').onclick=()=>MI.copyText(segment.text);
     return stream.element.querySelector('.ai-md');
   }
   function setDshToolOutput(row, output) {
@@ -9698,9 +9739,9 @@ const AiPanel = (() => {
     const replyText = isErr ? r?.text : text;
     if (replyText) {
       md.innerHTML = renderMd(replyText);
+      setMsgRawText(curStream, replyText);
+      curStream.classList.remove('is-streaming');
       decorateCodeBlocks(curStream);
-      const copyBtn = curStream.querySelector?.('.ai-copy');
-      if (copyBtn) copyBtn.onclick = () => MI.copyText(replyText);
     } else if (isErr || !complete) curStream.remove();
     if (!r?.aborted && (isErr || !complete && warning)) {
       MI.toast((isErr ? '生成失败：' : '回复未完成：') + (warning || text || '请求失败'), 'err');
@@ -13155,7 +13196,7 @@ const AiPanel = (() => {
     }else{if(watch.thinking)cancelLiveText(watch.thinking.querySelector('pre'));removeDshThought(watch.thinking);watch.thinking=null;}
     if(state.preview?.text){
       if(!watch.preview||!msgsEl.contains(watch.preview)){sealActivityGroup();watch.preview=addMsg('assistant','');}
-      watch.previewText=state.preview.text;const previewWatch=watch;watch.preview.querySelector('.ai-copy').onclick=()=>MI.copyText(previewWatch.previewText);
+      watch.previewText=state.preview.text;
       paintLiveText(watch.preview,state.preview.text,{final:state.running!==true});
     }else{if(watch.preview){cancelLiveText(watch.preview);watch.preview.remove();}watch.preview=null;watch.previewText='';}
     renderDshWatchPending(watch); updateDshWatchStatus(watch); scrollBottom();

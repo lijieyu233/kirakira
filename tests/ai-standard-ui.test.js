@@ -2768,6 +2768,82 @@ async function test(name, fn) {
     dom.window.close();
   });
 
+  await test('20. 助手回答底部常驻复制按钮：流式全文/重新生成同行/历史回放原文拷贝与已复制反馈', async () => {
+    const f = createPanelFixture();
+    const w = f.w;
+    const doc = w.document;
+    const copiedTexts = [];
+    w.MI.copyText = async (txt) => {
+      copiedTexts.push(txt);
+      return true;
+    };
+    try {
+      await w.AiPanel.setConfig({
+        engine: 'standard',
+        baseUrl: 'https://api.example.com/v1',
+        model: 'deepseek-reasoner',
+      });
+      const input = doc.getElementById('ai-input');
+      input.value = '帮我总结优化项';
+      doc.getElementById('ai-send').click();
+      await until(() => f.state.runs.length === 1);
+      const sid = f.state.runs[0].sessionId;
+      f.state.onEvent({ type: 'run_start', sessionId: sid, runId: 'run_copy_1', turnId: 't_copy_1' });
+      f.state.onEvent({ type: 'text_delta', sessionId: sid, delta: '### 总结\n\n- **P0**：第一项\n' });
+      f.state.onEvent({ type: 'text_delta', sessionId: sid, delta: '| 优先级 | 说明 |\n| --- | --- |\n| P0 | 完整原文 |\n' });
+      await tick();
+
+      const streamingRow = [...doc.querySelectorAll('.ai-msg.ai-assistant')].at(-1);
+      assert(streamingRow, '流式回答应已创建助手消息行');
+      assert.equal(streamingRow.classList.contains('is-streaming'), true, '流式期间应标记 is-streaming');
+
+      f.state.onEvent({ type: 'run_end', sessionId: sid, status: 'done', turnId: 't_copy_1' });
+      await tick();
+
+      const doneRow = [...doc.querySelectorAll('.ai-msg.ai-assistant')].at(-1);
+      assert.equal(doneRow.classList.contains('is-streaming'), false, '结束后应移除 is-streaming');
+      assert.equal(doneRow.dataset.empty, '', '非空回答不应标记 data-empty=1');
+      const acts = doneRow.querySelector('.ai-msg-acts');
+      assert(acts, '助手回答应包含底部操作栏 .ai-msg-acts');
+      const copyBtn = acts.querySelector('.ai-copy');
+      assert(copyBtn, '操作栏应包含复制按钮 .ai-copy');
+      assert.equal(copyBtn.getAttribute('type'), 'button');
+      assert.equal(copyBtn.querySelector('.ai-copy-lbl')?.textContent, '复制');
+      const regenBtn = acts.querySelector('.ai-regen');
+      assert(regenBtn, '最后一轮重新生成按钮应合流进同一 .ai-msg-acts 行内');
+      assert.equal(copyBtn.nextElementSibling, regenBtn, '复制按钮应在重新生成按钮左侧紧邻排列');
+
+      copyBtn.click();
+      await until(() => copiedTexts.length === 1 && copyBtn.classList.contains('is-copied'));
+      assert.equal(
+        copiedTexts[0],
+        '### 总结\n\n- **P0**：第一项\n| 优先级 | 说明 |\n| --- | --- |\n| P0 | 完整原文 |\n',
+        '点击复制应写入完整的最新 Markdown 原文而非初始空串',
+      );
+      assert.equal(copyBtn.querySelector('.ai-copy-lbl')?.textContent, '已复制');
+      assert(copyBtn.classList.contains('is-copied') && copyBtn.classList.contains('mi-copied'));
+
+      // 历史回放（含 _dshTimeline 文本段）同样具备可用 .ai-copy
+      w.__testReplay([
+        { role: 'user', content: '问题' },
+        {
+          role: 'assistant',
+          content: '旧摘要',
+          _dshTimeline: [{ kind: 'text', text: '**回放回答**：完整内容' }],
+        },
+      ]);
+      const replayRow = [...doc.querySelectorAll('.ai-msg.ai-assistant')].find(r => r.textContent.includes('回放回答'));
+      assert(replayRow, '历史回放应渲染 _dshTimeline 助手文本段');
+      const replayCopy = replayRow.querySelector('.ai-msg-acts .ai-copy');
+      assert(replayCopy, '历史回放回答底部应有 .ai-copy');
+      replayCopy.click();
+      await until(() => copiedTexts.length === 2);
+      assert.equal(copiedTexts[1], '**回放回答**：完整内容');
+    } finally {
+      f.close();
+    }
+  });
+
   console.log(`ai-standard-ui: ${passed} 通过 / 0 失败`);
 })().catch(err => {
   console.error(err.stack || err);
