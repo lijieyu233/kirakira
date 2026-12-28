@@ -1631,12 +1631,18 @@ function getOverlayChildViews(cv) {
   const approvalViews = typeof aiPermissionsBridge?.getApprovalViews === 'function'
     ? aiPermissionsBridge.getApprovalViews(mainWindow)
     : [];
-  if (!approvalViews.length) return [];
-  const allowed = new Set(approvalViews);
+  const menuViews = typeof browserPopupMenu !== 'undefined' && typeof browserPopupMenu?.getOverlayViews === 'function'
+    ? browserPopupMenu.getOverlayViews(mainWindow)
+    : [];
+  if (!approvalViews.length && !menuViews.length) return [];
+  const allowed = new Set([...approvalViews, ...menuViews]);
   return cv.children.filter(c => allowed.has(c) && isWcAlive(c?.webContents));
 }
 function applyAppSpace(nextSpace) {
   if (!VALID_APP_SPACES.has(nextSpace)) return { ok: false, error: '无效的工作空间' };
+  if (typeof browserPopupMenu !== 'undefined' && typeof browserPopupMenu?.dismiss === 'function' && isMainWinAlive()) {
+    try { browserPopupMenu.dismiss(mainWindow); } catch {}
+  }
   activeAppSpace = nextSpace;
   if (nextSpace !== 'bookshelf') {
     // 切离阅读空间时彻底停播并卸载阅读态悬浮视频小窗，防止黑框与后台漏音
@@ -1734,7 +1740,50 @@ ipcMain.handle('browser:downloads-open-folder',async(event)=>{
 const browserNetwork=require('./src/main/browser/browser-network').createService();
 const browserFavicon=require('./src/main/browser/browser-favicon').createService();
 const browserColorScheme=require('./src/main/browser/browser-color-scheme').createService({nativeTheme,onError:error=>sendBrowserState({colorSchemeError:String(error.message||error)})});
-app.on('will-quit',()=>{closeBwPopout();browserColorScheme.dispose();biliPurify.dispose();stopStudyRootWatch();stopStudyCacheWatch();studyPopout.dispose();disposeStudyBiliView();disposeReaderPipView();});
+async function getBrowserMenuAppearance(win) {
+  const sourceWin = isMainWinAlive() ? mainWindow : win;
+  if (!sourceWin || sourceWin.isDestroyed?.() || !isWcAlive(sourceWin.webContents)) return {};
+  try {
+    return await sourceWin.webContents.executeJavaScriptInIsolatedWorld(983, [{ code: `(() => {
+      const cs = getComputedStyle(document.body);
+      const pick = k => cs.getPropertyValue(k).trim();
+      const keys = ['--bg-panel','--panel-strong','--btn-bg','--bg-hover','--bg-selected','--text','--text-bright','--text-dim','--border','--border-mid','--menu-border','--ui-line','--accent','--on-accent','--red','--green','--yellow','--ui-radius','--ui-font-size'];
+      const tokens = {};
+      for (const k of keys) {
+        const v = pick(k);
+        if (v) tokens[k] = v;
+      }
+      const cls = [...document.body.classList];
+      const styleClass = cls.find(c => c.startsWith('style-') && !c.startsWith('style-level-')) || '';
+      const styleLevel = document.body.dataset?.styleLevel || '';
+      return {
+        light: document.body.classList.contains('theme-light-family') || document.documentElement.dataset.theme === 'light',
+        styleClass,
+        styleLevel,
+        fontFamily: cs.fontFamily || '',
+        tokens,
+      };
+    })()` }]);
+  } catch {
+    return {};
+  }
+}
+const browserPopupMenu = require('./src/main/browser/browser-popup-menu').createService({
+  ipcMain,
+  WebContentsView,
+  getAppearance: getBrowserMenuAppearance,
+});
+function popupBrowserContextMenu(win, items) {
+  let x = 0, y = 0;
+  try {
+    const pt = screen.getCursorScreenPoint();
+    const cb = win.getContentBounds();
+    x = Math.round(pt.x - cb.x);
+    y = Math.round(pt.y - cb.y);
+  } catch {}
+  return browserPopupMenu.popup(win, items, { x, y });
+}
+app.on('will-quit',()=>{browserPopupMenu.dispose();closeBwPopout();browserColorScheme.dispose();biliPurify.dispose();stopStudyRootWatch();stopStudyCacheWatch();studyPopout.dispose();disposeStudyBiliView();disposeReaderPipView();});
 const browserFullscreen=require('./src/main/browser/browser-fullscreen').createService({getWindow:()=>mainWindow,headless:HIDDEN_WINDOW});
 ipcMain.handle('browser:fullscreen', (e,enabled)=>{
   try{if(!mainWindow||e.sender!==mainWindow.webContents)throw Error('只能由 KiraKira 窗口操作浏览器全屏');return browserFullscreen.set(enabled);}catch(error){return {error:error.message};}
@@ -1829,7 +1878,8 @@ function createBwView(tabId) {
     translate:text=>{if(isMainWinAlive())try{mainWindow.webContents.send('browser:translate',text);}catch{}},
     openExternal:url=>shell.openExternal(url).catch(error=>{sendBrowserState({actionError:String(error.message||error)});}),
     openInNewTab:url=>{if(isMainWinAlive())try{mainWindow.webContents.send('browser:new-tab',{url,sourceTabId:tabId});}catch{}},
-    inspectElement:(x,y)=>{if(!isWcAlive(wc))return;try{wc.inspectElement(x,y);if(wc.isDevToolsOpened?.())wc.devToolsWebContents?.focus?.();}catch{}}});
+    inspectElement:(x,y)=>{if(!isWcAlive(wc))return;try{wc.inspectElement(x,y);if(wc.isDevToolsOpened?.())wc.devToolsWebContents?.focus?.();}catch{}},
+    popupMenu:popupBrowserContextMenu});
   require('./src/main/browser/browser-context-menu').bindTranslationShortcut(wc,{getKeys:()=>browserTranslationKeys,
     translate:text=>{if(isMainWinAlive())try{mainWindow.webContents.send('browser:translate',text);}catch{}}});
   // 新窗口链接交给宿主创建标签，保持网页实例与标签记录一一对应；
@@ -2790,6 +2840,7 @@ ipcMain.handle('browser:popup-fav-folder', async (event, payload) => {
   const winZoom = Number(mainWindow.webContents?.getZoomFactor?.() || 1) || 1;
   const x = Number.isFinite(payload?.x) ? Math.max(0, Math.round(payload.x * winZoom)) : undefined;
   const y = Number.isFinite(payload?.y) ? Math.max(0, Math.round(payload.y * winZoom)) : undefined;
+  const folderTitle = String(payload?.folderName || '收藏夹').replace(/\s+/g, ' ').trim() || '收藏夹';
   return await new Promise((resolve) => {
     let settled = false;
     const done = (result) => { if (settled) return; settled = true; resolve(result); };
@@ -2797,19 +2848,27 @@ ipcMain.handle('browser:popup-fav-folder', async (event, payload) => {
     if (!items.length) {
       template.push({ label: '（空文件夹）', enabled: false });
     } else {
-      for (const it of items) template.push({ label: it.title.replace(/&/g, '&&'), toolTip: it.url, click: () => done({ action: 'open', url: it.url }) });
+      for (const it of items) template.push({ label: it.title.replace(/&/g, '&&'), toolTip: it.url, icon: 'bookmark', click: () => done({ action: 'open', url: it.url }) });
       template.push({ type: 'separator' });
-      template.push({ label: '全部在新标签打开', click: () => done({ action: 'open-all', urls: items.map((it) => it.url) }) });
+      template.push({ label: '全部在新标签打开', icon: 'open-all', click: () => done({ action: 'open-all', urls: items.map((it) => it.url) }) });
     }
     template.push({ type: 'separator' });
-    template.push({ label: '管理收藏夹…', click: () => done({ action: 'manage' }) });
-    try {
-      const menu = Menu.buildFromTemplate(template);
-      // click 回调可能晚于菜单关闭回调触发，延后一拍再判定「取消」，避免吃掉真实点击。
-      menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
-    } catch (error) {
-      done({ action: 'cancel', error: String(error?.message || error) });
-    }
+    template.push({ label: '管理收藏夹…', icon: 'manage', click: () => done({ action: 'manage' }) });
+    const header = { title: folderTitle, count: items.length };
+    const fallbackNative = () => {
+      try {
+        const menu = Menu.buildFromTemplate(template);
+        // click 回调可能晚于菜单关闭回调触发，延后一拍再判定「取消」，避免吃掉真实点击。
+        menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
+      } catch (error) {
+        done({ action: 'cancel', error: String(error?.message || error) });
+      }
+    };
+    browserPopupMenu.popup(mainWindow, template, {
+      ...(x !== undefined && y !== undefined ? { x, y } : {}),
+      header,
+      onCancel: () => done({ action: 'cancel' }),
+    }).catch(fallbackNative);
   });
 });
 
@@ -2824,7 +2883,7 @@ function buildProxyMenuItems(proxyMode, proxyServer, done) {
   ];
 }
 
-// 工具栏代理胶囊原生 Menu.popup：零视图摘除、播放不冻帧，一键直切模式或打开自定义抽屉。
+// 工具栏代理胶囊弹出菜单：透明主题化覆盖层优先（同步 KiraKira 主题、零视图摘除、播放不冻帧），异常降级原生 Menu.popup。
 ipcMain.handle('browser:popup-proxy-menu', async (event, payload = {}) => {
   if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
     return { action: 'cancel' };
@@ -2837,16 +2896,23 @@ ipcMain.handle('browser:popup-proxy-menu', async (event, payload = {}) => {
   return await new Promise((resolve) => {
     let settled = false;
     const done = (result) => { if (settled) return; settled = true; resolve(result); };
-    try {
-      const menu = Menu.buildFromTemplate(buildProxyMenuItems(proxyMode, proxyServer, done));
-      menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
-    } catch (error) {
-      done({ action: 'cancel', error: String(error?.message || error) });
-    }
+    const template = buildProxyMenuItems(proxyMode, proxyServer, done);
+    const fallbackNative = () => {
+      try {
+        const menu = Menu.buildFromTemplate(template);
+        menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
+      } catch (error) {
+        done({ action: 'cancel', error: String(error?.message || error) });
+      }
+    };
+    browserPopupMenu.popup(mainWindow, template, {
+      ...(x !== undefined && y !== undefined ? { x, y } : {}),
+      onCancel: () => done({ action: 'cancel' }),
+    }).catch(fallbackNative);
   });
 });
 
-// 工具栏「⋯ 更多」菜单走 Electron 原生 Menu.popup：零视图摘除、播放不冻帧，支持 radio 单选组与实时状态标签。
+// 工具栏「⋯ 更多」菜单：透明主题化覆盖层优先（同步 KiraKira 主题、零视图摘除、播放不冻帧），异常降级原生 Menu.popup。
 ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
   if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
     return { action: 'cancel' };
@@ -2908,12 +2974,18 @@ ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
       { type: 'separator' },
       { label: '网页开发者工具 (F12)', enabled: hasPage, click: () => done({ action: 'devtools' }) },
     ];
-    try {
-      const menu = Menu.buildFromTemplate(template);
-      menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
-    } catch (error) {
-      done({ action: 'cancel', error: String(error?.message || error) });
-    }
+    const fallbackNative = () => {
+      try {
+        const menu = Menu.buildFromTemplate(template);
+        menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
+      } catch (error) {
+        done({ action: 'cancel', error: String(error?.message || error) });
+      }
+    };
+    browserPopupMenu.popup(mainWindow, template, {
+      ...(x !== undefined && y !== undefined ? { x, y } : {}),
+      onCancel: () => done({ action: 'cancel' }),
+    }).catch(fallbackNative);
   });
 });
 
@@ -2934,7 +3006,7 @@ const browserPopout = createBrowserPopout({
   classifyWindowOpenUrl,
   bindColorScheme: (wc, view) => browserColorScheme.bind(wc, view),
   getSurfaceBg: () => browserColorScheme.getSurfaceBg?.() || '#121316',
-  bindContextMenu: require('./src/main/browser/browser-context-menu').bind,
+  bindContextMenu: (opts) => require('./src/main/browser/browser-context-menu').bind({ ...opts, popupMenu: popupBrowserContextMenu }),
   getMainWindow: () => mainWindow,
   onReturnToMain: (url) => {
     if (!isMainWinAlive()) return;

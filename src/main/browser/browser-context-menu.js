@@ -1,5 +1,5 @@
 // 网页是独立的原生视图，宿主DOM的右键菜单收不到事件，也会被网页遮住。
-function bind({webContents:wc,Menu,clipboard,getWindow,translate,openExternal,openInNewTab,inspectElement}) {
+function bind({webContents:wc,Menu,clipboard,getWindow,translate,openExternal,openInNewTab,inspectElement,popupMenu}) {
   const handler=(_event,params)=>{
     if(wc.isDestroyed())return;
     const text=params.inputFieldType==='password'?'':String(params.selectionText||'');
@@ -50,6 +50,12 @@ function bind({webContents:wc,Menu,clipboard,getWindow,translate,openExternal,op
       });
     }
     const win=getWindow();if(!win||win.isDestroyed())return;
+    if(typeof popupMenu==='function'){
+      Promise.resolve(popupMenu(win,items,params)).catch(()=>{
+        if(!win.isDestroyed())Menu.buildFromTemplate(items).popup({window:win});
+      });
+      return;
+    }
     Menu.buildFromTemplate(items).popup({window:win});
   };
   wc.on('context-menu',handler);

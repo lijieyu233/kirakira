@@ -1,0 +1,23 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('browserMenu', {
+  onOpen(cb) {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('browser-menu:open', handler);
+    return () => ipcRenderer.removeListener('browser-menu:open', handler);
+  },
+  onClose(cb) {
+    if (typeof cb !== 'function') return () => {};
+    const handler = () => cb();
+    ipcRenderer.on('browser-menu:close', handler);
+    return () => ipcRenderer.removeListener('browser-menu:close', handler);
+  },
+  pick(token, id) {
+    return ipcRenderer.invoke('browser-menu:pick', token, id);
+  },
+  dismiss(token) {
+    return ipcRenderer.invoke('browser-menu:dismiss', token);
+  },
+});
