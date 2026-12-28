@@ -2565,6 +2565,7 @@ const BrowserPanel = (() => {
     nativeMounted = false;
     lastSentBounds = null;
     clearOverlayImage();
+    renderErrorProxyAction(crashed);
     if (visible) B()?.viewHide({ snapshot: false });
     if (notify) MI.toast('页面加载失败：' + msg, 'err');
   }
@@ -2715,23 +2716,81 @@ const BrowserPanel = (() => {
     }
   }
 
-  let proxyForm, proxyButton;
+  let proxyForm, proxyButton, proxyQuickBtn, proxyQuickLabel, proxyErrBtn;
+  let proxySegBtns = [], proxyCustomEl = null, proxyActionsEl = null, proxyServerEl = null, proxyBypassEl = null;
+  let proxySaving = false, proxyDraftMode = 'system';
   let currentProxyMode = 'system';
+  let currentProxyConfig = { mode: 'system', server: '', bypass: '' };
   const proxySettingsOpen = () => proxyForm?.hidden === false;
 
+  const PROXY_SHORT_LABELS = { system: '系统', direct: '直连', custom: '代理' };
+  const PROXY_FULL_LABELS = { system: '跟随系统', direct: '直连', custom: '自定义代理' };
+
+  function syncProxyConfigState(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    const mode = ['system', 'direct', 'custom'].includes(cfg.mode) ? cfg.mode : 'system';
+    currentProxyConfig = {
+      mode,
+      server: typeof cfg.server === 'string' ? cfg.server : currentProxyConfig.server,
+      bypass: typeof cfg.bypass === 'string' ? cfg.bypass : currentProxyConfig.bypass,
+    };
+    currentProxyMode = mode;
+  }
+
+  function renderErrorProxyAction(crashed = null) {
+    const btn = proxyErrBtn || document.getElementById('bw-err-proxy-switch');
+    if (!btn) return;
+    const isCrashed = crashed === null ? !!tabRuntime.get(tabStore?.active?.id)?.crashed : !!crashed;
+    if (isCrashed) {
+      btn.hidden = true;
+      return;
+    }
+    const targetMode = currentProxyMode === 'direct' ? 'system' : 'direct';
+    btn.hidden = false;
+    btn.dataset.targetMode = targetMode;
+    btn.textContent = targetMode === 'system' ? '切跟随系统并重试' : '切直连并重试';
+    btn.title = targetMode === 'system' ? '切换为跟随系统代理并立即重试' : '切换为直连并立即重试';
+  }
+
+  function renderProxyDrawerMode(mode) {
+    const next = ['system', 'direct', 'custom'].includes(mode) ? mode : 'system';
+    proxyDraftMode = next;
+    for (const btn of proxySegBtns) {
+      const active = btn.dataset.proxyMode === next;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+    const isCustom = next === 'custom';
+    if (proxyCustomEl) proxyCustomEl.hidden = proxyCustomEl.disabled = !isCustom || proxySaving;
+    if (proxyActionsEl) proxyActionsEl.hidden = !isCustom;
+  }
+
   function renderProxyButtonState() {
-    const modeLabel = currentProxyMode === 'custom' ? '自定义代理' : (currentProxyMode === 'direct' ? '直连' : '跟随系统');
+    const modeLabel = PROXY_FULL_LABELS[currentProxyMode] || '跟随系统';
+    const shortLabel = PROXY_SHORT_LABELS[currentProxyMode] || '系统';
     const isOverride = currentProxyMode !== 'system';
+    const serverHint = currentProxyMode === 'custom' && currentProxyConfig.server
+      ? ' · ' + currentProxyConfig.server.replace(/^https?:\/\//i, '')
+      : '';
     if (proxyButton) {
       proxyButton.classList.toggle('active', proxySettingsOpen());
       proxyButton.classList.toggle('is-custom', isOverride);
-      proxyButton.title = `浏览器代理（${modeLabel}）`;
+      proxyButton.title = `浏览器代理（${modeLabel}${serverHint}）`;
+    }
+    const quick = proxyQuickBtn || document.getElementById('bw-proxy-quick');
+    if (quick) {
+      quick.dataset.proxyMode = currentProxyMode;
+      quick.classList.toggle('is-override', isOverride);
+      quick.title = `切换浏览器代理（当前：${modeLabel}${serverHint}）`;
+      const lbl = proxyQuickLabel || quick.querySelector('.bw-proxy-quick-label');
+      if (lbl) lbl.textContent = shortLabel;
     }
     const moreBtn = moreBtnEl || document.getElementById('bw-more-btn');
     if (moreBtn) {
       moreBtn.classList.toggle('has-proxy-override', isOverride);
       moreBtn.title = isOverride ? `更多操作（代理：${modeLabel}）` : '更多操作';
     }
+    renderErrorProxyAction();
   }
 
   function closeProxySettings(restoreFocus = false) {
@@ -2739,7 +2798,7 @@ const BrowserPanel = (() => {
     proxyForm.hidden = true;
     proxyButton.setAttribute('aria-expanded', 'false');
     renderProxyButtonState();
-    if (restoreFocus) (moreBtnEl || proxyButton)?.focus?.({ preventScroll: true });
+    if (restoreFocus) (proxyQuickBtn || moreBtnEl || proxyButton)?.focus?.({ preventScroll: true });
     syncDrawerBounds();
   }
   // 右侧推挤停靠面板（下载 / 代理设置 / B 站净化 / 收藏夹 / 浏览历史）互斥：同屏只保留一个
@@ -2747,70 +2806,178 @@ const BrowserPanel = (() => {
     try { window.BrowserDownloads?.close?.(restoreFocus); } catch {}
   };
 
+  async function openProxyDrawer(initialMode = null) {
+    if (!proxyForm || !proxyButton || proxySaving) return false;
+    proxyButton.disabled = true;
+    try {
+      const result = await B()?.getProxy?.();
+      if (!result?.ok) throw Error(result?.error || '读取浏览器代理设置失败');
+      if (!visible) return false;
+      syncProxyConfigState(result.config);
+      if (proxyServerEl) proxyServerEl.value = currentProxyConfig.server || '';
+      if (proxyBypassEl) proxyBypassEl.value = currentProxyConfig.bypass || '';
+      const modeToShow = ['system', 'direct', 'custom'].includes(initialMode) ? initialMode : currentProxyMode;
+      renderProxyDrawerMode(modeToShow);
+      closeDd();
+      setFavsPanelOpen(false, { sync: false });
+      setHistoryPanelOpen(false, { sync: false });
+      closeBiliPurifyPanel();
+      closeDownloadsPanel();
+      proxyForm.hidden = false;
+      proxyButton.setAttribute('aria-expanded', 'true');
+      renderProxyButtonState();
+      syncDrawerBounds();
+      if (modeToShow === 'custom' && proxyServerEl) proxyServerEl.focus({ preventScroll: true });
+      else proxySegBtns.find((b) => b.dataset.proxyMode === modeToShow)?.focus?.({ preventScroll: true });
+      if (result.warning) MI.toast(result.warning, 'err');
+      return true;
+    } catch (error) {
+      MI.toast(error.message, 'err');
+      return false;
+    } finally {
+      proxyButton.disabled = false;
+    }
+  }
+
+  async function switchProxyMode(targetMode, { reloadOnError = true, openDrawerOnEmptyCustom = true } = {}) {
+    if (!['system', 'direct', 'custom'].includes(targetMode) || proxySaving) return false;
+    if (targetMode === 'custom' && !String(currentProxyConfig.server || '').trim()) {
+      if (openDrawerOnEmptyCustom) await openProxyDrawer('custom');
+      return false;
+    }
+    const payload = targetMode === 'custom'
+      ? { mode: 'custom', server: currentProxyConfig.server, bypass: currentProxyConfig.bypass }
+      : { mode: targetMode };
+    proxySaving = true;
+    for (const btn of proxySegBtns) btn.disabled = true;
+    if (proxyQuickBtn) proxyQuickBtn.disabled = true;
+    if (proxyErrBtn) proxyErrBtn.disabled = true;
+    try {
+      const result = await B()?.saveProxy?.(payload);
+      if (!result?.ok) throw Error(result?.error || '切换浏览器代理失败');
+      syncProxyConfigState(result.config || payload);
+      renderProxyButtonState();
+      renderProxyDrawerMode(currentProxyMode);
+      const label = PROXY_FULL_LABELS[currentProxyMode] || currentProxyMode;
+      MI.toast?.(`代理已切换为${label}`);
+      if (reloadOnError && activeLoadError() && !tabRuntime.get(tabStore?.active?.id)?.crashed) {
+        reload();
+      }
+      return true;
+    } catch (error) {
+      MI.toast(error.message, 'err');
+      renderProxyDrawerMode(currentProxyMode);
+      return false;
+    } finally {
+      proxySaving = false;
+      for (const btn of proxySegBtns) btn.disabled = false;
+      if (proxyQuickBtn) proxyQuickBtn.disabled = false;
+      if (proxyErrBtn) proxyErrBtn.disabled = false;
+      renderProxyDrawerMode(proxyDraftMode);
+    }
+  }
+
+  async function openProxyQuickMenu(anchorEl) {
+    const b = B();
+    if (!b?.popupProxyMenu) {
+      await openProxyDrawer();
+      return { action: 'proxy' };
+    }
+    const r = anchorEl?.getBoundingClientRect?.();
+    const res = await b.popupProxyMenu({
+      proxyMode: currentProxyMode,
+      proxyServer: currentProxyConfig.server,
+      ...(r ? { x: Math.round(r.left), y: Math.round(r.bottom + 4) } : {}),
+    });
+    if (!res || res.action === 'cancel') return res || { action: 'cancel' };
+    if (res.action === 'proxy-mode' && ['system', 'direct', 'custom'].includes(res.mode)) {
+      await switchProxyMode(res.mode, { reloadOnError: true });
+    } else if (res.action === 'proxy') {
+      await openProxyDrawer();
+    }
+    return res;
+  }
+
   function initProxySettings() {
     proxyForm = document.getElementById('bw-proxy-settings');
     proxyButton = document.getElementById('bw-proxy');
+    proxyQuickBtn = document.getElementById('bw-proxy-quick');
+    proxyQuickLabel = proxyQuickBtn?.querySelector('.bw-proxy-quick-label') || null;
+    proxyErrBtn = document.getElementById('bw-err-proxy-switch');
     if (!proxyForm || !proxyButton) return;
-    const mode = document.getElementById('bw-proxy-mode');
-    const custom = document.getElementById('bw-proxy-custom');
-    const server = document.getElementById('bw-proxy-server');
-    const bypass = document.getElementById('bw-proxy-bypass');
+    proxySegBtns = [...proxyForm.querySelectorAll('.bw-proxy-seg-btn')];
+    proxyCustomEl = document.getElementById('bw-proxy-custom');
+    proxyServerEl = document.getElementById('bw-proxy-server');
+    proxyBypassEl = document.getElementById('bw-proxy-bypass');
+    proxyActionsEl = proxyForm.querySelector('.bw-proxy-actions');
     const cancel = document.getElementById('bw-proxy-cancel');
     const closeBtn = document.getElementById('bw-proxy-close');
     const save = document.getElementById('bw-proxy-save');
-    const refresh = () => { custom.hidden = custom.disabled = mode.value !== 'custom'; };
-    let saving = false;
-    mode.onchange = refresh;
+
+    for (const btn of proxySegBtns) {
+      btn.onclick = () => {
+        const nextMode = btn.dataset.proxyMode;
+        if (!['system', 'direct', 'custom'].includes(nextMode) || proxySaving) return;
+        if (nextMode === 'custom') {
+          renderProxyDrawerMode('custom');
+          proxyServerEl?.focus?.({ preventScroll: true });
+          return;
+        }
+        renderProxyDrawerMode(nextMode);
+        if (nextMode !== currentProxyMode) {
+          void switchProxyMode(nextMode, { reloadOnError: true });
+        }
+      };
+    }
+
     proxyButton.onclick = async () => {
-      if (saving) return;
+      if (proxySaving) return;
       if (proxySettingsOpen()) { closeProxySettings(true); return; }
-      proxyButton.disabled = true;
-      try {
-        const result = await B()?.getProxy?.();
-        if (!result?.ok) throw Error(result?.error || '读取浏览器代理设置失败');
-        if (!visible) return;
-        currentProxyMode = result.config?.mode || 'system';
-        mode.value = result.config.mode;
-        server.value = result.config.server;
-        bypass.value = result.config.bypass;
-        refresh();
-        closeDd();
-        setFavsPanelOpen(false, { sync: false });
-        setHistoryPanelOpen(false, { sync: false });
-        closeBiliPurifyPanel();
-        closeDownloadsPanel();
-        proxyForm.hidden = false;
-        proxyButton.setAttribute('aria-expanded', 'true');
-        renderProxyButtonState();
-        syncDrawerBounds();
-        mode.focus({ preventScroll: true });
-        if (result.warning) MI.toast(result.warning, 'err');
-      } catch (error) { MI.toast(error.message, 'err'); }
-      finally { proxyButton.disabled = false; }
+      await openProxyDrawer();
     };
-    cancel.onclick = () => closeProxySettings(true);
+    if (proxyQuickBtn) {
+      proxyQuickBtn.onclick = () => {
+        if (proxySaving) return;
+        void openProxyQuickMenu(proxyQuickBtn);
+      };
+    }
+    if (cancel) cancel.onclick = () => closeProxySettings(true);
     if (closeBtn) closeBtn.onclick = () => closeProxySettings(true);
     proxyForm.onsubmit = async event => {
       event.preventDefault();
-      if (saving || !proxySettingsOpen()) return;
-      const config = { mode: mode.value, server: server.value, bypass: bypass.value };
-      saving = mode.disabled = custom.disabled = save.disabled = cancel.disabled = true;
-      save.textContent = '保存中…';
+      if (proxySaving || !proxySettingsOpen()) return;
+      const config = { mode: 'custom', server: proxyServerEl?.value || '', bypass: proxyBypassEl?.value || '' };
+      proxySaving = true;
+      for (const btn of proxySegBtns) btn.disabled = true;
+      if (proxyCustomEl) proxyCustomEl.disabled = true;
+      if (save) { save.disabled = true; save.textContent = '保存中…'; }
+      if (cancel) cancel.disabled = true;
       try {
         const result = await B()?.saveProxy?.(config);
         if (!result?.ok) throw Error(result?.error || '保存浏览器代理失败');
-        currentProxyMode = result.config?.mode || config.mode || 'system';
+        syncProxyConfigState(result.config || config);
         renderProxyButtonState();
         closeProxySettings(true);
+        if (activeLoadError() && !tabRuntime.get(tabStore?.active?.id)?.crashed) {
+          reload();
+        }
       } catch (error) { MI.toast(error.message, 'err'); }
       finally {
-        saving = mode.disabled = save.disabled = cancel.disabled = false;
-        save.textContent = '保存';
-        refresh();
+        proxySaving = false;
+        for (const btn of proxySegBtns) btn.disabled = false;
+        if (save) { save.disabled = false; save.textContent = '保存'; }
+        if (cancel) cancel.disabled = false;
+        renderProxyDrawerMode(proxyDraftMode);
       }
     };
     document.addEventListener('pointerdown', event => {
-      if (proxySettingsOpen() && !saving && !proxyForm.contains(event.target) && !proxyButton.contains(event.target) && !(moreBtnEl && moreBtnEl.contains(event.target))) {
+      if (
+        proxySettingsOpen() && !proxySaving
+        && !proxyForm.contains(event.target)
+        && !proxyButton.contains(event.target)
+        && !(proxyQuickBtn && proxyQuickBtn.contains(event.target))
+        && !(moreBtnEl && moreBtnEl.contains(event.target))
+      ) {
         closeProxySettings();
       }
     }, true);
@@ -2818,11 +2985,11 @@ const BrowserPanel = (() => {
       if (!proxySettingsOpen() || event.key !== 'Escape' || event.isComposing || window.Modal?.stack.length) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!saving) closeProxySettings(true);
+      if (!proxySaving) closeProxySettings(true);
     }, true);
     Promise.resolve(B()?.getProxy?.()).then((res) => {
-      if (res?.ok && res.config?.mode) {
-        currentProxyMode = res.config.mode;
+      if (res?.ok && res.config) {
+        syncProxyConfigState(res.config);
         renderProxyButtonState();
       }
     }).catch(() => {});
@@ -3940,6 +4107,7 @@ const BrowserPanel = (() => {
       darkMode,
       favBarMode,
       proxyMode: currentProxyMode,
+      proxyServer: currentProxyConfig.server,
       biliPurifyEnabled: !!biliPurifyConfig.enabled,
       biliPurifyCount: activeBiliPurifyStats().total,
       zoomPercent: zoomPct,
@@ -3956,6 +4124,7 @@ const BrowserPanel = (() => {
     else if (res.action === 'fullscreen') void setFullscreen(!fullscreenWanted);
     else if (res.action === 'popout') void popout();
     else if (res.action === 'open-default') void openDefault();
+    else if (res.action === 'proxy-mode' && ['system', 'direct', 'custom'].includes(res.mode)) void switchProxyMode(res.mode, { reloadOnError: true });
     else if (res.action === 'proxy') proxyButton?.click();
     else if (res.action === 'bili-purify') biliPurifyBtn?.click();
     else if (res.action === 'favbar-mode' && FAVBAR_MODES.includes(res.mode)) setFavBarMode(res.mode);
@@ -5509,6 +5678,17 @@ const BrowserPanel = (() => {
       else App.closeBrowser();
     };
     document.getElementById('bw-err-retry').onclick = reload;
+    const errProxyBtn = document.getElementById('bw-err-proxy-switch');
+    if (errProxyBtn) {
+      errProxyBtn.onclick = async () => {
+        const target = errProxyBtn.dataset.targetMode;
+        if (!['system', 'direct'].includes(target)) return;
+        const ok = await switchProxyMode(target, { reloadOnError: true });
+        if (ok && activeLoadError() && !tabRuntime.get(tabStore?.active?.id)?.crashed) {
+          reload();
+        }
+      };
+    }
     const beSearchForm = document.getElementById('be-search-form');
     const beSearchInput = document.getElementById('be-search-input');
     if (beSearchForm && beSearchInput) {

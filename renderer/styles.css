@@ -7435,7 +7435,31 @@ body[data-app-space="browser"] #browser-panel #bw-htabs :is(button, .bw-htab, .b
   background: var(--yellow, var(--accent));
   display: none; pointer-events: none;
 }
-.bw-more-btn.has-proxy-override .bw-more-proxy-dot { display: block; }
+.bw-more-btn.has-proxy-override .bw-more-proxy-dot { display: none; }
+.browser-toolbar .vt-btn.bw-proxy-quick {
+  display: inline-flex; align-items: center; gap: 4px;
+  width: auto; height: 26px; padding: 0 8px; margin: 0 2px;
+  border-radius: var(--ui-radius);
+  border: 1px solid color-mix(in srgb, var(--border-pane) 85%, transparent);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  font-size: 11.5px; font-weight: 500;
+  white-space: nowrap; flex-shrink: 0; color: var(--text-dim);
+}
+.browser-toolbar .vt-btn.bw-proxy-quick svg.ic { width: 13px; height: 13px; flex-shrink: 0; }
+.browser-toolbar .vt-btn.bw-proxy-quick:hover:not(:disabled) {
+  background: var(--bg-hover); color: var(--text-bright);
+  border-color: var(--border-pane);
+}
+.browser-toolbar .vt-btn.bw-proxy-quick[data-proxy-mode="direct"] {
+  color: var(--yellow, var(--accent));
+  background: color-mix(in srgb, var(--yellow, var(--accent)) 12%, transparent);
+  border-color: color-mix(in srgb, var(--yellow, var(--accent)) 30%, transparent);
+}
+.browser-toolbar .vt-btn.bw-proxy-quick[data-proxy-mode="custom"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
 #bw-proxy.is-custom { color: var(--yellow, var(--accent)); }
 #bw-reload[data-loading="true"] { color: var(--text-bright); }
 .bw-zoom-pill {
@@ -8254,6 +8278,25 @@ body:is(.style-construct, .style-pixel) .browser-url { border-radius: var(--ui-r
 .bw-proxy-title { font-weight: 600; color: var(--text-bright); margin-bottom: 10px; }
 .bw-proxy-settings fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
 .bw-proxy-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; }
+.bw-proxy-field-label { font-size: 12px; color: var(--text-dim); }
+.bw-proxy-seg {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  border: 1px solid var(--border-pane, var(--border));
+}
+.bw-proxy-seg-btn {
+  height: 28px; border: 1px solid transparent; border-radius: 5px;
+  background: transparent; color: var(--text-dim);
+  font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
+  transition: background-color .12s, color .12s, border-color .12s;
+}
+.bw-proxy-seg-btn:hover { color: var(--text-bright); background: color-mix(in srgb, var(--text) 6%, transparent); }
+.bw-proxy-seg-btn.active {
+  background: var(--bg-input); color: var(--text-bright);
+  border-color: var(--border-pane, var(--border));
+}
+.bw-proxy-seg-btn:disabled { opacity: .6; cursor: default; }
 .bw-proxy-field :is(input, textarea, select) {
   width: 100%; box-sizing: border-box; color: var(--text); font: inherit; background: var(--bg-input);
   border: 1px solid var(--btn-border); border-radius: 4px; padding: 5px 7px;
@@ -8262,6 +8305,7 @@ body:is(.style-construct, .style-pixel) .browser-url { border-radius: var(--ui-r
 .bw-proxy-field :is(input, textarea, select):focus { outline: none; border-color: var(--accent); }
 .bw-proxy-note { color: var(--text-dim); font-size: 11px; }
 .bw-proxy-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
+.bw-proxy-actions[hidden] { display: none; }
 
 /* ---------- 浏览器下载管理器 ---------- */
 .bw-dl-btn { position: relative; }
@@ -8492,6 +8536,17 @@ body:is(.style-construct, .style-pixel) .browser-url { border-radius: var(--ui-r
   gap: 6px; background: var(--bg); text-align: center;
 }
 #browser-error .be-title { margin: 0; max-width: 70%; overflow-wrap: break-word; }
+.be-actions { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.bw-err-proxy-btn {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.bw-err-proxy-btn:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: var(--accent);
+}
+.bw-err-proxy-btn[hidden] { display: none; }
 /* 收藏列表（内置浏览器左侧垂直标签栏内，文件夹分组常驻显示） */
 /* 术语统一为「收藏」后，「书签」小标题行（原 .bw-sb-head）已删除，＋ 并入 .panel-title-actions */
 .bw-sb-act {

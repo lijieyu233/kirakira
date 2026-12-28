@@ -569,6 +569,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     // （styles.css 里没有任何 prefers-color-scheme 规则，主题由 body.theme-* 显式决定）
     setColorScheme: (mode, opts) => ipcRenderer.invoke('browser:color-scheme', mode, opts),
     popupFavFolder: (payload) => ipcRenderer.invoke('browser:popup-fav-folder', payload),
+    popupProxyMenu: (payload) => ipcRenderer.invoke('browser:popup-proxy-menu', payload),
     popupMoreMenu: (payload) => ipcRenderer.invoke('browser:popup-more-menu', payload),
     // 主进程转发的 view 内导航快捷键命令（toggle/back/forward/reload/focus-url）
     onCmd: (cb) => ipcRenderer.on('browser:cmd', (_e, cmd) => cb(cmd)),

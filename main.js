@@ -2813,6 +2813,39 @@ ipcMain.handle('browser:popup-fav-folder', async (event, payload) => {
   });
 });
 
+function buildProxyMenuItems(proxyMode, proxyServer, done) {
+  const shortHost = String(proxyServer || '').trim().replace(/^https?:\/\//i, '');
+  return [
+    { label: '跟随系统', type: 'radio', checked: proxyMode === 'system', click: () => done({ action: 'proxy-mode', mode: 'system' }) },
+    { label: '直连', type: 'radio', checked: proxyMode === 'direct', click: () => done({ action: 'proxy-mode', mode: 'direct' }) },
+    { label: shortHost ? `自定义代理 (${shortHost})` : '自定义代理…', type: 'radio', checked: proxyMode === 'custom', click: () => done({ action: 'proxy-mode', mode: 'custom' }) },
+    { type: 'separator' },
+    { label: '配置自定义代理 / 直连域名…', click: () => done({ action: 'proxy' }) },
+  ];
+}
+
+// 工具栏代理胶囊原生 Menu.popup：零视图摘除、播放不冻帧，一键直切模式或打开自定义抽屉。
+ipcMain.handle('browser:popup-proxy-menu', async (event, payload = {}) => {
+  if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+    return { action: 'cancel' };
+  }
+  const proxyMode = ['system', 'direct', 'custom'].includes(payload.proxyMode) ? payload.proxyMode : 'system';
+  const proxyServer = String(payload.proxyServer || '').trim();
+  const winZoom = Number(mainWindow.webContents?.getZoomFactor?.() || 1) || 1;
+  const x = Number.isFinite(payload.x) ? Math.max(0, Math.round(payload.x * winZoom)) : undefined;
+  const y = Number.isFinite(payload.y) ? Math.max(0, Math.round(payload.y * winZoom)) : undefined;
+  return await new Promise((resolve) => {
+    let settled = false;
+    const done = (result) => { if (settled) return; settled = true; resolve(result); };
+    try {
+      const menu = Menu.buildFromTemplate(buildProxyMenuItems(proxyMode, proxyServer, done));
+      menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
+    } catch (error) {
+      done({ action: 'cancel', error: String(error?.message || error) });
+    }
+  });
+});
+
 // 工具栏「⋯ 更多」菜单走 Electron 原生 Menu.popup：零视图摘除、播放不冻帧，支持 radio 单选组与实时状态标签。
 ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
   if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
@@ -2821,6 +2854,7 @@ ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
   const darkMode = ['dark', 'light', 'system'].includes(payload.darkMode) ? payload.darkMode : 'dark';
   const favBarMode = ['always', 'newtab', 'never'].includes(payload.favBarMode) ? payload.favBarMode : 'always';
   const proxyMode = ['system', 'direct', 'custom'].includes(payload.proxyMode) ? payload.proxyMode : 'system';
+  const proxyServer = String(payload.proxyServer || '').trim();
   const proxyLabel = proxyMode === 'custom' ? '自定义' : (proxyMode === 'direct' ? '直连' : '跟随系统');
   const biliEnabled = !!payload.biliPurifyEnabled;
   const biliTotal = Math.max(0, Number(payload.biliPurifyCount) || 0);
@@ -2858,7 +2892,7 @@ ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
       { label: '独立小窗预览', enabled: canOpenUrl, click: () => done({ action: 'popout' }) },
       { label: '用默认浏览器打开', enabled: canOpenUrl, click: () => done({ action: 'open-default' }) },
       { type: 'separator' },
-      { label: `浏览器代理（${proxyLabel}）`, click: () => done({ action: 'proxy' }) },
+      { label: `浏览器代理（${proxyLabel}）`, submenu: buildProxyMenuItems(proxyMode, proxyServer, done) },
       { label: `B 站推荐净化（${biliLabel}）`, click: () => done({ action: 'bili-purify' }) },
       {
         label: '收藏夹栏',

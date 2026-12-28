@@ -34,11 +34,12 @@ function makeBrowserDom() {
   const calls = {
     viewOpen: [], viewHide: [], viewBounds: [], viewNav: [],
     findInPage: [], stopFind: [], findBarState: [],
-    viewZoom: [], openDevTools: [], popupMoreMenu: [],
+    viewZoom: [], openDevTools: [], popupMoreMenu: [], popupProxyMenu: [],
     colorScheme: [], popout: [], openDefault: [],
     proxySave: [], downloadsToggle: 0, downloadsClose: 0,
   };
   let moreMenuResult = { action: 'cancel' };
+  let proxyMenuResult = { action: 'cancel' };
   let zoomFactor = 1;
   let stateCb = null;
   let cmdCb = null;
@@ -88,6 +89,7 @@ function makeBrowserDom() {
       },
       openDevTools: async () => { calls.openDevTools.push(1); return { ok: true }; },
       popupMoreMenu: async (payload) => { calls.popupMoreMenu.push(payload); return moreMenuResult; },
+      popupProxyMenu: async (payload) => { calls.popupProxyMenu.push(payload); return proxyMenuResult; },
       popout: async (url, opts) => { calls.popout.push({ url, opts }); return { ok: true, url }; },
       openDefault: async (url) => { calls.openDefault.push(url); return { ok: true, url }; },
       fullscreen: async (enabled) => ({ ok: true, fullscreen: !!enabled }),
@@ -111,6 +113,7 @@ function makeBrowserDom() {
   return {
     dom, w, d, calls,
     setMoreMenuResult: (r) => { moreMenuResult = r; },
+    setProxyMenuResult: (r) => { proxyMenuResult = r; },
     pushState: (s) => stateCb?.(s),
     pushCmd: (c) => cmdCb?.(c),
     pushNewTab: (n) => newTabCb?.(n),
@@ -605,6 +608,79 @@ function makeBrowserDom() {
       assert(/if\s*\(nextSpace === 'bookshelf'\)[\s\S]{0,240}syncBrowserBackgroundThrottling\(\)/.test(mainSrc), '切入阅读空间同步启用后台标签节流');
       assert(/browser:state'[\s\S]{0,260}zoomFactor:/.test(mainSrc), 'createBwView push 实时附带 zoomFactor 防跨源导航残留');
       assert(mainSrc.includes('browserPopout.syncTheme?.()'), '切换深浅外观时同步刷新独立小窗顶部栏主题');
+
+      // 15. 快速切换代理：工具栏胶囊、错误页一键切并重试、空自定义引导、抽屉分段直切
+      const proxyQuickBtn = d.getElementById('bw-proxy-quick');
+      assert(proxyQuickBtn && actGroup.contains(proxyQuickBtn), '#bw-proxy-quick 位于工具栏右侧 .bw-act-group');
+      assert.equal(proxyQuickBtn.dataset.proxyMode, 'system');
+      assert.equal(proxyQuickBtn.querySelector('.bw-proxy-quick-label').textContent, '系统');
+
+      calls.viewHide.length = 0;
+      calls.proxySave.length = 0;
+      f.setProxyMenuResult({ action: 'proxy-mode', mode: 'direct' });
+      proxyQuickBtn.click();
+      await tick();
+      assert.equal(calls.popupProxyMenu.length, 1, '点击代理胶囊调用原生 popupProxyMenu');
+      assert.equal(calls.viewHide.length, 0, '代理原生菜单零 viewHide，不冻结播放');
+      assert.equal(calls.proxySave.at(-1)?.mode, 'direct', '菜单选择直连直接保存生效');
+      assert.equal(d.getElementById('bw-proxy-settings').hidden, true, '直切模式不打开右侧抽屉');
+      assert.equal(proxyQuickBtn.dataset.proxyMode, 'direct');
+      assert.equal(proxyQuickBtn.querySelector('.bw-proxy-quick-label').textContent, '直连');
+
+      // 错误页一键切换代理并重试
+      f.pushState({ tabId: w.BrowserPanel.activeTabId, err: 'ERR_CONNECTION_TIMED_OUT', failedUrl: 'https://linux.do/latest' });
+      await tick();
+      const errProxyBtn = d.getElementById('bw-err-proxy-switch');
+      assert.equal(errProxyBtn.hidden, false, '网络错误页显示一键换代理按钮');
+      assert.equal(errProxyBtn.textContent, '切跟随系统并重试');
+      const opensBeforeRetry = calls.viewOpen.length;
+      errProxyBtn.click();
+      await tick();
+      assert.equal(calls.proxySave.at(-1)?.mode, 'system', '错误页一键切回跟随系统');
+      assert(calls.viewOpen.length > opensBeforeRetry, '切换代理后自动重试当前失败页面');
+
+      // 崩溃页不显示代理切换按钮
+      f.pushState({ tabId: w.BrowserPanel.activeTabId, err: 'CRASHED', crashed: true });
+      await tick();
+      assert.equal(errProxyBtn.hidden, true, '崩溃错误页隐藏代理切换按钮');
+      w.BrowserPanel.go('https://example.com/');
+      await tick();
+
+      // 自定义代理未配置时自动打开抽屉并聚焦服务器输入框；配置后可 1 步直切
+      f.setProxyMenuResult({ action: 'proxy-mode', mode: 'custom' });
+      proxyQuickBtn.click();
+      await tick();
+      assert.equal(d.getElementById('bw-proxy-settings').hidden, false, '未配置自定义代理时引导打开抽屉');
+      assert.equal(d.getElementById('bw-proxy-custom').hidden, false, '自动展开自定义配置字段');
+      assert.equal(d.querySelector('.bw-proxy-actions').hidden, false, '自定义模式下显示保存/取消操作栏');
+      d.getElementById('bw-proxy-server').value = 'http://127.0.0.1:7890';
+      d.getElementById('bw-proxy-settings').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+      await tick();
+      assert.equal(d.getElementById('bw-proxy-settings').hidden, true, '保存自定义代理后收起抽屉');
+      assert.equal(proxyQuickBtn.dataset.proxyMode, 'custom');
+      assert.equal(proxyQuickBtn.querySelector('.bw-proxy-quick-label').textContent, '代理');
+
+      // 从抽屉分段直切直连立即保存并隐藏操作栏
+      d.getElementById('bw-proxy').click();
+      await tick();
+      d.querySelector('.bw-proxy-seg-btn[data-proxy-mode="direct"]').click();
+      await tick();
+      assert.equal(calls.proxySave.at(-1)?.mode, 'direct', '抽屉分段点击直连立即生效免点保存');
+      assert.equal(d.querySelector('.bw-proxy-actions').hidden, true, '非自定义分段隐藏保存按钮');
+
+      // 已有 server 时快捷菜单选 custom 直接 1 步生效不打开抽屉
+      d.getElementById('bw-proxy-close').click();
+      await tick();
+      f.setProxyMenuResult({ action: 'proxy-mode', mode: 'custom' });
+      proxyQuickBtn.click();
+      await tick();
+      assert.equal(d.getElementById('bw-proxy-settings').hidden, true, '已配置服务器时选自定义 1 步直切不开抽屉');
+      assert.equal(calls.proxySave.at(-1).mode, 'custom');
+      assert.equal(calls.proxySave.at(-1).server, 'http://127.0.0.1:7890');
+
+      // main.js 契约校验
+      assert(mainSrc.includes("ipcMain.handle('browser:popup-proxy-menu'"), 'main.js 注册 browser:popup-proxy-menu');
+      assert(mainSrc.includes('submenu: buildProxyMenuItems(proxyMode, proxyServer, done)'), '⋯ 更多菜单代理项已升级为二级直切菜单');
 
       const beforeDlClose = calls.downloadsClose;
       w.BrowserPanel.hide();

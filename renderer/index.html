@@ -407,6 +407,10 @@
             <button id="bw-popout" type="button" class="vt-btn" title="在独立小窗中预览当前网页（不离开当前空间）" aria-label="独立小窗预览" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4"/><rect x="7.4" y="6.8" width="5" height="4.4" rx=".8"/></svg></button>
             <button id="bw-open-default" class="vt-btn" title="用默认浏览器打开" aria-label="用默认浏览器打开" disabled><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2h5v5m0-5L7 9M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg></button>
           </span>
+          <button id="bw-proxy-quick" type="button" class="vt-btn bw-proxy-quick" data-proxy-mode="system" title="切换浏览器代理（当前：跟随系统）" aria-label="切换浏览器代理" aria-haspopup="menu">
+            <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6M8 2.4C6.4 3.9 5.6 5.8 5.6 8s.8 4.1 2.4 5.6"/></svg>
+            <span class="bw-proxy-quick-label">系统</span>
+          </button>
           <button id="bw-more-btn" type="button" class="vt-btn bw-more-btn" title="更多操作" aria-label="更多操作" aria-haspopup="menu"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle class="fill" cx="3.5" cy="8" r="1.1"/><circle class="fill" cx="8" cy="8" r="1.1"/><circle class="fill" cx="12.5" cy="8" r="1.1"/></svg><span class="bw-more-proxy-dot" aria-hidden="true"></span></button>
           <span class="bw-toolbar-sep bw-ai-sep" aria-hidden="true"></span>
           <button id="bw-ai-toggle" type="button" class="vt-btn bw-ai-toggle" title="展开/收起 AI 助手 (Alt+1)" aria-label="AI 助手" aria-pressed="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 1.8l1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9L2.4 5.8l2.9-1.1z"/><path d="M11.9 9l.65 1.75L14.3 11.4l-1.75.65L11.9 13.8l-.65-1.75L9.5 11.4l1.75-.65z"/></svg><span>AI 助手</span></button>
@@ -467,7 +471,10 @@
             <div class="be-title" id="bw-err-msg">页面加载失败</div>
             <div class="be-sub">检查网址或网络连接后重试</div>
             <div class="be-detail" id="bw-err-detail" hidden></div>
-            <button id="bw-err-retry" class="tb-btn big"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/></svg>重试</button>
+            <div class="be-actions">
+              <button id="bw-err-retry" class="tb-btn big"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 3.2v3.2H9.8"/></svg>重试</button>
+              <button id="bw-err-proxy-switch" type="button" class="tb-btn big bw-err-proxy-btn" hidden></button>
+            </div>
           </div>
           <div id="browser-empty">
             <div class="be-container">
@@ -511,13 +518,14 @@
             <span class="bw-proxy-title" id="bw-proxy-title">浏览器代理</span>
             <button id="bw-proxy-close" type="button" class="vt-btn bw-drawer-close" title="关闭代理设置 (Esc)" aria-label="关闭代理设置"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg></button>
           </div>
-          <label class="bw-proxy-field">代理模式
-            <select id="bw-proxy-mode">
-              <option value="system">跟随系统</option>
-              <option value="direct">直连</option>
-              <option value="custom">自定义代理</option>
-            </select>
-          </label>
+          <div class="bw-proxy-field">
+            <span class="bw-proxy-field-label">代理模式</span>
+            <div id="bw-proxy-seg" class="bw-proxy-seg" role="radiogroup" aria-label="代理模式">
+              <button type="button" class="bw-proxy-seg-btn" role="radio" aria-checked="true" data-proxy-mode="system">跟随系统</button>
+              <button type="button" class="bw-proxy-seg-btn" role="radio" aria-checked="false" data-proxy-mode="direct">直连</button>
+              <button type="button" class="bw-proxy-seg-btn" role="radio" aria-checked="false" data-proxy-mode="custom">自定义</button>
+            </div>
+          </div>
           <fieldset id="bw-proxy-custom" hidden>
             <label class="bw-proxy-field">代理服务器
               <input id="bw-proxy-server" type="text" placeholder="http://127.0.0.1:10808" spellcheck="false" autocomplete="off" required>
@@ -527,7 +535,7 @@
             </label>
             <small class="bw-proxy-note">多个域名用换行或逗号分隔，支持 *.example.com</small>
           </fieldset>
-          <div class="bw-proxy-actions">
+          <div class="bw-proxy-actions" hidden>
             <button id="bw-proxy-cancel" class="tb-btn" type="button">取消</button>
             <button id="bw-proxy-save" class="tb-btn primary" type="submit">保存</button>
           </div>
