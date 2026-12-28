@@ -2887,7 +2887,11 @@ const BrowserPanel = (() => {
     const res = await b.popupProxyMenu({
       proxyMode: currentProxyMode,
       proxyServer: currentProxyConfig.server,
-      ...(r ? { x: Math.round(r.left), y: Math.round(r.bottom + 4) } : {}),
+      ...(r ? {
+        x: Math.round(r.left),
+        y: Math.round(r.bottom + 4),
+        anchorRect: { x: r.left, y: r.top, width: r.width, height: r.height },
+      } : {}),
     });
     if (!res || res.action === 'cancel') return res || { action: 'cancel' };
     if (res.action === 'proxy-mode' && ['system', 'direct', 'custom'].includes(res.mode)) {
@@ -4115,7 +4119,11 @@ const BrowserPanel = (() => {
       canOpenUrl: /^(?:https?|file):\/\//i.test(currentUrl),
       fullscreen: fullscreenWanted,
       historyCount: history().length,
-      ...(r ? { x: Math.round(r.left), y: Math.round(r.bottom + 4) } : {}),
+      ...(r ? {
+        x: Math.round(r.left),
+        y: Math.round(r.bottom + 4),
+        anchorRect: { x: r.left, y: r.top, width: r.width, height: r.height },
+      } : {}),
     });
     if (!res || res.action === 'cancel') return res || { action: 'cancel' };
     if (res.action === 'find') openFindBar();
@@ -4892,10 +4900,10 @@ const BrowserPanel = (() => {
   }
   function openFavBarFolder(name, btn) {
     const r = btn.getBoundingClientRect();
-    openFavBarFolderMenu(name, r.left, r.bottom + 2);
+    openFavBarFolderMenu(name, r.left, r.bottom + 2, { x: r.left, y: r.top, width: r.width, height: r.height });
   }
 
-  function openFavBarFolderMenu(folderName, anchorX, anchorY) {
+  function openFavBarFolderMenu(folderName, anchorX, anchorY, anchorRect = null) {
     const m = document.getElementById('ctx-menu');
     // 原生菜单优先：HTML 浮层一旦显示就会命中 overlayOpen() 的几何交集，
     // syncOverlay() 随即把原生 WebContentsView 摘掉，正在播放的网页视频当场冻结。
@@ -4903,7 +4911,13 @@ const BrowserPanel = (() => {
     const nativeB = B();
     if (nativeB && typeof nativeB.popupFavFolder === 'function') {
       m?.classList.add('hidden');
-      Promise.resolve(nativeB.popupFavFolder({ folderName, items: favBarFolderItems(folderName), x: Math.round(anchorX), y: Math.round(anchorY) }))
+      Promise.resolve(nativeB.popupFavFolder({
+        folderName,
+        items: favBarFolderItems(folderName),
+        x: Math.round(anchorX),
+        y: Math.round(anchorY),
+        ...(anchorRect ? { anchorRect } : {}),
+      }))
         .then(applyFavFolderMenuResult)
         .catch((error) => MI.toast('文件夹菜单打开失败：' + (error?.message || error), 'err'));
       return;

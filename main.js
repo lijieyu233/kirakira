@@ -2825,6 +2825,13 @@ ipcMain.handle('browser:color-scheme', async(e, mode, opts) => {
     return res;
   } catch (e) { return { error: String(e.message || e) }; }
 });
+function scaleAnchorRect(rawRect, zoom) {
+  if (!rawRect || typeof rawRect !== 'object') return null;
+  const x = Number(rawRect.x), y = Number(rawRect.y), w = Number(rawRect.width), h = Number(rawRect.height);
+  if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+  return { x: Math.round(x * zoom), y: Math.round(y * zoom), width: Math.round(w * zoom), height: Math.round(h * zoom) };
+}
+
 // 收藏栏文件夹用系统原生菜单弹出：原生菜单浮在 WebContentsView 之上，无需为 HTML 浮层摘除/截图网页，
 // 正在播放的视频不会被冻结或重挂。
 ipcMain.handle('browser:popup-fav-folder', async (event, payload) => {
@@ -2866,6 +2873,7 @@ ipcMain.handle('browser:popup-fav-folder', async (event, payload) => {
     };
     browserPopupMenu.popup(mainWindow, template, {
       ...(x !== undefined && y !== undefined ? { x, y } : {}),
+      anchorRect: scaleAnchorRect(payload?.anchorRect, winZoom),
       header,
       onCancel: () => done({ action: 'cancel' }),
     }).catch(fallbackNative);
@@ -2907,6 +2915,7 @@ ipcMain.handle('browser:popup-proxy-menu', async (event, payload = {}) => {
     };
     browserPopupMenu.popup(mainWindow, template, {
       ...(x !== undefined && y !== undefined ? { x, y } : {}),
+      anchorRect: scaleAnchorRect(payload?.anchorRect, winZoom),
       onCancel: () => done({ action: 'cancel' }),
     }).catch(fallbackNative);
   });
@@ -2984,6 +2993,7 @@ ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
     };
     browserPopupMenu.popup(mainWindow, template, {
       ...(x !== undefined && y !== undefined ? { x, y } : {}),
+      anchorRect: scaleAnchorRect(payload?.anchorRect, winZoom),
       onCancel: () => done({ action: 'cancel' }),
     }).catch(fallbackNative);
   });

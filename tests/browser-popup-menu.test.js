@@ -36,6 +36,7 @@ function createFakeEnv({ appearance = { light: false, tokens: { '--bg-panel': '#
       this.zoom = 1;
       this.loadCount = 0;
       this.windowOpenHandler = null;
+      this.inputEvents = [];
     }
     isDestroyed() { return this.destroyed; }
     getURL() { return this.url; }
@@ -43,6 +44,7 @@ function createFakeEnv({ appearance = { light: false, tokens: { '--bg-panel': '#
     setZoomFactor(z) { this.zoom = z; }
     focus() { this.focused++; }
     send(ch, payload) { this.sent.push({ ch, payload }); }
+    sendInputEvent(ev) { this.inputEvents.push(ev); }
     async loadFile(filePath) {
       this.loadCount++;
       this.url = pathToFileURL(filePath).href;
@@ -59,11 +61,14 @@ function createFakeEnv({ appearance = { light: false, tokens: { '--bg-panel': '#
       this.opts = opts;
       this.webContents = new FakeWebContents();
       this.bg = '';
-      this.bounds = null;
+      this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+      this.visible = true;
       createdViews.push(this);
     }
     setBackgroundColor(c) { this.bg = c; eventsLog.push('bg:' + c); }
     setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    getVisible() { return this.visible; }
   }
 
   class FakeWindow extends EventEmitter {
@@ -72,6 +77,7 @@ function createFakeEnv({ appearance = { light: false, tokens: { '--bg-panel': '#
       this.destroyed = false;
       this.visible = true;
       this.size = [1280, 720];
+      this.webContents = new FakeWebContents();
       const children = [];
       this.contentView = {
         children,
@@ -220,6 +226,135 @@ function createFakeEnv({ appearance = { light: false, tokens: { '--bg-panel': '#
     assert.equal(view.opts.webPreferences.contextIsolation, true);
     assert.equal(view.opts.webPreferences.sandbox, true);
     assert.equal(view.opts.webPreferences.nodeIntegration, false);
+  });
+
+  await test('dismiss：支持外部点击穿透切换、原锚点左键收起不重开、网页区仅穿透右键', async () => {
+    const env = createFakeEnv();
+    const win = new env.FakeWindow();
+    const dismissHandler = env.handlers.get('browser-menu:dismiss');
+    const waitTick = () => new Promise((r) => setImmediate(r));
+    const pageView = {
+      webContents: {
+        isDestroyed: () => false,
+        focused: 0,
+        inputEvents: [],
+        focus() { this.focused++; },
+        sendInputEvent(ev) { this.inputEvents.push(ev); },
+      },
+      bounds: { x: 100, y: 120, width: 800, height: 500 },
+      getBounds() { return this.bounds; },
+      getVisible() { return true; },
+    };
+    win.contentView.children.push(pageView);
+
+    const openWithAnchor = async () => {
+      const p = env.service.popup(win, [{ label: '项1' }], {
+        x: 20,
+        y: 60,
+        anchorRect: { x: 20, y: 20, width: 80, height: 32 },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      const overlay = env.createdViews[0];
+      const msg = overlay.webContents.sent.filter((m) => m.ch === 'browser-menu:open').at(-1);
+      return { p, overlay, token: msg.payload.token };
+    };
+
+    const handler = () => env.handlers.get('browser-menu:dismiss');
+
+    // 1. 外部左键点击宿主界面（anchorRect 外且不在子视图内）：先收起菜单，再转发左键及修饰键
+    {
+      const { p, overlay, token } = await openWithAnchor();
+      win.webContents.inputEvents.length = 0;
+      const res = await handler()(env.makeSenderEvent(overlay.webContents), token, {
+        x: 240, y: 36, button: 0, modifiers: ['shift', 'bogus'],
+      });
+      assert.equal(res.ok, true);
+      assert.equal((await p).cancelled, true);
+      assert.equal(win.contentView.children.includes(overlay), false, '转发前必须已摘除覆盖层');
+      await waitTick();
+      assert.deepEqual(win.webContents.inputEvents, [
+        { type: 'mouseMove', x: 240, y: 36, modifiers: ['shift'] },
+        { type: 'mouseDown', x: 240, y: 36, button: 'left', clickCount: 1, modifiers: ['shift'] },
+        { type: 'mouseUp', x: 240, y: 36, button: 'left', clickCount: 1, modifiers: ['shift'] },
+      ]);
+      const closeMsg = overlay.webContents.sent.filter((m) => m.ch === 'browser-menu:close').at(-1);
+      assert.ok(closeMsg);
+    }
+
+    // 2. 左键点回 anchorRect 内：仅收起菜单，不转发点击（toggle 关闭）
+    {
+      const { p, overlay, token } = await openWithAnchor();
+      win.webContents.inputEvents.length = 0;
+      await handler()(env.makeSenderEvent(overlay.webContents), token, {
+        x: 50, y: 35, button: 0, modifiers: [],
+      });
+      assert.equal((await p).cancelled, true);
+      await waitTick();
+      assert.equal(win.webContents.inputEvents.length, 0);
+    }
+
+    // 3. 右键点回 anchorRect 内：收起菜单并转发右键点击
+    {
+      const { p, overlay, token } = await openWithAnchor();
+      win.webContents.inputEvents.length = 0;
+      await handler()(env.makeSenderEvent(overlay.webContents), token, {
+        x: 50, y: 35, button: 2, modifiers: [],
+      });
+      assert.equal((await p).cancelled, true);
+      await waitTick();
+      assert.deepEqual(win.webContents.inputEvents, [
+        { type: 'mouseMove', x: 50, y: 35, modifiers: [] },
+        { type: 'mouseDown', x: 50, y: 35, button: 'right', clickCount: 1, modifiers: [] },
+        { type: 'mouseUp', x: 50, y: 35, button: 'right', clickCount: 1, modifiers: [] },
+      ]);
+    }
+
+    // 4. 左键点击子 WebContentsView（网页区）内：仅收起菜单，不转发点击
+    {
+      const { p, overlay, token } = await openWithAnchor();
+      win.webContents.inputEvents.length = 0;
+      pageView.webContents.inputEvents.length = 0;
+      await handler()(env.makeSenderEvent(overlay.webContents), token, {
+        x: 300, y: 260, button: 0, modifiers: [],
+      });
+      assert.equal((await p).cancelled, true);
+      await waitTick();
+      assert.equal(win.webContents.inputEvents.length, 0);
+      assert.equal(pageView.webContents.inputEvents.length, 0);
+    }
+
+    // 5. 右键点击子 WebContentsView（网页区）内：收起菜单并向子视图转发局部坐标右键点击
+    {
+      const { p, overlay, token } = await openWithAnchor();
+      win.webContents.inputEvents.length = 0;
+      pageView.webContents.inputEvents.length = 0;
+      await handler()(env.makeSenderEvent(overlay.webContents), token, {
+        x: 300, y: 260, button: 2, modifiers: ['control'],
+      });
+      assert.equal((await p).cancelled, true);
+      await waitTick();
+      assert.equal(win.webContents.inputEvents.length, 0);
+      assert.deepEqual(pageView.webContents.inputEvents, [
+        { type: 'mouseMove', x: 200, y: 140, modifiers: ['control'] },
+        { type: 'mouseDown', x: 200, y: 140, button: 'right', clickCount: 1, modifiers: ['control'] },
+        { type: 'mouseUp', x: 200, y: 140, button: 'right', clickCount: 1, modifiers: ['control'] },
+      ]);
+    }
+
+    // 6. 无 click 参数的 dismiss（如 Escape）：仅收起菜单，不转发点击
+    {
+      const { p, overlay, token } = await openWithAnchor();
+      win.webContents.inputEvents.length = 0;
+      pageView.webContents.inputEvents.length = 0;
+      assert.equal(typeof dismissHandler, 'undefined', 'bindIpc 在首次 popup 时延迟绑定');
+      await handler()(env.makeSenderEvent(overlay.webContents), token);
+      assert.equal((await p).cancelled, true);
+      await waitTick();
+      assert.equal(win.webContents.inputEvents.length, 0);
+      assert.equal(pageView.webContents.inputEvents.length, 0);
+    }
+
+    win.emit('closed');
   });
 
   await test('browser-context-menu：注入 popupMenu 时优先走主题化菜单，异常降级原生 Menu.popup', async () => {

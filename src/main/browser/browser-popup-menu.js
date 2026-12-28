@@ -71,6 +71,56 @@ function serializeItems(template) {
   return { items: build(template, 'm'), actions };
 }
 
+const ALLOWED_MODIFIERS = new Set(['shift', 'control', 'alt', 'meta']);
+const BUTTON_NAMES = ['left', 'middle', 'right'];
+
+function normalizeAnchorRect(rect) {
+  if (!rect || typeof rect !== 'object') return null;
+  const x = Number(rect.x);
+  const y = Number(rect.y);
+  const width = Number(rect.width);
+  const height = Number(rect.height);
+  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  return { x, y, width, height };
+}
+
+function isPointInRect(x, y, rect) {
+  if (!rect) return false;
+  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+}
+
+function sanitizeModifiers(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const m of list) {
+    if (typeof m === 'string' && ALLOWED_MODIFIERS.has(m) && !out.includes(m)) {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
+function findChildViewAt(win, x, y, excludeView) {
+  const children = win?.contentView?.children;
+  if (!Array.isArray(children) || !children.length) return null;
+  for (let i = children.length - 1; i >= 0; i--) {
+    const child = children[i];
+    if (!child || child === excludeView) continue;
+    if (child.webContents && child.webContents === win.webContents) continue;
+    if (typeof child.getVisible === 'function') {
+      try { if (child.getVisible() === false) continue; } catch {}
+    }
+    let bounds = null;
+    try { bounds = typeof child.getBounds === 'function' ? child.getBounds() : null; } catch {}
+    if (!bounds || !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) continue;
+    if (bounds.width <= 0 || bounds.height <= 0) continue;
+    if (isPointInRect(x, y, bounds)) {
+      return { view: child, bounds };
+    }
+  }
+  return null;
+}
+
 function normalizeFileUrl(raw) {
   const s = String(raw || '');
   return s.replace(/^(file:\/\/\/)([a-zA-Z])(:\/|%3A\/)/, (_m, p, d, sep) => `${p}${d.toLowerCase()}${sep}`);
@@ -83,6 +133,7 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
   const pool = new WeakMap();
   const entries = new Set();
   let active = null;
+  let popupSeq = 0;
   let ipcBound = false;
 
   const isWinAlive = (win) => {
@@ -107,8 +158,54 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
       try { win.contentView.removeChildView(entry.view); } catch {}
     }
     if (entry && isWcAlive(entry.view?.webContents)) {
-      try { entry.view.webContents.send('browser-menu:close'); } catch {}
+      try { entry.view.webContents.send('browser-menu:close', state.token); } catch {}
     }
+  }
+
+  function maybeForwardOutsideClick(snapshot, click) {
+    if (!snapshot || !click || typeof click !== 'object') return false;
+    const { win, entry, anchorRect, contentW, contentH } = snapshot;
+    if (!isWinAlive(win)) return false;
+    const x = Math.round(Number(click.x));
+    const y = Math.round(Number(click.y));
+    const button = Number(click.button);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (x < 0 || y < 0 || x >= contentW || y >= contentH) return false;
+    if (button !== 0 && button !== 1 && button !== 2) return false;
+    // 左键点回原触发按钮仅收起弹窗（toggle 语义），不穿透以免重复打开
+    if (button === 0 && isPointInRect(x, y, anchorRect)) return false;
+
+    const modifiers = sanitizeModifiers(click.modifiers);
+    const buttonName = BUTTON_NAMES[button];
+    const childHit = findChildViewAt(win, x, y, entry?.view);
+    let targetWc = null;
+    let tx = 0;
+    let ty = 0;
+    if (childHit) {
+      // 网页区仅穿透右键以支持新位置弹出右键菜单；左/中键只关菜单防误触链接
+      if (button !== 2) return false;
+      targetWc = childHit.view?.webContents;
+      const bw = Math.max(1, Math.round(childHit.bounds.width));
+      const bh = Math.max(1, Math.round(childHit.bounds.height));
+      tx = Math.max(0, Math.min(Math.round(x - childHit.bounds.x), bw - 1));
+      ty = Math.max(0, Math.min(Math.round(y - childHit.bounds.y), bh - 1));
+    } else {
+      targetWc = win.webContents;
+      tx = Math.max(0, Math.min(x, Math.max(0, contentW - 1)));
+      ty = Math.max(0, Math.min(y, Math.max(0, contentH - 1)));
+    }
+    if (!isWcAlive(targetWc) || typeof targetWc.sendInputEvent !== 'function') return false;
+
+    setImmediate(() => {
+      if (active || !isWinAlive(win) || !isWcAlive(targetWc)) return;
+      try { targetWc.focus?.(); } catch {}
+      try {
+        targetWc.sendInputEvent({ type: 'mouseMove', x: tx, y: ty, modifiers });
+        targetWc.sendInputEvent({ type: 'mouseDown', x: tx, y: ty, button: buttonName, clickCount: 1, modifiers });
+        targetWc.sendInputEvent({ type: 'mouseUp', x: tx, y: ty, button: buttonName, clickCount: 1, modifiers });
+      } catch {}
+    });
+    return true;
   }
 
   function closeActive(reason, extra = {}) {
@@ -170,11 +267,13 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
       closeActive('pick', { id, action });
       return { ok: true };
     });
-    ipcMain.handle('browser-menu:dismiss', (event, token) => {
+    ipcMain.handle('browser-menu:dismiss', (event, token, click) => {
       if (!isAuthorizedSender(event, token)) {
         return { ok: false, errorCode: 'INVALID_MENU_SENDER' };
       }
+      const snapshot = active;
       closeActive('cancel');
+      maybeForwardOutsideClick(snapshot, click);
       return { ok: true };
     });
   }
@@ -263,6 +362,7 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
 
   async function popup(win, template, options = {}) {
     bindIpc();
+    const mySeq = ++popupSeq;
     const onCancel = typeof options.onCancel === 'function' ? options.onCancel : null;
     if (!isWinAlive(win) || !WebContentsView) {
       if (onCancel) onCancel();
@@ -280,6 +380,12 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
       ensureView(win),
       Promise.resolve(getAppearance(win)).catch(() => ({})),
     ]);
+
+    if (mySeq !== popupSeq) {
+      if (onCancel) onCancel();
+      return { cancelled: true };
+    }
+    if (active) closeActive('cancel');
 
     if (!isWinAlive(win) || !entry || entry.disposed || !isWcAlive(entry.view?.webContents)) {
       if (onCancel) onCancel();
@@ -309,6 +415,9 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
         actions,
         onCancel,
         resolve,
+        anchorRect: normalizeAnchorRect(options.anchorRect),
+        contentW,
+        contentH,
         settled: false,
         unsubs: [],
       };

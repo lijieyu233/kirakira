@@ -10,14 +10,14 @@ contextBridge.exposeInMainWorld('browserMenu', {
   },
   onClose(cb) {
     if (typeof cb !== 'function') return () => {};
-    const handler = () => cb();
+    const handler = (_e, token) => cb(token);
     ipcRenderer.on('browser-menu:close', handler);
     return () => ipcRenderer.removeListener('browser-menu:close', handler);
   },
   pick(token, id) {
     return ipcRenderer.invoke('browser-menu:pick', token, id);
   },
-  dismiss(token) {
-    return ipcRenderer.invoke('browser-menu:dismiss', token);
+  dismiss(token, click) {
+    return ipcRenderer.invoke('browser-menu:dismiss', token, click);
   },
 });

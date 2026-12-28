@@ -144,11 +144,11 @@
     window.browserMenu?.pick?.(token, item.id);
   }
 
-  function dismissMenu() {
+  function dismissMenu(click = null) {
     if (!activeToken) return;
     const token = activeToken;
     resetView();
-    window.browserMenu?.dismiss?.(token);
+    window.browserMenu?.dismiss?.(token, click);
   }
 
   function resetView() {
@@ -387,7 +387,17 @@
   backdrop?.addEventListener('mousedown', (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    dismissMenu();
+    const modifiers = [];
+    if (ev.shiftKey) modifiers.push('shift');
+    if (ev.ctrlKey) modifiers.push('control');
+    if (ev.altKey) modifiers.push('alt');
+    if (ev.metaKey) modifiers.push('meta');
+    dismissMenu({
+      x: Math.round(ev.clientX),
+      y: Math.round(ev.clientY),
+      button: ev.button,
+      modifiers,
+    });
   });
 
   document.addEventListener('contextmenu', (ev) => {
@@ -464,5 +474,8 @@
   });
 
   window.browserMenu?.onOpen?.(openMenu);
-  window.browserMenu?.onClose?.(resetView);
+  window.browserMenu?.onClose?.((token) => {
+    if (token && activeToken && token !== activeToken) return;
+    resetView();
+  });
 })();
