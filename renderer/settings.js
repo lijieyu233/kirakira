@@ -250,6 +250,19 @@ const Settings = (() => {
       catch (error) { keyStatus(error.message, true); }
     };
 
+    const scrollToSettingsTarget = (el, host = box) => {
+      if (!el) return;
+      const scroll = (host || document).querySelector?.('#set-scroll') || document.getElementById('set-scroll');
+      if (scroll && scroll.clientHeight > 0 && typeof el.getBoundingClientRect === 'function') {
+        const targetRect = el.getBoundingClientRect();
+        const scrollRect = scroll.getBoundingClientRect();
+        const margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 16;
+        scroll.scrollTop = Math.max(0, Math.round(scroll.scrollTop + targetRect.top - scrollRect.top - margin));
+        return;
+      }
+      el.scrollIntoView?.({ block: 'start' });
+    };
+
     const switchCat = (cat, navOpts = null) => {
       cancelListening(box);
       renderEpoch++;
@@ -272,10 +285,10 @@ const Settings = (() => {
         renderAppearance();
         if (navOpts?.fold) {
           const foldEl = box.querySelector('#' + navOpts.fold);
-          if (foldEl) { foldEl.open = true; foldEl.scrollIntoView?.({ block: 'start' }); }
+          if (foldEl) { foldEl.open = true; scrollToSettingsTarget(foldEl, box); }
         } else if (navOpts?.target) {
           const heading = box.querySelector('#set-appearance-' + navOpts.target);
-          heading?.scrollIntoView?.({ block: 'start' });
+          scrollToSettingsTarget(heading, box);
         }
       } else if (cat.dataset.cat === 'editor') renderEditor();
       else if (cat.dataset.cat === 'git') void renderGit();
@@ -814,7 +827,15 @@ const Settings = (() => {
         const fold = heading.closest('details');
         if (fold) fold.open = true;
       }
-      heading.scrollIntoView?.({ block: 'start' });
+      const scroll = (activeBox || document).querySelector?.('#set-scroll') || document.getElementById('set-scroll');
+      if (scroll && scroll.clientHeight > 0 && typeof heading.getBoundingClientRect === 'function') {
+        const targetRect = heading.getBoundingClientRect();
+        const scrollRect = scroll.getBoundingClientRect();
+        const margin = parseFloat(getComputedStyle(heading).scrollMarginTop) || 16;
+        scroll.scrollTop = Math.max(0, Math.round(scroll.scrollTop + targetRect.top - scrollRect.top - margin));
+      } else {
+        heading.scrollIntoView?.({ block: 'start' });
+      }
       heading.focus({ preventScroll: true });
     };
   }

@@ -527,6 +527,16 @@ async function test(name, fn) {
       assert.notEqual(petGroup, bgGroup, '玩宠与背景应拆分为独立分组');
       assert(!f.q('#set-list').textContent.includes('Calm UI'));
       assert(!f.q('#set-list').textContent.includes('Pico 贴纸'));
+      const appearanceStyles = fs.readFileSync(path.join(__dirname, '../renderer/styles.css'), 'utf8');
+      assert.match(appearanceStyles, /\.set-scroll\s*\{[\s\S]*?position:\s*relative/, '.set-scroll 需设 position: relative 防止绝对定位子元素逃逸撑高 #set-main');
+      assert.match(appearanceStyles, /#set-box\s*\{[\s\S]*?overflow:\s*clip/, '#set-box 需使用 overflow: clip 防止变成隐式滚动容器');
+      assert.match(appearanceStyles, /\.set-body\s*\{[^}]*overflow:\s*clip/, '.set-body 需使用 overflow: clip 防止变成隐式滚动容器');
+      assert.match(appearanceStyles, /\.set-main\s*\{[\s\S]*?overflow:\s*clip/, '.set-main 需使用 overflow: clip 防止页头被 scrollIntoView 滚走');
+      for (const tgt of ['theme', 'font', 'pet', 'background']) {
+        f.q(`#set-appearance-links button[data-target="${tgt}"]`).click();
+        assert.equal(f.doc.activeElement?.id, 'set-appearance-' + tgt, `点击「${tgt}」应聚焦对应分区锚点`);
+      }
+      assert.equal(f.q('#set-appearance-background').closest('details')?.open, true, '点击「背景」应展开折叠项');
 
       // 快捷键按模块分组展示、模块快筛胶囊切换、侧栏不重复单独列 Markdown，且行内不堆叠重复分类小字
       f.q('.set-cat[data-cat="keys"]').click();

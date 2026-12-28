@@ -5657,7 +5657,7 @@ body.has-bg #empty-state { background: color-mix(in srgb, var(--bg) 94%, transpa
   border: 1px solid var(--set-line-strong);
   box-shadow: 0 24px 72px rgba(0, 0, 0, .56), 0 0 0 1px color-mix(in srgb, var(--text-bright) 6%, transparent);
   color-scheme: dark;
-  overflow: hidden;
+  overflow: clip;
 }
 body:is(.theme-light, .theme-light-family) #set-box {
   --set-bg: color-mix(in srgb, var(--bg) 62%, var(--bg-panel));
@@ -5715,7 +5715,7 @@ body:is(.theme-light, .theme-light-family) #set-box .dsh-filter-btn.active {
 }
 #set-box ::-webkit-scrollbar-corner { background: transparent; }
 
-.set-body { display: flex; height: min(650px, 84vh); min-height: 480px; overflow: hidden; }
+.set-body { display: flex; height: min(650px, 84vh); min-height: min(480px, 84vh); overflow: clip; }
 .set-side {
   width: 200px; flex-shrink: 0;
   border-right: 1px solid var(--set-line);
@@ -5831,7 +5831,7 @@ body:is(.theme-light, .theme-light-family) #set-box .dsh-filter-btn.active {
 
 .set-main {
   flex: 1; display: flex; flex-direction: column;
-  min-width: 0; min-height: 0; overflow: hidden;
+  min-width: 0; min-height: 0; overflow: clip;
   position: relative; background: var(--set-bg, var(--bg));
 }
 .set-close-float {
@@ -5912,6 +5912,7 @@ body:is(.theme-light, .theme-light-family) #set-box .dsh-filter-btn.active {
 .set-page-head #set-x svg.ic { width: 14px; height: 14px; }
 
 .set-scroll {
+  position: relative;
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   padding: 16px var(--set-scroll-px, 24px) var(--set-scroll-pb, 28px);
 }
