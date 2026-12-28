@@ -5589,8 +5589,13 @@ ipcMain.handle('ai:dsh-sessions',async(event,cfg)=>{
   try {
     aiSender(event);
     const svc=dshServiceOf(cfg?.engine);
-    const [items, registry] = await Promise.all([svc.listSessions(cfg), svc.workspaceRegistry()]);
-    return {ok:true, items, ...registry};
+    const [itemsRes, regRes] = await Promise.allSettled([svc.listSessions(cfg), svc.workspaceRegistry()]);
+    const registry = regRes.status === 'fulfilled' && regRes.value && typeof regRes.value === 'object' ? regRes.value : {};
+    if (itemsRes.status === 'fulfilled') {
+      return {ok:true, items: itemsRes.value, ...registry};
+    }
+    const err = itemsRes.reason;
+    return {ok:false, error:err?.message || String(err), errorCode:err?.code, ...registry};
   } catch (error) { return {ok:false, error:error.message, errorCode:error.code}; }
 });
 ipcMain.handle('ai:dsh-workspace',async(event,cfg,operation,target)=>{

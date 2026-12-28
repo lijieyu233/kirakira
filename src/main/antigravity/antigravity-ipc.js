@@ -104,7 +104,7 @@ function createIpc({ ipcMain, service, sender, readView, assertRun, openApproval
     };
   }
 
-  async function historyTarget(event, cfg, target) {
+  async function historyTarget(event, cfg, target, opts = {}) {
     if (cfg?.engine && cfg.engine !== ENGINE) throw reject('INVALID_ANTIGRAVITY_TARGET', 'Antigravity 执行模式不一致');
     const requested = target && typeof target === 'object' ? target : {};
     const view = await readView(event);
@@ -112,7 +112,16 @@ function createIpc({ ipcMain, service, sender, readView, assertRun, openApproval
       throw reject('INVALID_ANTIGRAVITY_TARGET', 'Antigravity 会话视图已变化');
     }
     const targetRoot = requested.rootId || view.rootId;
-    const root = await workspaceDirectory(targetRoot);
+    let root;
+    try {
+      root = await workspaceDirectory(targetRoot);
+    } catch (err) {
+      if (opts.allowMissingDir && typeof targetRoot === 'string' && targetRoot.trim()) {
+        root = targetRoot.trim();
+      } else {
+        throw err;
+      }
+    }
     const projectId = identifier(requested.projectId || root, '项目标识无效');
     const sessionId = identifier(requested.sessionId || view.sessionId, '会话标识无效');
     const nativeSessionId = requested.nativeSessionId;
@@ -193,12 +202,16 @@ function createIpc({ ipcMain, service, sender, readView, assertRun, openApproval
     });
   });
   register('rename', async (event, cfg, target, title) => {
-    const context = await historyTarget(event, cfg, target);
+    const context = await historyTarget(event, cfg, target, { allowMissingDir: true });
     return service.renameHistory(cfg, context, title);
   });
   register('archive', async (event, cfg, target, archived) => {
-    const context = await historyTarget(event, cfg, target);
+    const context = await historyTarget(event, cfg, target, { allowMissingDir: true });
     return service.setHistoryArchived(cfg, context, archived === true);
+  });
+  register('delete', async (event, cfg, target) => {
+    const context = await historyTarget(event, cfg, target, { allowMissingDir: true });
+    return service.deleteHistory(cfg, context);
   });
   register('queue', async (event, cfg, target) => service.changeInput(
     cfg, await currentTarget(event, cfg, target), { kind: 'list' }

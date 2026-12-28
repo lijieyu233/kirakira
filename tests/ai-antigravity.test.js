@@ -1178,6 +1178,63 @@ async function test(name, fn) { await fn(); passed++; console.log('PASS ' + name
         assert.deepEqual(outcome, { action: 'accept', content: { q1: '1', q2: ['1', '3'], q2_other: '补充' } });
       } finally { await f.service.dispose(); }
     });
+    await test('allWorkspaces omits cwd, auto-paginates nextCursor, merges other-project store records, unarchives .pbtxt and deletes safely', async () => {
+      const { reportedWorkspacePath } = require('../src/main/antigravity/agy-runtime');
+      assert.equal(reportedWorkspacePath('file:///D:/proj/%E6%B5%8B%E8%AF%95', 'win32'), 'D:/proj/测试');
+      const otherRoot = path.join(temp, 'other-ws');
+      await fs.mkdir(otherRoot, { recursive: true });
+      const cliDir = path.join(temp, 'cli-data-w4');
+      await fs.mkdir(path.join(cliDir, 'conversations'), { recursive: true });
+      await fs.mkdir(path.join(cliDir, 'annotations'), { recursive: true });
+      const listCalls = [];
+      const f = fixture({
+        options: { cliDataDir: cliDir },
+      });
+      try {
+        const sentA = await f.send(f.context({ sessionId: 'local-a' }));
+        const otherCtx = { engine: 'antigravity', rootId: otherRoot, workspaceRoot: otherRoot, projectId: otherRoot, page: { id: 'project', projectContext: true, projectId: otherRoot }, sessionId: 'local-b', requestId: crypto.randomUUID() };
+        const sentB = await f.send(otherCtx);
+        const extId = 'cli-w4-aaa';
+        await fs.writeFile(path.join(cliDir, 'conversations', extId + '.db'), 'db-a');
+        await fs.writeFile(path.join(cliDir, 'annotations', extId + '.pbtxt'), 'archived: true\n');
+        const rootPath = f.context().workspaceRoot;
+        const rpc = f.connections[0];
+        const origReq = rpc.request.bind(rpc);
+        rpc.request = async (method, params) => {
+          if (method === 'session/list') {
+            listCalls.push(params);
+            if (!params.cursor) {
+              return { sessions: [{ sessionId: extId, cwd: '/' + rootPath.replace(/\\/g, '/'), title: 'A1' }], nextCursor: 'page2' };
+            }
+            // Deliberately omit sentB to prove store fallback merges cross-project owned records
+            return { sessions: [{ sessionId: sentA.nativeSessionId, cwd: rootPath, title: 'Owned A' }], nextCursor: null };
+          }
+          return origReq(method, params);
+        };
+        const res = await f.service.listHistory({}, f.context(), { allWorkspaces: true });
+        assert.equal(listCalls.length, 2, 'should auto-paginate cursor page 2');
+        assert.equal('cwd' in listCalls[0], false, 'allWorkspaces should omit cwd on session/list');
+        const ids = res.sessions.map(s => s.nativeSessionId);
+        assert(ids.includes(extId));
+        assert(ids.includes(sentA.nativeSessionId));
+        assert(ids.includes(sentB.nativeSessionId), 'should merge other-project owned store record missing from session/list');
+        const rowA = res.sessions.find(s => s.nativeSessionId === extId);
+        assert.equal(rowA.archived, true, 'should pick up archived: true from .pbtxt');
+
+        // Unarchive must override .pbtxt and sync file back to archived: false
+        await f.service.setHistoryArchived({}, f.context({ sessionId: 'antigravity:' + extId, nativeSessionId: extId }), false);
+        const pbtxtAfter = await fs.readFile(path.join(cliDir, 'annotations', extId + '.pbtxt'), 'utf8');
+        assert.match(pbtxtAfter, /archived:\s*false/);
+        const res2 = await f.service.listHistory({}, f.context(), { allWorkspaces: true });
+        assert.equal(res2.sessions.find(s => s.nativeSessionId === extId).archived, false);
+
+        // Delete removes store entry and CLI db/pbtxt
+        const del = await f.service.deleteHistory({}, f.context({ sessionId: 'antigravity:' + extId, nativeSessionId: extId }));
+        assert.equal(del.ok, true);
+        await assert.rejects(fs.access(path.join(cliDir, 'conversations', extId + '.db')));
+        await assert.rejects(fs.access(path.join(cliDir, 'annotations', extId + '.pbtxt')));
+      } finally { await f.service.dispose(); }
+    });
     console.log(`Antigravity session service: ${passed} passed`);
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 })().catch(cause => { console.error(cause); process.exitCode = 1; });

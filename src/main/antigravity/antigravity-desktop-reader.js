@@ -999,9 +999,9 @@ function createWatcher({ geminiDir = defaultGeminiDir(), onUpdate, pollMs = 700 
       sig = 'missing';
     }
     if (sig === lastSig) return;
-    lastSig = sig;
     const data = await readConversation({ geminiDir, conversationId: id });
     if (id === activeId && data?.ok) {
+      lastSig = sig;
       try { onUpdate?.({ type: 'transcript', conversationId: id, data }); } catch {}
     }
   }
@@ -1034,39 +1034,70 @@ function createWatcher({ geminiDir = defaultGeminiDir(), onUpdate, pollMs = 700 
 }
 
 function createCatalogWatcher({ geminiDir = defaultGeminiDir(), onChange, debounceMs = 300 } = {}) {
-  let watcher = null;
+  const watchers = new Map();
+  let retryTimer = null;
   let debounce = null;
   let started = false;
 
-  function trigger() {
+  const watchTargets = [
+    { dir: path.join(geminiDir, 'antigravity', 'annotations'), source: 'annotations', match: f => !f || f.endsWith('.pbtxt') },
+    { dir: path.join(geminiDir, 'antigravity', 'brain'), source: 'brain', match: () => true },
+    { dir: path.join(geminiDir, 'antigravity-cli', 'conversations'), source: 'cli-conversations', match: f => !f || f.endsWith('.db') },
+    { dir: path.join(geminiDir, 'antigravity-cli', 'annotations'), source: 'cli-annotations', match: f => !f || f.endsWith('.pbtxt') },
+  ];
+
+  function trigger(source = 'annotations') {
     if (!started) return;
     if (debounce) clearTimeout(debounce);
     debounce = setTimeout(() => {
       debounce = null;
       if (!started) return;
-      try { onChange?.({ type: 'catalog', source: 'annotations' }); } catch {}
+      try { onChange?.({ type: 'catalog', source }); } catch {}
     }, Math.max(80, debounceMs));
     debounce.unref?.();
+  }
+
+  function attachMissing() {
+    if (!started) return;
+    let missing = false;
+    for (const target of watchTargets) {
+      if (watchers.has(target.dir)) continue;
+      if (!fs.existsSync(target.dir)) { missing = true; continue; }
+      try {
+        const w = fs.watch(target.dir, { persistent: false }, (_ev, filename) => {
+          if (target.match(filename ? String(filename) : '')) trigger(target.source);
+        });
+        w.on('error', () => {
+          try { w.close(); } catch {}
+          watchers.delete(target.dir);
+        });
+        watchers.set(target.dir, w);
+      } catch {
+        missing = true;
+      }
+    }
+    if (!missing && retryTimer) {
+      clearInterval(retryTimer);
+      retryTimer = null;
+    }
   }
 
   function start() {
     if (started) return;
     started = true;
-    const annDir = path.join(geminiDir, 'antigravity', 'annotations');
-    try {
-      if (fs.existsSync(annDir)) {
-        watcher = fs.watch(annDir, { persistent: false }, (_ev, filename) => {
-          if (!filename || String(filename).endsWith('.pbtxt')) trigger();
-        });
-        watcher.on('error', () => {});
-      }
-    } catch {}
+    attachMissing();
+    if (watchers.size < watchTargets.length) {
+      retryTimer = setInterval(attachMissing, 15000);
+      retryTimer.unref?.();
+    }
   }
 
   function stop() {
     started = false;
     if (debounce) { clearTimeout(debounce); debounce = null; }
-    if (watcher) { try { watcher.close(); } catch {} watcher = null; }
+    if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+    for (const w of watchers.values()) { try { w.close(); } catch {} }
+    watchers.clear();
   }
 
   return { start, stop };

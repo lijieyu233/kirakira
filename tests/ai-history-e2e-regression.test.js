@@ -849,6 +849,90 @@ function createMinimalPanelDom(setupStorage = null, apiOverrides = {}) {
     assert.ok(pop.querySelector('.ai-history-pop-row.is-active'), '跨工程当前会话应在弹层内保持选中高亮');
   });
 
+  await test('Wave 4 全引擎回归：Standard 自愈与归档保留、AGY CLI 离线跨工程聚合与防串写、AGY 桌面弹层隔离', async () => {
+    // 1) Standard store listAllSessions 损坏自愈 + 60 条淘汰保留 archived 与 pinned
+    const dir = makeTmp('kk-std-w4-');
+    try {
+      const store = createStandardSessionStore({ baseDir: dir });
+      const root = 'C:/proj/std-w4';
+      store.saveSession(root, { id: 'arch-old', title: '归档老会话', ts: 1000, archived: true, pinned: false, msgs: [] });
+      store.saveSession(root, { id: 'pin-old', title: '置顶老会话', ts: 1100, archived: false, pinned: true, msgs: [] });
+      for (let i = 0; i < 65; i++) {
+        store.saveSession(root, { id: 'act-' + i, title: '活跃 ' + i, ts: 2000 + i, archived: false, pinned: false, msgs: [] });
+      }
+      const all1 = store.listAllSessions();
+      assert.ok(all1.some(x => x.id === 'arch-old'), '60 条淘汰不得误删已归档会话');
+      assert.ok(all1.some(x => x.id === 'pin-old'), '60 条淘汰不得误删置顶会话');
+      const subDir = fs.readdirSync(dir).find(name => fs.existsSync(path.join(dir, name, 'index.json')));
+      fs.writeFileSync(path.join(dir, subDir, 'index.json'), '{bad', 'utf8');
+      const all2 = store.listAllSessions();
+      assert.ok(all2.some(x => x.id === 'arch-old'), 'listAllSessions 遇到损坏 index.json 应自动重建');
+    } finally {
+      rmTmp(dir);
+    }
+
+    // 2) AGY CLI 离线跨工程聚合 + 置顶图标
+    const agyDom = createMinimalPanelDom(ls => {
+      ls.setItem('myide-ai-cfg', JSON.stringify({ engine: 'antigravity' }));
+      ls.setItem('myide-ai-sessions:C:/work/dev-proj:antigravity', JSON.stringify([
+        { id: 'agy-cur-1', nativeSessionId: 'n-cur-1', title: '当前工程置顶', ts: Date.now(), pinned: true, msgs: [] },
+      ]));
+      ls.setItem('myide-ai-sessions:C:/work/other-agy:antigravity', JSON.stringify([
+        { id: 'agy-oth-1', nativeSessionId: 'n-oth-1', title: '离线其他工程会话', ts: Date.now() - 1000, msgs: [] },
+      ]));
+    }, {
+      ai: {
+        antigravitySessions: async () => ({ ok: false, error: 'offline' }),
+      },
+    });
+    agyDom.w.AiPanel.syncSessionSidebar(true);
+    await tick();
+    const sidebarText = agyDom.w.document.getElementById('panel-sessions').textContent;
+    assert.ok(sidebarText.includes('当前工程置顶'));
+    assert.ok(sidebarText.includes('离线其他工程会话'), 'AGY CLI 离线时应仍显示其他工程本地缓存会话');
+    assert.ok(agyDom.w.document.querySelector('#panel-sessions .ai-hist-pin'), 'AGY CLI 左侧栏应渲染置顶图标');
+
+    // 3) AGY 桌面：左侧栏置顶图标 + 顶栏弹层切归档并关闭后不锁死左侧栏
+    const deskNow = Date.now();
+    const deskDom = createMinimalPanelDom(ls => {
+      ls.setItem('myide-ai-cfg', JSON.stringify({ engine: 'antigravity-desktop' }));
+    }, {
+      ai: {
+        antigravityDesktopBridgeStatus: async () => ({ ok: true, installed: false }),
+        antigravityDesktopWatch: async () => ({ ok: true }),
+        antigravityDesktopRead: async () => ({ ok: true, entries: [] }),
+        antigravityDesktopList: async ({ archived }) => ({
+          ok: true,
+          archivedCount: 1,
+          projects: [{ id: 'p1', title: '桌面工程', roots: ['C:/work/desk-a'] }],
+          items: archived === 'only'
+            ? [{ id: 'da1', title: '已归档桌面会话', projectName: '桌面工程', roots: ['C:/work/desk-a'], updatedAt: deskNow - 2000, archived: true }]
+            : [{ id: 'd1', title: '活跃置顶桌面会话', projectName: '桌面工程', roots: ['C:/work/desk-a'], updatedAt: deskNow - 1000, pinned: true, archived: false }],
+        }),
+      },
+    });
+    deskDom.w.AiPanel.syncSessionSidebar(true);
+    deskDom.w.AiPanel.onProjectChange(true);
+    await until(() => deskDom.w.document.getElementById('panel-sessions').textContent.includes('活跃置顶桌面会话'), 2000);
+    assert.ok(deskDom.w.document.querySelector('#panel-sessions .ai-hist-pin'), 'AGY 桌面左侧栏应渲染置顶图标');
+    // 打开弹层并切换到「已归档会话」，再关闭弹层，左栏必须仍显示活跃会话
+    deskDom.w.document.getElementById('ai-history').click();
+    await tick();
+    deskDom.w.document.querySelector('[data-history-menu]').click();
+    await tick();
+    const batchItem = [...deskDom.w.document.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.includes('批量管理'));
+    assert.equal(batchItem, undefined, 'AGY 桌面只读弹层不应展示无效批量管理入口');
+    const archItem = [...deskDom.w.document.querySelectorAll('#ctx-menu [role="menuitem"]')].find(el => el.textContent.includes('已归档会话'));
+    assert.ok(archItem);
+    archItem.click();
+    await until(() => deskDom.w.document.querySelector('.ai-history-pop')?.textContent.includes('已归档桌面会话'), 2000);
+    // 左栏仍然保持活跃视图，未被全局污染
+    assert.ok(deskDom.w.document.getElementById('panel-sessions').textContent.includes('活跃置顶桌面会话'), '弹层切已归档不得锁死左侧栏');
+    deskDom.w.document.dispatchEvent(new deskDom.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await tick();
+    assert.ok(deskDom.w.document.getElementById('panel-sessions').textContent.includes('活跃置顶桌面会话'), '关闭弹层后左侧栏仍保持活跃列表');
+  });
+
   console.log('ai-history-e2e-regression: ' + passed + ' passed, 0 failed');
   allDone = true;
   process.exit(0);

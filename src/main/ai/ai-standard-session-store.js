@@ -121,8 +121,7 @@ function createStandardSessionStore({ baseDir } = {}) {
     };
   }
 
-  function rebuildIndexFromFiles(projectRoot) {
-    const pDir = projectDir(projectRoot);
+  function rebuildIndexInDir(pDir, save = true) {
     let entries;
     try {
       entries = fs.readdirSync(pDir, { withFileTypes: true });
@@ -142,10 +141,16 @@ function createStandardSessionStore({ baseDir } = {}) {
       } catch {}
     }
     rebuilt.sort((a, b) => (Number(b.updatedAt) || Number(b.ts) || 0) - (Number(a.updatedAt) || Number(a.ts) || 0));
-    try {
-      writeIndex(projectRoot, rebuilt);
-    } catch {}
+    if (save) {
+      try {
+        writeFileAtomic(path.join(pDir, 'index.json'), JSON.stringify(rebuilt, null, 2));
+      } catch {}
+    }
     return rebuilt;
+  }
+
+  function rebuildIndexFromFiles(projectRoot) {
+    return rebuildIndexInDir(projectDir(projectRoot), true);
   }
 
   function readIndex(projectRoot) {
@@ -205,22 +210,16 @@ function createStandardSessionStore({ baseDir } = {}) {
     existing.unshift(summary);
     existing.sort((a, b) => (Number(b.updatedAt) || Number(b.ts) || 0) - (Number(a.updatedAt) || Number(a.ts) || 0));
 
+    const protectedItems = existing.filter((item) => Boolean(item && (item.pinned || item.archived)));
+    const activeItems = existing.filter((item) => !item || (!item.pinned && !item.archived));
     let kept;
     let pruned;
-    if (existing.length <= MAX_SESSIONS_PER_PROJECT) {
+    if (activeItems.length <= MAX_SESSIONS_PER_PROJECT) {
       kept = existing;
       pruned = [];
     } else {
-      const pinned = existing.filter((item) => Boolean(item && item.pinned));
-      const unpinned = existing.filter((item) => !item || !item.pinned);
-      if (pinned.length >= MAX_SESSIONS_PER_PROJECT) {
-        kept = pinned.slice(0, MAX_SESSIONS_PER_PROJECT);
-        pruned = [...pinned.slice(MAX_SESSIONS_PER_PROJECT), ...unpinned];
-      } else {
-        const keepUnpinnedCount = MAX_SESSIONS_PER_PROJECT - pinned.length;
-        kept = [...pinned, ...unpinned.slice(0, keepUnpinnedCount)];
-        pruned = unpinned.slice(keepUnpinnedCount);
-      }
+      kept = [...protectedItems, ...activeItems.slice(0, MAX_SESSIONS_PER_PROJECT)];
+      pruned = activeItems.slice(MAX_SESSIONS_PER_PROJECT);
       kept.sort((a, b) => (Number(b.updatedAt) || Number(b.ts) || 0) - (Number(a.updatedAt) || Number(a.ts) || 0));
     }
     writeIndex(projectRoot, kept);
@@ -330,14 +329,14 @@ function createStandardSessionStore({ baseDir } = {}) {
     }
     const byKey = new Map();
     for (const dir of dirs) {
-      let entries = [];
+      const pDir = path.join(rootDir, dir.name);
+      let entries = null;
       try {
-        const raw = fs.readFileSync(path.join(rootDir, dir.name, 'index.json'), 'utf8');
+        const raw = fs.readFileSync(path.join(pDir, 'index.json'), 'utf8');
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) entries = parsed;
-      } catch {
-        continue;
-      }
+      } catch {}
+      if (!entries) entries = rebuildIndexInDir(pDir, true);
       for (const item of entries) {
         if (!item || typeof item !== 'object' || !item.id) continue;
         const projRoot = String(item.projectRoot || '').trim();

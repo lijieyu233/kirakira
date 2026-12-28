@@ -363,7 +363,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     chat: (cfg, messages, tools, context) => ipcRenderer.invoke('ai:chat', cfg, messages, tools, context),
     ...Object.fromEntries(Object.entries({
       antigravityStatus: 'status', antigravityConnect: 'connect', antigravityOptions: 'options', antigravityLifecycle: 'lifecycle', antigravityAccount: 'account',
-      antigravitySessions: 'sessions', antigravityHistory: 'history', antigravityRename: 'rename', antigravityArchive: 'archive', antigravityInput: 'input',
+      antigravitySessions: 'sessions', antigravityHistory: 'history', antigravityRename: 'rename', antigravityArchive: 'archive', antigravityDelete: 'delete', antigravityInput: 'input',
       antigravityQueue: 'queue', antigravityReview: 'review', antigravityQuestionResult: 'question-result',
       antigravityOpenApp: 'open-app',
       antigravityDesktopList: 'desktop-list', antigravityDesktopRead: 'desktop-read',

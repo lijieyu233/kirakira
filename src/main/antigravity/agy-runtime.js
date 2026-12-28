@@ -81,10 +81,18 @@ function buildAgyEnvironment(env = process.env, options = {}) {
 }
 
 function reportedWorkspacePath(value, platform = process.platform) {
-  // ACP returns escaped URI paths such as /C:/%E9%A1%B9%E7%9B%AE or /d%3A/path after a turn.
-  // Decode only that spelling, then let the caller verify the real directory.
-  if (platform !== 'win32' || typeof value !== 'string' || !/^\/[a-z](?::|%3a)\//i.test(value)) return value;
-  const local = value.slice(1).replace(/^([a-z])%3a/i, '$1:');
+  // ACP returns escaped URI paths such as /C:/%E9%A1%B9%E7%9B%AE, /d%3A/path or file:///D:/path after a turn.
+  // Decode only those spellings, then let the caller verify the real directory.
+  if (typeof value !== 'string') return value;
+  let v = value;
+  if (/^file:\/\//i.test(v)) {
+    v = v.replace(/^file:\/\//i, '');
+    if (platform !== 'win32' && v.startsWith('/')) {
+      try { return decodeURIComponent(v); } catch { return v; }
+    }
+  }
+  if (platform !== 'win32' || !/^\/[a-z](?::|%3a)\//i.test(v)) return v;
+  const local = v.slice(1).replace(/^([a-z])%3a/i, '$1:');
   if (/%(?:2f|5c|00)/i.test(local)) return local;
   try { return decodeURIComponent(local); } catch { return local; }
 }

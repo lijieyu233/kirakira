@@ -319,7 +319,18 @@ function createService(options={}){
     };
     if (!Object.hasOwn(methods, operation) && operation !== 'editor') throw Error('未知的工作区操作');
     if (typeof id !== 'string' || !id) throw Error('缺少会话身份');
-    const location = await verifiedCatalogLocation(conn, id, rootDir);
+    let location = null;
+    try {
+      location = await verifiedCatalogLocation(conn, id, rootDir);
+    } catch (err) {
+      if (operation === 'unarchive') {
+        const reg = await workspaceRegistry().catch(() => null);
+        if (!Array.isArray(reg?.archivedSessionIds) || !reg.archivedSessionIds.includes(id)) throw err;
+        await call(methods[operation], { sessionId: id });
+        return {};
+      }
+      throw err;
+    }
     if (operation === 'editor') {
       const apps = await call('session/workspacePathApplications', { path: location.rootDir });
       const vscode = Array.isArray(apps) && apps.find(app => /^(VS Code|Visual Studio Code)$/i.test(app.name));

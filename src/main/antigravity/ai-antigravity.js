@@ -92,6 +92,46 @@ async function readArchivedAnnotationIds(dirs) {
   }
   return archived;
 }
+async function readGeminiProjects(geminiDir) {
+  if (!geminiDir) return [];
+  const projDir = path.join(geminiDir, 'config', 'projects');
+  let entries;
+  try { entries = await fs.readdir(projDir, { withFileTypes: true }); } catch { return []; }
+  const projects = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    try {
+      const raw = JSON.parse(await fs.readFile(path.join(projDir, entry.name), 'utf8'));
+      const id = String(raw?.id || entry.name.slice(0, -5)).trim();
+      if (!id || id === 'default-cli-project' || raw?.isSidecar === true) continue;
+      const rootsRaw = Array.isArray(raw?.roots) ? raw.roots : (raw?.rootDir ? [raw.rootDir] : []);
+      const roots = rootsRaw.map(r => reportedWorkspacePath(String(r || '').trim())).filter(Boolean);
+      const title = String(raw?.name || raw?.title || (roots[0] ? path.basename(roots[0]) : id)).trim();
+      projects.push({ id, title, roots });
+    } catch {}
+  }
+  return projects;
+}
+function matchProjectName(projects, cwd) {
+  const n = norm(cwd);
+  for (const p of projects || []) {
+    if ((p.roots || []).some(r => norm(r) === n)) return p.title || '';
+  }
+  return '';
+}
+async function syncAnnotationArchived(cliDataDir, nativeId, archived) {
+  if (!cliDataDir || !opaqueId(nativeId) || /[\\/\0]/.test(nativeId) || nativeId === '.' || nativeId === '..') return;
+  const annDir = path.join(cliDataDir, 'annotations');
+  const filePath = path.join(annDir, nativeId + '.pbtxt');
+  if (path.dirname(filePath) !== annDir) return;
+  try {
+    const text = await fs.readFile(filePath, 'utf8');
+    const next = /\barchived\s*:\s*(?:true|false)\b/.test(text)
+      ? text.replace(/\barchived\s*:\s*(?:true|false)\b/g, `archived: ${archived ? 'true' : 'false'}`)
+      : (text.endsWith('\n') || !text ? text : text + '\n') + `archived: ${archived ? 'true' : 'false'}\n`;
+    if (next !== text) await fs.writeFile(filePath, next, 'utf8');
+  } catch {}
+}
 const opaqueId = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0');
 function normalizeAvailableCommands(list) {
   if (!Array.isArray(list)) return [];
@@ -1102,15 +1142,45 @@ function createService(options = {}) {
   }
   async function listHistory(cfg, context, pagination = {}) {
     const info = await identity(context), conn = await connectInfo(cfg, info);
-    if (!conn.capabilities.sessionCapabilities?.list) return { ok: true, supported: false, sessions: localHistory(info), nextCursor: null };
     const allWorkspaces = pagination?.allWorkspaces === true;
     const cliDataDir = options.cliDataDir || (!options.connectFactory ? path.join(os.homedir(), '.gemini', 'antigravity-cli') : '');
     const desktopDataDir = options.desktopDataDir || (!options.connectFactory ? path.join(os.homedir(), '.gemini', 'antigravity') : '');
+    const geminiDir = (cliDataDir || desktopDataDir) ? path.dirname(cliDataDir || desktopDataDir) : '';
+    const projects = geminiDir ? await readGeminiProjects(geminiDir) : [];
+    if (!conn.capabilities.sessionCapabilities?.list) return { ok: true, supported: false, allWorkspaces, sessions: localHistory(info, allWorkspaces, projects), projects, nextCursor: null };
     const [cliConvMap, archivedIds] = await Promise.all([
       cliDataDir ? readCliConversationMap(cliDataDir) : Promise.resolve(null),
       (cliDataDir || desktopDataDir) ? readArchivedAnnotationIds([cliDataDir, desktopDataDir]) : Promise.resolve(new Set()),
     ]);
-    const result = await conn.rpc.request('session/list', { cwd: info.cwd, ...(pagination.cursor ? { cursor: pagination.cursor } : {}) });
+    const requestPage = async (cursor, includeCwd) => {
+      const params = { ...(includeCwd ? { cwd: info.cwd } : {}), ...(cursor ? { cursor } : {}) };
+      return conn.rpc.request('session/list', params);
+    };
+    let useCwd = !allWorkspaces;
+    const rawRows = [];
+    let cursor = pagination.cursor || '';
+    let nextCursor = null;
+    const autoPaginate = !pagination.cursor;
+    const seenCursors = new Set();
+    const maxPages = autoPaginate ? 20 : 1;
+    for (let page = 0; page < maxPages; page++) {
+      let result;
+      try {
+        result = await requestPage(cursor, useCwd);
+      } catch (err) {
+        if (allWorkspaces && !useCwd && (err?.code === -32602 || /cwd/i.test(String(err?.message || '')))) {
+          useCwd = true;
+          result = await requestPage(cursor, true);
+        } else {
+          throw err;
+        }
+      }
+      for (const row of result?.sessions || result?.items || []) rawRows.push(row);
+      nextCursor = result?.nextCursor || null;
+      if (!autoPaginate || !nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
     const activeIds = new Set();
     for (const r of runs.values()) if (!r.finished && r.record?.id) activeIds.add(r.record.id);
     for (const c of connections.values()) for (const sid of c.daemonActiveTurns?.keys() || []) activeIds.add(sid);
@@ -1119,7 +1189,8 @@ function createService(options = {}) {
       for (const w of hostStatus?.workers || []) for (const sid of w.activeTurns || []) activeIds.add(sid);
     }
     const sessions = [], storeEntries = Object.entries(store.snapshot().sessions);
-    for (const row of result.sessions || result.items || []) {
+    const seenIds = new Set();
+    for (const row of rawRows) {
       if (!opaqueId(row.sessionId) || typeof row.cwd !== 'string') continue;
       let cwd; try { cwd = await canonical(reportedWorkspacePath(row.cwd)); } catch { continue; }
       const normCwd = norm(cwd);
@@ -1146,11 +1217,14 @@ function createService(options = {}) {
       }
       const updatedAt = parseTimeMs(row.updatedAt ?? row.lastModifiedTime ?? row.updated_at)
         || parseTimeMs(own?.updatedAt) || parseTimeMs(own?.lastLoadedAt) || (cliConvMap?.get(row.sessionId) || 0);
+      const archived = (own && typeof own.localArchived === 'boolean') ? own.localArchived : archivedIds.has(row.sessionId);
+      const projectName = matchProjectName(projects, cwd) || '';
+      seenIds.add(row.sessionId);
       sessions.push({
         ...clone(row),
         updatedAt,
         title: own?.localTitle || row.title,
-        archived: archivedIds.has(row.sessionId) || own?.localArchived === true,
+        archived,
         localArchived: own?.localArchived === true,
         id: row.sessionId,
         nativeSessionId: row.sessionId,
@@ -1158,15 +1232,71 @@ function createService(options = {}) {
         cwd,
         rootDir: cwd,
         projectId: own?.projectId || (normCwd === info.root ? info.projectId : cwd),
+        ...(projectName ? { projectName } : {}),
         external: !own || own.external === true,
         readOnly: !own || own.external === true,
         running: activeIds.has(row.sessionId),
       });
     }
-    return { ok: true, supported: true, allWorkspaces, sessions, nextCursor: result.nextCursor || null };
+    // 将 session/list 未返回但账本里已存在的自有记录合并回来（跨工程模式覆盖全部工程，单工程覆盖当前工程）
+    const fallbackEntries = new Map();
+    for (const [key, record] of storeEntries) {
+      if (!record?.id || !record?.cwd || seenIds.has(record.id)) continue;
+      if (!allWorkspaces && !(sameProjectId(record.projectId, info.projectId) && norm(record.cwd) === info.root)) continue;
+      if (cliConvMap && record.external === true && !cliConvMap.has(record.id)) continue;
+      const prev = fallbackEntries.get(record.id);
+      if (!prev || (prev[1].external === true && record.external !== true)) fallbackEntries.set(record.id, [key, record]);
+    }
+    for (const [key, record] of fallbackEntries.values()) {
+      let cwd = record.cwd;
+      try { cwd = await canonical(reportedWorkspacePath(record.cwd)); } catch {}
+      const localSessionId = record.localSessionId || JSON.parse(key)[3];
+      const updatedAt = parseTimeMs(record.updatedAt) || parseTimeMs(record.lastLoadedAt) || (cliConvMap?.get(record.id) || 0);
+      const archived = typeof record.localArchived === 'boolean' ? record.localArchived : archivedIds.has(record.id);
+      const projectName = matchProjectName(projects, cwd) || '';
+      sessions.push({
+        id: record.id,
+        sessionId: record.id,
+        nativeSessionId: record.id,
+        localSessionId,
+        title: record.localTitle || record.title || '',
+        updatedAt,
+        archived,
+        localArchived: record.localArchived === true,
+        cwd,
+        rootDir: cwd,
+        projectId: record.projectId || cwd,
+        ...(projectName ? { projectName } : {}),
+        external: record.external === true,
+        readOnly: record.external === true,
+        running: activeIds.has(record.id),
+      });
+    }
+    return { ok: true, supported: true, allWorkspaces, sessions, projects, nextCursor: autoPaginate ? null : nextCursor };
   }
-  function localHistory(info) {
-    return Object.entries(store.snapshot().sessions).filter(([, record]) => sameProjectId(record.projectId, info.projectId) && norm(record.cwd) === info.root).map(([key, record]) => ({ ...record, updatedAt: parseTimeMs(record.updatedAt) || parseTimeMs(record.lastLoadedAt) || 0, localSessionId: record.localSessionId || JSON.parse(key)[3], sessionId: record.id, nativeSessionId: record.id, readOnly: record.external === true }));
+  function localHistory(info, allWorkspaces = false, projects = []) {
+    const byNative = new Map();
+    for (const [key, record] of Object.entries(store.snapshot().sessions)) {
+      if (!record?.id || !record?.cwd) continue;
+      if (!allWorkspaces && !(sameProjectId(record.projectId, info.projectId) && norm(record.cwd) === info.root)) continue;
+      const prev = byNative.get(record.id);
+      if (!prev || (prev[1].external === true && record.external !== true)) byNative.set(record.id, [key, record]);
+    }
+    return [...byNative.values()].map(([key, record]) => {
+      const projectName = matchProjectName(projects, record.cwd) || '';
+      return {
+        ...record,
+        title: record.localTitle || record.title || '',
+        updatedAt: parseTimeMs(record.updatedAt) || parseTimeMs(record.lastLoadedAt) || 0,
+        localSessionId: record.localSessionId || JSON.parse(key)[3],
+        sessionId: record.id,
+        nativeSessionId: record.id,
+        rootDir: record.cwd,
+        archived: record.localArchived === true,
+        ...(projectName ? { projectName } : {}),
+        readOnly: record.external === true,
+      };
+    });
   }
   async function verifiedCatalog(conn, info, id) {
     if (!conn.capabilities.sessionCapabilities?.list) return false;
@@ -1747,6 +1877,7 @@ function createService(options = {}) {
         if (!own.historyCacheFull && Buffer.byteLength(JSON.stringify(nextHistory)) <= (options.maxCachedHistoryBytes || 32 * 1024 * 1024)) own.history = nextHistory;
         else { own.historyCacheFull = true; own.latestTurn = latestTurn; }
         own.outputTruncated = run.outputTruncated;
+        own.updatedAt = Date.now();
         own.lastStopReason = reason; if (run.configOptions) own.configOptions = run.configOptions;
         if (run.lastUsage) own.lastUsage = clone(run.lastUsage);
         if (conn.lastKnownCommands?.length) data.availableCommands = clone(conn.lastKnownCommands);
@@ -1897,7 +2028,12 @@ function createService(options = {}) {
       if (action.resolution !== 'abandon' || action.confirm !== true) throw error('请明确确认放弃本地待核对回执，再发送新的输入', 'AGY_RECONCILE_CONFIRM');
       const conn = connections.get(info.root);
       await store.transaction(data => {
-        const record = data.sessions[storeKey]; assertRecord(record, info, context);
+        const record = data.sessions[storeKey];
+        if (!record && data.creations?.[storeKey]) {
+          delete data.creations[storeKey];
+          return;
+        }
+        assertRecord(record, info, context);
         const queue = data.outbox[storeKey];
         const hasUnknownQueueItem = !!queue?.items.some(item => item.state === 'unknown');
         const activeNative = conn && nativeRuns.has(nativeKey(conn, record.id));
@@ -2016,15 +2152,30 @@ function createService(options = {}) {
     if (result.complete) await queueReady(info, context);
     return { ...result, queueItemId: itemId };
   }
+  function resolveHistoryEntry(data, info, context, storeKey) {
+    if (data.sessions[storeKey]) return { key: storeKey, record: data.sessions[storeKey] };
+    if (opaqueId(context.nativeSessionId)) {
+      let fallback = null;
+      for (const [k, rec] of Object.entries(data.sessions)) {
+        if (rec?.id !== context.nativeSessionId || norm(rec?.cwd || '') !== info.root) continue;
+        if (rec.external !== true) return { key: k, record: rec };
+        if (!fallback) fallback = { key: k, record: rec };
+      }
+      if (fallback) return fallback;
+    }
+    return null;
+  }
   async function renameHistory(cfg, context, title) {
     const info = await identity(context); await store.load();
     const storeKey = resolveStoreKey(info);
     if (typeof title !== 'string' || !title.trim() || title.length > 300) throw error('Antigravity 本地会话名称无效', 'AGY_INPUT');
     await store.transaction(data => {
-      if (!data.sessions[storeKey] && opaqueId(context.nativeSessionId)) {
+      let hit = resolveHistoryEntry(data, info, context, storeKey);
+      if (!hit && opaqueId(context.nativeSessionId)) {
         data.sessions[storeKey] = { id: context.nativeSessionId, projectId: info.projectId, cwd: info.cwd, external: true, updatedAt: Date.now() };
+        hit = { key: storeKey, record: data.sessions[storeKey] };
       }
-      const record = data.sessions[storeKey];
+      const record = hit?.record;
       assertRecord(record, info, context);
       record.localTitle = title.trim();
     });
@@ -2033,15 +2184,57 @@ function createService(options = {}) {
   async function setHistoryArchived(cfg, context, archived) {
     const info = await identity(context); await store.load();
     const storeKey = resolveStoreKey(info);
+    let nativeId = opaqueId(context.nativeSessionId) ? context.nativeSessionId : '';
     await store.transaction(data => {
-      if (!data.sessions[storeKey] && opaqueId(context.nativeSessionId)) {
+      let hit = resolveHistoryEntry(data, info, context, storeKey);
+      if (!hit && opaqueId(context.nativeSessionId)) {
         data.sessions[storeKey] = { id: context.nativeSessionId, projectId: info.projectId, cwd: info.cwd, external: true, updatedAt: Date.now() };
+        hit = { key: storeKey, record: data.sessions[storeKey] };
       }
-      const record = data.sessions[storeKey];
+      const record = hit?.record;
       assertRecord(record, info, context);
       record.localArchived = archived === true;
+      if (record.id) nativeId = record.id;
     });
+    const cliDataDir = options.cliDataDir || (!options.connectFactory ? path.join(os.homedir(), '.gemini', 'antigravity-cli') : '');
+    if (cliDataDir && nativeId) await syncAnnotationArchived(cliDataDir, nativeId, archived === true);
     return { ok: true, localOnly: true };
+  }
+  async function deleteHistory(cfg, context) {
+    const info = await identity(context); await store.load();
+    const storeKey = resolveStoreKey(info);
+    const nativeId = opaqueId(context.nativeSessionId) ? context.nativeSessionId : (recordOf(info)?.id || '');
+    const isRunning = [...runs.values()].some(r => !r.finished && (
+      (r.storeKey || r.info?.key) === storeKey || (nativeId && r.record?.id === nativeId)
+    )) || [...connections.values()].some(c => nativeId && c.daemonActiveTurns?.has(nativeId));
+    if (isRunning) throw error('运行中的会话暂不可删除，请先停止', 'AGY_RUNNING');
+    if (nativeId && getSharedHost()) {
+      const hostStatus = await getSharedHost().status().catch(() => null);
+      if ((hostStatus?.workers || []).some(w => (w.activeTurns || []).includes(nativeId))) {
+        throw error('运行中的会话暂不可删除，请先停止', 'AGY_RUNNING');
+      }
+    }
+    await store.transaction(data => {
+      for (const bucket of ['sessions', 'outbox', 'creations']) {
+        const map = data[bucket];
+        if (!map || typeof map !== 'object') continue;
+        for (const [k, rec] of Object.entries(map)) {
+          if (k === storeKey || (nativeId && bucket === 'sessions' && rec?.id === nativeId && norm(rec?.cwd || '') === info.root)) {
+            delete map[k];
+          }
+        }
+      }
+    });
+    const cliDataDir = options.cliDataDir || (!options.connectFactory ? path.join(os.homedir(), '.gemini', 'antigravity-cli') : '');
+    if (cliDataDir && opaqueId(nativeId) && !/[\\/\0]/.test(nativeId) && nativeId !== '.' && nativeId !== '..') {
+      const convDir = path.join(cliDataDir, 'conversations');
+      const annDir = path.join(cliDataDir, 'annotations');
+      const dbFile = path.join(convDir, nativeId + '.db');
+      const annFile = path.join(annDir, nativeId + '.pbtxt');
+      if (path.dirname(dbFile) === convDir) await fs.unlink(dbFile).catch(() => {});
+      if (path.dirname(annFile) === annDir) await fs.unlink(annFile).catch(() => {});
+    }
+    return { ok: true, deleted: true, ...(nativeId ? { nativeSessionId: nativeId } : {}) };
   }
   async function dispose() {
     disposed = true;
@@ -2063,6 +2256,6 @@ function createService(options = {}) {
   }
   const hasRun = context => [...runs.values()].some(run => run.context.sessionId === context?.sessionId &&
     sameProjectId(run.context.projectId, context?.projectId) && norm(run.context.rootId || '') === norm(context?.rootId || ''));
-  return { connect, disconnect, status, cliStatus, stopCli, syncPermissionMode, manageAccount, chat, inspect, listHistory, catalog: listHistory, openHistory, history: openHistory, setConfig, changeInput, queue: changeInput, dispatchQueued, abort, detach, permissionRequest, permissionResult, questionResult, renameHistory, setHistoryArchived, dispose, hasRun, toolResult: () => ({ ok: false }) };
+  return { connect, disconnect, status, cliStatus, stopCli, syncPermissionMode, manageAccount, chat, inspect, listHistory, catalog: listHistory, openHistory, history: openHistory, setConfig, changeInput, queue: changeInput, dispatchQueued, abort, detach, permissionRequest, permissionResult, questionResult, renameHistory, setHistoryArchived, deleteHistory, dispose, hasRun, toolResult: () => ({ ok: false }) };
 }
 module.exports = { createService, createAntigravityService: createService, promptContent, canonical, validateAnswers };

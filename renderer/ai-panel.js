@@ -154,9 +154,6 @@ const AiPanel = (() => {
       document.removeEventListener('pointerdown', historyOutside);
       historyOutside = null;
     }
-    if (isAgyDesktop() && agyDesktopCatalog.archivedMode === 'only') {
-      void refreshAntigravityDesktopCatalog({ background: true });
-    }
     const trigger = document.getElementById('ai-history');
     trigger?.setAttribute('aria-expanded', 'false');
     trigger?.classList.remove('is-open');
@@ -497,6 +494,16 @@ const AiPanel = (() => {
       return;
     }
     if (act === 'del') {
+      if (engine === 'antigravity') {
+        if (item.running) { MI.toast('运行中的会话暂不可删除', 'err'); return; }
+        const ok = await Modal.confirm('删除会话', `确定删除会话「${item.title || '会话'}」？将同时清理本地账本与 CLI 会话文件。`);
+        if (!ok) return;
+        const delRes = await deleteAntigravitySession(item);
+        if (!delRes?.ok) return;
+        historyPopSelected.delete(historyRowKey(item.id, item.rootDir || item.cwd || ''));
+        if (!skipRender && historyPop?.isConnected) renderHistoryPopList();
+        return;
+      }
       deleteHistoryPopItemsWithUndo([item], `已删除「${item.title || '会话'}」`);
       if (!skipRender && historyPop?.isConnected) renderHistoryPopList();
     }
@@ -665,25 +672,26 @@ const AiPanel = (() => {
         const nextSnap = historyPopItems({ archivedOnly: historyPopArchiveOnly });
         historyPopScope = (nextSnap.currentItems.length === 0 && nextSnap.allItems.length > 0) ? 'all' : 'current';
         if (isAgyDesktop()) {
-          agyDesktopArchiveOnly = historyPopArchiveOnly;
-          void refreshAntigravityDesktopCatalog?.({ background: true })?.finally(() => {
+          void refreshAntigravityDesktopCatalog?.({ background: true, archivedMode: historyPopArchiveOnly ? 'only' : 'active' })?.finally(() => {
             renderHistoryPopList();
           });
         }
         renderHistoryPopList();
       },
     });
-    entries.push({
-      actKey: 'batch',
-      icon: 'batch',
-      label: historyPopBatchMode ? '退出批量管理' : '批量管理',
-      act: () => {
-        historyPopBatchMode = !historyPopBatchMode;
-        if (!historyPopBatchMode) historyPopSelected.clear();
-        historyPopKbdIndex = -1;
-        renderHistoryPopList();
-      },
-    });
+    if (!isAgyDesktop()) {
+      entries.push({
+        actKey: 'batch',
+        icon: 'batch',
+        label: historyPopBatchMode ? '退出批量管理' : '批量管理',
+        act: () => {
+          historyPopBatchMode = !historyPopBatchMode;
+          if (!historyPopBatchMode) historyPopSelected.clear();
+          historyPopKbdIndex = -1;
+          renderHistoryPopList();
+        },
+      });
+    }
     openHistoryPopCtxMenu(entries, anchorEl, { triggerType: 'top' });
   }
 
@@ -700,7 +708,8 @@ const AiPanel = (() => {
     const isPinned = isHistoryPopItemPinned(item);
     const isArchived = !!item.archived || historyPopArchiveOnly;
     const isDesktopRO = isAgyDesktop();
-    const canDelete = !isDesktopRO && !item.foreign && (!item.virtual || isStandardEngine()) && !(getConfig().engine === 'antigravity' && item.nativeSessionId);
+    const isAgyCli = getConfig().engine === 'antigravity';
+    const canDelete = !isDesktopRO && !item.foreign && (!item.virtual || isStandardEngine() || isAgyCli);
     const entries = [];
     let hasSection = false;
     const add = (entry) => { entries.push(entry); hasSection = true; };
@@ -738,7 +747,7 @@ const AiPanel = (() => {
     }
     if (canDelete) {
       sep();
-      add({ actKey: 'del', icon: 'del', label: '删除本地记录', danger: true, act: () => runHistoryPopAction(item, 'del') });
+      add({ actKey: 'del', icon: 'del', label: isAgyCli ? '删除会话' : '删除本地记录', danger: true, disabled: isAgyCli && item.running, act: () => runHistoryPopAction(item, 'del') });
     }
     while (entries.length && entries[entries.length - 1].sep) entries.pop();
 
@@ -1067,8 +1076,8 @@ const AiPanel = (() => {
           historyPopKbdIndex = -1;
           const nextSnap = historyPopItems({ archivedOnly: false });
           historyPopScope = (nextSnap.currentItems.length === 0 && nextSnap.allItems.length > 0) ? 'all' : 'current';
-          if (isAgyDesktop() && agyDesktopCatalog.archivedMode === 'only') {
-            void refreshAntigravityDesktopCatalog({ background: true });
+          if (isAgyDesktop()) {
+            void refreshAntigravityDesktopCatalog({ background: true, archivedMode: 'active' });
           }
           renderHistoryPopList();
         };
@@ -4433,9 +4442,71 @@ const AiPanel = (() => {
     })();
     return request.promise;
   }
+  function antigravityLocalRoots() {
+    const prefix = LS_SESS + ':', suffix = ':antigravity';
+    const roots = [];
+    const seen = new Set();
+    for (let i = 0; i < localStorage.length; i++) {
+      const storageKey = localStorage.key(i);
+      if (!storageKey || !storageKey.startsWith(prefix) || !storageKey.endsWith(suffix)) continue;
+      const dir = storageKey.slice(prefix.length, -suffix.length);
+      if (!dir || dir.includes(':reader:')) continue;
+      const k = pathKey(dir);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      roots.push({ dir, storageKey });
+    }
+    return roots;
+  }
+  async function deleteAntigravitySession(target) {
+    if (!target?.id) return { ok: false, error: '无效会话' };
+    if (target.running) {
+      MI.toast('运行中的会话暂不可删除，请先停止', 'err');
+      return { ok: false, error: '运行中' };
+    }
+    const targetRoot = normalizeConversationRoot(target.rootDir || target.cwd || '') || workspaceRoot();
+    const nativeId = target.nativeSessionId || (String(target.id).startsWith('antigravity:') ? String(target.id).slice(12) : '');
+    if (nativeId && typeof window.myIDE?.ai?.antigravityDelete === 'function') {
+      const res = await Promise.resolve(window.myIDE.ai.antigravityDelete(
+        { ...getConfig(), ...dshView() },
+        { sessionId: target.id, rootId: targetRoot || sessionRoot(), projectId: target.antigravityProjectId || '', nativeSessionId: nativeId }
+      )).catch(e => ({ ok: false, error: e?.message || String(e) }));
+      if (!res?.ok) {
+        MI.toast(res?.error || '删除 Antigravity 会话失败', 'err');
+        return { ok: false, error: res?.error || '删除失败' };
+      }
+    }
+    if (Array.isArray(antigravityCatalog.items)) {
+      antigravityCatalog.items = antigravityCatalog.items.filter(x => !(
+        x.id === target.id || (nativeId && (x.nativeSessionId === nativeId || x.sessionId === nativeId))
+      ));
+    }
+    const curRoot = normalizeConversationRoot(workspaceRoot());
+    const targetKey = (targetRoot && pathKey(targetRoot) !== pathKey(curRoot))
+      ? (LS_SESS + ':' + targetRoot + ':antigravity')
+      : (targetRoot ? (LS_SESS + ':' + targetRoot + ':antigravity') : sessKey());
+    saveSessions(loadSessions(targetKey).filter(item => item.id !== target.id && (!nativeId || item.nativeSessionId !== nativeId)), targetKey);
+    if (target.id === curSessionId) {
+      stopRun(true);
+      curSessionId = null;
+      msgs = [];
+      lastUserAt = null;
+      usageSum = { in: 0, out: 0, cacheHit: 0, cacheMiss: 0 };
+      localStorage.removeItem(targetKey + ':active');
+      clearMessageView();
+      showWelcome();
+      renderUsage();
+      renderCodexGoal();
+    }
+    clearLastAntigravitySession(new Set([target.id, ...(nativeId ? ['antigravity:' + nativeId] : [])]));
+    refreshHistInPlace();
+    renderCurrentSessionTitle();
+    return { ok: true };
+  }
   function antigravitySessionsForHist() {
     const running = runningSessionIds(), curRoot = workspaceRoot(), curRootKey = pathKey(curRoot);
-    const catalogActive = antigravityCatalog.scope === sessKey();
+    const catalogActive = antigravityCatalog.scope === sessKey()
+      || (antigravityCatalog.allWorkspaces === true && antigravityCatalog.launcher === (getConfig().antigravityPath || ''));
     const catalogNativeIds = catalogActive ? new Set(antigravityCatalog.items.map(item => item.nativeSessionId || item.sessionId).filter(Boolean)) : null;
     const byId = new Map();
     let prunedCur = false;
@@ -4449,8 +4520,25 @@ const AiPanel = (() => {
       if (agyDetachedRun?.nativeSessionId && item.nativeSessionId === agyDetachedRun.nativeSessionId) running.add(item.id);
       byId.set(item.id, { ...item, rootDir: curRoot });
     }
+    // 汇总其他工程的本地缓存，确保离线 / CLI 关闭 / 目录未返全时仍可见全部工程历史
+    const otherLocalCache = new Map();
+    for (const { dir, storageKey } of antigravityLocalRoots()) {
+      const k = pathKey(dir);
+      if (k === curRootKey) continue;
+      const list = loadSessions(storageKey);
+      if (!list.length) continue;
+      otherLocalCache.set(k, list);
+      for (const item of list) {
+        if (!item?.id) continue;
+        if (catalogNativeIds && antigravityCatalog.supported !== false && item.nativeSessionId && !catalogNativeIds.has(item.nativeSessionId)
+            && (item.external === true || (item.readOnly === true && String(item.id).startsWith('antigravity:'))) && !running.has(item.id)) {
+          continue;
+        }
+        const entryKey = k + '::' + item.id;
+        byId.set(entryKey, { ...item, rootDir: dir, cwd: dir });
+      }
+    }
     if (catalogActive) {
-      const otherLocalCache = new Map();
       const localListFor = dir => {
         const k = pathKey(dir);
         if (!otherLocalCache.has(k)) {
@@ -4475,7 +4563,7 @@ const AiPanel = (() => {
         const rootDir = item.rootDir || item.cwd, nativeSessionId = item.nativeSessionId || item.sessionId;
         if (!rootDir || !nativeSessionId) continue;
         const sameCur = pathKey(rootDir) === curRootKey;
-        const peerList = sameCur ? [...byId.values()] : localListFor(rootDir);
+        const peerList = sameCur ? [...byId.values()].filter(v => pathKey(v.rootDir) === curRootKey) : localListFor(rootDir);
         const matched = (item.localId && (sameCur ? byId.get(item.localId) : peerList.find(entry => entry.id === item.localId)))
           || (item.localSessionId && peerList.find(entry => entry.id === item.localSessionId))
           || peerList.find(entry => entry.nativeSessionId === nativeSessionId);
@@ -4483,6 +4571,7 @@ const AiPanel = (() => {
         const local = sameCur ? byId.get(id) : matched;
         const aliasId = 'antigravity:' + nativeSessionId;
         if (sameCur && id !== aliasId && aliasId !== curSessionId && !running.has(aliasId)) byId.delete(aliasId);
+        if (!sameCur && id !== aliasId) byId.delete(pathKey(rootDir) + '::' + aliasId);
         byId.set(sameCur ? id : (pathKey(rootDir) + '::' + id), {
           ...item,
           ...local,
@@ -4606,7 +4695,7 @@ const AiPanel = (() => {
   }
 
   // Antigravity 桌面端原生融合：沿用左侧「会话」侧栏与右侧聊天区/输入框。
-  let agyDesktopCatalog = { items: [], projects: [], archivedCount: 0, archivedMode: 'active', fetchedAt: 0 }, agyDesktopCatalogRequest = null, agyDesktopArchiveOnly = false;
+  let agyDesktopCatalog = { items: [], activeItems: null, archivedItems: null, projects: [], archivedCount: 0, archivedMode: 'active', fetchedAt: 0 }, agyDesktopCatalogRequest = null, agyDesktopArchiveOnly = false;
   let agyDesktopBridgeStatus = null, agyDesktopLatestHook = null;
   let agyDesktopActiveId = '', agyDesktopActiveData = null, agyDesktopSending = false, agyDesktopLoadTicket = 0;
   let agyDesktopRenderedKeys = [], agyDesktopRenderedArtifactsKey = '';
@@ -4853,9 +4942,9 @@ const AiPanel = (() => {
   const agyDesktopObservedRunning = new Set();
   const agyDesktopObservedUpdated = new Map();
   let agyDesktopCatalogSeeded = false;
-  async function refreshAntigravityDesktopCatalog({ background = false, manual = false } = {}) {
+  async function refreshAntigravityDesktopCatalog({ background = false, manual = false, archivedMode: reqMode = null } = {}) {
     if (!isAgyDesktop()) return;
-    const archivedMode = agyDesktopArchiveOnly ? 'only' : 'active';
+    const archivedMode = reqMode || (agyDesktopArchiveOnly ? 'only' : 'active');
     if (agyDesktopCatalogRequest?.archivedMode === archivedMode) return agyDesktopCatalogRequest.promise;
     const root = workspaceRoot();
     const request = { archivedMode };
@@ -4889,7 +4978,18 @@ const AiPanel = (() => {
           const archivedCount = typeof res.archivedCount === 'number'
             ? res.archivedCount
             : nextItems.filter(item => item.archived === true).length;
-          agyDesktopCatalog = { ...res, items: nextItems, projects: res.projects || [], archivedCount, archivedMode, fetchedAt: Date.now() };
+          const activeItems = archivedMode === 'active' ? nextItems : agyDesktopCatalog.activeItems;
+          const archivedItems = archivedMode === 'only' ? nextItems : agyDesktopCatalog.archivedItems;
+          agyDesktopCatalog = {
+            ...res,
+            activeItems,
+            archivedItems,
+            items: agyDesktopArchiveOnly ? (archivedItems || []) : (activeItems || nextItems),
+            projects: res.projects || [],
+            archivedCount,
+            archivedMode,
+            fetchedAt: Date.now(),
+          };
           dshOptionsState = 'ready';
         } else if (!background || manual) {
           MI.toast(res?.error || '读取 Antigravity 桌面端会话失败', 'err');
@@ -4902,8 +5002,9 @@ const AiPanel = (() => {
           refreshHistInPlace();
           refreshModelSel();
           antigravityDesktopConnectionInfo();
-          if (!agyDesktopArchiveOnly && !agyDesktopActiveId && !msgs.length && !localStorage.getItem(sessKey() + ':draft') && agyDesktopCatalog.items.length) {
-            const activeItems = agyDesktopCatalog.items.filter(i => !i.archived);
+          const activeList = Array.isArray(agyDesktopCatalog.activeItems) ? agyDesktopCatalog.activeItems : agyDesktopCatalog.items;
+          if (!agyDesktopArchiveOnly && !agyDesktopActiveId && !msgs.length && !localStorage.getItem(sessKey() + ':draft') && activeList.length) {
+            const activeItems = activeList.filter(i => !i.archived);
             const preferred = activeItems.find(i => i.inCurrentProject) || activeItems[0];
             if (preferred) void openAntigravityDesktopSession({ id: 'agyd:' + preferred.id, nativeSessionId: preferred.id, title: preferred.title, rootDir: preferred.roots?.[0] || '' }, false);
           }
@@ -4915,7 +5016,10 @@ const AiPanel = (() => {
   function antigravityDesktopSessionsForHist() {
     const running = new Set();
     const all = [];
-    for (const item of agyDesktopCatalog.items || []) {
+    const slotItems = agyDesktopArchiveOnly
+      ? (Array.isArray(agyDesktopCatalog.archivedItems) ? agyDesktopCatalog.archivedItems : agyDesktopCatalog.items)
+      : (Array.isArray(agyDesktopCatalog.activeItems) ? agyDesktopCatalog.activeItems : agyDesktopCatalog.items);
+    for (const item of slotItems || []) {
       const archived = item.archived === true;
       if (archived !== agyDesktopArchiveOnly) continue;
       const id = 'agyd:' + item.id;
@@ -4961,10 +5065,24 @@ const AiPanel = (() => {
     }
     const ticket = ++agyDesktopLoadTicket;
     if (agyDesktopActiveId !== nativeId) agyDesktopActiveData = null;
+    const targetRoot = normalizeConversationRoot(target?.rootDir || target?.roots?.[0] || '');
     curSessionId = 'agyd:' + nativeId;
     agyDesktopActiveId = nativeId;
+    if (targetRoot && pathKey(targetRoot) !== pathKey(editorRoot())) {
+      dshSessionAccess = {
+        sessionId: curSessionId,
+        hostId: nativeId,
+        rootDir: targetRoot,
+        title: target?.projectName || sessionRootLabel(targetRoot),
+        foreign: true,
+        state: 'ready',
+      };
+    } else {
+      dshSessionAccess = null;
+    }
     localStorage.removeItem(sessKey() + ':draft');
     rememberSession();
+    renderSessionOrigin();
     if (showNotice || !agyDesktopRunning(nativeId)) clearAgyDesktopUnread(nativeId, target?.rootDir || '');
     renderCurrentSessionTitle();
     refreshHistInPlace();
@@ -10412,16 +10530,18 @@ const AiPanel = (() => {
     if (backgroundView) return;
     renderCurrentSessionTitle();
     const origin = document.getElementById('ai-session-origin'), bar = document.getElementById('ai-session-preview-bar');
+    const engine = getConfig().engine;
     const foreign = dshSessionAccess?.foreign;
-    const root = sessionRoot(), detached = !!root && pathKey(root) !== pathKey(editorRoot());
+    const root = (isAgyDesktop(engine) && foreign && dshSessionAccess?.rootDir) ? dshSessionAccess.rootDir : sessionRoot();
+    const detached = !!root && pathKey(root) !== pathKey(editorRoot());
     const inBookshelf = currentSpaceMode() === 'bookshelf';
     if (origin) {
       const page = currentPage();
       origin.classList.remove('hidden');
-      const label = foreign || detached || page.projectContext || (inBookshelf && root) ? sessionRootLabel(root) : (inBookshelf ? '阅读空间' : page.name);
+      const label = (isAgyDesktop(engine) && foreign && dshSessionAccess?.title) ? dshSessionAccess.title
+        : (foreign || detached || page.projectContext || (inBookshelf && root) ? sessionRootLabel(root) : (inBookshelf ? '阅读空间' : page.name));
       origin.title = foreign || detached ? '会话工程：'+root : inBookshelf ? (root ? '当前书库：'+root : '阅读空间（未选择书库目录）') : page.projectContext ? '当前工程：'+(root || '未打开工程') : page.name+'（未附带项目文件）';
-      const engine = getConfig().engine;
-      const showOrigin = (foreign && isDsh(engine)) || (detached && engine === 'antigravity');
+      const showOrigin = (foreign && (isDsh(engine) || isAgyDesktop(engine))) || (detached && engine === 'antigravity');
       origin.classList.toggle('is-detached', showOrigin);
       origin.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h5l2 2h5v7H2zM2 4V2h5l2 2h5v2"/></svg><span>'+(showOrigin ? '<span class="ai-origin-scope">会话工程 · </span>' : '')+'<b>'+esc(label)+'</b></span>';
     }
@@ -10705,7 +10825,19 @@ const AiPanel = (() => {
             archivedIds: new Set(Array.isArray(result.archivedSessionIds) ? result.archivedSessionIds : []),
             pinnedIds: new Set(Array.isArray(result.pinnedSessionIds) ? result.pinnedSessionIds : []),
           };
-        } else throw Error(result?.error || '未能读取 DSH 会话目录');
+        } else {
+          if (Array.isArray(result?.workspaces)) {
+            dshCatalog = {
+              engine,
+              launcher,
+              items: dshCatalog.engine === engine && dshCatalog.launcher === launcher ? dshCatalog.items : [],
+              workspaces: new Map(result.workspaces.map(workspace => [pathKey(workspace.rootDir), workspace])),
+              archivedIds: new Set(Array.isArray(result.archivedSessionIds) ? result.archivedSessionIds : []),
+              pinnedIds: new Set(Array.isArray(result.pinnedSessionIds) ? result.pinnedSessionIds : []),
+            };
+          }
+          throw Error(result?.error || '未能读取 DSH 会话目录');
+        }
       } catch (error) {
         if (dshCatalogRequest === request) reportCatalogFailure(engine, launcher, request, error);
       } finally {
@@ -11051,9 +11183,15 @@ const AiPanel = (() => {
     const id = target?.id;
     if (!id || !isStandardEngine()) return { ok: false, error: '无效会话' };
     const isReaderKey = isStandardReaderTarget(target);
-    const targetRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
+    const targetRoot = normalizeConversationRoot(target.rootDir);
     const rk = pathKey(targetRoot);
     const nextArchived = Boolean(archived);
+    if (!nextArchived && !isReaderKey && rk && standardArchivedProjects.has(rk)) {
+      const nextProj = new Set(standardArchivedProjects);
+      nextProj.delete(rk);
+      try { localStorage.setItem(standardProjectArchiveKey, JSON.stringify([...nextProj])); } catch {}
+      standardArchivedProjects = nextProj;
+    }
     let updatedLocal = null;
     const keysToTouch = isReaderKey ? [sessKey()] : (targetRoot ? standardStorageKeysForRoot(targetRoot) : [LS_SESS + ':']);
     for (const k of keysToTouch) {
@@ -11119,7 +11257,7 @@ const AiPanel = (() => {
     const id = target?.id;
     if (!id || !isStandardEngine()) return { ok: false, error: '无效会话' };
     const isReaderKey = isStandardReaderTarget(target);
-    const targetRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
+    const targetRoot = normalizeConversationRoot(target.rootDir);
     const rk = pathKey(targetRoot);
     const nextPinned = Boolean(pinned);
     let updatedLocal = null;
@@ -11457,8 +11595,32 @@ const AiPanel = (() => {
     refreshHistInPlace();
   }
 
+  const sidebarExpansionCache = new Map();
+  function sidebarExpansionMap(engine) {
+    const e = engine || getConfig().engine;
+    if (!sidebarExpansionCache.has(e)) {
+      const map = new Map();
+      try {
+        const saved = JSON.parse(localStorage.getItem('myide-sidebar-expansion:' + e));
+        for (const [k, v] of Object.entries(saved || {})) {
+          if (typeof v === 'boolean') map.set(k, v);
+        }
+      } catch {}
+      sidebarExpansionCache.set(e, map);
+    }
+    return sidebarExpansionCache.get(e);
+  }
+  function saveSidebarExpansion(engine, key, expanded) {
+    if (typeof key !== 'string' || typeof expanded !== 'boolean') return;
+    const e = engine || getConfig().engine;
+    const map = sidebarExpansionMap(e);
+    map.set(key, expanded);
+    try { localStorage.setItem('myide-sidebar-expansion:' + e, JSON.stringify(Object.fromEntries(map))); } catch {}
+  }
+
   function isHistorySessionSelected(session) {
-    if (session.codexThreadId) return session.id === curSessionId && pathKey(session.rootDir) === pathKey(sessionRoot());
+    if (isAgyDesktop()) return session.id === curSessionId || (!!agyDesktopActiveId && session.nativeSessionId === agyDesktopActiveId);
+    if (session.codexThreadId || isCodex()) return session.id === curSessionId && (!session.rootDir || pathKey(session.rootDir) === pathKey(sessionRoot()));
     if (getConfig().engine === 'antigravity') return !dshSessionAccess?.foreign && session.id === curSessionId && (!session.rootDir || pathKey(session.rootDir) === pathKey(workspaceRoot()));
     if (isStandardEngine()) return !dshSessionAccess?.foreign && session.id === curSessionId && (!session.rootDir || pathKey(session.rootDir) === pathKey(workspaceRoot()));
     return session.foreign
@@ -11467,7 +11629,7 @@ const AiPanel = (() => {
   }
 
   function defaultHistoryExpanded(key, items, root, running) {
-    return key === root || (getConfig().engine === 'antigravity' && items.length > 0) || items.some(session => isHistorySessionSelected(session) || running.has(session.id));
+    return key === root || items.some(session => isHistorySessionSelected(session) || running.has(session.id));
   }
 
   function historyTree(entries, expandedFor) {
@@ -11636,7 +11798,7 @@ const AiPanel = (() => {
         },
       }
     );
-    if(getConfig().engine==='antigravity')options.push({label:antigravityArchiveOnly?'返回会话列表':'查看 KiraKira 已归档',run:()=>{antigravityArchiveOnly=!antigravityArchiveOnly;refreshHistInPlace();}});
+    if(getConfig().engine==='antigravity')options.push({label:antigravityArchiveOnly?'返回会话列表':'查看已归档',run:()=>{antigravityArchiveOnly=!antigravityArchiveOnly;refreshHistInPlace();}});
     if(isAgyDesktop())options.push({
       label: agyDesktopArchiveOnly ? '返回会话列表' : ('查看桌面端已归档' + (agyDesktopCatalog.archivedCount ? ' (' + agyDesktopCatalog.archivedCount + ')' : '')),
       run: () => {
@@ -11797,9 +11959,13 @@ const AiPanel = (() => {
     const agyDesktopProjects = isAgyDesktop(config.engine)
       ? new Map((agyDesktopCatalog.projects || []).filter(p => p.roots?.[0]).map(p => [pathKey(p.roots[0]), { id: p.id, title: p.name, rootDir: p.roots[0] }]))
       : null;
+    const agyCliProjects = config.engine === 'antigravity'
+      ? new Map((antigravityCatalog.projects || []).filter(p => (p.roots?.[0] || p.rootDir)).map(p => [pathKey(p.roots?.[0] || p.rootDir), { id: p.id, title: p.title || p.name, rootDir: p.roots?.[0] || p.rootDir }]))
+      : null;
     const registered = codex
       ? new Map((catalog?.projects || []).map(project => [codexProjectKey(project.id), project]))
       : isAgyDesktop(config.engine) ? agyDesktopProjects
+      : config.engine === 'antigravity' ? agyCliProjects
       : catalogUsable() ? dshCatalog.workspaces : new Map();
     for (const session of all) {
       if (activity && (session.archived || !historyActivityKeys(session).some(key => activity.ids.has(key)))) continue;
@@ -11866,10 +12032,12 @@ const AiPanel = (() => {
         : unassigned ? '' : items[0]?.rootDir || workspace?.rootDir || '';
       const current = codex ? key === currentProject : !unassigned && key === root;
       const editorCurrent = codex ? key === editorProject : !unassigned && key === editor;
-      const savedExpansion = codex ? codexExpansion.get(codexExpansionId(key)) : (std ? standardExpansion.get(key) : undefined);
+      const savedExpansion = codex ? codexExpansion.get(codexExpansionId(key))
+        : (std ? standardExpansion.get(key)
+          : (typeof key === 'string' ? sidebarExpansionMap(config.engine).get(key) : undefined));
       if (!historyWorkspaces.has(key)) historyWorkspaces.set(key, {
         index: historyWorkspaces.size,
-        expanded: codex ? savedExpansion ?? current : (std ? (savedExpansion ?? defaultHistoryExpanded(key, items, root, running)) : defaultHistoryExpanded(key, items, root, running)),
+        expanded: codex ? savedExpansion ?? current : (savedExpansion ?? defaultHistoryExpanded(key, items, root, running)),
       });
       if (current && expandCurrent && savedExpansion === undefined) historyWorkspaces.get(key).expanded = true;
       const { index } = historyWorkspaces.get(key);
@@ -11910,7 +12078,7 @@ const AiPanel = (() => {
         const selected = isHistorySessionSelected(session), isRunning = running.has(session.id);
         const picked = selectedHistoryRows.has(historyRowKey(session.id, session.rootDir));
         const unread = unreadSessions.has(session);
-        const pinned = pinRanks.has(session.hostId) || (std && session.pinned === true);
+        const pinned = pinRanks.has(session.hostId) || ((std || config.engine === 'antigravity' || isAgyDesktop(config.engine)) && session.pinned === true);
         const state = isRunning ? '运行中' : unread ? '未读回复' : '';
         const time = session.ts ? shortRelTime(session.ts) : '';
         const hint = session.unknownRoot ? '工作区未经确认' : session.localOnly && dsh ? 'KiraKira 本地记录' : '';
@@ -12180,6 +12348,8 @@ const AiPanel = (() => {
             catch { MI.toast('保存会话展开状态失败', 'err'); }
           } else if (isStandardEngine() && !historySearch && !standardArchiveOnly) {
             saveStandardExpansion(key, !items.hidden);
+          } else if (!historySearch && typeof key === 'string') {
+            saveSidebarExpansion(getConfig().engine, key, !items.hidden);
           }
         }
         toggle.querySelector('.ai-hist-workspace-icon path').setAttribute('d', historyGroupIcon(!items.hidden, group.hasAttribute('data-codex-recent')));
@@ -12236,7 +12406,24 @@ const AiPanel = (() => {
         } finally { historyBatchBusy = false; }
       } });
     };
-    actions.push({ key: 'copy-ids', label: '复制会话 ID', run: () => MI.copyText(targets.map(item => item.codexThreadId || item.hostId || item.id).join('\n')) });
+    actions.push({ key: 'copy-ids', label: '复制会话 ID', run: () => MI.copyText(targets.map(item => item.codexThreadId || item.hostId || item.nativeSessionId || item.id).join('\n')) });
+    if (isAgyDesktop(config.engine)) return actions;
+    if (config.engine === 'antigravity') {
+      action('archive', '归档', targets.filter(item => !item.archived && !item.running), item => persistAntigravityHistoryMeta(item, { archived: true }));
+      action('unarchive', '取消归档', targets.filter(item => item.archived), item => persistAntigravityHistoryMeta(item, { archived: false }));
+      const deletable = targets.filter(item => !item.running);
+      if (deletable.length) {
+        actions.push({ key: 'del', label: `删除会话（${deletable.length}）`, run: async () => {
+          if (await Modal.confirm('删除会话', `删除选中的 ${deletable.length} 条 Antigravity 会话？`) && current()) {
+            for (const item of deletable) await deleteAntigravitySession(item);
+            selectedHistoryRows.clear();
+            historySelectionAnchor = null;
+            refreshHistInPlace();
+          }
+        } });
+      }
+      return actions;
+    }
     const archive = (item, archived) => item.codexThreadId
       ? manageCodexArchive(item, archived, false)
       : isStandardEngine(config.engine)
@@ -12269,6 +12456,8 @@ const AiPanel = (() => {
         } else {
           deleteHistoryRecords(new Set(local.map(item => item.id)));
         }
+        selectedHistoryRows.clear();
+        historySelectionAnchor = null;
       }
     } });
     if (isStandardEngine(config.engine)) {
@@ -12311,20 +12500,6 @@ const AiPanel = (() => {
     const target = findHistorySession(row);
     if (!target || target.unknownRoot) return false;
     const scope = sessKey(), engine = getConfig().engine;
-    if (isAgyDesktop(engine)) {
-      const actions = [{ label: '打开会话', run: () => openAntigravityDesktopSession(target, true) }];
-      showAiContextMenu(anchor, x, y, { kind: 'session', label: '会话操作', actions, isCurrent: () => histSidebarVisible && scope === sessKey() && isAgyDesktop() });
-      return true;
-    }
-    if(engine==='antigravity'){
-      const targetRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
-      const targetKey = targetRoot ? (LS_SESS + ':' + targetRoot + ':antigravity') : scope;
-      const save=changes=>{if(getConfig().engine!=='antigravity')return;const all=loadSessions(targetKey),old=all.find(item=>item.id===target.id);saveSessions([{...target,...old,...changes,msgs:old?.msgs || []},...all.filter(item=>item.id!==target.id)],targetKey);refreshHistInPlace();renderCurrentSessionTitle();setBusyUI(busy);};
-      const list=antigravitySessionsForHist().all,index=list.findIndex(item=>item.id===target.id);
-      const actions=[{label:'打开会话',run:()=>openAntigravitySession(target,true)},{key:'ren',label:'重命名',run:async anchor=>{const name=(await editHistoryName(anchor,'会话名称',target.title))?.trim();if(!name)return;const res=await persistAntigravityHistoryMeta(target,{title:name});if(!res.ok)return;refreshHistInPlace();renderCurrentSessionTitle();setBusyUI(busy);}},{label:target.pinned?'取消置顶':'置顶',run:()=>save({pinned:!target.pinned})},{label:target.archived?'取消归档':'归档',disabled:target.running,run:async()=>{const res=await persistAntigravityHistoryMeta(target,{archived:!target.archived});if(!res.ok)return;refreshHistInPlace();renderCurrentSessionTitle();setBusyUI(busy);}}];
-      if(index>0)actions.push({label:'上移',run:()=>{list.forEach((item,i)=>{item.order=i;});[list[index-1],list[index]]=[list[index],list[index-1]];const all=loadSessions(targetKey);for(let i=0;i<list.length;i++){const old=all.find(item=>item.id===list[i].id);if(old)old.order=i;else all.push({...list[i],msgs:[],order:i});}saveSessions(all,targetKey);refreshHistInPlace();}});
-      showAiContextMenu(anchor,x,y,{kind:'session',label:'会话操作',actions,isCurrent:()=>histSidebarVisible&&scope===sessKey()&&getConfig().engine==='antigravity'});return true;
-    }
     const selected = selectedHistoryRows.has(rowSelectionKey(row));
     if (!selected && selectedHistoryRows.size) {
       selectedHistoryRows.clear();
@@ -12349,6 +12524,43 @@ const AiPanel = (() => {
         return true;
       }
     }
+    if (isAgyDesktop(engine)) {
+      const actions = [
+        { label: '打开会话', run: () => openAntigravityDesktopSession(target, true) },
+        { label: '复制会话 ID', run: () => MI.copyText(target.nativeSessionId || target.id) },
+      ];
+      showAiContextMenu(anchor, x, y, { kind: 'session', label: '会话操作', actions, isCurrent: () => histSidebarVisible && scope === sessKey() && isAgyDesktop() });
+      return true;
+    }
+    if(engine==='antigravity'){
+      const targetRoot = normalizeConversationRoot(target.rootDir) || workspaceRoot();
+      const targetKey = targetRoot ? (LS_SESS + ':' + targetRoot + ':antigravity') : scope;
+      const save=changes=>{if(getConfig().engine!=='antigravity')return;const all=loadSessions(targetKey),old=all.find(item=>item.id===target.id);saveSessions([{...target,...old,...changes,msgs:old?.msgs || []},...all.filter(item=>item.id!==target.id)],targetKey);refreshHistInPlace();renderCurrentSessionTitle();setBusyUI(busy);};
+      const sameProjectList = antigravitySessionsForHist().all.filter(item => pathKey(item.rootDir) === pathKey(targetRoot));
+      const index = sameProjectList.findIndex(item => item.id === target.id);
+      const actions=[
+        {label:'打开会话',run:()=>openAntigravitySession(target,true)},
+        {key:'ren',label:'重命名',run:async anchor=>{const name=(await editHistoryName(anchor,'会话名称',target.title))?.trim();if(!name)return;const res=await persistAntigravityHistoryMeta(target,{title:name});if(!res.ok)return;refreshHistInPlace();renderCurrentSessionTitle();setBusyUI(busy);}},
+        {label:target.pinned?'取消置顶':'置顶',run:()=>save({pinned:!target.pinned})},
+        {label:'复制会话 ID',run:()=>MI.copyText(target.nativeSessionId || target.id)},
+        {label:target.archived?'取消归档':'归档',disabled:target.running,run:async()=>{const res=await persistAntigravityHistoryMeta(target,{archived:!target.archived});if(!res.ok)return;refreshHistInPlace();renderCurrentSessionTitle();setBusyUI(busy);}},
+        {label:'删除会话',disabled:target.running,run:async()=>{const ok=await Modal.confirm('删除会话',`确定删除会话「${target.title || '会话'}」？将同时清理本地账本与 CLI 会话文件。`);if(!ok)return;await deleteAntigravitySession(target);}},
+      ];
+      if(index>0)actions.push({label:'上移',run:()=>{
+        sameProjectList.forEach((item,i)=>{item.order=i;});
+        [sameProjectList[index-1],sameProjectList[index]]=[sameProjectList[index],sameProjectList[index-1]];
+        const all=loadSessions(targetKey);
+        for(let i=0;i<sameProjectList.length;i++){
+          const item=sameProjectList[i];
+          const old=all.find(entry=>entry.id===item.id);
+          if(old)old.order=i;
+          else all.push({...item,msgs:[],order:i});
+        }
+        saveSessions(all,targetKey);
+        refreshHistInPlace();
+      }});
+      showAiContextMenu(anchor,x,y,{kind:'session',label:'会话操作',actions,isCurrent:()=>histSidebarVisible&&scope===sessKey()&&getConfig().engine==='antigravity'});return true;
+    }
     const action = (key, label) => ({ key, label, run: anchor => actOnHistorySession(target, key, anchor) });
     const runningInMyide = [currentRun, parkedRecordOf(target.id)?.record.run].some(run =>
       run && isCodex(run.engine) && run.identity.sessionId === target.id &&
@@ -12362,7 +12574,13 @@ const AiPanel = (() => {
       action('ren', '重命名'),
       ...(target.archived ? [] : [{ label: '分叉', run: () => openCodexHistory(target, true) }]),
       { label: '复制会话 ID', run: () => MI.copyText(target.codexThreadId) },
-      { label: target.archived ? '取消归档' : '归档', run: () => manageCodexArchive(target, !target.archived) },
+      { label: target.archived || (codexArchiveOnly && target.codexProjectId && codexArchivedProjects.has(target.codexProjectId)) ? '取消归档' : '归档', run: () => {
+        if (codexArchiveOnly && !target.archived && target.codexProjectId && codexArchivedProjects.has(target.codexProjectId)) {
+          setCodexProjectArchived(target.codexProjectId, false);
+          return;
+        }
+        return manageCodexArchive(target, !target.archived);
+      } },
     ] : [action('ren', '重命名')];
     if (target.foreign || target.standardCrossProject) actions.unshift(action('open', '打开会话'));
     if (isStandardEngine(engine)) {
