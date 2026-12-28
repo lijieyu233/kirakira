@@ -13,5 +13,22 @@ assert.equal(w.document.querySelectorAll('.gl-msg[title]').length,0);w.document.
 w.document.querySelectorAll('.gl-dfile')[1].click();await until(()=>pending.has('c2'));pending.get('c2').resolve({file:'c2',hunks:[]});await until(()=>shown.at(-1).r.file==='c2'&&!shown.at(-1).r.loading);pending.get('c1').resolve({file:'c1',hunks:[]});await wait(10);assert.equal(shown.at(-1).r.file,'c2');
 w.document.querySelectorAll('.gl-dfile')[1].click();await wait(10);assert.deepEqual(diffs,['c1','c2']);
 w.document.querySelector('[data-oid="b"]').click();await until(()=>pending.has('b1'));w.GitLog.hide();const before=shown.length;pending.get('b1').resolve({file:'b1',hunks:[]});await wait(10);assert.equal(shown.length,before);
-console.log('提交切换：提示不遮挡、最后选择优先、文件竞态、缓存、隐藏取消 5 组通过');
+// 80 个变更文件计数栏与分类统计 + CSS 静态防回归
+const manyFiles=Array.from({length:80},(_,i)=>({file:`pkg/file-${String(i+1).padStart(2,'0')}.js`,status:i<12?'added':i<70?'modified':'deleted'}));
+w.myIDE.git.commitFiles=async()=>({files:manyFiles});
+w.myIDE.git.diffCommit=async(root,oid,file)=>({file,hunks:[]});
+w.GitLog.open();await until(()=>w.document.querySelectorAll('.gl-row').length===3);
+w.document.querySelector('[data-oid="a"]').click();
+await until(()=>w.document.querySelectorAll('#gl-right .gl-dfile').length===80);
+assert.equal(w.document.querySelector('#gl-right .gl-dfiles-count')?.textContent,'80');
+assert.equal(w.document.querySelector('#gl-right .gl-dstat.added')?.textContent,'A 12');
+assert.equal(w.document.querySelector('#gl-right .gl-dstat.modified')?.textContent,'M 58');
+assert.equal(w.document.querySelector('#gl-right .gl-dstat.deleted')?.textContent,'D 10');
+const cssText=fs.readFileSync(path.join(__dirname,'../renderer/styles.css'),'utf8');
+const dfilesRule=cssText.match(/\.gl-dfiles\s*\{([^}]*)\}/)?.[1]||'';
+assert(dfilesRule.includes('flex: 1')&&!dfilesRule.includes('max-height: 30%'),'gl-dfiles 应使用 flex: 1 而非 max-height: 30%');
+const dfileSelRule=cssText.match(/\.gl-dfile\.sel\s*\{([^}]*)\}/)?.[1]||'';
+assert(!dfileSelRule.includes('border-left-color'),'gl-dfile.sel 不应包含左竖条 border-left-color');
+assert(!cssText.includes('.gl-ddiff'),'废弃的 .gl-ddiff 应已移除');
+console.log('提交切换：提示不遮挡、最后选择优先、文件竞态、缓存、隐藏取消、80文件计数与CSS防回归 6 组通过');
 }finally{dom.window.close();}})().catch(e=>{console.error(e.stack);process.exitCode=1;});

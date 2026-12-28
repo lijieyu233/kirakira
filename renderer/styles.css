@@ -4721,16 +4721,42 @@ body.gl-ew-resizing #gl-splitter { background: var(--accent); opacity: .5; }
 .gl-dhash { color: var(--accent); font-family: var(--font-mono); cursor: pointer; }
 .gl-dhash:hover { text-decoration: underline; }
 .gl-merge-note { font-size: .85em; color: var(--accent); margin-top: 4px; }
-.gl-dfiles { max-height: 30%; overflow: auto; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.gl-dfiles-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 12px; flex-shrink: 0; font-size: .84em; color: var(--text-dim);
+  border-bottom: 1px solid var(--border); background: var(--bg-panel);
+}
+.gl-dfiles-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
+.gl-dfiles-count {
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  padding: 0 6px; border-radius: 999px; font-size: .92em; line-height: 1.5;
+  color: var(--text-bright); background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+.gl-dfiles-stats {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+}
+.gl-dstat.added { color: var(--green); }
+.gl-dstat.modified { color: var(--badge-m-tx); }
+.gl-dstat.deleted { color: var(--red); }
+.gl-dfiles { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px; }
+.gl-dfiles::-webkit-scrollbar { width: 8px; height: 8px; }
+.gl-dfiles::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+  border-radius: 4px; border: 2px solid transparent; background-clip: content-box;
+}
+.gl-dfiles::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text) 46%, transparent);
+  border-radius: 4px; border: 2px solid transparent; background-clip: content-box;
+}
 .gl-dfile {
-  display: flex; align-items: center; gap: 6px; padding: 3px 12px;
-  font-size: .92em; cursor: pointer; border-left: 2px solid transparent;
+  display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 6px;
+  font-size: .92em; cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .gl-dfile:hover { background: var(--bg-hover); }
-.gl-dfile.sel { background: var(--bg-selected); border-left-color: var(--accent); }
+.gl-dfile.sel { background: var(--bg-selected); color: var(--text-bright); }
 .gl-dfile .nm { overflow: hidden; text-overflow: ellipsis; }
-.gl-ddiff { flex: 1; min-height: 0; overflow: auto; background: var(--bg); }
 
 /* ---------- 分支对比模式（⇄） ---------- */
 .gl-cmp-bar {
@@ -4758,9 +4784,9 @@ body.gl-ew-resizing #gl-splitter { background: var(--accent); opacity: .5; }
 }
 .gl-cmp-empty { padding: 6px 12px; font-size: .88em; color: var(--text-dim); }
 .gl-cmp-sec .gl-row { padding-left: 12px; }
-.gl-cmp-sec .gl-dfile { display: flex; align-items: center; gap: 6px; padding: 3px 12px; font-size: .92em; cursor: pointer; border-left: 2px solid transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gl-cmp-sec .gl-dfile { display: flex; align-items: center; gap: 6px; padding: 4px 12px; font-size: .92em; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gl-cmp-sec .gl-dfile:hover { background: var(--bg-hover); }
-.gl-cmp-sec .gl-dfile.sel { background: var(--bg-selected); border-left-color: var(--accent); }
+.gl-cmp-sec .gl-dfile.sel { background: var(--bg-selected); color: var(--text-bright); }
 
 /* ---------- Diff 视图（文字整洁版：配对行 + 智能行内高亮 + Markdown 符号降噪 + 并排/统一） ---------- */
 /* 主区展示 Git Diff 时自动隐藏活动标签的文件操作行，避免无关文档路径与 Markdown 按钮串台 */

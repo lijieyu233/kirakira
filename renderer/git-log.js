@@ -469,6 +469,24 @@ const GitLog = (() => {
     head.querySelector('.gl-dhash').onclick = () => { MI.copyText(c.oid); };
     rightEl.appendChild(head);
 
+    if (Array.isArray(files) && files.length > 0) {
+      let added = 0, modified = 0, deleted = 0;
+      for (const f of files) {
+        if (f.status === 'added') added++;
+        else if (f.status === 'deleted') deleted++;
+        else if (f.status === 'modified') modified++;
+      }
+      const stats = [];
+      if (added > 0) stats.push(`<span class="gl-dstat added" title="新增 ${added} 个文件">A ${added}</span>`);
+      if (modified > 0) stats.push(`<span class="gl-dstat modified" title="修改 ${modified} 个文件">M ${modified}</span>`);
+      if (deleted > 0) stats.push(`<span class="gl-dstat deleted" title="删除 ${deleted} 个文件">D ${deleted}</span>`);
+      const filesHead = document.createElement('div');
+      filesHead.className = 'gl-dfiles-head';
+      filesHead.innerHTML = `<span class="gl-dfiles-title">变更文件<span class="gl-dfiles-count">${files.length}</span></span>`
+        + (stats.length ? `<span class="gl-dfiles-stats">${stats.join('')}</span>` : '');
+      rightEl.appendChild(filesHead);
+    }
+
     const filesBox = document.createElement('div');
     filesBox.className = 'gl-dfiles';
     if (files == null) {
