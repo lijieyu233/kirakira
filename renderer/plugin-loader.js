@@ -1618,12 +1618,41 @@ MI.showSvgFullscreen = function (svgEl, opts) {
     extra: [['关闭', '关闭（Esc）', () => close(), '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true" style="width:12px;height:12px;vertical-align:-2px"><path d="M4 4l8 8M12 4l-8 8"/></svg>关闭']],
   });
   const code = opts && opts.code;
-  ix = MI.MermaidInteractive?.attach?.({ box, stage, card, bar, zoomer: z, svg, code }) || null;
-  // 若该图支持排列切换，在「关闭」之前插入分段切换组（实时重排 + 自动 fit）
   const modes = code && MI.MermaidLayout ? MI.MermaidLayout.modesFor(code) : [];
+  let curMode = (opts && opts.mode) || (code && MI.MermaidLayout ? MI.MermaidLayout.getMode(code) : 'auto');
+  let savedFullMode = curMode;
+  let modeSeq = 0;
+  let syncModeBtns = () => {};
+  const renderMermaidToSvg = async (targetCode, targetMode) => {
+    if (!MI.MermaidLayout || typeof MI.MermaidLayout.render !== 'function') {
+      throw new Error('当前环境不支持流程图重排');
+    }
+    const nextHtml = await MI.MermaidLayout.render(targetCode, targetMode);
+    const tmp = document.createElement('div');
+    tmp.innerHTML = nextHtml;
+    const rawNext = tmp.querySelector('svg');
+    if (!rawNext) throw new Error('未能生成有效的 SVG');
+    const renderedCode = typeof MI.MermaidLayout.rewrite === 'function'
+      ? MI.MermaidLayout.rewrite(targetCode, targetMode)
+      : targetCode;
+    return { svg: prepareSvg(rawNext), code: renderedCode, html: nextHtml, mode: targetMode };
+  };
+  ix = MI.MermaidInteractive?.attach?.({
+    box, stage, card, bar, zoomer: z, svg, code,
+    renderSubdiagram: (code && MI.MermaidLayout && typeof MI.MermaidLayout.render === 'function')
+      ? (subCode) => renderMermaidToSvg(subCode, curMode)
+      : undefined,
+    onSubViewChange: (info) => {
+      if (info && info.active) {
+        if (!info.refresh) savedFullMode = curMode;
+      } else {
+        curMode = savedFullMode;
+        syncModeBtns();
+      }
+    },
+  }) || null;
+  // 若该图支持排列切换，在「关闭」之前插入分段切换组（实时重排 + 自动 fit）
   if (modes.length) {
-    let curMode = (opts && opts.mode) || MI.MermaidLayout.getMode(code);
-    let seq = 0;
     const seps = bar.querySelectorAll('.zoom-sep');
     const sepBeforeClose = seps.length ? seps[seps.length - 1] : null;
     const seg = document.createElement('span');
@@ -1631,7 +1660,7 @@ MI.showSvgFullscreen = function (svgEl, opts) {
     seg.setAttribute('role', 'group');
     seg.setAttribute('aria-label', '排列方式');
     const btns = new Map();
-    const syncActive = () => {
+    syncModeBtns = () => {
       btns.forEach((btn, id) => {
         const on = id === curMode;
         btn.classList.toggle('active', on);
@@ -1650,29 +1679,42 @@ MI.showSvgFullscreen = function (svgEl, opts) {
         e.preventDefault();
         e.stopPropagation();
         if (m.id === curMode) return;
-        const mySeq = ++seq;
+        const mySeq = ++modeSeq;
+        const inSub = Boolean(ix && ix.isSubView && ix.isSubView());
+        if (inSub) {
+          const subBaseCode = ix.getSubViewCode();
+          if (!subBaseCode) return;
+          curMode = m.id;
+          syncModeBtns();
+          try {
+            const rendered = await renderMermaidToSvg(subBaseCode, m.id);
+            if (mySeq !== modeSeq || !box.isConnected || !ix.isSubView()) return;
+            card.innerHTML = '';
+            card.appendChild(rendered.svg);
+            svg = rendered.svg;
+            z.setElement(rendered.svg, true);
+            ix.updateSubSvg(rendered.svg, rendered.code);
+          } catch {}
+          return;
+        }
         curMode = MI.MermaidLayout.setMode(code, m.id);
-        syncActive();
+        savedFullMode = curMode;
+        syncModeBtns();
         try {
-          const nextHtml = await MI.MermaidLayout.render(code, curMode);
-          if (mySeq !== seq || !box.isConnected) return;
-          const tmp = document.createElement('div');
-          tmp.innerHTML = nextHtml;
-          const rawNext = tmp.querySelector('svg');
-          if (!rawNext) return;
-          const nextSvg = prepareSvg(rawNext);
+          const rendered = await renderMermaidToSvg(code, curMode);
+          if (mySeq !== modeSeq || !box.isConnected) return;
           card.innerHTML = '';
-          card.appendChild(nextSvg);
-          svg = nextSvg;
-          z.setElement(nextSvg, true);
-          ix?.setSvg?.(nextSvg, code);
-          if (opts && typeof opts.onModeChange === 'function') opts.onModeChange(curMode, nextHtml);
+          card.appendChild(rendered.svg);
+          svg = rendered.svg;
+          z.setElement(rendered.svg, true);
+          ix?.setSvg?.(rendered.svg, code);
+          if (opts && typeof opts.onModeChange === 'function') opts.onModeChange(curMode, rendered.html);
         } catch {}
       });
       btns.set(m.id, b);
       seg.appendChild(b);
     }
-    syncActive();
+    syncModeBtns();
     const extraSep = document.createElement('span');
     extraSep.className = 'zoom-sep';
     extraSep.setAttribute('aria-hidden', 'true');

@@ -592,5 +592,176 @@ ok('CSS 回归：边 hover 选择器限定 path/line，messageText 悬停与选�
   }
 });
 
-console.log(`结果：${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+ok('extractSubdiagramCode：嵌套子图/中文标签/链式边/& 并联/classDef 过滤/丢弃空子图与 linkStyle', () => {
+  const code = `flowchart LR
+  classDef used fill:#123,stroke:#456
+  classDef unused fill:#999,stroke:#000
+  subgraph g_in["一、采集（输入 -> 流）"]
+    A["音频输入"]:::used --> X["无关采集"]
+    B["视频输入"]
+  end
+  subgraph g_empty["二、无关空组"]
+    Z1["无关1"] --> Z2["无关2"]
+  end
+  subgraph g_mid["三、融合引擎"]
+    subgraph g_inner["子层"]
+      C["核心仲裁"] --> D["输出报告"] --> E["存档"]
+    end
+  end
+  A & B -. 特征送入 .-> C
+  X -- 噪音 --> Z1
+  class C,Z1 used
+  style C stroke-width:2px
+  style Z1 fill:#000
+  linkStyle 0 stroke:#f00
+  `;
+  const keep = new Set(['A', 'B', 'C', 'D']);
+  const activeEdgeKeys = new Set(['A\0C', 'B\0C', 'C\0D']);
+  const sub = Ix.extractSubdiagramCode(code, keep, { activeEdgeKeys });
+  assert.ok(sub.startsWith('flowchart LR'), '应保留原图头部声明');
+  assert.ok(sub.includes('classDef used '), '应保留被引用 classDef');
+  assert.equal(sub.includes('classDef unused'), false, '应丢弃未引用 classDef');
+  assert.equal(sub.includes('linkStyle'), false, '应丢弃 linkStyle 避免索引错位');
+  assert.equal(sub.includes('g_empty'), false, '应裁剪空子图');
+  assert.equal(sub.includes('无关采集'), false, '应剔除无关节点 X');
+  assert.equal(sub.includes('Z1'), false, '应剔除无关节点 Z1');
+  assert.equal(sub.includes('存档'), false, '应剔除无关节点 E');
+  assert.ok(sub.includes('A["音频输入"]:::used'), 'A 从被丢弃边拆出后仍应保留完整形状标签与内联 class');
+  assert.ok(sub.includes('B["视频输入"]'), 'B 应保留完整形状标签');
+  assert.ok(sub.includes('C["核心仲裁"] --> D["输出报告"]'), '链式边应仅保留活跃段 C --> D');
+  assert.ok(sub.includes('A -. 特征送入 .-> C'), '虚线内联文本边应保留');
+  assert.ok(sub.includes('B -. 特征送入 .-> C'), '& 并联边应拆解保留 B -> C');
+  assert.ok(sub.includes('class C used'), 'class 列表应过滤掉无关节点 Z1');
+  assert.ok(sub.includes('style C stroke-width:2px'), '应保留选中节点 style');
+  assert.equal(sub.includes('style Z1'), false, '应剔除无关节点 style');
+  // 校验非流程图返回空串
+  assert.equal(Ix.extractSubdiagramCode('sequenceDiagram\n  A->>B: hi', new Set(['A', 'B'])), '');
+});
+
+(async () => {
+  const doc = dom.window.document;
+  doc.body.innerHTML = '';
+  const code = `flowchart LR
+  subgraph g1["输入层"]
+    A["节点A"] --> B["节点B"]
+  end
+  subgraph g2["处理层"]
+    B --> C["节点C"]
+    C --> D["节点D"]
+  end`;
+  const buildSvg = (ids, tag) => {
+    const el = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    el.setAttribute('data-tag', tag);
+    el.setAttribute('viewBox', '0 0 600 200');
+    const gN = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+    gN.setAttribute('class', 'nodes');
+    ids.forEach((id, idx) => {
+      const g = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.setAttribute('class', 'node');
+      g.setAttribute('id', `flowchart-${id}-${idx}`);
+      g.setAttribute('transform', `translate(${80 + idx * 140}, 80)`);
+      const r = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      r.setAttribute('x', '-40'); r.setAttribute('y', '-20'); r.setAttribute('width', '80'); r.setAttribute('height', '40');
+      const t = doc.createElementNS('http://www.w3.org/2000/svg', 'text');
+      t.textContent = `节点${id}`;
+      g.append(r, t);
+      gN.appendChild(g);
+    });
+    const gE = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+    gE.setAttribute('class', 'edgePaths');
+    for (let i = 0; i < ids.length - 1; i++) {
+      const p = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('class', `flowchart-link LS-${ids[i]} LE-${ids[i + 1]}`);
+      p.setAttribute('id', `L_${ids[i]}_${ids[i + 1]}_${i}`);
+      p.setAttribute('d', 'M 0 0 L 100 0');
+      gE.appendChild(p);
+    }
+    el.append(gN, gE);
+    return el;
+  };
+  const box = doc.createElement('div');
+  const stage = doc.createElement('div');
+  const card = doc.createElement('div');
+  const bar = doc.createElement('div');
+  const fullSvg = buildSvg(['A', 'B', 'C', 'D'], 'full');
+  card.appendChild(fullSvg);
+  stage.appendChild(card);
+  box.append(stage, bar);
+  doc.body.appendChild(box);
+
+  let copied = '';
+  const origCopy = MI.copyText;
+  MI.copyText = async (txt) => { copied = txt; };
+  const renderedCalls = [];
+  const subChanges = [];
+  const ctrl = Ix.attach({
+    box, stage, card, bar,
+    zoomer: { scale: 1, wasDragged: () => false, setElement() {}, focusClientRect() {} },
+    svg: fullSvg,
+    code,
+    renderSubdiagram: async (subCode) => {
+      renderedCalls.push(subCode);
+      const keep = ['A', 'B', 'C', 'D'].filter((id) => subCode.includes(`节点${id}`));
+      return { svg: buildSvg(keep, 'sub-' + renderedCalls.length), code: '%%rewritten%%\n' + subCode };
+    },
+    onSubViewChange: (info) => subChanges.push(info),
+  });
+
+  try {
+    // 选中 B：直连应含 A, B, C（不含 D）
+    ctrl.setSelection({ kind: 'node', id: 'B' });
+    const relBtn = box.querySelector('[data-ix-sub-relayout]');
+    assert.ok(relBtn, '流程图选中节点后应显示「精简重排」按钮');
+    assert.equal(relBtn.textContent, '精简重排');
+
+    relBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ctrl.isSubView(), true);
+    assert.equal(renderedCalls.length, 1);
+    assert.ok(renderedCalls[0].includes('节点A') && renderedCalls[0].includes('节点B') && renderedCalls[0].includes('节点C'));
+    assert.equal(renderedCalls[0].includes('节点D'), false, '直连模式下不应包含 D');
+    assert.equal(card.querySelector('svg').getAttribute('data-tag'), 'sub-1');
+    assert.ok(box.querySelector('[data-ix-sub-exit]'), '重排态应显示「还原全图」');
+    const copyBtn = box.querySelector('[data-ix-copy-sub]');
+    assert.ok(copyBtn, '重排态应显示「复制代码」');
+
+    // 复制代码
+    copyBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(copied.startsWith('%%rewritten%%\nflowchart LR'), '应复制重排后的代码');
+    assert.equal(box.querySelector('[data-ix-copy-sub]').textContent, '已复制');
+
+    // 精简重排态下切「全链路」自动重新提取包含 D
+    box.querySelector('[data-ix-mode="chain"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(renderedCalls.length, 2);
+    assert.ok(renderedCalls[1].includes('节点D'), '全链路模式下应重新提取包含 D');
+    assert.equal(card.querySelector('svg').getAttribute('data-tag'), 'sub-2');
+
+    // Esc 调用 clearSelection 先退出精简重排回到原图，再按一次才清选中
+    assert.equal(ctrl.clearSelection(), true);
+    assert.equal(ctrl.isSubView(), false);
+    assert.equal(card.querySelector('svg').getAttribute('data-tag'), 'full');
+    assert.equal(ctrl.hasSelection(), true, '首次还原全图应保留原选中态');
+    assert.equal(ctrl.clearSelection(), true);
+    assert.equal(ctrl.hasSelection(), false);
+
+    // 未传 renderSubdiagram 时不应显示「精简重排」
+    ctrl.destroy();
+    const ctrlNoRender = Ix.attach({ box, stage, card, bar, zoomer: null, svg: fullSvg, code });
+    ctrlNoRender.setSelection({ kind: 'node', id: 'B' });
+    assert.equal(box.querySelector('[data-ix-sub-relayout]'), null, '无渲染器时不应显示「精简重排」');
+    ctrlNoRender.destroy();
+
+    passed++;
+    console.log('  ok jsdom 精简重排集成：提取/重排/复制反馈/切模式重算/还原全图/无渲染器降级');
+  } catch (e) {
+    failed++;
+    console.log('  FAIL jsdom 精简重排集成 ->', e && e.stack ? e.stack : e);
+  } finally {
+    MI.copyText = origCopy;
+  }
+
+  console.log(`结果：${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exit(1);
+})();

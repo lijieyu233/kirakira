@@ -374,6 +374,552 @@ function initMermaidInteractive() {
     };
   }
 
+  // ---------- 1.5 子图精简提取（纯函数，保留标签/嵌套子图/样式并丢弃空子图与 linkStyle） ----------
+
+  function splitFrontmatterAndInit(code) {
+    let raw = String(code || '').replace(/^\uFEFF/, '');
+    let frontmatter = '';
+    const fm = /^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
+    if (fm) {
+      frontmatter = fm[0].trimEnd();
+      raw = raw.slice(fm[0].length);
+    }
+    const initDirectives = [];
+    raw = raw.replace(/%%\{[\s\S]*?\}%%/g, (m) => {
+      const cleaned = m.trim();
+      if (cleaned) initDirectives.push(cleaned);
+      return '';
+    });
+    return { frontmatter, initDirectives, body: raw };
+  }
+
+  function stripCommentOutsideQuotes(line) {
+    let quote = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (quote) {
+        if (ch === '\\' && i + 1 < line.length) { i++; continue; }
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '%' && line[i + 1] === '%') return line.slice(0, i);
+    }
+    return line;
+  }
+
+  function splitStatementsOutsideSyntax(line) {
+    const out = [];
+    let start = 0;
+    let quote = '';
+    let bracket = 0;
+    let paren = 0;
+    let brace = 0;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (quote) {
+        if (ch === '\\' && i + 1 < line.length) { i++; continue; }
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '[') bracket++;
+      else if (ch === ']' && bracket > 0) bracket--;
+      else if (ch === '(') paren++;
+      else if (ch === ')' && paren > 0) paren--;
+      else if (ch === '{') brace++;
+      else if (ch === '}' && brace > 0) brace--;
+      else if (ch === ';' && bracket === 0 && paren === 0 && brace === 0) {
+        const seg = line.slice(start, i).trim();
+        if (seg) out.push(seg);
+        start = i + 1;
+      }
+    }
+    const tail = line.slice(start).trim();
+    if (tail) out.push(tail);
+    return out;
+  }
+
+  function matchFlowEdgeOperator(str, pos) {
+    const rest = str.slice(pos);
+    // 带内联文本的连线：-- text --> / == text ==> / -. text .-> / -- text --- / -. text .-
+    const inlinePatterns = [
+      /^--+\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^-\n]+?)\s+--+[>ox]?/,
+      /^==+\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^=\n]+?)\s+==+[>ox]?/,
+      /^-\.+\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^-\n]+?)\s+\.-+[>ox]?/,
+    ];
+    for (const re of inlinePatterns) {
+      const m = re.exec(rest);
+      if (m) return m[0];
+    }
+    // 普通 / 双向 / 粗 / 虚 / 隐形连线（可接 |标签|）
+    const opRe = /^(?:<--+>|<==+>|<\.+-+\.->|<-\.+->|o--+o|x--+x|o-\.+o|x-\.+x|--+[>ox]|==+[>ox]|-\.+-[>ox]|---+|===+|-\.+-|~~~+)(?:\|[^|]*\|)?/;
+    const m = opRe.exec(rest);
+    if (m) {
+      // 防止将类似 `foo---bar` 误当正常连线？在 Mermaid 里三个连字符本就是连线，直接放行；单个 `-` 不匹配此正则
+      return m[0];
+    }
+    return '';
+  }
+
+  function tokenizeFlowChain(stmt) {
+    const tokens = []; // 偶数位为 nodeGroup string，奇数位为 edgeOp string
+    let segStart = 0;
+    let quote = '';
+    let bracket = 0;
+    let paren = 0;
+    let brace = 0;
+    for (let i = 0; i < stmt.length; i++) {
+      const ch = stmt[i];
+      if (quote) {
+        if (ch === '\\' && i + 1 < stmt.length) { i++; continue; }
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '[') bracket++;
+      else if (ch === ']' && bracket > 0) bracket--;
+      else if (ch === '(') paren++;
+      else if (ch === ')' && paren > 0) paren--;
+      else if (ch === '{') brace++;
+      else if (ch === '}' && brace > 0) brace--;
+      else if (bracket === 0 && paren === 0 && brace === 0) {
+        // 仅在字符可能是连线开头时才尝试正则匹配
+        if (ch === '-' || ch === '=' || ch === '<' || ch === '~' || ((ch === 'o' || ch === 'x') && (i === 0 || /\s/.test(stmt[i - 1])))) {
+          // 跳过节点 ID 内部的 `-->`? 不，节点 ID 不会包含 `-->`；单个 `-` 不会命中 opRe
+          const op = matchFlowEdgeOperator(stmt, i);
+          if (op) {
+            // 校验 `o--o`/`x--x` 之后必须是空白或结尾或合法节点开始；如果是 `x-foo` opRe 已不匹配
+            const left = stmt.slice(segStart, i).trim();
+            if (left) {
+              tokens.push({ type: 'group', raw: left });
+              tokens.push({ type: 'op', raw: op.trim() });
+              i += op.length - 1;
+              segStart = i + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    const tail = stmt.slice(segStart).trim();
+    if (tail) tokens.push({ type: 'group', raw: tail });
+    return tokens;
+  }
+
+  function splitAmpOutsideSyntax(groupRaw) {
+    const out = [];
+    let start = 0;
+    let quote = '';
+    let bracket = 0;
+    let paren = 0;
+    let brace = 0;
+    for (let i = 0; i < groupRaw.length; i++) {
+      const ch = groupRaw[i];
+      if (quote) {
+        if (ch === '\\' && i + 1 < groupRaw.length) { i++; continue; }
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '[') bracket++;
+      else if (ch === ']' && bracket > 0) bracket--;
+      else if (ch === '(') paren++;
+      else if (ch === ')' && paren > 0) paren--;
+      else if (ch === '{') brace++;
+      else if (ch === '}' && brace > 0) brace--;
+      else if (ch === '&' && bracket === 0 && paren === 0 && brace === 0) {
+        const seg = groupRaw.slice(start, i).trim();
+        if (seg) out.push(seg);
+        start = i + 1;
+      }
+    }
+    const tail = groupRaw.slice(start).trim();
+    if (tail) out.push(tail);
+    return out;
+  }
+
+  function parseNodeToken(raw) {
+    const s = String(raw || '').trim();
+    if (!s || /^["']/.test(s)) return null;
+    const m = /^([A-Za-z0-9_.\-]+)(?:\s*(?=[\[({>@:]))?([\s\S]*)$/.exec(s);
+    if (!m) return null;
+    const id = m[1];
+    if (/^(?:subgraph|end|direction|style|classDef|linkStyle|click|class|flowchart|graph)$/i.test(id)) return null;
+    let rest = (m[2] || '').trim();
+    // 兼容 `id:::cls` 无形状写法
+    let inlineClass = '';
+    let hasShape = false;
+    if (rest.startsWith(':::')) {
+      inlineClass = rest.slice(3).trim().split(/\s+/)[0] || '';
+      return { id, raw: id + ':::' + inlineClass, hasShape: false, inlineClass };
+    }
+    if (rest) {
+      if (rest.startsWith('[') || rest.startsWith('(') || rest.startsWith('{') || rest.startsWith('>') || rest.startsWith('@{')) {
+        hasShape = true;
+        const clsM = /:::([A-Za-z0-9_-]+)\s*$/.exec(rest);
+        if (clsM) inlineClass = clsM[1];
+        return { id, raw: s, hasShape: true, inlineClass };
+      }
+      // 其余无法识别的尾缀（如意外空格），退回裸 ID
+      return { id, raw: id, hasShape: false, inlineClass: '' };
+    }
+    return { id, raw: id, hasShape: false, inlineClass: '' };
+  }
+
+  function isBidirectionalOp(op) {
+    const s = String(op || '').trim();
+    return /^<.*>$/.test(s) || /^[ox].*[ox](?:\|[^|]*\|)?$/.test(s);
+  }
+
+  function extractSubdiagramCode(sourceCode, keepNodeIds, options = {}) {
+    if (detectDiagramKind(sourceCode) !== 'flowchart') return '';
+    const keepSet = (keepNodeIds && typeof keepNodeIds.has === 'function' && typeof keepNodeIds[Symbol.iterator] === 'function')
+      ? new Set(keepNodeIds)
+      : new Set(Array.isArray(keepNodeIds) ? keepNodeIds : []);
+    if (!keepSet.size) return '';
+    const activeEdgeKeys = (options.activeEdgeKeys && typeof options.activeEdgeKeys.has === 'function') ? options.activeEdgeKeys : null;
+    const nodeFallbackLabels = (options.nodeFallbackLabels && typeof options.nodeFallbackLabels.get === 'function') ? options.nodeFallbackLabels : null;
+
+    const { frontmatter, initDirectives, body } = splitFrontmatterAndInit(sourceCode);
+    const rawLines = body.split(/\r?\n/);
+
+    let headerLine = 'flowchart TD';
+    let headerFound = false;
+    const root = { kind: 'root', id: '__root__', headerLine: '', directionLines: [], items: [] };
+    const stack = [root];
+    const nodeDefs = new Map();       // id -> { raw, hasShape, inlineClass }
+    const nodeHomeScope = new Map();  // id -> scope node (最深声明所在子图)
+    const scopeNodes = new Map();     // scope id -> Set<nodeId>
+    const allSubgraphs = new Map();   // id -> scope node
+    const classDefs = [];             // { name, line }
+    const classDefSet = new Set();
+
+    const curScope = () => stack[stack.length - 1];
+    const recordNodeDef = (tok, scope) => {
+      if (!tok || !tok.id) return;
+      const prev = nodeDefs.get(tok.id);
+      if (!prev) {
+        nodeDefs.set(tok.id, { raw: tok.raw, hasShape: tok.hasShape, inlineClass: tok.inlineClass });
+      } else {
+        if (!prev.hasShape && tok.hasShape) {
+          prev.raw = tok.raw;
+          prev.hasShape = true;
+        }
+        if (!prev.inlineClass && tok.inlineClass) {
+          prev.inlineClass = tok.inlineClass;
+          if (!prev.hasShape) prev.raw = tok.id + ':::' + tok.inlineClass;
+          else if (!prev.raw.includes(':::')) prev.raw = prev.raw + ':::' + tok.inlineClass;
+        }
+      }
+      if (scope && scope.kind === 'subgraph') {
+        if (!scopeNodes.has(scope.id)) scopeNodes.set(scope.id, new Set());
+        scopeNodes.get(scope.id).add(tok.id);
+        // 优先记录非 root 的最内层子图作为节点归属
+        const prevHome = nodeHomeScope.get(tok.id);
+        if (!prevHome || prevHome.kind === 'root') {
+          nodeHomeScope.set(tok.id, scope);
+        }
+      } else if (!nodeHomeScope.has(tok.id)) {
+        nodeHomeScope.set(tok.id, scope);
+      }
+    };
+
+    const pushStmt = (line) => {
+      const t = line.trim();
+      if (!t) return;
+      if (!headerFound) {
+        if (/^(?:flowchart|graph)(?:\s|$)/i.test(t)) {
+          headerLine = t;
+          headerFound = true;
+          return;
+        }
+      }
+      const subM = /^subgraph\s+(.+)$/i.exec(t);
+      if (subM) {
+        const parsed = parseSubgraphHeader(subM[1]);
+        const sgNode = {
+          kind: 'subgraph',
+          id: parsed ? parsed.id : t,
+          headerLine: t,
+          directionLines: [],
+          items: [],
+        };
+        curScope().items.push(sgNode);
+        allSubgraphs.set(sgNode.id, sgNode);
+        stack.push(sgNode);
+        return;
+      }
+      if (/^end$/i.test(t)) {
+        if (stack.length > 1) stack.pop();
+        return;
+      }
+      if (/^direction\s+(?:TB|TD|BT|RL|LR)\b/i.test(t)) {
+        curScope().directionLines.push(t);
+        return;
+      }
+      if (/^linkStyle\b/i.test(t)) return; // 边数量变化后索引必然错位，统一丢弃
+      const cdM = /^classDef\s+([A-Za-z0-9_-]+)\s+(.+)$/i.exec(t);
+      if (cdM) {
+        if (!classDefSet.has(cdM[1])) {
+          classDefSet.add(cdM[1]);
+          classDefs.push({ name: cdM[1], line: t });
+        }
+        return;
+      }
+      const clM = /^class\s+([^\s]+)\s+([A-Za-z0-9_,-]+)\s*$/i.exec(t);
+      if (clM) {
+        const ids = clM[1].split(',').map((x) => x.trim()).filter(Boolean);
+        curScope().items.push({ kind: 'class', ids, className: clM[2], raw: t });
+        return;
+      }
+      const stM = /^style\s+([^\s]+)\s+(.+)$/i.exec(t);
+      if (stM) {
+        curScope().items.push({ kind: 'style', id: stM[1], raw: t });
+        return;
+      }
+      const ckM = /^click\s+([^\s]+)\s+(.+)$/i.exec(t);
+      if (ckM) {
+        curScope().items.push({ kind: 'click', id: ckM[1], raw: t });
+        return;
+      }
+      // 节点声明 / 连线语句
+      const tokens = tokenizeFlowChain(t);
+      if (!tokens.length) return;
+      if (tokens.length === 1) {
+        const parts = splitAmpOutsideSyntax(tokens[0].raw).map(parseNodeToken).filter(Boolean);
+        for (const tok of parts) {
+          recordNodeDef(tok, curScope());
+          curScope().items.push({ kind: 'node', tok });
+        }
+        return;
+      }
+      const groups = [];
+      const ops = [];
+      for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i].type === 'group') {
+          const parsedGroup = splitAmpOutsideSyntax(tokens[i].raw).map(parseNodeToken).filter(Boolean);
+          for (const tok of parsedGroup) recordNodeDef(tok, curScope());
+          groups.push(parsedGroup);
+        } else {
+          ops.push(tokens[i].raw);
+        }
+      }
+      for (let k = 0; k < ops.length; k++) {
+        const leftG = groups[k] || [];
+        const rightG = groups[k + 1] || [];
+        for (const u of leftG) {
+          for (const v of rightG) {
+            curScope().items.push({ kind: 'edge', from: u, to: v, op: ops[k] });
+          }
+        }
+      }
+    };
+
+    for (const rawLine of rawLines) {
+      const noComment = stripCommentOutsideQuotes(rawLine).trim();
+      if (!noComment) continue;
+      if (/^(?:subgraph|end|direction|style|classDef|linkStyle|click|class|flowchart|graph)\b/i.test(noComment)) {
+        pushStmt(noComment);
+      } else {
+        for (const stmt of splitStatementsOutsideSyntax(noComment)) {
+          pushStmt(stmt);
+        }
+      }
+    }
+
+    if (!headerFound) return '';
+
+    // 判断哪些子图包含保留节点（或本身被保留），避免误保留空子图
+    const activeSubgraphs = new Set();
+    const markSubgraphActive = (scope) => {
+      let hasKept = keepSet.has(scope.id);
+      for (const item of scope.items) {
+        if (item.kind === 'subgraph') {
+          if (markSubgraphActive(item)) hasKept = true;
+        } else if (item.kind === 'node' && keepSet.has(item.tok.id) && nodeHomeScope.get(item.tok.id) === scope) {
+          hasKept = true;
+        } else if (item.kind === 'edge') {
+          if ((keepSet.has(item.from.id) && nodeHomeScope.get(item.from.id) === scope)
+            || (keepSet.has(item.to.id) && nodeHomeScope.get(item.to.id) === scope)) {
+            hasKept = true;
+          }
+        }
+      }
+      if (scope.kind === 'subgraph' && hasKept) activeSubgraphs.add(scope.id);
+      return hasKept;
+    };
+    markSubgraphActive(root);
+
+    const isKeptId = (id) => keepSet.has(id) || activeSubgraphs.has(id);
+    const edgeAllowed = (uId, vId, op) => {
+      if (!isKeptId(uId) || !isKeptId(vId)) return false;
+      if (!activeEdgeKeys) return true;
+      if (activeEdgeKeys.has(uId + '\0' + vId)) return true;
+      if (isBidirectionalOp(op) && activeEdgeKeys.has(vId + '\0' + uId)) return true;
+      return false;
+    };
+
+    const emittedNodes = new Set();
+    const usedClasses = new Set();
+    const deferredCrossEdges = [];
+
+    const noteInlineClass = (cls) => {
+      if (cls) {
+        for (const name of cls.split(',')) {
+          const t = name.trim();
+          if (t) usedClasses.add(t);
+        }
+      }
+    };
+
+    const nodeTextAt = (id, scope) => {
+      if (allSubgraphs.has(id)) return id;
+      const def = nodeDefs.get(id);
+      const home = nodeHomeScope.get(id);
+      // 跨子图边不要把子图内节点的首次声明吐到外部，交由其归属子图输出完整定义
+      if (home && home.kind === 'subgraph' && scope !== home && !emittedNodes.has(id)) {
+        return id;
+      }
+      if (!emittedNodes.has(id)) {
+        emittedNodes.add(id);
+        if (def) {
+          noteInlineClass(def.inlineClass);
+          return def.raw;
+        }
+        if (nodeFallbackLabels && nodeFallbackLabels.get(id)) {
+          const esc = String(nodeFallbackLabels.get(id)).replace(/"/g, '&quot;');
+          return `${id}["${esc}"]`;
+        }
+      }
+      return id;
+    };
+
+    // 预扫哪些节点归属特定子图，确保在渲染该子图时即使该节点只在跨子图边出现也会补齐声明
+    const subgraphEmittedHome = new Set();
+    const collectHomeNodeLines = (scope) => {
+      const needed = [];
+      if (scope.kind === 'subgraph') {
+        const members = scopeNodes.get(scope.id);
+        if (members) {
+          for (const nid of members) {
+            if (keepSet.has(nid) && nodeHomeScope.get(nid) === scope) {
+              needed.push(nid);
+            }
+          }
+        }
+      }
+      return needed;
+    };
+
+    // 先收集每个子图内的有效输出
+    const renderedDeferred = [];
+    const renderScope = (scope, indent) => {
+      const pad = '  '.repeat(indent);
+      const lines = [];
+      const edgeSeen = new Set();
+
+      if (scope.kind === 'subgraph') {
+        if (!activeSubgraphs.has(scope.id)) return [];
+        lines.push(`${pad}${scope.headerLine}`);
+        for (const d of scope.directionLines) lines.push(`${pad}  ${d}`);
+      }
+
+      const innerPad = scope.kind === 'subgraph' ? pad + '  ' : pad;
+      const bodyLines = [];
+      const childLines = [];
+      const homeIds = new Set(collectHomeNodeLines(scope));
+      const locallyShown = new Set();
+
+      for (const item of scope.items) {
+        if (item.kind === 'subgraph') {
+          const subOut = renderScope(item, scope.kind === 'subgraph' ? indent + 1 : indent);
+          if (subOut.length) childLines.push(...subOut);
+        } else if (item.kind === 'edge') {
+          if (edgeAllowed(item.from.id, item.to.id, item.op)) {
+            const sig = `${item.from.id}\0${item.op}\0${item.to.id}`;
+            if (edgeSeen.has(sig)) continue;
+            edgeSeen.add(sig);
+            const uIsExternalHome = nodeHomeScope.get(item.from.id)?.kind === 'subgraph' && nodeHomeScope.get(item.from.id) !== scope;
+            const vIsExternalHome = nodeHomeScope.get(item.to.id)?.kind === 'subgraph' && nodeHomeScope.get(item.to.id) !== scope;
+            const targetList = (scope.kind === 'root' && (uIsExternalHome || vIsExternalHome)) ? deferredCrossEdges : bodyLines;
+            if (targetList === deferredCrossEdges) {
+              renderedDeferred.push({ from: item.from.id, to: item.to.id, op: item.op, scope });
+            } else {
+              locallyShown.add(item.from.id);
+              locallyShown.add(item.to.id);
+              const uTxt = nodeTextAt(item.from.id, scope);
+              const vTxt = nodeTextAt(item.to.id, scope);
+              targetList.push(`${innerPad}${uTxt} ${item.op} ${vTxt}`);
+            }
+          }
+        } else if (item.kind === 'node') {
+          if (keepSet.has(item.tok.id) && homeIds.has(item.tok.id) && !emittedNodes.has(item.tok.id)) {
+            locallyShown.add(item.tok.id);
+            bodyLines.push(`${innerPad}${nodeTextAt(item.tok.id, scope)}`);
+          }
+        } else if (item.kind === 'class') {
+          const keptIds = item.ids.filter(isKeptId);
+          if (keptIds.length) {
+            noteInlineClass(item.className);
+            bodyLines.push(`${innerPad}class ${keptIds.join(',')} ${item.className}`);
+          }
+        } else if (item.kind === 'style') {
+          if (isKeptId(item.id)) bodyLines.push(`${innerPad}${item.raw}`);
+        } else if (item.kind === 'click') {
+          if (keepSet.has(item.id)) bodyLines.push(`${innerPad}${item.raw}`);
+        }
+      }
+
+      // 确保归属当前子图的保留节点（即使只出现在跨子图边或被删边上）一定在该子图内声明
+      for (const nid of homeIds) {
+        if (!emittedNodes.has(nid) && !subgraphEmittedHome.has(nid)) {
+          subgraphEmittedHome.add(nid);
+          locallyShown.add(nid);
+          bodyLines.unshift(`${innerPad}${nodeTextAt(nid, scope)}`);
+        }
+      }
+
+      if (scope.kind === 'subgraph') {
+        if (!bodyLines.length && !childLines.length) return [];
+        lines.push(...childLines, ...bodyLines, `${pad}end`);
+        return lines;
+      }
+      return [...childLines, ...bodyLines];
+    };
+
+    const scopeLines = renderScope(root, 0);
+
+    // 补充根级跨子图连线
+    const edgeOutSeen = new Set();
+    for (const e of renderedDeferred) {
+      const sig = `${e.from}\0${e.op}\0${e.to}`;
+      if (edgeOutSeen.has(sig)) continue;
+      edgeOutSeen.add(sig);
+      const uTxt = nodeTextAt(e.from, root);
+      const vTxt = nodeTextAt(e.to, root);
+      scopeLines.push(`${uTxt} ${e.op} ${vTxt}`);
+    }
+
+    // 兜底：仍在 keepSet 但尚未在源码中声明过的节点（如仅在 SVG 里提取到的节点）
+    for (const nid of keepSet) {
+      if (!emittedNodes.has(nid) && !allSubgraphs.has(nid)) {
+        scopeLines.push(nodeTextAt(nid, root));
+      }
+    }
+
+    const out = [];
+    if (frontmatter) out.push(frontmatter);
+    for (const dir of initDirectives) out.push(dir);
+    out.push(headerLine);
+    for (const d of root.directionLines) out.push('  ' + d);
+    for (const cd of classDefs) {
+      if (usedClasses.has(cd.name)) out.push(cd.line);
+    }
+    out.push(...scopeLines);
+    return out.join('\n').trim();
+  }
+
   // ---------- 2. SVG 几何与 DOM 提取辅助 ----------
 
   function cleanText(raw) {
@@ -1126,7 +1672,7 @@ function initMermaidInteractive() {
 
   // ---------- 4. 控制器：事件、关系小卡与缩略图小地图 ----------
 
-  function attach({ box, stage, card, bar, zoomer, svg, code, palette }) {
+  function attach({ box, stage, card, bar, zoomer, svg, code, palette, renderSubdiagram, onSubViewChange }) {
     if (!box || !stage || !svg) return null;
 
     let curSvg = svg;
@@ -1141,9 +1687,182 @@ function initMermaidInteractive() {
     let lastResult = null;
     let minimapCollapsed = false;
     let lastClearAt = 0;
+    let subView = null; // { baseCode, copyCode, fullSvg, fullCode, fullGraph, fullIsolate, rootSelection }
+    let subLoading = false;
+    let subSeq = 0;
+    let copyDone = false;
+    let copyTimer = 0;
     try {
       minimapCollapsed = localStorage.getItem(MINIMAP_COLLAPSED_KEY) === '1';
     } catch {}
+
+    const canSubRelayout = () => Boolean(
+      typeof renderSubdiagram === 'function' && (subView || (graph.kind === 'flowchart' && curCode))
+    );
+
+    const buildActiveSubCode = (srcCode, srcGraph, res) => {
+      if (!srcCode || !srcGraph || !res || !res.hasSelection) return '';
+      const keepNodeIds = new Set([
+        ...res.selectedNodes,
+        ...res.upstreamNodes,
+        ...res.downstreamNodes,
+        ...res.bothNodes,
+      ]);
+      if (!keepNodeIds.size) return '';
+      const activeEdgeKeys = new Set();
+      for (const e of srcGraph.edges || []) {
+        if (!res.activeEdges.has(e.id)) continue;
+        if (e.from && e.to) {
+          activeEdgeKeys.add(e.from + '\0' + e.to);
+          if (e.bidirectional) activeEdgeKeys.add(e.to + '\0' + e.from);
+        }
+      }
+      const nodeFallbackLabels = new Map();
+      for (const [id, n] of srcGraph.nodes || []) {
+        if (n && n.label) nodeFallbackLabels.set(id, n.label);
+      }
+      return extractSubdiagramCode(srcCode, keepNodeIds, { activeEdgeKeys, nodeFallbackLabels });
+    };
+
+    const copyTextSafe = async (text) => {
+      if (!text) return false;
+      try {
+        if (typeof MI.copyText === 'function') {
+          await MI.copyText(text);
+          return true;
+        }
+      } catch {}
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {}
+      return false;
+    };
+
+    async function enterOrRefreshSubView({ pivotSelection } = {}) {
+      if (typeof renderSubdiagram !== 'function') return false;
+      const isRefresh = Boolean(subView);
+      const baseCode = subView ? subView.fullCode : curCode;
+      const baseGraph = subView ? subView.fullGraph : graph;
+      const fullSvg = subView ? subView.fullSvg : curSvg;
+      const fullIsolate = subView ? subView.fullIsolate : isolate;
+      const targetSel = pivotSelection
+        || (selection && (
+          (selection.kind === 'node' && baseGraph.nodes.has(selection.id))
+          || (selection.kind === 'cluster' && baseGraph.clusters.has(selection.id))
+          || (selection.kind === 'edge' && baseGraph.edges.some((e) => e.id === selection.id))
+        ) ? { ...selection } : (subView?.rootSelection ? { ...subView.rootSelection } : null));
+      if (!targetSel) return false;
+
+      const fullRes = computeHighlightGraph(baseGraph, targetSel, mode);
+      const subCode = buildActiveSubCode(baseCode, baseGraph, fullRes);
+      if (!subCode) {
+        MI.toast?.('当前选区无可提取的流程图节点', 'err');
+        return false;
+      }
+
+      const mySeq = ++subSeq;
+      subLoading = true;
+      renderInspector();
+      try {
+        const rendered = await renderSubdiagram(subCode);
+        if (mySeq !== subSeq || !box.isConnected) return false;
+        const nextSvg = rendered && rendered.svg ? rendered.svg : rendered;
+        if (!nextSvg) throw new Error('未能生成有效的 SVG');
+        const copyCode = (rendered && typeof rendered.code === 'string' && rendered.code) ? rendered.code : subCode;
+
+        clearHover();
+        unbindSvg(curSvg);
+        if (card) {
+          card.innerHTML = '';
+          card.appendChild(nextSvg);
+        }
+        curSvg = nextSvg;
+        curCode = subCode;
+        graph = extractGraphFromSvg(nextSvg, subCode, curPalette);
+        bindSvg(nextSvg);
+        if (zoomer && typeof zoomer.setElement === 'function') zoomer.setElement(nextSvg, true);
+
+        const existsInSub = (targetSel.kind === 'node' && graph.nodes.has(targetSel.id))
+          || (targetSel.kind === 'cluster' && graph.clusters.has(targetSel.id))
+          || (targetSel.kind === 'edge' && graph.edges.some((e) => e.id === targetSel.id));
+        selection = existsInSub ? targetSel : null;
+        isolate = false;
+        copyDone = false;
+        if (copyTimer) { clearTimeout(copyTimer); copyTimer = 0; }
+        subView = {
+          baseCode: subCode,
+          copyCode,
+          fullSvg,
+          fullCode: baseCode,
+          fullGraph: baseGraph,
+          fullIsolate,
+          rootSelection: targetSel,
+        };
+        subLoading = false;
+        if (typeof onSubViewChange === 'function') {
+          onSubViewChange({ active: true, refresh: isRefresh, baseCode: subCode, copyCode });
+        }
+        rebuildMinimapContent();
+        recomputeAndPaint();
+        requestAnimationFrame(updateMinimapViewport);
+        return true;
+      } catch (err) {
+        if (mySeq !== subSeq) return false;
+        subLoading = false;
+        renderInspector();
+        MI.toast?.('精简重排失败：' + String((err && err.message) || err), 'err');
+        return false;
+      }
+    }
+
+    function exitSubView({ clearSel = false } = {}) {
+      if (!subView) return false;
+      ++subSeq;
+      subLoading = false;
+      copyDone = false;
+      if (copyTimer) { clearTimeout(copyTimer); copyTimer = 0; }
+      const snap = subView;
+      subView = null;
+      clearHover();
+      unbindSvg(curSvg);
+      if (card) {
+        card.innerHTML = '';
+        card.appendChild(snap.fullSvg);
+      }
+      curSvg = snap.fullSvg;
+      curCode = snap.fullCode;
+      graph = snap.fullGraph;
+      bindSvg(snap.fullSvg);
+      if (zoomer && typeof zoomer.setElement === 'function') zoomer.setElement(snap.fullSvg, true);
+      isolate = snap.fullIsolate;
+      selection = clearSel ? null : snap.rootSelection;
+      if (typeof onSubViewChange === 'function') {
+        onSubViewChange({ active: false });
+      }
+      rebuildMinimapContent();
+      recomputeAndPaint();
+      requestAnimationFrame(updateMinimapViewport);
+      return true;
+    }
+
+    function updateSubSvg(nextSvg, nextCopyCode) {
+      if (!subView || !nextSvg) return false;
+      clearHover();
+      unbindSvg(curSvg);
+      curSvg = nextSvg;
+      graph = extractGraphFromSvg(nextSvg, subView.baseCode, curPalette);
+      bindSvg(nextSvg);
+      if (typeof nextCopyCode === 'string' && nextCopyCode) {
+        subView.copyCode = nextCopyCode;
+      }
+      rebuildMinimapContent();
+      recomputeAndPaint();
+      requestAnimationFrame(updateMinimapViewport);
+      return true;
+    }
 
     // 关系小卡（右上角，渐进披露：仅选中后出现）
     const inspector = document.createElement('aside');
@@ -1415,7 +2134,8 @@ function initMermaidInteractive() {
     }
 
     function renderInspector() {
-      if (!lastResult || !lastResult.hasSelection || !selection) {
+      const hasSel = Boolean(lastResult && lastResult.hasSelection && selection);
+      if (!hasSel && !subView) {
         relOpen = false;
         inspector.hidden = true;
         inspector.innerHTML = '';
@@ -1424,21 +2144,22 @@ function initMermaidInteractive() {
       inspector.hidden = false;
       const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-      const modeSegHtml = selection.kind === 'edge'
+      const activeKind = selection?.kind || subView?.rootSelection?.kind || 'node';
+      const modeSegHtml = activeKind === 'edge'
         ? ''
         : `<div class="mmd-ix-seg" role="group" aria-label="高亮范围">${MODE_OPTIONS.map((m) =>
             `<button type="button" class="mmd-ix-mode-btn${m.id === mode ? ' active' : ''}" data-ix-mode="${m.id}" title="${esc(m.title)}" aria-pressed="${m.id === mode}">${esc(m.label)}</button>`
           ).join('')}</div><span class="mmd-ix-sep" aria-hidden="true"></span>`;
 
-      const inCount = lastResult.incomingList.length;
-      const outCount = lastResult.outgoingList.length;
-      const memCount = lastResult.clusterMembers.length;
-      const totalRel = inCount + outCount + (selection.kind === 'cluster' ? memCount : 0);
+      const inCount = hasSel ? lastResult.incomingList.length : 0;
+      const outCount = hasSel ? lastResult.outgoingList.length : 0;
+      const memCount = hasSel ? lastResult.clusterMembers.length : 0;
+      const totalRel = inCount + outCount + (activeKind === 'cluster' ? memCount : 0);
 
       let relBadgeHtml = '';
-      if (selection.kind === 'edge') {
+      if (activeKind === 'edge') {
         relBadgeHtml = '<span class="mmd-ix-cnt">两端</span>';
-      } else if (selection.kind === 'cluster') {
+      } else if (activeKind === 'cluster') {
         relBadgeHtml = `<span class="mmd-ix-cnt is-sel">组${memCount}</span><span class="mmd-ix-cnt is-up">↑${inCount}</span><span class="mmd-ix-cnt is-down">↓${outCount}</span>`;
       } else {
         relBadgeHtml = `<span class="mmd-ix-cnt is-up">↑${inCount}</span><span class="mmd-ix-cnt is-down">↓${outCount}</span>`;
@@ -1453,29 +2174,40 @@ function initMermaidInteractive() {
         return `<div class="mmd-ix-sec"><div class="mmd-ix-sec-head">${esc(heading)} <span>${items.length}</span></div><div class="mmd-ix-list">${rows}</div></div>`;
       };
 
-      const popContent = relOpen
+      const popContent = relOpen && hasSel
         ? [
-            selection.kind === 'cluster' ? renderJumpSection('组内节点', lastResult.clusterMembers, 'is-sel') : '',
-            renderJumpSection(selection.kind === 'edge' ? '起点来源' : '上游输入', lastResult.incomingList, 'is-up'),
-            renderJumpSection(selection.kind === 'edge' ? '终点去向' : '下游输出', lastResult.outgoingList, 'is-down'),
+            activeKind === 'cluster' ? renderJumpSection('组内节点', lastResult.clusterMembers, 'is-sel') : '',
+            renderJumpSection(activeKind === 'edge' ? '起点来源' : '上游输入', lastResult.incomingList, 'is-up'),
+            renderJumpSection(activeKind === 'edge' ? '终点去向' : '下游输出', lastResult.outgoingList, 'is-down'),
           ].filter(Boolean).join('') || '<div class="mmd-ix-empty">无关联节点</div>'
         : '';
+
+      const opBtnsHtml = subView
+        ? `
+          <button type="button" class="mmd-ix-op-btn active" data-ix-sub-exit aria-pressed="true" title="退出精简重排，还原完整流程图（快捷键 R / Esc）">还原全图</button>
+          <button type="button" class="mmd-ix-op-btn${copyDone ? ' is-copied' : ''}" data-ix-copy-sub title="复制当前重排后的 Mermaid 源码">${copyDone ? '已复制' : '复制代码'}</button>
+          <button type="button" class="mmd-ix-op-btn" data-ix-focus${hasSel ? '' : ' disabled'} title="缩放居中到高亮区域（快捷键 F）">聚焦</button>
+        `
+        : `
+          <button type="button" class="mmd-ix-op-btn${isolate ? ' active' : ''}" data-ix-isolate aria-pressed="${isolate}" title="隐藏所有无关节点和连线（快捷键 I）">隐藏无关</button>
+          ${canSubRelayout() ? `<button type="button" class="mmd-ix-op-btn" data-ix-sub-relayout${subLoading ? ' disabled' : ''} title="仅保留当前相关节点并重新排版（快捷键 R）">${subLoading ? '重排中…' : '精简重排'}</button>` : ''}
+          <button type="button" class="mmd-ix-op-btn" data-ix-focus title="缩放居中到高亮区域（快捷键 F）">聚焦</button>
+        `;
 
       inspector.innerHTML = `
         <div class="mmd-ix-bar" role="toolbar" aria-label="高亮控制">
           ${modeSegHtml}
-          <button type="button" class="mmd-ix-op-btn${isolate ? ' active' : ''}" data-ix-isolate aria-pressed="${isolate}" title="隐藏所有无关节点和连线（快捷键 I）">隐藏无关</button>
-          <button type="button" class="mmd-ix-op-btn" data-ix-focus title="缩放居中到高亮区域（快捷键 F）">聚焦</button>
+          ${opBtnsHtml}
           <span class="mmd-ix-sep" aria-hidden="true"></span>
-          <button type="button" class="mmd-ix-rel-btn${relOpen ? ' active' : ''}" data-ix-rel-toggle aria-expanded="${relOpen}"${totalRel === 0 ? ' disabled' : ''} title="展开或收起上下游跳转列表">
+          <button type="button" class="mmd-ix-rel-btn${relOpen ? ' active' : ''}" data-ix-rel-toggle aria-expanded="${relOpen}"${!hasSel || totalRel === 0 ? ' disabled' : ''} title="展开或收起上下游跳转列表">
             ${relBadgeHtml}
             <svg class="ic mmd-ix-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="${relOpen ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'}"/></svg>
           </button>
-          <button type="button" class="mmd-ix-icon-btn" data-ix-clear title="取消高亮（Esc）" aria-label="取消高亮">
+          <button type="button" class="mmd-ix-icon-btn" data-ix-clear title="${subView ? '还原并取消高亮（Esc）' : '取消高亮（Esc）'}" aria-label="取消高亮">
             <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
-        <div class="mmd-ix-pop"${relOpen ? '' : ' hidden'}>
+        <div class="mmd-ix-pop"${relOpen && hasSel ? '' : ' hidden'}>
           ${popContent}
         </div>
       `;
@@ -1483,19 +2215,46 @@ function initMermaidInteractive() {
       inspector.querySelectorAll('[data-ix-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
           mode = btn.dataset.ixMode || 'direct';
-          recomputeAndPaint();
+          if (subView) void enterOrRefreshSubView();
+          else recomputeAndPaint();
         });
       });
       inspector.querySelector('[data-ix-isolate]')?.addEventListener('click', () => {
         isolate = !isolate;
         recomputeAndPaint();
       });
+      inspector.querySelector('[data-ix-sub-relayout]')?.addEventListener('click', () => {
+        void enterOrRefreshSubView();
+      });
+      inspector.querySelector('[data-ix-sub-exit]')?.addEventListener('click', () => {
+        exitSubView({ clearSel: false });
+      });
+      inspector.querySelector('[data-ix-copy-sub]')?.addEventListener('click', async () => {
+        const text = subView?.copyCode || subView?.baseCode || '';
+        const ok = await copyTextSafe(text);
+        if (!ok) {
+          MI.toast?.('复制失败，请检查剪贴板权限', 'err');
+          return;
+        }
+        copyDone = true;
+        if (copyTimer) clearTimeout(copyTimer);
+        renderInspector();
+        copyTimer = setTimeout(() => {
+          copyTimer = 0;
+          copyDone = false;
+          if (box.isConnected && subView) renderInspector();
+        }, 1600);
+      });
       inspector.querySelector('[data-ix-focus]')?.addEventListener('click', () => focusSelection());
       inspector.querySelector('[data-ix-rel-toggle]')?.addEventListener('click', () => {
+        if (!hasSel) return;
         relOpen = !relOpen;
         renderInspector();
       });
-      inspector.querySelector('[data-ix-clear]')?.addEventListener('click', () => clearSelection());
+      inspector.querySelector('[data-ix-clear]')?.addEventListener('click', () => {
+        if (subView) exitSubView({ clearSel: true });
+        else clearSelection();
+      });
       inspector.querySelectorAll('[data-ix-jump-id]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const k = btn.dataset.ixJumpKind || 'node';
@@ -1528,6 +2287,11 @@ function initMermaidInteractive() {
     }
 
     function clearSelection() {
+      if (subView) {
+        exitSubView({ clearSel: false });
+        lastClearAt = Date.now();
+        return true;
+      }
       if (!selection) return false;
       relOpen = false;
       selection = null;
@@ -1617,21 +2381,34 @@ function initMermaidInteractive() {
         }
         return;
       }
-      if (!selection) return;
+      if (e.key === 'r' || e.key === 'R') {
+        if (subView) {
+          e.preventDefault();
+          exitSubView({ clearSel: false });
+        } else if (selection && canSubRelayout()) {
+          e.preventDefault();
+          void enterOrRefreshSubView();
+        }
+        return;
+      }
+      if (!selection && !subView) return;
       if (e.key === 'f' || e.key === 'F') {
+        if (!selection) return;
         e.preventDefault();
         focusSelection();
       } else if (e.key === 'i' || e.key === 'I') {
+        if (subView) return;
         e.preventDefault();
         isolate = !isolate;
         recomputeAndPaint();
-      } else if (selection.kind !== 'edge' && ['1', '2', '3', '4'].includes(e.key)) {
+      } else if ((selection?.kind || subView?.rootSelection?.kind) !== 'edge' && ['1', '2', '3', '4'].includes(e.key)) {
         // 有选中时 1..4 优先切换高亮模式（注意阻止 zoomer 自己的 '1' 1:1 抢键）
         const map = { '1': 'direct', '2': 'chain', '3': 'upstream', '4': 'downstream' };
         e.preventDefault();
         e.stopPropagation();
         mode = map[e.key];
-        recomputeAndPaint();
+        if (subView) void enterOrRefreshSubView();
+        else recomputeAndPaint();
       }
     }
 
@@ -1689,6 +2466,9 @@ function initMermaidInteractive() {
     }
 
     function destroy() {
+      ++subSeq;
+      if (copyTimer) { clearTimeout(copyTimer); copyTimer = 0; }
+      subView = null;
       clearHover();
       unbindSvg(curSvg);
       box.removeEventListener('mousedown', onBoxMouseDown);
@@ -1701,15 +2481,21 @@ function initMermaidInteractive() {
 
     return {
       get graph() { return graph; },
-      hasSelection: () => Boolean(selection),
+      hasSelection: () => Boolean(selection || subView),
       wasRecentlyCleared: (ms = 450) => lastClearAt > 0 && (Date.now() - lastClearAt) < ms,
       getSelection: () => (selection ? { ...selection } : null),
       setSelection,
       clearSelection,
+      isSubView: () => Boolean(subView),
+      getSubViewCode: () => (subView ? subView.baseCode : ''),
+      enterSubView: () => enterOrRefreshSubView(),
+      exitSubView,
+      updateSubSvg,
       setMode: (nextMode) => {
         if (MODE_OPTIONS.some((m) => m.id === nextMode)) {
           mode = nextMode;
-          recomputeAndPaint();
+          if (subView) void enterOrRefreshSubView();
+          else recomputeAndPaint();
         }
       },
       setIsolate: (next) => {
@@ -1730,6 +2516,7 @@ function initMermaidInteractive() {
     parseSubgraphMembership,
     resolveEdgeEndpointsFromId,
     computeHighlightGraph,
+    extractSubdiagramCode,
     extractGraphFromSvg,
     attach,
     __initFn: initMermaidInteractive,

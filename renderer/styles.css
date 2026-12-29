@@ -3066,6 +3066,12 @@ body.theme-light-family .mmd-ix-bar {
   color: var(--mmd-ix-sel); font-weight: 500;
   background: color-mix(in srgb, var(--mmd-ix-sel) 15%, transparent);
 }
+.mmd-ix-op-btn.is-copied,
+.mmd-ix-op-btn.is-copied:hover {
+  color: var(--green, var(--mmd-ix-down)); font-weight: 500;
+  background: color-mix(in srgb, var(--green, var(--mmd-ix-down)) 15%, transparent);
+}
+.mmd-ix-op-btn:disabled,
 .mmd-ix-rel-btn:disabled { opacity: .45; cursor: default; }
 .mmd-ix-cnt { font-size: 11.5px; font-variant-numeric: tabular-nums; font-weight: 500; }
 .mmd-ix-cnt.is-up { color: var(--mmd-ix-up); }
