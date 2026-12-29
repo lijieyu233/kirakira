@@ -2097,14 +2097,14 @@ const AiPanel = (() => {
     if (!visible.length) return;
     const head = document.createElement('div'); head.className = 'ai-queue-head';
     const label = document.createElement('span'); label.textContent = '待发 ' + visible.length + ' 条' + (q.paused ? ' · 已暂停' : '');
-    const toggleBtn = document.createElement('button'); toggleBtn.type = 'button'; toggleBtn.className = 'tb-btn'; toggleBtn.textContent = q.paused ? '恢复' : '暂停';
+    const toggleBtn = document.createElement('button'); toggleBtn.type = 'button'; toggleBtn.className = 'ai-queue-action'; toggleBtn.textContent = q.paused ? '恢复' : '暂停';
     toggleBtn.onclick = async () => {
       const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: q.paused ? 'resume' : 'pause' }).catch(() => null);
       if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
     };
     head.append(label, toggleBtn);
     if (visible.some(it => it.state === 'unknown')) {
-      const recBtn = document.createElement('button'); recBtn.type = 'button'; recBtn.className = 'tb-btn'; recBtn.textContent = '核对清除';
+      const recBtn = document.createElement('button'); recBtn.type = 'button'; recBtn.className = 'ai-queue-action'; recBtn.textContent = '核对清除';
       recBtn.onclick = async () => {
         const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'reconcile' }).catch(() => null);
         if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
@@ -2117,7 +2117,7 @@ const AiPanel = (() => {
       const txt = document.createElement('span'); txt.className = 'ai-queue-text'; txt.textContent = item.text || '';
       const actionsWrap = document.createElement('span'); actionsWrap.style.cssText = 'display:inline-flex;gap:4px;margin-left:auto';
       if (idx > 0 && item.state === 'queued') {
-        const topBtn = document.createElement('button'); topBtn.type = 'button'; topBtn.className = 'tb-btn'; topBtn.textContent = '置顶';
+        const topBtn = document.createElement('button'); topBtn.type = 'button'; topBtn.className = 'ai-queue-action'; topBtn.textContent = '置顶';
         topBtn.onclick = async () => {
           const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'prioritize', itemId: item.id }).catch(() => null);
           if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
@@ -2125,7 +2125,7 @@ const AiPanel = (() => {
         actionsWrap.appendChild(topBtn);
       }
       if (item.state === 'queued') {
-        const editBtn = document.createElement('button'); editBtn.type = 'button'; editBtn.className = 'tb-btn'; editBtn.textContent = '编辑';
+        const editBtn = document.createElement('button'); editBtn.type = 'button'; editBtn.className = 'ai-queue-action'; editBtn.textContent = '编辑';
         editBtn.onclick = () => {
           if (inputEl) { inputEl.value = item.text || ''; inputEl.focus(); autoGrowInput(); }
           void acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'remove', itemId: item.id }).then(res => {
@@ -2134,7 +2134,7 @@ const AiPanel = (() => {
         };
         actionsWrap.appendChild(editBtn);
       }
-      const del = document.createElement('button'); del.type = 'button'; del.className = 'tb-btn'; del.textContent = '移除';
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'ai-queue-action ai-queue-danger'; del.textContent = '移除';
       del.onclick = async () => {
         const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'remove', itemId: item.id }).catch(() => null);
         if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
@@ -3665,15 +3665,6 @@ const AiPanel = (() => {
     pop.style.left=Math.max(8,Math.min(anchor.left-bounds.left,bounds.width-pop.offsetWidth-8))+'px';pop.style.right='auto';
     permPop = pop;
     document.getElementById('ai-perm')?.setAttribute('aria-expanded','true');
-    const onPermKey = ev => {
-      if (ev.key === 'Escape' && permPop === pop) {
-        ev.preventDefault(); ev.stopPropagation();
-        closePermPop();
-        document.getElementById('ai-perm')?.focus?.({ preventScroll: true });
-      }
-    };
-    pop._cleanup = () => document.removeEventListener('keydown', onPermKey, true);
-    document.addEventListener('keydown', onPermKey, true);
     if (native) renderDshPermissionPresets(pop);
     pop.addEventListener('click', async (e) => {
       const t = e.target?.closest?.('button');
@@ -3710,7 +3701,7 @@ const AiPanel = (() => {
         return;
       }
       } catch (error) {
-        const silentDeny = t.dataset?.set?.startsWith('codexPermission:') || t.dataset?.set?.startsWith('unifiedPermission:');
+        const silentDeny = t.dataset?.set?.startsWith('codexPermission:') || t.dataset?.set?.startsWith('unifiedPermission:') || t.dataset?.set?.startsWith('traePermission:') || t.dataset?.set?.startsWith('workbuddyPermission:');
         if (!silentDeny || error.code !== 'AI_PERMISSION_DENIED') MI.toast(error.message, 'err');
       } finally { t.disabled = false; }
     });
@@ -4612,9 +4603,9 @@ const AiPanel = (() => {
       isAgyDesktop(engine)
         ? (agyDesktopActiveId && agyDesktopRunning(agyDesktopActiveId) ? 'busy' : (agyDesktopActiveId || agyDesktopBridgeStatus?.sidecarAlive) ? 'ok' : 'warn')
         : dshOptionsState === 'loading' || /连接中|正在连接|正在读取|运行中/.test(label) ? 'busy'
-          : /已关闭|未启动|未登录|未打开工程/.test(label) ? 'idle'
+          : /已关闭|未启动|未打开工程/.test(label) ? 'idle'
             : /失败|未连接|不可达|无效|无法恢复/.test(label) ? 'err'
-              : /无沙箱|只读|不可用|独立对话/.test(label) ? 'warn'
+              : /未登录|需初始化沙箱|无沙箱|只读|不可用|独立对话/.test(label) ? 'warn'
                 : 'ok'
     );
     const rawLines = (info?.title || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -5911,6 +5902,7 @@ const AiPanel = (() => {
       sel.title='Antigravity 桌面端会话模型由桌面端管理';
       const reconnect=document.getElementById('ai-dsh-reconnect');if(reconnect)reconnect.disabled=false;
       antigravityDesktopConnectionInfo();
+      syncAcpAttachUI();
       return;
     }
     if(nativeEngine(cfg.engine)){
@@ -5932,7 +5924,7 @@ const AiPanel = (() => {
       const reasoning=dshModelUnavailable()?null:dshConfigOptions.find(option=>option.id==='reasoning_effort'),select=document.getElementById('ai-dsh-reasoning');
       if(select){const available=dshOptionsState==='ready'&&!!reasoning?.options?.length;select.classList.toggle('hidden',!available);document.querySelector('label[for="ai-dsh-reasoning"]')?.classList.toggle('hidden',!available);select.disabled=isCodex(cfg.engine)?!available||!codexEffortEditable():!ready;select.innerHTML=(reasoning?.options||[]).map(option=>'<option value="'+esc(option.value)+'">'+esc(option.name)+'</option>').join('');select.value=['codex','codex-cli','antigravity','trae-cli','workbuddy-cli'].includes(cfg.engine)?reasoning?.currentValue||'':reasoning?.options?.some(choice=>choice.value===cfg[nativeReasoningKey()])?cfg[nativeReasoningKey()]:reasoning?.currentValue||'';}
       const reconnect=document.getElementById('ai-dsh-reconnect');if(reconnect)reconnect.disabled=dshOptionsState==='loading'||busy||cfg.engine==='antigravity'&&(antigravityCliStopped||antigravityAccountBusy||!sessionRoot());
-      syncConnectionStatusUI();
+      if (!isAcpCli(cfg.engine)) syncConnectionStatusUI();
       syncAcpAttachUI();
       syncStandardModeUI();
       return;
@@ -5947,6 +5939,7 @@ const AiPanel = (() => {
     sel.title = '当前模型：' + (effectiveModel || '未设置') + (prov ? '（' + prov.name + '）' : '') + (models.length ? ` · 共 ${models.length} 个可选模型` : '');
     syncStandardReasoningUI(cfg);
     syncStandardModeUI();
+    syncAcpAttachUI();
     void refreshStandardModelMeta({ ...cfg, model: effectiveModel });
   }
 
@@ -16484,7 +16477,7 @@ const AiPanel = (() => {
       }
       if(isAgyDesktop()){void refreshDshOptions(false,true);return;}
       if(getConfig().engine==='antigravity'){void reconnectAntigravity();return;}
-      if(isAcpCli()){if(acpNeedsSettings())Settings.open('ai');else void refreshAcpOptions(false);return;}
+      if(isAcpCli()){if(acpNeedsSettings()){const eng=getConfig().engine;Settings.open('ai',{sub:'engines',fold:eng==='trae-cli'?'ai-cfg-trae-wrap':'ai-cfg-workbuddy-wrap'});}else void refreshAcpOptions(false);return;}
       syncAiLifecycle(true);
       if (isCodex() && dshSessionAccess?.restoreTarget) {
         restoreCodexModeSelection(dshSessionAccess.restoreTarget);

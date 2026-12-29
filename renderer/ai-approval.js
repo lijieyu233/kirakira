@@ -93,6 +93,7 @@
         [data.traeChanged, 'traePermission', 'Trae CLI', '--yolo'],
         [data.workbuddyChanged, 'workbuddyPermission', 'WorkBuddy CLI', '--permission-mode bypassPermissions'],
       ];
+      let hasEngineNote = Boolean(data.modeChanged || data.antigravityChanged);
       for (const [changed, key, engineLabel, fullFlag] of acpChanges) {
         if (!changed) continue;
         const labels = { ask: '按操作确认', 'workspace-auto': '工作区自动', 'full-access': '完全权限' };
@@ -100,10 +101,12 @@
         if (data.after[key] === 'full-access') {
           $('note').classList.add('danger');
           const acpNote = `${engineLabel} 将以 ${fullFlag} 启动，所有工具与命令无需确认自动执行。`;
-          $('note').textContent = $('note').textContent ? $('note').textContent + '\n' + acpNote : acpNote;
+          $('note').textContent = hasEngineNote ? $('note').textContent + '\n' + acpNote : acpNote;
+          hasEngineNote = true;
         } else if (data.after[key] === 'workspace-auto') {
           const acpNote = `${engineLabel} 将自动放行工作区内文件编辑；终端命令及项目外操作仍受确认保护。`;
-          $('note').textContent = $('note').textContent ? $('note').textContent + '\n' + acpNote : acpNote;
+          $('note').textContent = hasEngineNote ? $('note').textContent + '\n' + acpNote : acpNote;
+          hasEngineNote = true;
         }
       }
       if (data.myideChanged !== false) {

@@ -171,7 +171,8 @@ const Settings = (() => {
       Modal.hide();
     }
     const originEl = (prevOrigin && prevOrigin.isConnected) ? prevOrigin : document.activeElement;
-    if (initialFilter !== undefined) keysFilter = initialFilter;
+    const initNavOpts = (initialFilter && typeof initialFilter === 'object' && !Array.isArray(initialFilter)) ? initialFilter : null;
+    if (initialFilter !== undefined && !initNavOpts) keysFilter = initialFilter;
     renderEpoch++;
     lastStorageNotice = null;
     const box = document.createElement('div');
@@ -296,7 +297,13 @@ const Settings = (() => {
       else if (cat.dataset.cat === 'git') void renderGit();
       else if (cat.dataset.cat === 'translate') renderTranslate();
       else if (cat.dataset.cat === 'asr') renderAsr();
-      else if (cat.dataset.cat === 'ai') renderAi(navOpts?.sub || null);
+      else if (cat.dataset.cat === 'ai') {
+        renderAi(navOpts?.sub || null);
+        if (navOpts?.fold) {
+          const foldEl = box.querySelector('#' + navOpts.fold);
+          if (foldEl) { foldEl.open = true; scrollToSettingsTarget(foldEl, box); }
+        }
+      }
       else if (cat.dataset.cat === 'dsh') renderDsh(navOpts?.dshSection || null);
       else if (cat.dataset.cat === 'storage') renderStorage();
     };
@@ -398,7 +405,7 @@ const Settings = (() => {
     const category = initCat === 'theme' ? 'font' : initCat;
     keysModule = 'all';
     const initialTab = category && box.querySelector('.set-cat[data-cat="' + category + '"]');
-    if (initialTab) switchCat(initialTab);
+    if (initialTab) switchCat(initialTab, initNavOpts);
     else if (category === 'markdown') {
       const keysTab = box.querySelector('.set-cat[data-cat="keys"]');
       if (keysTab) switchCat(keysTab);
@@ -2521,7 +2528,7 @@ const Settings = (() => {
                   <span class="set-dot muted" id="ai-trae-dot"></span>
                   <span id="ai-trae-status" role="status">连接本机 Trae CLI</span>
                   <div class="set-item-ctrl" style="margin-left:auto">
-                    <button type="button" id="ai-trae-copy-install" class="tb-btn set-ghost-btn set-btn-sm hidden">复制安装命令</button>
+                    <button type="button" id="ai-trae-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
                     <button type="button" id="ai-trae-login" class="tb-btn set-btn-sm hidden">终端登录</button>
                     <button type="button" id="ai-trae-sandbox" class="tb-btn set-btn-sm hidden">初始化沙箱</button>
                     <button type="button" id="ai-trae-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
@@ -2548,7 +2555,7 @@ const Settings = (() => {
                   <span class="set-dot muted" id="ai-workbuddy-dot"></span>
                   <span id="ai-workbuddy-status" role="status">连接本机 WorkBuddy Code CLI</span>
                   <div class="set-item-ctrl" style="margin-left:auto">
-                    <button type="button" id="ai-workbuddy-copy-install" class="tb-btn set-ghost-btn set-btn-sm hidden">复制安装命令</button>
+                    <button type="button" id="ai-workbuddy-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
                     <button type="button" id="ai-workbuddy-login" class="tb-btn set-btn-sm hidden">终端登录</button>
                     <button type="button" id="ai-workbuddy-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
                   </div>
@@ -2562,7 +2569,7 @@ const Settings = (() => {
                 </div>
                 <div class="set-field">
                   <label class="m-label" for="ai-cfg-workbuddy-env">站点环境</label>
-                  <select id="ai-cfg-workbuddy-env" class="set-select-compact">
+                  <select id="ai-cfg-workbuddy-env">
                     <option value="">自动</option>
                     <option value="internal"${cfg.workbuddyEnv === 'internal' ? ' selected' : ''}>国内站</option>
                     <option value="external"${cfg.workbuddyEnv === 'external' ? ' selected' : ''}>国际站</option>
@@ -3028,6 +3035,12 @@ const Settings = (() => {
           } else if (id === 'antigravity') {
             const fold = document.getElementById('ai-cfg-antigravity-wrap'); if (fold) fold.open = true;
             void checkAntigravity(true);
+          } else if (id === 'trae-cli') {
+            const fold = document.getElementById('ai-cfg-trae-wrap'); if (fold) fold.open = true;
+            document.getElementById('ai-trae-detect')?.click();
+          } else if (id === 'workbuddy-cli') {
+            const fold = document.getElementById('ai-cfg-workbuddy-wrap'); if (fold) fold.open = true;
+            document.getElementById('ai-workbuddy-detect')?.click();
           } else if (id === 'standard') {
             setSubPage(null);
             if (engineSel.value !== 'standard') {
@@ -3151,24 +3164,28 @@ const Settings = (() => {
           sandboxBtn?.classList.toggle('hidden', res?.state !== 'sandbox_setup_required');
           if (res?.ok) {
             setDotTone(dot, 'ok');
-            if (statusEl) statusEl.textContent = '已就绪 · v' + (res.version || '');
+            if (statusEl) statusEl.textContent = res.version ? ('已就绪 · v' + res.version) : '已就绪';
             probeState[engineId] = 'ok';
           } else {
             setDotTone(dot, res?.state === 'auth_required' || res?.state === 'sandbox_setup_required' ? 'warn' : 'err');
             if (statusEl) statusEl.textContent = res?.error || '未就绪';
             probeState[engineId] = 'err';
           }
+          syncHeroBadge();
         } catch (err) {
           if (!aiAlive()) return;
           setDotTone(dot, 'err');
           if (statusEl) statusEl.textContent = err?.message || '检查失败';
+          probeState[engineId] = 'err';
+          syncHeroBadge();
         } finally {
           detectBtn.disabled = false;
         }
       });
+      return updateMeta;
     };
-    bindAcpEngineCard('trae-cli', 'trae', { sandboxBtnId: 'ai-trae-sandbox' });
-    bindAcpEngineCard('workbuddy-cli', 'workbuddy', { envId: 'ai-cfg-workbuddy-env' });
+    const updateTraeMeta = bindAcpEngineCard('trae-cli', 'trae', { sandboxBtnId: 'ai-trae-sandbox' });
+    const updateWorkbuddyMeta = bindAcpEngineCard('workbuddy-cli', 'workbuddy', { envId: 'ai-cfg-workbuddy-env' });
     document.getElementById('ai-codex-pick').onclick = async () => {
       const file = await window.myIDE.fs.pickFile('选择 Codex 启动器', [{ name: 'Codex 启动器', extensions: ['cmd', 'exe', 'ps1'] }]);
       if (!aiAlive()) return;
@@ -4341,6 +4358,8 @@ const Settings = (() => {
       const wbPathEl = document.getElementById('ai-cfg-workbuddy'); if (wbPathEl) wbPathEl.value = savedTextState.workbuddyPath;
       const wbProxyEl = document.getElementById('ai-cfg-workbuddy-proxy'); if (wbProxyEl) wbProxyEl.value = savedTextState.workbuddyProxy;
       const wbEnvEl = document.getElementById('ai-cfg-workbuddy-env'); if (wbEnvEl) wbEnvEl.value = savedTextState.workbuddyEnv;
+      updateTraeMeta();
+      updateWorkbuddyMeta();
       document.getElementById('ai-cfg-dsh').value = savedTextState.dshPath;
       document.getElementById('ai-cfg-codex').value = savedTextState.codexPath;
       document.getElementById('ai-cfg-codex-desktop').value = savedTextState.codexDesktopPath;
