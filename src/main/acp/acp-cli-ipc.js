@@ -281,12 +281,12 @@ function createIpc({
 
   register('terminal-action', async (event, engineId, { service, provider }, action, cfg) => {
     const view = await readView(event).catch(() => null);
-    const projectRoot = view?.rootId && path.isAbsolute(view.rootId) ? view.rootId : undefined;
+    const projectRoot = view?.rootId ? await workspaceDirectory(view.rootId).catch(() => undefined) : undefined;
     const launch = await service.resolveTerminalLaunch(action, cfg, projectRoot);
     if (typeof openTerminalAction !== 'function') {
       throw reject('ACP_TERMINAL_UNAVAILABLE', '当前环境无法打开集成终端');
     }
-    return openTerminalAction({ engineId, label: provider.label, ...launch });
+    return openTerminalAction({ engineId, label: provider.label, cwd: projectRoot, ...launch });
   });
 
   return { currentTarget, failure };

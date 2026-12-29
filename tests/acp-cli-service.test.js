@@ -300,3 +300,36 @@ test('G1-03: allow_always is never mapped to allow_once in IPC permission review
     fs.rmSync(projDir, { recursive: true, force: true });
   }
 });
+
+test('terminal-action IPC forwards validated workspace cwd to openTerminalAction', async () => {
+  const { createIpc } = require('../src/main/acp/acp-cli-ipc');
+  const projDir = makeTmpDir('acp-term-');
+  const realProj = (fs.realpathSync.native || fs.realpathSync)(projDir);
+  let resolvedProjectRoot = null;
+  let launchPayload = null;
+  const handlers = new Map();
+  createIpc({
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+    services: {
+      'trae-cli': {
+        resolveTerminalLaunch: async (action, _cfg, projectRoot) => {
+          resolvedProjectRoot = projectRoot;
+          return { command: 'traex.exe', args: action === 'sandbox-setup' ? [] : ['login'] };
+        },
+      },
+    },
+    sender: () => 1,
+    readView: async () => ({ engine: 'trae-cli', sessionId: 's1', rootId: projDir, projectId: projDir }),
+    openTerminalAction: async payload => { launchPayload = payload; return { ok: true, launched: true }; },
+  });
+  try {
+    const fn = handlers.get('ai:acp-terminal-action');
+    const res = await fn({}, 'trae-cli', 'sandbox-setup', { engine: 'trae-cli' });
+    assert.equal(res.ok, true);
+    assert.equal(resolvedProjectRoot, realProj);
+    assert.equal(launchPayload.cwd, realProj);
+    assert.deepEqual(launchPayload.args, []);
+  } finally {
+    fs.rmSync(projDir, { recursive: true, force: true });
+  }
+});

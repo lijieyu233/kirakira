@@ -2529,8 +2529,8 @@ const Settings = (() => {
                   <span id="ai-trae-status" role="status">连接本机 Trae CLI</span>
                   <div class="set-item-ctrl" style="margin-left:auto">
                     <button type="button" id="ai-trae-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
-                    <button type="button" id="ai-trae-login" class="tb-btn set-btn-sm hidden">终端登录</button>
-                    <button type="button" id="ai-trae-sandbox" class="tb-btn set-btn-sm hidden">初始化沙箱</button>
+                    <button type="button" id="ai-trae-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录</button>
+                    <button type="button" id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">初始化沙箱</button>
                     <button type="button" id="ai-trae-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
                   </div>
                 </div>
@@ -2556,7 +2556,7 @@ const Settings = (() => {
                   <span id="ai-workbuddy-status" role="status">连接本机 WorkBuddy Code CLI</span>
                   <div class="set-item-ctrl" style="margin-left:auto">
                     <button type="button" id="ai-workbuddy-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
-                    <button type="button" id="ai-workbuddy-login" class="tb-btn set-btn-sm hidden">终端登录</button>
+                    <button type="button" id="ai-workbuddy-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录</button>
                     <button type="button" id="ai-workbuddy-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
                   </div>
                 </div>
@@ -3135,6 +3135,44 @@ const Settings = (() => {
           : { workbuddyPath: pathEl?.value.trim() || '', workbuddyProxy: proxyEl?.value.trim() || '', workbuddyEnv: envEl?.value || '' }),
       });
       let lastInstallCmd = '';
+      const syncActionButtons = (state) => {
+        const notInstalled = state === 'not_installed';
+        copyBtn?.classList.toggle('hidden', !notInstalled);
+        loginBtn?.classList.toggle('hidden', notInstalled);
+        sandboxBtn?.classList.toggle('hidden', notInstalled);
+        loginBtn?.classList.toggle('set-ghost-btn', state !== 'auth_required');
+        sandboxBtn?.classList.toggle('set-ghost-btn', state !== 'sandbox_setup_required');
+      };
+      const liveSt = window.AiPanel?.getAcpState?.(engineId);
+      if (liveSt && ['auth_required', 'sandbox_setup_required', 'not_installed', 'unsupported_version'].includes(liveSt.state)) {
+        syncActionButtons(liveSt.state);
+        setDotTone(dot, liveSt.state === 'auth_required' || liveSt.state === 'sandbox_setup_required' ? 'warn' : 'err');
+        if (statusEl) {
+          statusEl.textContent = liveSt.error || (
+            liveSt.state === 'sandbox_setup_required' ? '需初始化本地沙箱，请点击「初始化沙箱」并在终端按回车'
+              : liveSt.state === 'auth_required' ? '未登录，请点击「终端登录」完成授权'
+                : '未就绪'
+          );
+        }
+        if (liveSt.state === 'not_installed') {
+          void window.myIDE?.ai?.acp?.account?.(engineId).then(acc => {
+            if (aiAlive() && acc?.installCommand) lastInstallCmd = acc.installCommand;
+          }).catch(() => {});
+        }
+      }
+      const launchTerminalAction = async (btn, action, okMsg) => {
+        if (!btn || btn.disabled) return;
+        btn.disabled = true;
+        try {
+          const res = await window.myIDE?.ai?.acp?.terminalAction?.(engineId, action, currentCfg());
+          if (!res?.ok) MI.toast(res?.error || '无法打开终端', 'err');
+          else MI.toast(okMsg, 'ok');
+        } catch (err) {
+          MI.toast(err?.message || '无法打开终端', 'err');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      };
       copyBtn?.addEventListener('click', async () => {
         if (!lastInstallCmd) return;
         try {
@@ -3145,10 +3183,10 @@ const Settings = (() => {
         } catch {}
       });
       loginBtn?.addEventListener('click', () => {
-        void window.myIDE?.ai?.acp?.terminalAction?.(engineId, 'login', currentCfg()).catch(err => MI.toast(err?.message || '无法打开终端', 'err'));
+        void launchTerminalAction(loginBtn, 'login', '已打开终端，完成登录后回到 AI 面板重连');
       });
       sandboxBtn?.addEventListener('click', () => {
-        void window.myIDE?.ai?.acp?.terminalAction?.(engineId, 'sandbox-setup', currentCfg()).catch(err => MI.toast(err?.message || '无法打开终端', 'err'));
+        void launchTerminalAction(sandboxBtn, 'sandbox-setup', '已打开终端，按回车创建沙箱后回到 AI 面板重连');
       });
       detectBtn?.addEventListener('click', async () => {
         if (detectBtn.disabled || !window.myIDE?.ai?.acp?.status) return;
@@ -3159,9 +3197,7 @@ const Settings = (() => {
           const res = await window.myIDE.ai.acp.status(engineId, currentCfg());
           if (!aiAlive()) return;
           lastInstallCmd = res?.installCommand || '';
-          copyBtn?.classList.toggle('hidden', res?.state !== 'not_installed');
-          loginBtn?.classList.toggle('hidden', res?.state !== 'auth_required');
-          sandboxBtn?.classList.toggle('hidden', res?.state !== 'sandbox_setup_required');
+          syncActionButtons(res?.ok ? 'ready' : res?.state);
           if (res?.ok) {
             setDotTone(dot, 'ok');
             if (statusEl) statusEl.textContent = res.version ? ('已就绪 · v' + res.version) : '已就绪';

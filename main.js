@@ -5348,12 +5348,13 @@ const acpBridge = acpIpc.createIpc({
   openApproval: (owner, scope, request) => aiPermissionsBridge.reviewAcp(owner, scope, request),
   getPermissionMode: engineId => aiPermissionsBridge.acpPermission(engineId),
   ensurePermissions: event => aiPermissionsBridge.initialize(event.sender),
-  openTerminalAction: async ({ command, args }) => {
+  openTerminalAction: async ({ command, args, cwd }) => {
     if (process.platform !== 'win32') return { ok: false, errorCode: 'ACP_TERMINAL_UNSUPPORTED', error: '请手动在终端运行登录命令' };
     const { spawn } = require('child_process');
     const { buildPowerShellEncodedCommand } = require('./src/main/acp/acp-cli-runtime');
     const encoded = buildPowerShellEncodedCommand(command, args);
     const child = spawn('powershell.exe', ['-NoExit', '-EncodedCommand', encoded], {
+      ...(cwd ? { cwd } : {}),
       detached: true,
       stdio: 'ignore',
       windowsHide: false,
