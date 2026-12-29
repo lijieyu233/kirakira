@@ -1115,7 +1115,11 @@ const acpServices = Object.fromEntries(acpProviders.ACP_CLI_ENGINES.map(engineId
   engineId,
   require('./src/main/acp/acp-cli-service').createService({
     engineId,
-    dataDir: () => path.join(UI_CHECK || LIVE_CHECK || SMOKE ? app.getPath('userData') : app.getPath('userData'), 'acp-cli', engineId),
+    dataDir: () => path.join(
+      (UI_CHECK || LIVE_CHECK || SMOKE) ? path.join(os.tmpdir(), 'myide-acp-check-' + process.pid) : app.getPath('userData'),
+      'acp-cli',
+      engineId
+    ),
     resolveSystemProxy: buildAcpSystemProxyResolver(),
     sharedHost: () => cliAcpLifecycle() ? acpSharedHosts[engineId] : null,
     getPermissionMode: () => aiPermissionsBridge.acpPermission(engineId),
@@ -5347,9 +5351,9 @@ const acpBridge = acpIpc.createIpc({
   openTerminalAction: async ({ command, args }) => {
     if (process.platform !== 'win32') return { ok: false, errorCode: 'ACP_TERMINAL_UNSUPPORTED', error: '请手动在终端运行登录命令' };
     const { spawn } = require('child_process');
-    const quote = v => `'${String(v).replace(/'/g, "''")}'`;
-    const invocation = '& ' + [command, ...args].map(quote).join(' ');
-    const child = spawn('cmd.exe', ['/c', 'start', 'powershell.exe', '-NoExit', '-Command', invocation], {
+    const { buildPowerShellEncodedCommand } = require('./src/main/acp/acp-cli-runtime');
+    const encoded = buildPowerShellEncodedCommand(command, args);
+    const child = spawn('powershell.exe', ['-NoExit', '-EncodedCommand', encoded], {
       detached: true,
       stdio: 'ignore',
       windowsHide: false,

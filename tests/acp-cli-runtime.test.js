@@ -10,6 +10,7 @@ const {
   resolveCliExecutable,
   parseShimTarget,
   buildCleanEnvironment,
+  buildPowerShellEncodedCommand,
   stopChildProcess,
   normalizeProxyUrl,
 } = require('../src/main/acp/acp-cli-runtime');
@@ -92,7 +93,7 @@ test('rejects executables or shim targets located inside projectRoot', async () 
   }
 });
 
-test('buildCleanEnvironment strips NODE_OPTIONS and allows only whitelisted provider vars', () => {
+test('buildCleanEnvironment strips NODE_OPTIONS and filters extraEnv by allowedEnvKeys', () => {
   const wb = getProvider('workbuddy-cli');
   const clean = buildCleanEnvironment(
     {
@@ -101,16 +102,31 @@ test('buildCleanEnvironment strips NODE_OPTIONS and allows only whitelisted prov
       RANDOM_SECRET: 'should-not-leak',
       CODEBUDDY_INTERNET_ENVIRONMENT: 'internal',
     },
-    { allowedEnvKeys: wb.allowedEnvKeys, extraEnv: wb.buildProviderEnv({ workbuddyEnv: 'invalid-injected' }) }
+    {
+      allowedEnvKeys: wb.allowedEnvKeys,
+      extraEnv: {
+        ...wb.buildProviderEnv({ workbuddyEnv: 'invalid-injected' }),
+        UNLISTED_EXTRA: 'must-be-dropped',
+      },
+    }
   );
   assert.equal(clean.NODE_OPTIONS, undefined);
   assert.equal(clean.RANDOM_SECRET, undefined);
+  assert.equal(clean.UNLISTED_EXTRA, undefined);
   assert.equal(clean.CODEBUDDY_INTERNET_ENVIRONMENT, 'internal');
 
   const safeEnv = wb.buildProviderEnv({ workbuddyEnv: 'external' });
   assert.deepEqual(safeEnv, { CODEBUDDY_INTERNET_ENVIRONMENT: 'external' });
   const badEnv = wb.buildProviderEnv({ workbuddyEnv: 'evil;rm -rf /' });
   assert.deepEqual(badEnv, {});
+});
+
+test('buildPowerShellEncodedCommand safely encodes special chars without cmd.exe parsing', () => {
+  const cmd = 'C:\\Users\\a & b 中文\\traex.exe';
+  const args = ['login', '--from-app'];
+  const encoded = buildPowerShellEncodedCommand(cmd, args);
+  const decoded = Buffer.from(encoded, 'base64').toString('utf16le');
+  assert.equal(decoded, "& 'C:\\Users\\a & b 中文\\traex.exe' 'login' '--from-app'");
 });
 
 test('parseShimTarget ignores shell metacharacters', () => {

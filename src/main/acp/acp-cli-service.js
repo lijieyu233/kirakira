@@ -17,6 +17,17 @@ const {
 } = require('./acp-cli-runtime');
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = 256;
+const ALLOWED_IMAGE_MIME = /^image\/(?:png|jpeg|jpg|webp|gif)$/i;
+
+function boundedMapSet(map, key, value, max = MAX_CACHE_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
 const norm = value => (process.platform === 'win32'
   ? path.normalize(String(value || '')).replace(/^\\\\\?\\/, '').toLowerCase()
   : path.normalize(String(value || '')));
@@ -161,15 +172,37 @@ function normalizeSessionConfig(sessionResult = {}) {
   return options;
 }
 
+function parseDataUrlImage(url) {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(String(url || '').trim());
+  if (!m) return null;
+  const mimeType = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+  if (!ALLOWED_IMAGE_MIME.test(mimeType)) return null;
+  const data = m[2].replace(/\s+/g, '');
+  return { mimeType, data };
+}
+
 function promptBlocksFromMessages(messages, { allowImage = false } = {}) {
   const latest = Array.isArray(messages) ? messages.findLast(m => m?.role === 'user') : null;
   if (!latest) throw fail('ACP_INPUT', '没有用户请求');
   const raw = typeof latest.content === 'string' ? [{ type: 'text', text: latest.content }] : (latest.content || []);
   const blocks = [];
   let imageBytes = 0;
+
+  // Include editor selection / file context chips attached via _dshAttachments
+  if (Array.isArray(latest._dshAttachments) && latest._dshAttachments.length) {
+    for (const att of latest._dshAttachments) {
+      if (!att || typeof att !== 'object') continue;
+      const attPath = String(att.path || att.name || '附件').trim();
+      const attContent = typeof att.content === 'string' ? att.content : (typeof att.text === 'string' ? att.text : '');
+      if (attContent) {
+        blocks.push({ type: 'text', text: `[附带上下文: ${attPath}]\n${attContent}` });
+      }
+    }
+  }
+
   for (const part of raw) {
     if (part?.type === 'text' && typeof part.text === 'string') {
-      blocks.push({ type: 'text', text: part.text });
+      if (part.text) blocks.push({ type: 'text', text: part.text });
     } else if (part?.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') {
       if (!allowImage) {
         throw fail('ACP_IMAGE_UNSUPPORTED', '当前 CLI 不支持图片输入，请移除图片后发送');
@@ -179,6 +212,19 @@ function promptBlocksFromMessages(messages, { allowImage = false } = {}) {
         throw fail('ACP_IMAGE_LIMIT', '图片总大小超过 8MB 限制');
       }
       blocks.push({ type: 'image', mimeType: part.mimeType, data: part.data });
+    } else if (part?.type === 'image_url' && typeof part.image_url?.url === 'string') {
+      if (!allowImage) {
+        throw fail('ACP_IMAGE_UNSUPPORTED', '当前 CLI 不支持图片输入，请移除图片后发送');
+      }
+      const parsed = parseDataUrlImage(part.image_url.url);
+      if (!parsed) {
+        throw fail('ACP_IMAGE_INVALID', '图片格式不受支持，仅支持 PNG / JPEG / WebP / GIF');
+      }
+      imageBytes += Buffer.byteLength(parsed.data);
+      if (imageBytes > MAX_IMAGE_BYTES) {
+        throw fail('ACP_IMAGE_LIMIT', '图片总大小超过 8MB 限制');
+      }
+      blocks.push({ type: 'image', mimeType: parsed.mimeType, data: parsed.data });
     }
   }
   if (!blocks.length) throw fail('ACP_INPUT', '消息内容为空');
@@ -319,7 +365,7 @@ function createService({
     const kind = update.sessionUpdate;
     if (kind === 'available_commands_update') {
       const cmds = normalizeAvailableCommands(update.availableCommands);
-      commandsCache.set(nativeId, cmds);
+      boundedMapSet(commandsCache, nativeId, cmds);
       emitGlobal({ type: 'commands', nativeSessionId: nativeId, commands: cmds });
       return;
     }
@@ -360,7 +406,8 @@ function createService({
       return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     }
     const options = Array.isArray(params.options) ? params.options : [];
-    const accept = options.find(o => /allow_once|allow/i.test(String(o.kind || '')));
+    // Gate 1 G1-03: strictly allow ONLY allow_once; never auto-map allow_always to "仅允许本次".
+    const accept = options.find(o => String(o.kind || '') === 'allow_once');
     const toolCall = params.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
     const permId = crypto.randomUUID();
     return new Promise((resolve, reject) => {
@@ -386,7 +433,7 @@ function createService({
         type: 'permission',
         id: permId,
         toolCall: compactTurnUpdate({ sessionUpdate: 'tool_call', ...toolCall }),
-        choices: options.map(o => ({ kind: o.kind, name: o.name, optionId: o.optionId })),
+        choices: options.map(o => ({ kind: o.kind, name: o.name })),
       });
     });
   }
@@ -488,10 +535,13 @@ function createService({
             mcpServers: [],
           }, { timeoutMs: 20000 });
           const options = normalizeSessionConfig(loaded || {});
-          worker.sessions.set(rec.id, { options, createdAt: Date.now() });
+          boundedMapSet(worker.sessions, rec.id, { options, createdAt: Date.now() });
           return { nativeSessionId: rec.id, options };
         } catch (err) {
-          if (err.kind === 'authenticationRequired' || err.kind === 'sandboxSetupRequired') throw err;
+          // Gate 1 G1-08: never silently overwrite history on transient load failure (timeout/network/auth).
+          // Only create a replacement session when explicitly confirmed not found.
+          const isExplicitMissing = err.kind === 'sessionNotFound' || /session.*not found|no such session/i.test(String(err.message || ''));
+          if (!isExplicitMissing) throw err;
         }
       }
     }
@@ -505,7 +555,7 @@ function createService({
       throw fail('ACP_SESSION_FAILED', `${provider.label} 未返回有效的会话标识`);
     }
     const options = normalizeSessionConfig(created);
-    worker.sessions.set(nativeId, { options, createdAt: Date.now() });
+    boundedMapSet(worker.sessions, nativeId, { options, createdAt: Date.now() });
     await store.transaction(next => {
       store.clearDeletedIn(next, nativeId);
       next.sessions[sk] = {
@@ -624,6 +674,12 @@ function createService({
   }
 
   async function chat(cfg = {}, messages = [], _tools = [], scope = {}, emit = () => {}) {
+    const busySame = [...activeRuns.values()].some(r =>
+      !r.settled && r.scope?.sessionId === scope.sessionId && norm(r.scope?.workspaceRoot) === norm(scope.workspaceRoot)
+    );
+    if (busySame) {
+      throw fail('ACP_BUSY', `${provider.label} 当前会话仍在运行，请使用待发队列`);
+    }
     const worker = await ensureWorker(scope.workspaceRoot, cfg);
     const prompt = promptBlocksFromMessages(messages, { allowImage: worker.capabilities.image });
     const { nativeSessionId } = await ensureNativeSession(worker, scope);
@@ -655,6 +711,7 @@ function createService({
       }, { timeoutMs: 300000 });
       const stopReason = String(res?.stopReason || '');
       const cancelled = run.aborted || stopReason === 'cancelled';
+      const validUsage = res?.usage ? extractValidUsage({ sessionUpdate: 'usage_update', ...res.usage }) : null;
       return {
         ok: !cancelled,
         status: cancelled ? 'cancelled' : 'completed',
@@ -662,7 +719,7 @@ function createService({
         cancelled,
         stopReason,
         nativeSessionId,
-        ...(res?.usage ? { usage: res.usage } : {}),
+        ...(validUsage ? { usage: { used: validUsage.used, size: validUsage.size } } : {}),
       };
     } catch (error) {
       if (run.aborted) {
@@ -711,6 +768,13 @@ function createService({
   }
 
   function detach(requestId) {
+    const run = activeRuns.get(requestId);
+    if (!run || run.settled) {
+      activeRuns.delete(requestId);
+      return;
+    }
+    // Direct worker mode: cancel cleanly on reload/detach to prevent unstoppable ghost turns.
+    void abort(requestId);
     activeRuns.delete(requestId);
   }
 
@@ -811,12 +875,28 @@ function createService({
     const clean = String(title || '').trim().slice(0, 120);
     if (!clean) throw fail('INVALID_ACP_INPUT', '标题不能为空');
     const nativeId = context.nativeSessionId;
+    if (nativeId && store.isDeleted(nativeId)) throw fail('ACP_SESSION_DELETED', '该会话已被删除');
     await store.transaction(next => {
+      let matched = false;
       for (const rec of Object.values(next.sessions)) {
         if ((nativeId && rec.id === nativeId) || rec.sessionId === context.sessionId) {
           rec.title = clean;
           rec.updatedAt = Date.now();
+          matched = true;
         }
+      }
+      // Gate 1 G1-08: upsert metadata override for native-only sessions returned by session/list.
+      if (!matched && nativeId && context.workspaceRoot) {
+        const sk = sessionKey(context.workspaceRoot, context.sessionId || `${provider.id}:${nativeId}`);
+        next.sessions[sk] = {
+          id: nativeId,
+          sessionId: context.sessionId || `${provider.id}:${nativeId}`,
+          cwd: context.workspaceRoot,
+          projectId: context.projectId || context.workspaceRoot,
+          title: clean,
+          archived: false,
+          updatedAt: Date.now(),
+        };
       }
     });
     return { ok: true, localOnly: true, title: clean };
@@ -824,12 +904,27 @@ function createService({
 
   async function setHistoryArchived(_cfg = {}, context = {}, archived = false) {
     const nativeId = context.nativeSessionId;
+    if (nativeId && store.isDeleted(nativeId)) throw fail('ACP_SESSION_DELETED', '该会话已被删除');
     await store.transaction(next => {
+      let matched = false;
       for (const rec of Object.values(next.sessions)) {
         if ((nativeId && rec.id === nativeId) || rec.sessionId === context.sessionId) {
           rec.archived = Boolean(archived);
           rec.updatedAt = Date.now();
+          matched = true;
         }
+      }
+      if (!matched && nativeId && context.workspaceRoot) {
+        const sk = sessionKey(context.workspaceRoot, context.sessionId || `${provider.id}:${nativeId}`);
+        next.sessions[sk] = {
+          id: nativeId,
+          sessionId: context.sessionId || `${provider.id}:${nativeId}`,
+          cwd: context.workspaceRoot,
+          projectId: context.projectId || context.workspaceRoot,
+          title: '',
+          archived: Boolean(archived),
+          updatedAt: Date.now(),
+        };
       }
     });
     return { ok: true, localOnly: true, archived: Boolean(archived) };
@@ -850,10 +945,15 @@ function createService({
           delete next.sessions[k];
         }
       }
+      // Gate 1 G1-07: match outbox keys precisely via JSON.parse([normRoot, sessionId]), never substring includes.
+      const targetRootNorm = context.workspaceRoot ? norm(context.workspaceRoot) : '';
       for (const [k] of Object.entries(next.outbox)) {
-        if (context.sessionId && k.includes(JSON.stringify(context.sessionId))) {
-          delete next.outbox[k];
-        }
+        try {
+          const parsed = JSON.parse(k);
+          if (Array.isArray(parsed) && parsed[1] === context.sessionId && (!targetRootNorm || parsed[0] === targetRootNorm)) {
+            delete next.outbox[k];
+          }
+        } catch {}
       }
     });
     return { ok: true, deleted: true, nativeSessionId: nativeId || null };
@@ -877,9 +977,11 @@ function createService({
         return { ok: true, item, queue: q };
       }
       if (kind === 'edit') {
+        const text = String(action.text || '').trim();
+        if (!text) throw fail('INVALID_ACP_INPUT', '待发内容不能为空');
         const item = q.items.find(x => x.id === action.itemId && x.state === 'queued');
         if (!item) throw fail('ACP_QUEUE_ITEM_MISSING', '待发消息不存在或已发送');
-        item.text = String(action.text || '').trim();
+        item.text = text;
         return { ok: true, item, queue: q };
       }
       if (kind === 'remove') {
@@ -922,15 +1024,21 @@ function createService({
 
   async function dispatchQueued(cfg = {}, scope = {}, itemId = '', emit = () => {}) {
     await store.load();
+    const busySame = [...activeRuns.values()].some(r =>
+      !r.settled && r.scope?.sessionId === scope.sessionId && norm(r.scope?.workspaceRoot) === norm(scope.workspaceRoot)
+    );
+    if (busySame) throw fail('ACP_BUSY', `${provider.label} 当前会话仍在运行`);
     const sk = sessionKey(scope.workspaceRoot, scope.sessionId);
     const claimed = await store.transaction(next => {
       const q = next.outbox[sk];
-      const item = q?.items?.find(x => x.id === itemId && x.state === 'queued');
+      if (!q || q.paused) return null;
+      if (q.items.some(x => ['submitting', 'unknown'].includes(x.state))) return null;
+      const item = q.items.find(x => x.id === itemId && x.state === 'queued');
       if (!item) return null;
       item.state = 'submitting';
       return { ...item };
     });
-    if (!claimed) throw fail('ACP_QUEUE_STALE', '待发消息已失效或已被发送');
+    if (!claimed) throw fail('ACP_QUEUE_STALE', '待发队列已暂停、存在待核对项或消息已失效');
     const result = await chat(cfg, [{ role: 'user', content: claimed.text }], [], scope, emit);
     await store.transaction(next => {
       const q = next.outbox[sk];
@@ -978,10 +1086,10 @@ function createService({
     return { ok: true, mode };
   }
 
-  async function resolveTerminalLaunch(action, cfg = {}) {
+  async function resolveTerminalLaunch(action, cfg = {}, projectRoot) {
     const args = provider.terminalActionArgs(action);
     if (!args) throw fail('INVALID_ACP_ACTION', '不支持的终端操作');
-    const spec = await resolveExecImpl({ provider, executablePath: cfg?.[provider.pathCfgKey] || '' });
+    const spec = await resolveExecImpl({ provider, executablePath: cfg?.[provider.pathCfgKey] || '', projectRoot });
     return { command: spec.command, args: [...spec.baseArgs, ...args], resolvedPath: spec.resolvedPath };
   }
 
@@ -1027,4 +1135,5 @@ module.exports = {
   compactTurnUpdate,
   extractValidUsage,
   normalizeAvailableCommands,
+  promptBlocksFromMessages,
 };

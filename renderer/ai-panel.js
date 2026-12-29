@@ -2017,8 +2017,8 @@ const AiPanel = (() => {
     if (!isAcpCli(eng)) return;
     const opt = dshConfigOptions.find(o => o.id === kind || o.category === kind);
     const key = kind === 'model' ? nativeModelKey() : nativeReasoningKey();
-    await setConfig({ [key]: value });
-    await refreshAcpOptions({ [opt?.configId || kind]: value });
+    const ok = await refreshAcpOptions({ [opt?.configId || kind]: value });
+    if (ok) await setConfig({ [key]: value });
   }
   async function refreshAcpCatalog() {
     const eng = getConfig().engine;
@@ -2097,17 +2097,50 @@ const AiPanel = (() => {
     if (!visible.length) return;
     const head = document.createElement('div'); head.className = 'ai-queue-head';
     const label = document.createElement('span'); label.textContent = '待发 ' + visible.length + ' 条' + (q.paused ? ' · 已暂停' : '');
-    head.appendChild(label);
+    const toggleBtn = document.createElement('button'); toggleBtn.type = 'button'; toggleBtn.className = 'tb-btn'; toggleBtn.textContent = q.paused ? '恢复' : '暂停';
+    toggleBtn.onclick = async () => {
+      const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: q.paused ? 'resume' : 'pause' }).catch(() => null);
+      if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
+    };
+    head.append(label, toggleBtn);
+    if (visible.some(it => it.state === 'unknown')) {
+      const recBtn = document.createElement('button'); recBtn.type = 'button'; recBtn.className = 'tb-btn'; recBtn.textContent = '核对清除';
+      recBtn.onclick = async () => {
+        const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'reconcile' }).catch(() => null);
+        if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
+      };
+      head.appendChild(recBtn);
+    }
     box.appendChild(head);
-    for (const item of visible) {
+    for (const [idx, item] of visible.entries()) {
       const row = document.createElement('div'); row.className = 'ai-queue-item';
       const txt = document.createElement('span'); txt.className = 'ai-queue-text'; txt.textContent = item.text || '';
+      const actionsWrap = document.createElement('span'); actionsWrap.style.cssText = 'display:inline-flex;gap:4px;margin-left:auto';
+      if (idx > 0 && item.state === 'queued') {
+        const topBtn = document.createElement('button'); topBtn.type = 'button'; topBtn.className = 'tb-btn'; topBtn.textContent = '置顶';
+        topBtn.onclick = async () => {
+          const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'prioritize', itemId: item.id }).catch(() => null);
+          if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
+        };
+        actionsWrap.appendChild(topBtn);
+      }
+      if (item.state === 'queued') {
+        const editBtn = document.createElement('button'); editBtn.type = 'button'; editBtn.className = 'tb-btn'; editBtn.textContent = '编辑';
+        editBtn.onclick = () => {
+          if (inputEl) { inputEl.value = item.text || ''; inputEl.focus(); autoGrowInput(); }
+          void acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'remove', itemId: item.id }).then(res => {
+            if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
+          }).catch(() => {});
+        };
+        actionsWrap.appendChild(editBtn);
+      }
       const del = document.createElement('button'); del.type = 'button'; del.className = 'tb-btn'; del.textContent = '移除';
       del.onclick = async () => {
         const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'remove', itemId: item.id }).catch(() => null);
         if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
       };
-      row.append(txt, del);
+      actionsWrap.appendChild(del);
+      row.append(txt, actionsWrap);
       box.appendChild(row);
     }
   }
@@ -2192,7 +2225,7 @@ const AiPanel = (() => {
         dshOptionsState = 'error';
       }
     } catch (error) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       const st = acpState(eng);
       st.ok = false; st.state = 'error'; st.error = error?.message || '连接失败';
       dshConfigOptions = [];
@@ -2202,6 +2235,7 @@ const AiPanel = (() => {
     refreshModelSel();
     syncAcpAttachUI();
     setBusyUI(busy);
+    return acpState(eng).ok === true;
   }
   function acpConnectionInfo() {
     if (backgroundView || !isAcpCli()) return;
@@ -2239,15 +2273,38 @@ const AiPanel = (() => {
     const run = currentRun;
     if (!run || !runIsLive(run)) return;
     if (event.type === 'thought' && event.delta) {
-      try { handleAntigravityEvent({ type: 'update', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: event.delta } }, context: event.context }); } catch {}
+      handleDshEvent({ type: 'native', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: event.delta } }, context: event.context });
     } else if (event.type === 'tool' && event.update) {
-      try { handleAntigravityEvent({ type: 'update', update: event.update, context: event.context }); } catch {}
+      handleDshEvent({ type: 'native', update: event.update, context: event.context });
     } else if (event.type === 'usage' && event.usage) {
-      try { handleAntigravityEvent({ type: 'update', update: event.usage, context: event.context }); } catch {}
+      handleDshEvent({ type: 'native', update: { sessionUpdate: 'usage_update', ...event.usage }, context: event.context });
     } else if (event.type === 'permission' && event.id) {
-      void acpCall(event.engine, 'review', event.context || run.stream?.context, event.id).catch(err => {
-        if (err?.code !== 'AI_PERMISSION_DENIED') MI.toast(err?.message || '确认请求已失效', 'err');
-      });
+      const cards = run.questionCards ||= new Map();
+      if (cards.has(event.id)) return;
+      const box = document.createElement('div'); box.className = 'ai-dsh-permission';
+      const title = document.createElement('strong'); title.textContent = nativeLabel(event.engine) + ' 请求授权';
+      const detail = document.createElement('div'); detail.textContent = event.toolCall?.title || '查看本次原生工具请求';
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'tb-btn'; button.textContent = '查看并确认';
+      box.append(title, detail, button);
+      const close = () => { box.remove(); cards.delete(event.id); run.controller.signal.removeEventListener('abort', close); if (!cards.size && runIsLive(run)) setRunState(run, '正在继续'); };
+      cards.set(event.id, { box, close });
+      run.controller.signal.addEventListener('abort', close, { once: true });
+      button.onclick = async () => {
+        if (!runIsLive(run)) return close();
+        button.disabled = true;
+        try {
+          const result = await acpCall(event.engine, 'review', event.context || run.stream?.context, event.id);
+          if (result?.ok) close();
+          else MI.toast(result?.error || '审批请求已结束', 'err');
+        } catch (err) {
+          if (err?.code !== 'AI_PERMISSION_DENIED') MI.toast(err?.message || '确认请求已失效', 'err');
+        } finally {
+          button.disabled = false;
+        }
+      };
+      msgsEl.append(box);
+      setRunState(run, '等待授权');
+      scrollBottom();
     }
   }
   const nativeCall = (engine,method,...args) => {
@@ -4309,7 +4366,7 @@ const AiPanel = (() => {
           title: access.title, archived: codexSelectedHistoryItem()?.archived === true || access.restoreTarget?.archived === true });
       } else codexModeSelections.delete(key);
     }
-    if(switching){resetDshWatch();persistSession();if(['codex','codex-cli','antigravity'].includes(currentRun?.engine) || currentRun?.standardRuntime)detachRun();else stopRun(true);dshOptionsTicket++;dshConfigOptions=[];dshOptionsState='idle';}
+    if(switching){resetDshWatch();persistSession();if(['codex','codex-cli','antigravity','trae-cli','workbuddy-cli'].includes(currentRun?.engine) || currentRun?.standardRuntime)detachRun();else stopRun(true);dshOptionsTicket++;dshConfigOptions=[];dshOptionsState='idle';}
     const keys = ['permWrite','permRun','allowPaths','denyCmds','codexPermission','antigravityPermission','traePermission','workbuddyPermission'];
     const other = Object.fromEntries(Object.entries(c || {}).filter(([key])=>!keys.includes(key)));
     if(Object.hasOwn(other,'enabledModels'))other.enabledModels=normalizeModelList(other.enabledModels);
@@ -13141,6 +13198,14 @@ const AiPanel = (() => {
         const res=await acpCall(eng,'history',{...getConfig(),...dshView()},{rootId:targetRoot,sessionId:target.id,nativeSessionId:target.nativeSessionId}).catch(e=>({ok:false,error:e.message}));
         if(!res?.ok){MI.toast(res?.error||'无法打开历史会话','err');return;}
         curSessionId=target.id;
+        dshSessionAccess={state:'ready',hostId:target.nativeSessionId,sessionId:target.id,rootDir:targetRoot,title:target.title||''};
+        msgs=[];
+        msgsEl?.replaceChildren();
+        for(const m of (Array.isArray(res.messages)?res.messages:[])){
+          const role=m?.role==='assistant'?'assistant':'user';
+          const text=typeof m?.content==='string'?m.content:Array.isArray(m?.content)?m.content.filter(p=>p?.type==='text').map(p=>p.text||'').join('\n'):'';
+          if(text){msgs.push({role,content:text});addMsg(role,text);}
+        }
         await refreshAcpOptions(false);
         renderCurrentSessionTitle();
       }
@@ -16250,7 +16315,7 @@ const AiPanel = (() => {
         if(!entry){sealDshSegment(run);const call={id:update.toolCallId,name:update.title||nativeLabel(run.engine)+' 原生工具',args:update.rawInput||{}};const activity={kind:'tool',call};const row=call.name.startsWith('mcp__myide__')?null:renderDshActivity(activity,update.toolCallId);if(row)run.stream.timeline.push(activity);entry={row,call,activity};run.dshRows.set(update.toolCallId,entry);}
         if(update.status)entry.activity.status=update.status;
         if(update.status)setDshToolState(entry.row,update.status);
-        const output=(update.content||[]).map(block=>block.content?.text || (run.engine==='antigravity'&&block.type==='diff'?[block.path,'− '+(block.oldText || ''),'+ '+(block.newText || '')].join('\n'): '')).filter(Boolean).join('\n');
+        const output=(update.content||[]).map(block=>block.content?.text || ((run.engine==='antigravity'||isAcpCli(run.engine))&&block.type==='diff'?[block.path,'− '+(block.oldText || ''),'+ '+(block.newText || '')].join('\n'): '')).filter(Boolean).join('\n');
         if(output&&entry.row){entry.activity.output=output;entry.row.title=output;setDshToolOutput(entry.row,output);}
         setRunState(run, isCodex(run.engine) ? run.nativeActivity || (entry.call.name === 'commandExecution' ? '正在执行命令' : '正在使用工具') : '执行 ' + (entry.call.name || '工具'));
       }

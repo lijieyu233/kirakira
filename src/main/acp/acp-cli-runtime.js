@@ -255,8 +255,12 @@ function buildCleanEnvironment(env = process.env, options = {}) {
     if (inherited.has(key.toLowerCase()) && typeof value === 'string') clean[key] = value;
   }
   if (options.extraEnv && typeof options.extraEnv === 'object') {
+    const allowedSet = Array.isArray(options.allowedEnvKeys)
+      ? new Set(options.allowedEnvKeys.map(k => String(k).toLowerCase()))
+      : null;
     for (const [key, value] of Object.entries(options.extraEnv)) {
       if (/^node_options$/i.test(key)) continue;
+      if (allowedSet && !allowedSet.has(key.toLowerCase())) continue;
       if (typeof value === 'string') clean[key] = value;
     }
   }
@@ -476,10 +480,17 @@ async function probeAcpCli({ provider, executablePath, env = process.env, platfo
   };
 }
 
+function buildPowerShellEncodedCommand(command, args = []) {
+  const quote = v => `'${String(v).replace(/'/g, "''")}'`;
+  const script = '& ' + [command, ...args].map(quote).join(' ');
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
 module.exports = {
   resolveCliExecutable,
   parseShimTarget,
   buildCleanEnvironment,
+  buildPowerShellEncodedCommand,
   normalizeProxyUrl,
   environmentWithProxy,
   environmentFromSystemProxy,

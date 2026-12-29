@@ -7,7 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 
-const { createService, normalizeSessionConfig, extractValidUsage } = require('../src/main/acp/acp-cli-service');
+const { createService, normalizeSessionConfig, extractValidUsage, promptBlocksFromMessages } = require('../src/main/acp/acp-cli-service');
 const { createDaemonServer } = require('../src/main/acp/acp-cli-daemon');
 const acpPermissions = require('../src/main/acp/acp-permissions');
 const { getProvider } = require('../src/main/acp/providers');
@@ -197,5 +197,106 @@ test('daemon rejects non-whitelisted engineId', async () => {
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('G1-04: promptBlocksFromMessages handles image_url data URLs, _dshAttachments, and unsupported image error', () => {
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  // pure image allowed
+  const pure = promptBlocksFromMessages([{ role: 'user', content: [{ type: 'image_url', image_url: { url: tinyPng } }] }], { allowImage: true });
+  assert.equal(pure.length, 1);
+  assert.equal(pure[0].type, 'image');
+  assert.equal(pure[0].mimeType, 'image/png');
+  // text + image + _dshAttachments
+  const mixed = promptBlocksFromMessages([{
+    role: 'user',
+    content: [{ type: 'text', text: 'Explain this' }, { type: 'image_url', image_url: { url: tinyPng } }],
+    _dshAttachments: [{ path: 'src/a.js', content: 'const x = 1;' }],
+  }], { allowImage: true });
+  assert.equal(mixed.length, 3);
+  assert.match(mixed[0].text, /src\/a\.js/);
+  assert.equal(mixed[1].text, 'Explain this');
+  assert.equal(mixed[2].type, 'image');
+  // image rejected when unsupported
+  assert.throws(
+    () => promptBlocksFromMessages([{ role: 'user', content: [{ type: 'image_url', image_url: { url: tinyPng } }] }], { allowImage: false }),
+    err => err.code === 'ACP_IMAGE_UNSUPPORTED'
+  );
+});
+
+test('G1-07/G1-08: outbox paused guard, empty edit reject, exact outbox key delete, native-only rename upsert', async () => {
+  const dataDir = makeTmpDir('acp-q-');
+  const projA = makeTmpDir('acp-pa-');
+  const projB = makeTmpDir('acp-pb-');
+  const svc = createService({ engineId: 'workbuddy-cli', dataDir });
+  try {
+    const scopeA = { workspaceRoot: projA, projectId: projA, sessionId: 'same-id' };
+    const scopeB = { workspaceRoot: projB, projectId: projB, sessionId: 'same-id' };
+    const qA = await svc.changeInput({}, scopeA, { kind: 'enqueue', text: 'hello A' });
+    await svc.changeInput({}, scopeB, { kind: 'enqueue', text: 'hello B' });
+
+    // Edit rejects empty/whitespace text
+    await assert.rejects(
+      svc.changeInput({}, scopeA, { kind: 'edit', itemId: qA.item.id, text: '   ' }),
+      err => err.code === 'INVALID_ACP_INPUT'
+    );
+
+    // Pause blocks dispatchQueued
+    await svc.changeInput({}, scopeA, { kind: 'pause' });
+    await assert.rejects(
+      svc.dispatchQueued({}, scopeA, qA.item.id),
+      err => err.code === 'ACP_QUEUE_STALE'
+    );
+
+    // Delete scopeA removes ONLY scopeA outbox, not scopeB with same sessionId
+    await svc.deleteHistory({}, scopeA);
+    const listB = await svc.changeInput({}, scopeB, { kind: 'list' });
+    assert.equal(listB.queue.items.length, 1);
+
+    // Native-only rename upserts metadata override
+    const ren = await svc.renameHistory({}, { ...scopeB, nativeSessionId: 'native-only-99' }, 'Renamed Native');
+    assert.equal(ren.ok, true);
+    const hist = await svc.listHistory({}, scopeB, { allWorkspaces: true });
+    assert.ok(hist.sessions.some(s => s.nativeSessionId === 'native-only-99' && s.title === 'Renamed Native'));
+  } finally {
+    await svc.dispose();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(projA, { recursive: true, force: true });
+    fs.rmSync(projB, { recursive: true, force: true });
+  }
+});
+
+test('G1-03: allow_always is never mapped to allow_once in IPC permission review', async () => {
+  const { createIpc } = require('../src/main/acp/acp-cli-ipc');
+  const projDir = makeTmpDir('acp-perm-');
+  let captured = null;
+  let repliedOption = 'unset';
+  const handlers = new Map();
+  const mockIpcMain = { handle: (ch, fn) => handlers.set(ch, fn) };
+  const mockSvc = {
+    permissionRequest: () => ({
+      ok: true,
+      canAllow: false,
+      choices: [{ kind: 'allow_always', optionId: 'perm-always' }, { kind: 'reject_once', optionId: 'rej-1' }],
+      toolCall: { title: 'Edit file', rawInput: { path: 'a.js', content: 'x' } },
+      signal: new AbortController().signal,
+    }),
+    permissionResult: (_scope, _id, optId) => { repliedOption = optId; return { ok: true }; },
+  };
+  createIpc({
+    ipcMain: mockIpcMain,
+    services: { 'trae-cli': mockSvc },
+    sender: () => 1,
+    readView: async () => ({ engine: 'trae-cli', sessionId: 's1', rootId: projDir, projectId: projDir }),
+    assertRun: () => ({ owner: 1, scope: { requestId: 'r1', sessionId: 's1', rootId: projDir, workspaceRoot: projDir, projectId: projDir } }),
+    openApproval: async (_o, _s, req) => { captured = req; return { approved: true }; },
+  });
+  try {
+    const fn = handlers.get('ai:acp-review');
+    await fn({}, 'trae-cli', { requestId: 'r1', sessionId: 's1' }, 'pid-1');
+    assert.equal(captured.canAllow, false);
+    assert.equal(repliedOption, 'rej-1');
+  } finally {
+    fs.rmSync(projDir, { recursive: true, force: true });
   }
 });

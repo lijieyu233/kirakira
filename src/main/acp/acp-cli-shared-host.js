@@ -289,8 +289,14 @@ function createSharedHost({
         if (nl < 0) return;
         clearTimeout(timer);
         socket.off('data', onData);
+        const line = buf.subarray(0, nl).toString('utf8');
+        const remainder = buf.subarray(nl + 1);
         try {
-          resolve(JSON.parse(buf.subarray(0, nl).toString('utf8')));
+          const parsed = JSON.parse(line);
+          if (remainder.length) {
+            queueMicrotask(() => client._onData(remainder));
+          }
+          resolve(parsed);
         } catch (err) {
           reject(err);
         }

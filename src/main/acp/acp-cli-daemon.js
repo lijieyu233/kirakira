@@ -206,6 +206,12 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
           return;
         }
         if (msg.op === 'shutdown') {
+          const hasBusy = [...workers.values()].some(w => Boolean(w.activeTurn));
+          if (hasBusy) {
+            writeLine(socket, { ok: false, errorCode: 'ACP_WORKER_BUSY', error: `${provider.label} 仍有活跃任务，暂不可关闭守护进程` });
+            socket.end();
+            return;
+          }
           writeLine(socket, { ok: true, stopped: true });
           socket.end();
           await shutdown();
@@ -213,9 +219,9 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
         }
         if (msg.op === 'attach') {
           try {
-            // Never trust arbitrary command/args from control client.
-            if (msg.command || msg.args) {
-              throw Object.assign(new Error('禁止外部指定启动命令'), { code: 'ACP_INVALID_REQUEST' });
+            // Never trust arbitrary command/args/path overrides from control client.
+            if (msg.command || msg.args || msg.extraArgs || msg.executablePath || msg.resolvedPath) {
+              throw Object.assign(new Error('禁止外部指定启动命令或路径'), { code: 'ACP_INVALID_REQUEST' });
             }
             const worker = await ensureWorker({
               cwd: msg.cwd,
@@ -250,8 +256,21 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
       if (!attachedWorker || !msg.id) return;
       try {
         if (msg.op === 'rpc') {
-          const result = await attachedWorker.transport.request(msg.method, msg.params, { timeoutMs: msg.timeoutMs });
-          writeLine(socket, { id: msg.id, ok: true, result });
+          const isPrompt = msg.method === 'session/prompt';
+          if (isPrompt) {
+            attachedWorker.activeTurn = {
+              sessionId: msg.params?.sessionId || '',
+              updates: [],
+              bytes: 0,
+              truncated: false,
+            };
+          }
+          try {
+            const result = await attachedWorker.transport.request(msg.method, msg.params, { timeoutMs: msg.timeoutMs });
+            writeLine(socket, { id: msg.id, ok: true, result });
+          } finally {
+            if (isPrompt) attachedWorker.activeTurn = null;
+          }
         } else if (msg.op === 'notify') {
           await attachedWorker.transport.notify(msg.method, msg.params);
           writeLine(socket, { id: msg.id, ok: true, result: null });
@@ -295,6 +314,7 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
     }
     server.close();
     try { await fsPromises.unlink(hostFile); } catch {}
+    try { await fsPromises.unlink(tokenFile); } catch {}
     onShutdown?.();
   }
 

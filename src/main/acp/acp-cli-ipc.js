@@ -185,7 +185,7 @@ function createIpc({
   ));
 
   register('history', async (event, engineId, { service }, cfg, target) => {
-    const context = await currentTarget(event, engineId, cfg, target);
+    const context = await historyTarget(event, engineId, target, { allowMissingDir: false });
     const nativeSessionId = target?.nativeSessionId;
     return service.openHistory(cfg, {
       ...context,
@@ -235,8 +235,9 @@ function createIpc({
     if (activeReviews.has(key)) throw reject('ACP_REVIEW_BUSY', '此请求正在确认');
     activeReviews.add(key);
     try {
-      const accept = request.choices.find(c => /allow_once|allow/i.test(String(c.kind || '')));
-      const decline = request.choices.find(c => /reject_once|reject|deny/i.test(String(c.kind || '')));
+      const accept = request.choices.find(c => String(c.kind || '') === 'allow_once');
+      const decline = request.choices.find(c => String(c.kind || '') === 'reject_once')
+        || request.choices.find(c => /reject|deny/i.test(String(c.kind || '')));
       const title = request.toolCall?.title || '工具操作';
       const details = [];
       const raw = request.toolCall?.rawInput;
@@ -278,8 +279,10 @@ function createIpc({
     return { ok: false, errorCode: 'ACP_UNSUPPORTED', error: '当前 CLI 未启用结构化提问回传' };
   });
 
-  register('terminal-action', async (_event, engineId, { service, provider }, action, cfg) => {
-    const launch = await service.resolveTerminalLaunch(action, cfg);
+  register('terminal-action', async (event, engineId, { service, provider }, action, cfg) => {
+    const view = await readView(event).catch(() => null);
+    const projectRoot = view?.rootId && path.isAbsolute(view.rootId) ? view.rootId : undefined;
+    const launch = await service.resolveTerminalLaunch(action, cfg, projectRoot);
     if (typeof openTerminalAction !== 'function') {
       throw reject('ACP_TERMINAL_UNAVAILABLE', '当前环境无法打开集成终端');
     }
