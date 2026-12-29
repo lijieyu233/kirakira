@@ -36,4 +36,49 @@ test('跳级标题按实际父子层级缩进',f=>{
   assert.deepEqual(f.rows().map(row=>row.style.getPropertyValue('--outline-depth')),['0','1','2','1','0']);
 },'## 一级根节点\n#### 直接子节\n###### 孙节\n### 同层子节\n## 另一根节点\n');
 test('选中/展开ARIA与可见选项和活动后代一致',f=>{f.focus();assert.equal(f.el.getAttribute('role'),'tree');assert.equal(f.rows()[1].getAttribute('aria-level'),'2');assert.equal(f.rows()[3].hasAttribute('aria-expanded'),false);f.key('ArrowDown');assert.equal(f.rows().filter(r=>r.getAttribute('aria-selected')==='true').length,1);assert.equal(f.el.getAttribute('aria-activedescendant'),f.rows()[1].id);});
+const multiMd='# 总纲\n\n## 第一章\n\n### 1.1\n\n#### 1.1.1\n\n## 第二章\n\n### 2.1\n';
+test('按标题等级收起：多级文档显示 H1..H4 按钮且不改顶栏按钮数',f=>{
+  assert.equal(f.w.document.querySelectorAll('.panel-title-actions button').length,2);
+  const bar=f.w.document.getElementById('outline-levels');
+  assert.equal(bar.hidden,false);
+  const btns=[...bar.querySelectorAll('.ol-level-btn')];
+  assert.deepEqual(btns.map(b=>b.textContent),['H1','H2','H3','H4']);
+  assert.equal(btns[3].getAttribute('aria-pressed'),'true');
+},multiMd);
+test('按标题等级收起：H2/H1/H4 切换精准控制可见层级与选中回退',f=>{
+  const bar=f.w.document.getElementById('outline-levels');
+  const btnOf=lv=>bar.querySelector(`.ol-level-btn[data-ol-fold-level="${lv}"]`);
+  const visibleTexts=()=>f.rows().filter(r=>!r.classList.contains('ol-hidden')).map(r=>r.textContent);
+  // 选中 H3（1.1）后点击 H2：回退到可见祖先（第一章），焦点留在按钮上
+  f.focus();f.key('ArrowDown');f.key('ArrowDown');
+  assert.equal(f.selected(),'1.1');
+  const h2=btnOf(2);h2.focus();h2.click();
+  assert.deepEqual(visibleTexts(),['总纲','第一章','第二章']);
+  assert.equal(f.selected(),'第一章');
+  assert.equal(f.w.document.activeElement,bar.querySelector('.ol-level-btn[data-ol-fold-level="2"]'));
+  assert.equal(bar.querySelector('.ol-level-btn[data-ol-fold-level="2"]').getAttribute('aria-pressed'),'true');
+  // 点击 H1：仅显示 H1
+  btnOf(1).click();
+  assert.deepEqual(visibleTexts(),['总纲']);
+  assert.equal(bar.querySelector('.ol-level-btn[data-ol-fold-level="1"]').getAttribute('aria-pressed'),'true');
+  // 点击 H4：全部展开
+  btnOf(4).click();
+  assert.deepEqual(visibleTexts(),['总纲','第一章','1.1','1.1.1','第二章','2.1']);
+  assert.equal(bar.querySelector('.ol-level-btn[data-ol-fold-level="4"]').getAttribute('aria-pressed'),'true');
+},multiMd);
+test('按标题等级收起：手动局部展开进入混合态后取消高亮，再点 H2 恢复一致',f=>{
+  const bar=f.w.document.getElementById('outline-levels');
+  bar.querySelector('.ol-level-btn[data-ol-fold-level="2"]').click();
+  // 手动展开第一章 -> 第一章开、第二章关（混合态）
+  f.rows()[1].querySelector('.ol-arrow').click();
+  const btns=[...bar.querySelectorAll('.ol-level-btn')];
+  assert.equal(btns.some(b=>b.getAttribute('aria-pressed')==='true'),false);
+  bar.querySelector('.ol-level-btn[data-ol-fold-level="2"]').click();
+  assert.deepEqual(f.rows().filter(r=>!r.classList.contains('ol-hidden')).map(r=>r.textContent),['总纲','第一章','第二章']);
+  assert.equal(bar.querySelector('.ol-level-btn[data-ol-fold-level="2"]').getAttribute('aria-pressed'),'true');
+},multiMd);
+test('按标题等级收起：单级平铺文档隐藏层级条',f=>{
+  const bar=f.w.document.getElementById('outline-levels');
+  assert.equal(bar.hidden,true);
+},'## 甲\n\n## 乙\n\n## 丙\n');
 console.log('大纲键盘：'+passed+' 通过 / '+failed+' 失败');process.exitCode=failed?1:0;

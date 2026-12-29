@@ -169,11 +169,14 @@ const Outline = (() => {
     };
     const json = h.key?.startsWith('json:');
     const docx = h.key?.startsWith('docx:');
+    const { levels, hasAnyBranch } = getOutlineLevels();
+    const canLevelFold = !json && levels.length >= 2 && hasAnyBranch;
     if (docx) {
       mk('📋 复制标题文本', () => copySection(i, 'title'));
-      if (hasKids) {
+      if (hasKids || canLevelFold) {
         sep();
-        mk(isCol ? '▸ 大纲列表：展开子级' : '▾ 大纲列表：折叠子级', () => toggleCollapse(i));
+        if (hasKids) mk(isCol ? '▸ 大纲列表：展开子级' : '▾ 大纲列表：折叠子级', () => toggleCollapse(i));
+        if (canLevelFold) mk('▾ 大纲列表：仅展开至 H' + h.level, () => collapseToLevel(h.level));
       }
     } else {
       mk(json?'📋 复制此项 JSON':'📋 复制本章节（含子章节）', () => copySection(i,'full'));
@@ -188,6 +191,7 @@ const Outline = (() => {
       }
       if(hasKids||!json)sep();
       if(hasKids)mk(isCol?'▸ 大纲列表：展开子级':'▾ 大纲列表：折叠子级',()=>toggleCollapse(i));
+      if(canLevelFold)mk('▾ 大纲列表：仅展开至 H'+h.level,()=>collapseToLevel(h.level));
       if(!json){mk('⇥ 在编辑器中折叠到此层级（H'+h.level+'）',()=>applyFold(h.level));mk('⇤ 展开编辑器中全部标题节',()=>applyFold(0));}
     }
     menu.classList.remove('hidden');
@@ -352,6 +356,90 @@ const Outline = (() => {
     button.setAttribute('aria-pressed',String(syncEnabled));
     button.title='同步折叠：'+(syncEnabled?'已开启（点击关闭）':'已关闭（点击与编辑区双向同步）');
   }
+  function getOutlineLevels() {
+    const levelSet = new Set();
+    let hasAnyBranch = false;
+    for (let i = 0; i < headings.length; i++) {
+      const lv = Number(headings[i]?.level);
+      if (Number.isInteger(lv) && lv >= 1 && lv <= 6) levelSet.add(lv);
+      if (!hasAnyBranch && hasChildren(i)) hasAnyBranch = true;
+    }
+    return { levels: [...levelSet].sort((a, b) => a - b), hasAnyBranch };
+  }
+  function detectActiveCollapseLevel(levels) {
+    const branches = [];
+    for (let i = 0; i < headings.length; i++) {
+      if (hasChildren(i)) branches.push(headings[i]);
+    }
+    if (!branches.length) return 0;
+    for (const lv of levels) {
+      let match = true;
+      for (const h of branches) {
+        const isClosed = collapsed.has(hKey(h));
+        if (h.level < lv ? isClosed : !isClosed) { match = false; break; }
+      }
+      if (match) return lv;
+    }
+    return 0;
+  }
+  function collapseToLevel(level) {
+    if (syncActive()) return false;
+    const lv = Number(level);
+    if (!Number.isInteger(lv) || lv < 0 || !headings.length) return false;
+    collapsed.clear();
+    if (lv > 0) {
+      for (let i = 0; i < headings.length; i++) {
+        if (hasChildren(i) && headings[i].level >= lv) collapsed.add(hKey(headings[i]));
+      }
+    }
+    saveCollapsed();
+    renderedSig = null;
+    refresh(Viewer.activeTab);
+    return true;
+  }
+  function updateLevelBar({ isJson = false, isPdf = false } = {}) {
+    const bar = panel && panel.querySelector('#outline-levels');
+    const seg = bar && bar.querySelector('.ol-level-seg');
+    if (!bar || !seg) return;
+    if (isJson || isPdf || !headings.length) {
+      bar.hidden = true;
+      seg.innerHTML = '';
+      seg.dataset.levelsKey = '';
+      return;
+    }
+    const { levels, hasAnyBranch } = getOutlineLevels();
+    if (levels.length < 2 || !hasAnyBranch) {
+      bar.hidden = true;
+      seg.innerHTML = '';
+      seg.dataset.levelsKey = '';
+      return;
+    }
+    const activeLv = detectActiveCollapseLevel(levels);
+    const maxLv = levels[levels.length - 1];
+    const key = levels.join(',');
+    if (seg.dataset.levelsKey !== key) {
+      seg.innerHTML = '';
+      seg.dataset.levelsKey = key;
+      for (const lv of levels) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ol-level-btn';
+        btn.dataset.olFoldLevel = String(lv);
+        btn.textContent = 'H' + lv;
+        const tip = lv === maxLv ? '展开全部标题（至 H' + lv + '）' : '仅展开至 H' + lv + '（收起 H' + lv + ' 下级）';
+        btn.title = tip;
+        btn.setAttribute('aria-label', tip);
+        btn.onclick = (e) => { e.stopPropagation(); collapseToLevel(lv); };
+        seg.appendChild(btn);
+      }
+    }
+    seg.querySelectorAll('.ol-level-btn').forEach((btn) => {
+      const active = activeLv === Number(btn.dataset.olFoldLevel);
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    bar.hidden = false;
+  }
   function setAllCollapsed(v) {
     if(syncActive())return foldAll(v);
     if (v) {
@@ -380,7 +468,10 @@ const Outline = (() => {
       wrap.hidden = true;
       wrap.innerHTML = '<span class="tree-search-wrap">' + IC_SEARCH +
         '<input id="outline-search" type="text" placeholder="过滤标题…" autocomplete="off" spellcheck="false" aria-label="过滤大纲标题">' +
-        '<button type="button" id="outline-search-clear" class="ol-search-clear" aria-label="清除过滤" title="清除过滤" hidden>' + IC_CLEAR + '</button></span>';
+        '<button type="button" id="outline-search-clear" class="ol-search-clear" aria-label="清除过滤" title="清除过滤" hidden>' + IC_CLEAR + '</button></span>' +
+        '<div id="outline-levels" class="ol-levels" hidden>' +
+        '<span class="ol-levels-label">层级</span>' +
+        '<div class="ol-level-seg" role="group" aria-label="按标题等级展开或收起"></div></div>';
       panel.insertBefore(wrap, el);   // 标题栏之下、树之上
       const input = wrap.querySelector('input');
       const clearBtn = wrap.querySelector('#outline-search-clear');
@@ -704,7 +795,7 @@ const Outline = (() => {
     owner=tab?{documentId:tab.id,revision:tab.editRevision,path:tab.path}:null;
     const searchInputEl = panel && panel.querySelector('#outline-search');
     if (searchInputEl) searchInputEl.placeholder = isPdf ? (pdfProbeTocLen > 0 ? '过滤目录或输入页码…' : '输入页码跳转…') : '过滤标题…';
-    if(tab?.reader){owner=null;const title=document.querySelector('#panel-outline .panel-title');if(title?.firstChild?.nodeType===3)title.firstChild.textContent='阅读目录';setHeaderMeta('',false);document.querySelector('#outline-filter')?.setAttribute('hidden','');window.Reader?.renderOutline(el,tab);notifyStudyDocOutline({tab,headings:[],isMd:false,isJson:false,isDocx:false});return;}
+    if(tab?.reader){owner=null;const title=document.querySelector('#panel-outline .panel-title');if(title?.firstChild?.nodeType===3)title.firstChild.textContent='阅读目录';setHeaderMeta('',false);updateLevelBar({isPdf:true});document.querySelector('#outline-filter')?.setAttribute('hidden','');window.Reader?.renderOutline(el,tab);notifyStudyDocOutline({tab,headings:[],isMd:false,isJson:false,isDocx:false});return;}
     const readerTitle=document.querySelector('#panel-outline .panel-title');if(readerTitle?.firstChild?.nodeType===3)readerTitle.firstChild.textContent='大纲';
     loadCollapsed();
     const filter = mountFilter();
@@ -712,6 +803,7 @@ const Outline = (() => {
     if (filterInput) filterInput.placeholder = isPdf ? (pdfProbeTocLen > 0 ? '过滤目录或输入页码…' : '输入页码跳转…') : '过滤标题…';
     if (isPdf) {
       selIdx = -1; selKey = '';
+      updateLevelBar({ isPdf: true });
       const shell = pdfProbeShell, api = pdfProbeApi;
       const totalPages = pdfProbeTotal;
       const currentPage = api ? (api.getCurrentPage?.() || 0) : (window.Reader?.getPdfState?.(tab.path)?.index || 0);
@@ -842,6 +934,7 @@ const Outline = (() => {
     if (!isMd && !isJson && !isDocx) {
       selIdx = -1; selKey = '';
       setHeaderMeta('', false);
+      updateLevelBar({ isPdf: true });
       filter?.setAttribute('hidden','');
       renderEmpty(tab ? '当前文件没有大纲' : '打开 Markdown、PDF、Word 或 JSON 文件查看大纲');
       notifyStudyDocOutline({ tab, headings: [], isMd: false, isJson: false, isDocx: false });
@@ -861,6 +954,7 @@ const Outline = (() => {
       selIdx = -1; selKey = '';
       setFilter('');
       setHeaderMeta('', false);
+      updateLevelBar({ isPdf: true });
       filter?.setAttribute('hidden','');
       renderEmpty(docxLoading ? '正在解析文档目录…' : isJson ? '未找到可识别的 JSON 结构' : '未找到标题');
       notifyStudyDocOutline({ tab, headings: [], isMd, isJson, isDocx });
@@ -873,6 +967,7 @@ const Outline = (() => {
     let pruned = false;
     for (const k of collapsed) if (!validKeys.has(k)) { collapsed.delete(k); pruned = true; }
     if (pruned) saveCollapsed();
+    updateLevelBar({ isJson, isPdf: false });
 
     const wrap = document.createElement('div');
     wrap.className = 'outline-list';
@@ -1072,7 +1167,7 @@ const Outline = (() => {
   });
 
   return {
-    refresh, parse, copySection, sectionText, setAllCollapsed, foldItem, foldAll, setSync, syncFromEditor, controlFold, controlState, followCursor, followPdfPage, refreshPdf,
+    refresh, parse, copySection, sectionText, setAllCollapsed, collapseToLevel, foldItem, foldAll, setSync, syncFromEditor, controlFold, controlState, followCursor, followPdfPage, refreshPdf,
     async controlExpand(index,value){if(index==null){if(syncActive())controlFold(null,value,'all');else setAllCollapsed(!value);return;}if(!headings[index])throw Error('章节不存在');if(isJson()&&!canToggle(index))throw Object.assign(Error('此项没有可折叠的内部内容'),{code:'OUTLINE_NOT_FOLDABLE'});if(syncActive()||leafFold(index)){controlFold(index,value);return;}const k=hKey(headings[index]);if(value)collapsed.delete(k);else collapsed.add(k);saveCollapsed();renderedSig=null;await refresh(Viewer.activeTab);},
     async controlJump(index){const h=headings[index];if(!h||!owner)return {ok:false,error:'章节已失效'};for(let k=index-1,lv=h.level;k>=0;k--)if(headings[k].level<lv){collapsed.delete(hKey(headings[k]));lv=headings[k].level;}saveCollapsed();renderedSig=null;await refresh(Viewer.activeTab);select(index);if(h.key?.startsWith('docx:'))return {ok:jumpDocxHeading(h)};return await Viewer.navigateTo({...owner,line:h.line,headingIndex:index,...(h.key?{offset:h.from}:{})});},
     getSnapshot() {
