@@ -1179,7 +1179,7 @@ function initMermaidInteractive() {
     mmHideBtn.className = 'mmd-mm-btn';
     mmHideBtn.title = '收起小地图（M）';
     mmHideBtn.setAttribute('aria-label', '收起小地图');
-    mmHideBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>';
+    mmHideBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
 
     const mmCanvas = document.createElement('div');
     mmCanvas.className = 'mmd-mm-canvas';
