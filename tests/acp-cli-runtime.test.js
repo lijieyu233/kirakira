@@ -1,0 +1,142 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+
+const {
+  resolveCliExecutable,
+  parseShimTarget,
+  buildCleanEnvironment,
+  stopChildProcess,
+  normalizeProxyUrl,
+} = require('../src/main/acp/acp-cli-runtime');
+const { getProvider } = require('../src/main/acp/providers');
+const { EventEmitter } = require('node:events');
+
+function makeTmpDir(prefix = 'acp-rt-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('traecli.cmd resolves cleanly to real traex.exe outside project', async () => {
+  const binDir = makeTmpDir('acp-trae-bin 空格中文-');
+  const projDir = makeTmpDir('acp-proj-');
+  try {
+    const exe = path.join(binDir, 'traex.exe');
+    const cmd = path.join(binDir, 'traecli.cmd');
+    fs.writeFileSync(exe, 'MZ-fake');
+    fs.writeFileSync(cmd, '@echo off\r\n"%~dp0traex.exe" %*\r\n');
+    const resolved = await resolveCliExecutable({
+      provider: getProvider('trae-cli'),
+      executablePath: cmd,
+      projectRoot: projDir,
+    });
+    const realExe = (fs.realpathSync.native || fs.realpathSync)(exe);
+    assert.equal(resolved.command.toLowerCase(), realExe.toLowerCase());
+    assert.deepEqual([...resolved.baseArgs], []);
+    assert.equal(resolved.source, 'explicit');
+  } finally {
+    fs.rmSync(binDir, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+  }
+});
+
+test('codebuddy.cmd npm wrapper resolves to node.exe + single JS entry without forwarding shim flags', async () => {
+  const binDir = makeTmpDir('acp-cb-bin-');
+  const projDir = makeTmpDir('acp-proj-');
+  try {
+    const pkgDir = path.join(binDir, 'node_modules', '@tencent-ai', 'codebuddy-code');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const entry = path.join(pkgDir, 'cli.js');
+    const fakeNode = path.join(binDir, process.platform === 'win32' ? 'node.exe' : 'node');
+    const cmd = path.join(binDir, 'codebuddy.cmd');
+    fs.writeFileSync(entry, 'console.log("ok")');
+    fs.writeFileSync(fakeNode, 'fake-node');
+    fs.writeFileSync(
+      cmd,
+      '@ECHO off\r\n"%~dp0node.exe" --eval "evil()" -r malicious "%~dp0node_modules\\@tencent-ai\\codebuddy-code\\cli.js" %*\r\n'
+    );
+    const resolved = await resolveCliExecutable({
+      provider: getProvider('workbuddy-cli'),
+      executablePath: cmd,
+      projectRoot: projDir,
+    });
+    const realNode = (fs.realpathSync.native || fs.realpathSync)(fakeNode);
+    const realEntry = (fs.realpathSync.native || fs.realpathSync)(entry);
+    assert.equal(resolved.command.toLowerCase(), realNode.toLowerCase());
+    assert.equal(resolved.baseArgs.length, 1);
+    assert.equal(resolved.baseArgs[0].toLowerCase(), realEntry.toLowerCase());
+  } finally {
+    fs.rmSync(binDir, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+  }
+});
+
+test('rejects executables or shim targets located inside projectRoot', async () => {
+  const projDir = makeTmpDir('acp-proj-inside-');
+  try {
+    const fakeExe = path.join(projDir, 'traex.exe');
+    fs.writeFileSync(fakeExe, 'evil');
+    await assert.rejects(
+      resolveCliExecutable({
+        provider: getProvider('trae-cli'),
+        executablePath: fakeExe,
+        projectRoot: projDir,
+      }),
+      err => err.code === 'ACP_INVALID_PATH'
+    );
+  } finally {
+    fs.rmSync(projDir, { recursive: true, force: true });
+  }
+});
+
+test('buildCleanEnvironment strips NODE_OPTIONS and allows only whitelisted provider vars', () => {
+  const wb = getProvider('workbuddy-cli');
+  const clean = buildCleanEnvironment(
+    {
+      PATH: process.env.PATH,
+      NODE_OPTIONS: '--inspect=9229',
+      RANDOM_SECRET: 'should-not-leak',
+      CODEBUDDY_INTERNET_ENVIRONMENT: 'internal',
+    },
+    { allowedEnvKeys: wb.allowedEnvKeys, extraEnv: wb.buildProviderEnv({ workbuddyEnv: 'invalid-injected' }) }
+  );
+  assert.equal(clean.NODE_OPTIONS, undefined);
+  assert.equal(clean.RANDOM_SECRET, undefined);
+  assert.equal(clean.CODEBUDDY_INTERNET_ENVIRONMENT, 'internal');
+
+  const safeEnv = wb.buildProviderEnv({ workbuddyEnv: 'external' });
+  assert.deepEqual(safeEnv, { CODEBUDDY_INTERNET_ENVIRONMENT: 'external' });
+  const badEnv = wb.buildProviderEnv({ workbuddyEnv: 'evil;rm -rf /' });
+  assert.deepEqual(badEnv, {});
+});
+
+test('parseShimTarget ignores shell metacharacters', () => {
+  const res = parseShimTarget('"%~dp0foo.js&calc.exe" %*', 'C:\\bin', path.win32, 'win32');
+  assert.equal(res, null);
+});
+
+test('normalizeProxyUrl validates format strictly', () => {
+  assert.equal(normalizeProxyUrl('http://127.0.0.1:7890', 'Trae CLI'), 'http://127.0.0.1:7890');
+  assert.equal(normalizeProxyUrl('', 'Trae CLI'), '');
+  assert.throws(() => normalizeProxyUrl('http://user:pass@127.0.0.1:7890', 'Trae CLI'), /代理地址格式无效/);
+  assert.throws(() => normalizeProxyUrl('127.0.0.1:99999', 'Trae CLI'), /代理地址格式无效/);
+});
+
+test('stopChildProcess kills stubborn processes that ignore stdin EOF', async () => {
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.signalCode = null;
+  child.stdin = { end() {} };
+  let killed = false;
+  child.kill = () => {
+    killed = true;
+    child.exitCode = 1;
+    child.emit('exit', 1);
+    child.emit('close', 1);
+  };
+  await stopChildProcess(child, { graceMs: 30, killMs: 120 });
+  assert.equal(killed, true);
+});

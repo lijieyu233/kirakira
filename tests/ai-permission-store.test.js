@@ -11,7 +11,7 @@ function fixture(options){const root=fs.mkdtempSync(path.join(os.tmpdir(),'myide
     assert.equal(initial.config.permWrite, 'confirm');
     assert.equal(initial.config.permRun, 'confirm');
     f.store.updateConfig(config, initial.revision);
-    assert.deepEqual(createStore(f.file).view(f.root).config, { ...config, codexPermission: 'read-only', antigravityPermission: 'ask' });
+    assert.deepEqual(createStore(f.file).view(f.root).config, { ...config, codexPermission: 'read-only', antigravityPermission: 'ask', traePermission: 'ask', workbuddyPermission: 'ask' });
     assert.equal(createStore(f.file).read(1, f.context).run, 'full');
   });
   await test('Codex 档位独立保存，旧配置和渲染缓存不能授予', () => {

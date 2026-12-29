@@ -1,7 +1,8 @@
 const path = require('path'), fs = require('fs');
 const codex = require('../codex/codex-permissions');
 const antigravity = require('../antigravity/antigravity-permissions');
-function createBridge({ ipcMain, WebContentsView, tools, ownerOf, windowFor, policyFile, stopRequest, onAntigravityPermissionChange, onClearSession }) {
+const acpPermissions = require('../acp/acp-permissions');
+function createBridge({ ipcMain, WebContentsView, tools, ownerOf, windowFor, policyFile, stopRequest, onAntigravityPermissionChange, onAcpPermissionChange, onClearSession }) {
   let store, ready; const sessionOwners = new Map();
   const ui = require('./ai-approval-ui').createUI({ ipcMain, WebContentsView, getWindow: windowFor,stopRequest:(owner,context)=>{stopRequest(owner,context);authority.revoke(owner);},
     getAppearance: async owner => {
@@ -57,27 +58,42 @@ function createBridge({ ipcMain, WebContentsView, tools, ownerOf, windowFor, pol
   handle('permissions', (owner, event, root) => { rootOK(root); return { ok: true, ...view(root) }; });
   handle('updatePermissions', async(owner, event, root, config) => {
     rootOK(root);
-    if (!config || Object.keys(config).some(k => !['permWrite', 'permRun', 'allowPaths', 'denyCmds', 'codexPermission', 'antigravityPermission'].includes(k))) throw Error('AI权限选择无效');
+    if (!config || Object.keys(config).some(k => !['permWrite', 'permRun', 'allowPaths', 'denyCmds', 'codexPermission', 'antigravityPermission', 'traePermission', 'workbuddyPermission'].includes(k))) throw Error('AI权限选择无效');
     const before = store.view(root), fields = { ...before.config, ...config };
     const p = require('./ai-tool-authority').policy({ revision: 0, write: fields.permWrite, run: fields.permRun, allowPaths: fields.allowPaths, denyCommands: fields.denyCmds });
     const mode = fields.codexPermission;
     if (!codex.valid(mode)) throw Error('Codex 权限档位无效');
     const agyMode = fields.antigravityPermission;
     if (!antigravity.valid(agyMode)) throw Error('Antigravity 权限档位无效');
-    const after = { permWrite: p.write, permRun: p.run, codexPermission: mode, antigravityPermission: agyMode, allowPaths: p.allowPaths, denyCmds: p.denyCommands };
+    const traeMode = fields.traePermission ?? acpPermissions.defaultMode;
+    if (!acpPermissions.valid(traeMode)) throw Error('Trae CLI 权限档位无效');
+    const wbMode = fields.workbuddyPermission ?? acpPermissions.defaultMode;
+    if (!acpPermissions.valid(wbMode)) throw Error('WorkBuddy CLI 权限档位无效');
+    const after = { permWrite: p.write, permRun: p.run, codexPermission: mode, antigravityPermission: agyMode, traePermission: traeMode, workbuddyPermission: wbMode, allowPaths: p.allowPaths, denyCmds: p.denyCommands };
     const myideChanged = ['permWrite', 'permRun', 'allowPaths', 'denyCmds'].some(key => JSON.stringify(before.config[key]) !== JSON.stringify(after[key]));
     const modeChanged = before.config.codexPermission !== mode;
     const antigravityChanged = before.config.antigravityPermission !== agyMode;
-    if (myideChanged || modeChanged || antigravityChanged) {
+    const traeChanged = before.config.traePermission !== traeMode;
+    const workbuddyChanged = before.config.workbuddyPermission !== wbMode;
+    if (myideChanged || modeChanged || antigravityChanged || traeChanged || workbuddyChanged) {
       const modes = ['read-only', 'workspace-write', 'danger-full-access'];
-      if (myideChanged || modes.indexOf(mode) > modes.indexOf(before.config.codexPermission) || antigravity.rank(agyMode) > antigravity.rank(before.config.antigravityPermission)) {
-        const answer = await ui.open({ type: 'policy', owner, before: before.config, after, myideChanged, modeChanged, antigravityChanged }, new AbortController().signal);
+      if (myideChanged || modes.indexOf(mode) > modes.indexOf(before.config.codexPermission)
+          || antigravity.rank(agyMode) > antigravity.rank(before.config.antigravityPermission)
+          || acpPermissions.rank(traeMode) > acpPermissions.rank(before.config.traePermission)
+          || acpPermissions.rank(wbMode) > acpPermissions.rank(before.config.workbuddyPermission)) {
+        const answer = await ui.open({ type: 'policy', owner, before: before.config, after, myideChanged, modeChanged, antigravityChanged, traeChanged, workbuddyChanged }, new AbortController().signal);
         if (!answer.approved) return { ok: false, error: '用户取消了AI权限变更', errorCode: 'AI_PERMISSION_DENIED', ...view(root) };
       }
       store.updateConfig(after, before.revision, () => ownerOf(event));
       if (myideChanged) authority.revoke(owner);
       if (antigravityChanged) {
         try { await onAntigravityPermissionChange?.(agyMode, before.config.antigravityPermission); } catch {}
+      }
+      if (traeChanged) {
+        try { await onAcpPermissionChange?.('trae-cli', traeMode, before.config.traePermission); } catch {}
+      }
+      if (workbuddyChanged) {
+        try { await onAcpPermissionChange?.('workbuddy-cli', wbMode, before.config.workbuddyPermission); } catch {}
       }
     }
     broadcast(owner, root); return { ok: true, ...view(root) };
@@ -115,9 +131,17 @@ function createBridge({ ipcMain, WebContentsView, tools, ownerOf, windowFor, pol
   return {pending:(owner,root)=>ui.status(windowFor(owner),root), getApprovalViews: win => ui.getApprovalViews(win), getApprovalView: win => ui.getApprovalView(win), initialize, authority, cancel: owner => { authority.revoke(owner); ui.cancelOwner(owner); }, reset: owner => { authority.revoke(owner); ui.cancelOwner(owner); store?.clearSession(owner); sessionOwners.delete(owner); },
     newSession: ensureSession,
     reviewAntigravity: (owner, context, { signal, ...review }) => ui.open({ type: 'antigravity', owner, context, review }, signal || new AbortController().signal),
+    reviewAcp: (owner, context, { engineId, engineLabel, signal, ...review }) => ui.open({ type: 'acp', owner, engineId, engineLabel, context, review }, signal || new AbortController().signal),
     reviewAntigravityCliRules: (owner, before, after) => ui.open({ type: 'antigravity-cli-rules', owner, before, after }, new AbortController().signal),
     codexPermission: () => store.view('').config.codexPermission,
     antigravityPermission: () => store ? store.view('').config.antigravityPermission : antigravity.defaultMode,
+    acpPermission: engineId => {
+      if (!store) return acpPermissions.defaultMode;
+      const cfg = store.view('').config;
+      if (engineId === 'trae-cli') return cfg.traePermission || acpPermissions.defaultMode;
+      if (engineId === 'workbuddy-cli') return cfg.workbuddyPermission || acpPermissions.defaultMode;
+      return acpPermissions.defaultMode;
+    },
     view: root => { try { return store ? store.view(root || '') : null; } catch { return null; } },
     protect: target => { if (store && [path.resolve(store.file), fs.realpathSync(store.file)].some(file => path.relative(file, path.resolve(target)) === '')) throw Object.assign(Error('AI工具不能修改自身授权存储'), { code: 'AI_PERMISSION_DENIED' }); } };
 }

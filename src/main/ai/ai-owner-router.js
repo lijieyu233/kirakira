@@ -1,6 +1,7 @@
 // 原生引擎各有项目/会话账本；共享窗口不能让普通助手或另一个原生引擎继承授权。
 const {validate}=require('./ai-runs');
-const nativeEngines=new Set(['dsh','dsh-cli','codex','codex-cli','antigravity']);
+const nativeEngines=new Set(['dsh','dsh-cli','codex','codex-cli','antigravity','trae-cli','workbuddy-cli']);
+const isNativeEngine=eng=>nativeEngines.has(eng);
 const sessionScopedEngines=new Set([...nativeEngines,'standard-runtime']);
 function engineOf(engine){
   if(engine===undefined||engine==='standard')return 'standard';
@@ -31,4 +32,4 @@ function createRouter(){
   return {register,owner,engine:(host,context)=>requests.get(JSON.stringify([host,context?.requestId]))?.engine,host:owner=>hosts.get(owner)??owner,
     reset(host){const owners=[...hosts].filter(([,value])=>value===host).map(([owner])=>owner);for(const owner of owners)hosts.delete(owner);for(const key of requests.keys())if(JSON.parse(key)[0]===host)requests.delete(key);return [...new Set([host,...owners])];}};
 }
-module.exports={createRouter};
+module.exports={createRouter,nativeEngines,isNativeEngine};

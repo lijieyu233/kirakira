@@ -43,7 +43,7 @@ function createUI({ ipcMain, WebContentsView, getWindow, getAppearance = async (
         const availW = hasPanel ? Math.min(width - 16, Math.max(240, regionW - 24)) : width - 16;
         const w = Math.max(1, Math.min(width, Math.max(1, availW), desiredW));
         const maxH = Math.max(1, Math.min(560, hasPanel ? regionH - 28 : height - 24, height - 16));
-        const defaultH = isCompact ? Math.min(180, maxH) : Math.min(data.type === 'antigravity' ? 240 : 420, maxH);
+        const defaultH = isCompact ? Math.min(180, maxH) : Math.min((data.type === 'antigravity' || data.type === 'acp') ? 240 : 420, maxH);
         const h = Math.max(1, Math.min(maxH, contentHeight > 0 ? contentHeight : defaultH));
         const rawX = Math.round(regionX + (regionW - w) / 2);
         const rawY = Math.round(regionY + (regionH - h) / 2);

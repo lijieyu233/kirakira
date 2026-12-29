@@ -35,8 +35,8 @@ const Settings = (() => {
     { cat: 'font', title: '窗口背景图与渐变', kw: '背景 壁纸 渐变 wallpaper bg', fold: 'set-bg-fold' },
     { cat: 'editor', title: '预览标签', kw: '编辑器 tab 预览 preview' },
     { cat: 'editor', title: 'Markdown 粘贴图片', kw: 'markdown 图片 paste cos 腾讯云 assets 目录' },
-    { cat: 'ai', title: '执行引擎', kw: 'ai engine harness dsh codex antigravity 普通助手 standard api base url key 模型' },
-    { cat: 'ai', sub: 'engines', title: '引擎与快捷栏', kw: '快捷栏 顶栏 引擎 显示 启动器 路径 代理 proxy agy codex dsh' },
+    { cat: 'ai', title: '执行引擎', kw: 'ai engine harness dsh codex antigravity trae traecli workbuddy codebuddy 普通助手 standard api base url key 模型' },
+    { cat: 'ai', sub: 'engines', title: '引擎与快捷栏', kw: '快捷栏 顶栏 引擎 显示 启动器 路径 代理 proxy agy codex dsh trae traecli workbuddy codebuddy' },
     { cat: 'ai', title: '访问权限', kw: '权限 permission ask auto full 确认 自动 完全' },
     { cat: 'ai', title: '自动附带当前文件 / 附加项目规范', kw: '上下文 context rules 规范 规则' },
     { cat: 'ai', sub: 'toolkits', title: '扩展工具', kw: '工具 toolkit 浏览器 git 数据库 ssh 学习 阅读器' },
@@ -61,6 +61,8 @@ const Settings = (() => {
     { id: 'codex-cli', name: 'Codex（CLI）', badge: 'CLI', desc: '独立后台常驻 Codex CLI 运行任务' },
     { id: 'antigravity', name: 'Antigravity（CLI）', badge: 'CLI', desc: '连接本机 Antigravity CLI，支持双向原生会话' },
     { id: 'antigravity-desktop', name: 'Antigravity（桌面端）', badge: '跟看', desc: '实时跟看本地桌面端会话记录与产物，无需配置启动器' },
+    { id: 'trae-cli', name: 'Trae（CLI）', badge: 'CLI', desc: '连接本机 Trae CLI，支持双向原生会话' },
+    { id: 'workbuddy-cli', name: 'WorkBuddy（CLI）', badge: 'CLI', desc: '连接本机 WorkBuddy Code CLI，支持双向原生会话' },
   ];
 
   function flashSaved(msg = '已保存') {
@@ -2243,7 +2245,7 @@ const Settings = (() => {
     const epoch = renderEpoch;
     const aiAlive = () => isCurrentEpoch(hostBox, epoch, 'ai');
     let modelsReqSeq = 0, testReqSeq = 0, metaReqSeq = 0, agyReqSeq = 0, codexReqSeq = 0, dshReqSeq = 0;
-    const probeState = { standard: null, dsh: null, 'dsh-cli': null, codex: null, 'codex-cli': null, antigravity: null, 'antigravity-desktop': null };
+    const probeState = { standard: null, dsh: null, 'dsh-cli': null, codex: null, 'codex-cli': null, antigravity: null, 'antigravity-desktop': null, 'trae-cli': null, 'workbuddy-cli': null };
     setBreadcrumb();
     document.getElementById('set-title').textContent = 'AI 助手';
     setSub('');
@@ -2289,7 +2291,7 @@ const Settings = (() => {
     if (initModelVal && cfg.reasoningEffort && !modelSettings[initModelVal]?.reasoningEffort) {
       modelSettings[initModelVal] = { ...(modelSettings[initModelVal] || {}), reasoningEffort: String(cfg.reasoningEffort).trim().toLowerCase() };
     }
-    const initEngine = ['dsh', 'dsh-cli', 'codex', 'codex-cli', 'antigravity', 'antigravity-desktop'].includes(cfg.engine) ? cfg.engine : 'standard';
+    const initEngine = ['dsh', 'dsh-cli', 'codex', 'codex-cli', 'antigravity', 'antigravity-desktop', 'trae-cli', 'workbuddy-cli'].includes(cfg.engine) ? cfg.engine : 'standard';
     const initMeta = AI_ENGINES.find(e => e.id === initEngine) || AI_ENGINES[0];
 
     list.innerHTML = `
@@ -2508,6 +2510,69 @@ const Settings = (() => {
                 <div class="set-field" style="margin:0">
                   <label class="m-label" for="ai-cfg-antigravity-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
                   <input id="ai-cfg-antigravity-proxy" type="text" value="${esc(cfg.antigravityProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
+                </div>
+              </div>
+            </details>
+
+            <details class="set-fold" id="ai-cfg-trae-wrap" ${(cfg.traePath || cfg.traeProxy) ? 'open' : ''}>
+              <summary>${CHEV_SVG} <span>Trae CLI</span> <span class="set-fold-meta" id="ai-trae-fold-meta">${cfg.traeProxy ? esc(cfg.traeProxy) : (cfg.traePath ? '已自定义' : '自动查找')}</span></summary>
+              <div class="set-fold-body">
+                <div class="set-inline-status" style="margin-bottom:10px">
+                  <span class="set-dot muted" id="ai-trae-dot"></span>
+                  <span id="ai-trae-status" role="status">连接本机 Trae CLI</span>
+                  <div class="set-item-ctrl" style="margin-left:auto">
+                    <button type="button" id="ai-trae-copy-install" class="tb-btn set-ghost-btn set-btn-sm hidden">复制安装命令</button>
+                    <button type="button" id="ai-trae-login" class="tb-btn set-btn-sm hidden">终端登录</button>
+                    <button type="button" id="ai-trae-sandbox" class="tb-btn set-btn-sm hidden">初始化沙箱</button>
+                    <button type="button" id="ai-trae-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
+                  </div>
+                </div>
+                <div class="set-field">
+                  <label class="m-label" for="ai-cfg-trae">Trae CLI 启动器 <span class="set-field-hint">留空自动查找 traex.exe</span></label>
+                  <div class="set-input-row">
+                    <input id="ai-cfg-trae" type="text" value="${esc(cfg.traePath || '')}" placeholder="traex.exe / traecli.cmd 绝对路径" spellcheck="false">
+                    <button type="button" id="ai-trae-pick" class="tb-btn">浏览…</button>
+                  </div>
+                </div>
+                <div class="set-field" style="margin:0">
+                  <label class="m-label" for="ai-cfg-trae-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
+                  <input id="ai-cfg-trae-proxy" type="text" value="${esc(cfg.traeProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
+                </div>
+              </div>
+            </details>
+
+            <details class="set-fold" id="ai-cfg-workbuddy-wrap" ${(cfg.workbuddyPath || cfg.workbuddyProxy || cfg.workbuddyEnv) ? 'open' : ''}>
+              <summary>${CHEV_SVG} <span>WorkBuddy CLI</span> <span class="set-fold-meta" id="ai-workbuddy-fold-meta">${cfg.workbuddyEnv ? esc(({ internal: '国内站', external: '国际站', iOA: 'iOA', selfhosted: '企业版' })[cfg.workbuddyEnv] || cfg.workbuddyEnv) : (cfg.workbuddyProxy ? esc(cfg.workbuddyProxy) : (cfg.workbuddyPath ? '已自定义' : '自动查找'))}</span></summary>
+              <div class="set-fold-body">
+                <div class="set-inline-status" style="margin-bottom:10px">
+                  <span class="set-dot muted" id="ai-workbuddy-dot"></span>
+                  <span id="ai-workbuddy-status" role="status">连接本机 WorkBuddy Code CLI</span>
+                  <div class="set-item-ctrl" style="margin-left:auto">
+                    <button type="button" id="ai-workbuddy-copy-install" class="tb-btn set-ghost-btn set-btn-sm hidden">复制安装命令</button>
+                    <button type="button" id="ai-workbuddy-login" class="tb-btn set-btn-sm hidden">终端登录</button>
+                    <button type="button" id="ai-workbuddy-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
+                  </div>
+                </div>
+                <div class="set-field">
+                  <label class="m-label" for="ai-cfg-workbuddy">CodeBuddy 启动器 <span class="set-field-hint">留空自动查找 codebuddy.exe</span></label>
+                  <div class="set-input-row">
+                    <input id="ai-cfg-workbuddy" type="text" value="${esc(cfg.workbuddyPath || '')}" placeholder="codebuddy.exe / codebuddy.cmd 绝对路径" spellcheck="false">
+                    <button type="button" id="ai-workbuddy-pick" class="tb-btn">浏览…</button>
+                  </div>
+                </div>
+                <div class="set-field">
+                  <label class="m-label" for="ai-cfg-workbuddy-env">站点环境</label>
+                  <select id="ai-cfg-workbuddy-env" class="set-select-compact">
+                    <option value="">自动</option>
+                    <option value="internal"${cfg.workbuddyEnv === 'internal' ? ' selected' : ''}>国内站</option>
+                    <option value="external"${cfg.workbuddyEnv === 'external' ? ' selected' : ''}>国际站</option>
+                    <option value="selfhosted"${cfg.workbuddyEnv === 'selfhosted' ? ' selected' : ''}>企业版</option>
+                    <option value="iOA"${cfg.workbuddyEnv === 'iOA' ? ' selected' : ''}>iOA</option>
+                  </select>
+                </div>
+                <div class="set-field" style="margin:0">
+                  <label class="m-label" for="ai-cfg-workbuddy-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
+                  <input id="ai-cfg-workbuddy-proxy" type="text" value="${esc(cfg.workbuddyProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
                 </div>
               </div>
             </details>
@@ -2754,9 +2819,9 @@ const Settings = (() => {
     })();
 
     const SETTINGS_PERM_PRESETS = {
-      ask: { permWrite: 'confirm', permRun: 'confirm', codexPermission: 'read-only', antigravityPermission: 'ask' },
-      auto: { permWrite: 'auto', permRun: 'auto', codexPermission: 'workspace-write', antigravityPermission: 'workspace-auto' },
-      full: { permWrite: 'full', permRun: 'full', codexPermission: 'danger-full-access', antigravityPermission: 'full-access' },
+      ask: { permWrite: 'confirm', permRun: 'confirm', codexPermission: 'read-only', antigravityPermission: 'ask', traePermission: 'ask', workbuddyPermission: 'ask' },
+      auto: { permWrite: 'auto', permRun: 'auto', codexPermission: 'workspace-write', antigravityPermission: 'workspace-auto', traePermission: 'workspace-auto', workbuddyPermission: 'workspace-auto' },
+      full: { permWrite: 'full', permRun: 'full', codexPermission: 'danger-full-access', antigravityPermission: 'full-access', traePermission: 'full-access', workbuddyPermission: 'full-access' },
     };
     const permTierForEngine = (eng) => {
       if (eng === 'codex' || eng === 'codex-cli') {
@@ -2767,6 +2832,12 @@ const Settings = (() => {
       if (eng === 'antigravity') {
         if (cfg.antigravityPermission === 'full-access') return 'full';
         if (cfg.antigravityPermission === 'workspace-auto') return 'auto';
+        return 'ask';
+      }
+      if (eng === 'trae-cli' || eng === 'workbuddy-cli') {
+        const key = eng === 'trae-cli' ? 'traePermission' : 'workbuddyPermission';
+        if (cfg[key] === 'full-access') return 'full';
+        if (cfg[key] === 'workspace-auto') return 'auto';
         return 'ask';
       }
       const pw = cfg.permWrite || 'confirm';
@@ -2836,6 +2907,11 @@ const Settings = (() => {
     const captureTextState = () => ({
       antigravityPath: document.getElementById('ai-cfg-antigravity')?.value.trim() || '',
       antigravityProxy: document.getElementById('ai-cfg-antigravity-proxy')?.value.trim() || '',
+      traePath: document.getElementById('ai-cfg-trae')?.value.trim() || '',
+      traeProxy: document.getElementById('ai-cfg-trae-proxy')?.value.trim() || '',
+      workbuddyPath: document.getElementById('ai-cfg-workbuddy')?.value.trim() || '',
+      workbuddyProxy: document.getElementById('ai-cfg-workbuddy-proxy')?.value.trim() || '',
+      workbuddyEnv: document.getElementById('ai-cfg-workbuddy-env')?.value || '',
       dshPath: document.getElementById('ai-cfg-dsh')?.value.trim() || '',
       codexPath: document.getElementById('ai-cfg-codex')?.value.trim() || '',
       codexDesktopPath: document.getElementById('ai-cfg-codex-desktop')?.value.trim() || '',
@@ -2885,7 +2961,8 @@ const Settings = (() => {
       document.getElementById('ai-jump-dsh')?.classList.toggle('hidden', !(v === 'dsh' || v === 'dsh-cli'));
       document.getElementById('ai-cfg-general-group')?.classList.toggle('hidden', v === 'antigravity-desktop');
       document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
-      document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', v === 'antigravity' || v === 'antigravity-desktop');
+      document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', ['antigravity', 'antigravity-desktop', 'trae-cli', 'workbuddy-cli'].includes(v));
+      document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', ['antigravity-desktop', 'trae-cli', 'workbuddy-cli'].includes(v));
       document.getElementById('ai-cfg-perms-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
       syncPermDropdownForEngine(v, permUnifiedSel?.value === permBaselineTier);
       syncHeroBadge();
@@ -3009,6 +3086,89 @@ const Settings = (() => {
     };
     document.getElementById('ai-antigravity-detect').onclick = () => checkAntigravity();
     document.getElementById('ai-antigravity-connect').onclick = () => checkAntigravity(true);
+    const bindAcpEngineCard = (engineId, prefix, { envId = '', sandboxBtnId = '' } = {}) => {
+      const pathEl = document.getElementById('ai-cfg-' + prefix);
+      const proxyEl = document.getElementById('ai-cfg-' + prefix + '-proxy');
+      const envEl = envId ? document.getElementById(envId) : null;
+      const dot = document.getElementById('ai-' + prefix + '-dot');
+      const statusEl = document.getElementById('ai-' + prefix + '-status');
+      const copyBtn = document.getElementById('ai-' + prefix + '-copy-install');
+      const loginBtn = document.getElementById('ai-' + prefix + '-login');
+      const sandboxBtn = sandboxBtnId ? document.getElementById(sandboxBtnId) : null;
+      const detectBtn = document.getElementById('ai-' + prefix + '-detect');
+      const pickBtn = document.getElementById('ai-' + prefix + '-pick');
+      const foldMeta = document.getElementById('ai-' + prefix + '-fold-meta');
+      const updateMeta = () => {
+        if (!foldMeta) return;
+        const envLabels = { internal: '国内站', external: '国际站', iOA: 'iOA', selfhosted: '企业版' };
+        const ev = envEl?.value || '';
+        const pv = proxyEl?.value.trim() || '';
+        const fp = pathEl?.value.trim() || '';
+        foldMeta.textContent = ev ? (envLabels[ev] || ev) : (pv || (fp ? '已自定义' : '自动查找'));
+      };
+      pathEl?.addEventListener('input', () => { updateMeta(); syncDirty(); });
+      proxyEl?.addEventListener('input', () => { updateMeta(); syncDirty(); });
+      envEl?.addEventListener('change', () => { updateMeta(); syncDirty(); });
+      pickBtn?.addEventListener('click', async () => {
+        const file = await window.myIDE.fs.pickFile('选择 CLI 启动器', [{ name: '可执行文件', extensions: ['exe', 'cmd', 'ps1'] }]);
+        if (!aiAlive()) return;
+        if (file && pathEl) { pathEl.value = file; updateMeta(); syncDirty(); }
+      });
+      const currentCfg = () => ({
+        ...AiPanel.getConfig(),
+        engine: engineId,
+        ...(engineId === 'trae-cli'
+          ? { traePath: pathEl?.value.trim() || '', traeProxy: proxyEl?.value.trim() || '' }
+          : { workbuddyPath: pathEl?.value.trim() || '', workbuddyProxy: proxyEl?.value.trim() || '', workbuddyEnv: envEl?.value || '' }),
+      });
+      let lastInstallCmd = '';
+      copyBtn?.addEventListener('click', async () => {
+        if (!lastInstallCmd) return;
+        try {
+          await navigator.clipboard.writeText(lastInstallCmd);
+          const orig = copyBtn.textContent;
+          copyBtn.textContent = '已复制';
+          setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = orig; }, 1600);
+        } catch {}
+      });
+      loginBtn?.addEventListener('click', () => {
+        void window.myIDE?.ai?.acp?.terminalAction?.(engineId, 'login', currentCfg()).catch(err => MI.toast(err?.message || '无法打开终端', 'err'));
+      });
+      sandboxBtn?.addEventListener('click', () => {
+        void window.myIDE?.ai?.acp?.terminalAction?.(engineId, 'sandbox-setup', currentCfg()).catch(err => MI.toast(err?.message || '无法打开终端', 'err'));
+      });
+      detectBtn?.addEventListener('click', async () => {
+        if (detectBtn.disabled || !window.myIDE?.ai?.acp?.status) return;
+        detectBtn.disabled = true;
+        setDotTone(dot, 'warn');
+        if (statusEl) statusEl.textContent = '正在检查本机安装…';
+        try {
+          const res = await window.myIDE.ai.acp.status(engineId, currentCfg());
+          if (!aiAlive()) return;
+          lastInstallCmd = res?.installCommand || '';
+          copyBtn?.classList.toggle('hidden', res?.state !== 'not_installed');
+          loginBtn?.classList.toggle('hidden', res?.state !== 'auth_required');
+          sandboxBtn?.classList.toggle('hidden', res?.state !== 'sandbox_setup_required');
+          if (res?.ok) {
+            setDotTone(dot, 'ok');
+            if (statusEl) statusEl.textContent = '已就绪 · v' + (res.version || '');
+            probeState[engineId] = 'ok';
+          } else {
+            setDotTone(dot, res?.state === 'auth_required' || res?.state === 'sandbox_setup_required' ? 'warn' : 'err');
+            if (statusEl) statusEl.textContent = res?.error || '未就绪';
+            probeState[engineId] = 'err';
+          }
+        } catch (err) {
+          if (!aiAlive()) return;
+          setDotTone(dot, 'err');
+          if (statusEl) statusEl.textContent = err?.message || '检查失败';
+        } finally {
+          detectBtn.disabled = false;
+        }
+      });
+    };
+    bindAcpEngineCard('trae-cli', 'trae', { sandboxBtnId: 'ai-trae-sandbox' });
+    bindAcpEngineCard('workbuddy-cli', 'workbuddy', { envId: 'ai-cfg-workbuddy-env' });
     document.getElementById('ai-codex-pick').onclick = async () => {
       const file = await window.myIDE.fs.pickFile('选择 Codex 启动器', [{ name: 'Codex 启动器', extensions: ['cmd', 'exe', 'ps1'] }]);
       if (!aiAlive()) return;
@@ -4176,6 +4336,11 @@ const Settings = (() => {
       if (!savedTextState) return;
       document.getElementById('ai-cfg-antigravity').value = savedTextState.antigravityPath;
       document.getElementById('ai-cfg-antigravity-proxy').value = savedTextState.antigravityProxy;
+      const traePathEl = document.getElementById('ai-cfg-trae'); if (traePathEl) traePathEl.value = savedTextState.traePath;
+      const traeProxyEl = document.getElementById('ai-cfg-trae-proxy'); if (traeProxyEl) traeProxyEl.value = savedTextState.traeProxy;
+      const wbPathEl = document.getElementById('ai-cfg-workbuddy'); if (wbPathEl) wbPathEl.value = savedTextState.workbuddyPath;
+      const wbProxyEl = document.getElementById('ai-cfg-workbuddy-proxy'); if (wbProxyEl) wbProxyEl.value = savedTextState.workbuddyProxy;
+      const wbEnvEl = document.getElementById('ai-cfg-workbuddy-env'); if (wbEnvEl) wbEnvEl.value = savedTextState.workbuddyEnv;
       document.getElementById('ai-cfg-dsh').value = savedTextState.dshPath;
       document.getElementById('ai-cfg-codex').value = savedTextState.codexPath;
       document.getElementById('ai-cfg-codex-desktop').value = savedTextState.codexDesktopPath;
@@ -4226,11 +4391,27 @@ const Settings = (() => {
         if (typedModel && !finalModels.includes(typedModel)) finalModels.push(typedModel);
         const finalDefaultModel = typedModel || finalModels[0] || '';
         const defaultEffort = modelSettings[finalDefaultModel]?.reasoningEffort || '';
+        const traeProxyVal = document.getElementById('ai-cfg-trae-proxy')?.value.trim() || '';
+        const wbProxyVal = document.getElementById('ai-cfg-workbuddy-proxy')?.value.trim() || '';
+        const proxyRe = /^(?:(https?|socks5h?):\/\/)?([a-z0-9.-]+|\[[0-9a-f:.]+\]):(\d{1,5})$/i;
+        for (const [label, pv] of [['Trae CLI', traeProxyVal], ['WorkBuddy CLI', wbProxyVal]]) {
+          if (!pv) continue;
+          const m = proxyRe.exec(pv);
+          const port = m ? Number(m[3]) : NaN;
+          if (!m || !Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new Error(`${label} 代理地址格式无效，例如 http://127.0.0.1:10808`);
+          }
+        }
         const payload = {
           engine: engineSel.value,
           antigravityPath: document.getElementById('ai-cfg-antigravity').value.trim(),
           antigravityProxy: document.getElementById('ai-cfg-antigravity-proxy').value.trim(),
           antigravityProjectMcpEnabled: document.getElementById('ai-cfg-antigravity-project-mcp').checked,
+          traePath: document.getElementById('ai-cfg-trae')?.value.trim() || '',
+          traeProxy: traeProxyVal,
+          workbuddyPath: document.getElementById('ai-cfg-workbuddy')?.value.trim() || '',
+          workbuddyProxy: wbProxyVal,
+          workbuddyEnv: document.getElementById('ai-cfg-workbuddy-env')?.value || '',
           dshPath: document.getElementById('ai-cfg-dsh').value.trim(),
           codexPath: document.getElementById('ai-cfg-codex').value.trim(),
           codexDesktopPath: document.getElementById('ai-cfg-codex-desktop').value.trim(),

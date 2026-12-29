@@ -45,9 +45,17 @@
       }
     }
     $('stop').hidden=data.type!=='operation';
-    $('target').textContent = data.type === 'policy' ? 'AI 访问权限' : data.type === 'antigravity-cli-rules' ? (data.before?.path || '~/.gemini/antigravity-cli/settings.json') : data.type === 'session' ? data.root : data.type === 'antigravity' ? data.context.rootId : data.effect.target;
+    $('target').textContent = data.type === 'policy' ? 'AI 访问权限' : data.type === 'antigravity-cli-rules' ? (data.before?.path || '~/.gemini/antigravity-cli/settings.json') : data.type === 'session' ? data.root : (data.type === 'antigravity' || data.type === 'acp') ? data.context.rootId : data.effect.target;
     $('note').classList.toggle('danger', data.danger === true);
-    if (data.type === 'antigravity') {
+    if (data.type === 'acp') {
+      const label = data.engineLabel || 'AI CLI';
+      $('title').textContent = `${label} 请求确认`;
+      $('accept').textContent = '仅允许本次';
+      $('accept').hidden = !data.review?.canAllow;
+      $('note').textContent = data.review?.canAllow ? '批准仅作用于上方项目的当前会话。' : '请求缺少可完整核对的操作详情。';
+      line(data.review?.title || '工具操作');
+      for (const detail of data.review?.details || []) line(detail);
+    } else if (data.type === 'antigravity') {
       $('title').textContent = 'Antigravity 请求确认';
       $('accept').textContent = '仅允许本次';
       $('accept').hidden = !data.review.canAllow;
@@ -81,6 +89,23 @@
           $('note').textContent = data.modeChanged ? $('note').textContent + '\n' + agyNote : agyNote;
         }
       }
+      const acpChanges = [
+        [data.traeChanged, 'traePermission', 'Trae CLI', '--yolo'],
+        [data.workbuddyChanged, 'workbuddyPermission', 'WorkBuddy CLI', '--permission-mode bypassPermissions'],
+      ];
+      for (const [changed, key, engineLabel, fullFlag] of acpChanges) {
+        if (!changed) continue;
+        const labels = { ask: '按操作确认', 'workspace-auto': '工作区自动', 'full-access': '完全权限' };
+        line(`${engineLabel} 权限：` + (labels[data.before[key]] || data.before[key] || '按操作确认') + ' → ' + (labels[data.after[key]] || data.after[key]));
+        if (data.after[key] === 'full-access') {
+          $('note').classList.add('danger');
+          const acpNote = `${engineLabel} 将以 ${fullFlag} 启动，所有工具与命令无需确认自动执行。`;
+          $('note').textContent = $('note').textContent ? $('note').textContent + '\n' + acpNote : acpNote;
+        } else if (data.after[key] === 'workspace-auto') {
+          const acpNote = `${engineLabel} 将自动放行工作区内文件编辑；终端命令及项目外操作仍受确认保护。`;
+          $('note').textContent = $('note').textContent ? $('note').textContent + '\n' + acpNote : acpNote;
+        }
+      }
       if (data.myideChanged !== false) {
         const names = { confirm: '每次确认', auto: '自动', full: '完全权限', deny: '禁止' };
         for (const [key, label] of [['permWrite', '改文件'], ['permRun', '执行命令']]) line(label + '：' + names[data.before[key]] + ' → ' + names[data.after[key]]);
@@ -89,7 +114,7 @@
           const operations = [fullWrite && '清空文件', fullRun && '执行危险命令'].filter(Boolean).join('、');
           $('note').classList.add('danger');
           const note = 'KiraKira 工具权限适用于所有项目。' + operations + '也将免确认。';
-          $('note').textContent = (data.modeChanged || data.antigravityChanged) ? $('note').textContent + '\n' + note : note;
+          $('note').textContent = (data.modeChanged || data.antigravityChanged || data.traeChanged || data.workbuddyChanged) ? $('note').textContent + '\n' + note : note;
         }
         line('写入路径白名单：\n' + (data.after.allowPaths.join('\n') || '无'));
         line('需确认的命令前缀' + (fullRun ? '（当前档位停用）' : '') + '：\n' + (data.after.denyCmds.join('\n') || '无'));

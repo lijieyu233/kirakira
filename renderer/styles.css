@@ -11306,7 +11306,7 @@ body[class*="style-"] #ai-send {
 .ai-engine-opt-list,
 .ai-engine-cfg-list {
   display: flex; flex-direction: column; gap: 1px;
-  max-height: none; overflow: visible;
+  max-height: min(360px, calc(100vh - 180px)); overflow-y: auto;
 }
 .ai-engine-opt,
 .ai-engine-cfg-item {
@@ -11319,6 +11319,14 @@ body[class*="style-"] #ai-send {
 .ai-engine-opt:hover,
 .ai-engine-cfg-item:hover:not(.is-locked) {
   background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+#ai-attach[aria-disabled="true"] {
+  opacity: .42;
+  cursor: not-allowed;
+}
+#ai-attach[aria-disabled="true"]:hover {
+  background: transparent;
+  color: var(--text-dim);
 }
 .ai-engine-opt.is-active {
   background: color-mix(in srgb, var(--accent) 13%, transparent);

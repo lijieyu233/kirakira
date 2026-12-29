@@ -89,7 +89,7 @@ function createFixture(storage = {}) {
       const pop = doc.querySelector('.ai-engine-pop');
       assert(pop, '点击下拉触发器应打开自定义弹出层');
       assert.equal(pop.dataset.view, 'pick');
-      assert.equal(pop.querySelectorAll('.ai-engine-opt').length, 7);
+      assert.equal(pop.querySelectorAll('.ai-engine-opt').length, 9);
       assert.equal(pop.querySelectorAll('.ai-engine-opt-desc').length, 0, '模式弹层不应包含冗余副标题描述');
       assert.equal(pop.querySelectorAll('.ai-engine-opt-badge').length, 0, '模式弹层不应包含冗余徽标');
       assert.equal(pop.querySelectorAll('.ai-engine-mode-hint').length, 0, '模式弹层不应包含底部说明横幅');
@@ -116,8 +116,8 @@ function createFixture(storage = {}) {
       assert.equal(pop.querySelectorAll('.ai-engine-opt-desc').length, 0);
       assert.equal(pop.querySelectorAll('.ai-engine-opt-badge').length, 0);
       assert.equal(pop.querySelectorAll('.ai-engine-mode-hint').length, 0);
-      // 取消勾选 standard / dsh / dsh-cli / codex-cli / antigravity-desktop，仅留 codex + antigravity
-      for (const id of ['standard', 'dsh', 'dsh-cli', 'codex-cli', 'antigravity-desktop']) {
+      // 取消勾选 standard / dsh / dsh-cli / codex-cli / antigravity-desktop / trae-cli / workbuddy-cli，仅留 codex + antigravity
+      for (const id of ['standard', 'dsh', 'dsh-cli', 'codex-cli', 'antigravity-desktop', 'trae-cli', 'workbuddy-cli']) {
         pop.querySelector(`.ai-engine-cfg-item[data-toggle-engine="${id}"]`).click();
       }
       await tick();
@@ -190,10 +190,10 @@ function createFixture(storage = {}) {
       assert.equal(sw.dataset.mode, 'segmented');
       assert(sw.querySelector('.ai-engine-seg-btn[data-engine="dsh"].is-active.is-temp'));
 
-      // 全选恢复全部 7 个并回到下拉模式
+      // 全选恢复全部 9 个并回到下拉模式
       pop.querySelector('#ai-engine-select-all').click();
       await tick();
-      assert.equal(w.AiPanel.getVisibleEngines().length, 7);
+      assert.equal(w.AiPanel.getVisibleEngines().length, 9);
       assert.equal(sw.dataset.mode, 'dropdown');
       console.log('  ok 至少保留 1 项守卫、单引擎精简模式、临时激活项与全选恢复通过');
     } finally { w.close(); }
@@ -205,12 +205,12 @@ function createFixture(storage = {}) {
     try {
       w.Settings.open('ai');
       const chips = doc.querySelectorAll('#ai-cfg-visible-chips .set-eng-vis-chip');
-      assert.equal(chips.length, 7);
-      for (const id of ['standard', 'dsh', 'dsh-cli', 'codex-cli', 'antigravity-desktop']) {
+      assert.equal(chips.length, 9);
+      for (const id of ['standard', 'dsh', 'dsh-cli', 'codex-cli', 'antigravity-desktop', 'trae-cli', 'workbuddy-cli']) {
         doc.querySelector(`#ai-cfg-visible-chips .set-eng-vis-chip[data-vis-eng="${id}"]`).click();
       }
       assert.deepEqual([...w.AiPanel.getVisibleEngines()], ['codex', 'antigravity']);
-      assert.match(doc.getElementById('ai-cfg-visible-meta').textContent, /已显示 2\/7 · 快捷分段切换/);
+      assert.match(doc.getElementById('ai-cfg-visible-meta').textContent, /已显示 2\/9 · 快捷分段切换/);
       assert.equal(doc.getElementById('ai-engine-switcher').dataset.mode, 'segmented');
       assert(browserSource.includes('.ai-engine-pop:not([hidden]):not(.hidden)'), 'browser.js 必须登记 .ai-engine-pop 几何遮挡保护');
       console.log('  ok 设置页显示项配置双向同步与浏览器浮层保护登记通过');

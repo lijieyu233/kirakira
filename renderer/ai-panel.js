@@ -186,7 +186,7 @@ const AiPanel = (() => {
     if (isDsh(engine)) {
       return !item.hostId && !item.localOnly && !hasMsgs && !hasLiveMsgs;
     }
-    if (engine === 'antigravity') {
+    if (engine === 'antigravity' || isAcpCli(engine)) {
       return !item.nativeSessionId && !hasMsgs && !hasLiveMsgs;
     }
     if (isAgyDesktop(engine)) {
@@ -263,7 +263,7 @@ const AiPanel = (() => {
   function canPinHistoryPopItem(item) {
     if (!item || item.unknownRoot || item.archived) return false;
     const engine = getConfig().engine;
-    return isStandardEngine(engine) || engine === 'antigravity' || (isDsh(engine) && !!item.hostId && !item.localOnly);
+    return isStandardEngine(engine) || engine === 'antigravity' || isAcpCli(engine) || (isDsh(engine) && !!item.hostId && !item.localOnly);
   }
 
   function canForkHistoryPopItem(item) {
@@ -277,7 +277,7 @@ const AiPanel = (() => {
   function canArchiveHistoryPopItem(item) {
     if (!item || item.unknownRoot) return false;
     const engine = getConfig().engine;
-    if (isStandardEngine(engine) || item.codexThreadId || engine === 'antigravity') return true;
+    if (isStandardEngine(engine) || item.codexThreadId || engine === 'antigravity' || isAcpCli(engine)) return true;
     return isDsh(engine) && !!item.hostId && !item.localOnly;
   }
 
@@ -457,6 +457,12 @@ const AiPanel = (() => {
         const targetKey = (targetRoot && pathKey(targetRoot) !== pathKey(curRoot)) ? (LS_SESS + ':' + targetRoot + ':antigravity') : sessKey();
         const all = loadSessions(targetKey), old = all.find(x => x.id === item.id);
         saveSessions([{ ...item, ...old, pinned: !isPinned, msgs: old?.msgs || [] }, ...all.filter(x => x.id !== item.id)], targetKey);
+      } else if (isAcpCli(engine)) {
+        const targetRoot = normalizeConversationRoot(item.rootDir || item.cwd || '');
+        const curRoot = normalizeConversationRoot(workspaceRoot());
+        const targetKey = (targetRoot && pathKey(targetRoot) !== pathKey(curRoot)) ? (LS_SESS + ':' + targetRoot + ':' + engine) : sessKey();
+        const all = loadSessions(targetKey), old = all.find(x => x.id === item.id);
+        saveSessions([{ ...item, ...old, pinned: !isPinned, msgs: old?.msgs || [] }, ...all.filter(x => x.id !== item.id)], targetKey);
       }
       if (!skipRender) refreshHistInPlace();
       return;
@@ -488,12 +494,31 @@ const AiPanel = (() => {
       } else if (engine === 'antigravity') {
         const metaRes = await persistAntigravityHistoryMeta(item, { archived: !isArchived });
         if (!metaRes.ok) return;
+      } else if (isAcpCli(engine)) {
+        const targetRoot = item.rootDir || item.cwd || sessionRoot();
+        const res = await acpCall(engine, 'archive', getConfig(), { rootId: targetRoot, sessionId: item.id, nativeSessionId: item.nativeSessionId }, !isArchived).catch(e => ({ ok: false, error: e.message }));
+        if (!res?.ok) { MI.toast(res?.error || '归档失败', 'err'); return; }
+        await refreshAcpCatalog({ background: true });
       }
       historyPopSelected.delete(historyRowKey(item.id, item.rootDir || item.cwd || ''));
       if (!skipRender) refreshHistInPlace();
       return;
     }
     if (act === 'del') {
+      if (isAcpCli(engine)) {
+        if (item.running) { MI.toast('运行中的会话暂不可删除', 'err'); return; }
+        const ok = await Modal.confirm('删除会话', `确定删除会话「${item.title || '会话'}」？将清理本地账本并防止刷新复活。`);
+        if (!ok) return;
+        const targetRoot = item.rootDir || item.cwd || sessionRoot();
+        const res = await acpCall(engine, 'delete', getConfig(), { rootId: targetRoot, sessionId: item.id, nativeSessionId: item.nativeSessionId }).catch(e => ({ ok: false, error: e.message }));
+        if (!res?.ok) { MI.toast(res?.error || '删除失败', 'err'); return; }
+        const targetKey = (targetRoot && pathKey(targetRoot) !== pathKey(workspaceRoot())) ? (LS_SESS + ':' + targetRoot + ':' + engine) : sessKey();
+        saveSessions(loadSessions(targetKey).filter(x => x.id !== item.id), targetKey);
+        historyPopSelected.delete(historyRowKey(item.id, targetRoot || ''));
+        await refreshAcpCatalog({ background: true });
+        if (!skipRender && historyPop?.isConnected) renderHistoryPopList();
+        return;
+      }
       if (engine === 'antigravity') {
         if (item.running) { MI.toast('运行中的会话暂不可删除', 'err'); return; }
         const ok = await Modal.confirm('删除会话', `确定删除会话「${item.title || '会话'}」？将同时清理本地账本与 CLI 会话文件。`);
@@ -1456,6 +1481,8 @@ const AiPanel = (() => {
     { id: 'codex-cli', name: 'Codex（CLI）', badge: 'CLI', desc: '后台常驻 Codex CLI 运行任务' },
     { id: 'antigravity', name: 'Antigravity（CLI）', badge: 'CLI', desc: '连接本机 Antigravity CLI 双向会话' },
     { id: 'antigravity-desktop', name: 'Antigravity（桌面端）', badge: '跟看', desc: '实时跟看本地桌面端会话与产物' },
+    { id: 'trae-cli', name: 'Trae（CLI）', badge: 'CLI', desc: '连接本机 Trae CLI 双向会话' },
+    { id: 'workbuddy-cli', name: 'WorkBuddy（CLI）', badge: 'CLI', desc: '连接本机 WorkBuddy Code CLI 双向会话' },
   ];
   const ENGINE_IDS = ENGINE_META.map(e => e.id);
   const ENGINE_BY_ID = Object.fromEntries(ENGINE_META.map(e => [e.id, e]));
@@ -1509,6 +1536,8 @@ const AiPanel = (() => {
     if (id === 'codex-cli') return 'Codex CLI';
     if (id === 'antigravity') return bothAgy ? 'AGY CLI' : (compact ? 'AGY' : 'Antigravity');
     if (id === 'antigravity-desktop') return 'AGY 桌面';
+    if (id === 'trae-cli') return 'Trae';
+    if (id === 'workbuddy-cli') return 'WorkBuddy';
     return ENGINE_BY_ID[id]?.name || id;
   }
   function syncEnginePopExpanded() {
@@ -1793,9 +1822,10 @@ const AiPanel = (() => {
   }
 
   const isAgyDesktop = (...args) => (args.length ? args[0] : getConfig().engine) === 'antigravity-desktop';
+  const isAcpCli = (...args) => ['trae-cli','workbuddy-cli'].includes(args.length ? args[0] : getConfig().engine);
   const isDsh = (...args) => ['dsh','dsh-cli'].includes(args.length ? args[0] : getConfig().engine);
   const isCodex = (...args) => ['codex','codex-cli'].includes(args.length ? args[0] : getConfig().engine);
-  const nativeEngine = (...args) => ['dsh','dsh-cli','codex','codex-cli','antigravity','antigravity-desktop'].includes(args.length ? args[0] : getConfig().engine);
+  const nativeEngine = (...args) => ['dsh','dsh-cli','codex','codex-cli','antigravity','antigravity-desktop','trae-cli','workbuddy-cli'].includes(args.length ? args[0] : getConfig().engine);
   const isStandardEngine = (...args) => !nativeEngine(...args);
   const hasStandardRuntime = () => typeof window.myIDE?.ai?.standard?.run === 'function';
   const useStandardRuntime = (...args) => isStandardEngine(...args) && hasStandardRuntime();
@@ -1976,10 +2006,252 @@ const AiPanel = (() => {
     sel.title = '当前模型思考强度（' + (cfg.model || '') + '）';
     sel.disabled = !!busy;
   }
-  const nativeLabel = engine => ({codex:'Codex','codex-cli':'Codex CLI',dsh:'DSH','dsh-cli':'DSH CLI',antigravity:'Antigravity','antigravity-desktop':'Antigravity 桌面端'})[engine ?? getConfig().engine] || '原生代理';
-  const nativeModelKey = () => ({codex:'codexModel','codex-cli':'codexModel',antigravity:'antigravityModel'})[getConfig().engine] || 'dshModel';
-  const nativeReasoningKey = () => ({codex:'codexReasoning','codex-cli':'codexReasoning',antigravity:'antigravityReasoning'})[getConfig().engine] || 'dshReasoning';
+  const nativeLabel = engine => ({codex:'Codex','codex-cli':'Codex CLI',dsh:'DSH','dsh-cli':'DSH CLI',antigravity:'Antigravity','antigravity-desktop':'Antigravity 桌面端','trae-cli':'Trae CLI','workbuddy-cli':'WorkBuddy CLI'})[engine ?? getConfig().engine] || '原生代理';
+  const nativeModelKey = () => ({codex:'codexModel','codex-cli':'codexModel',antigravity:'antigravityModel','trae-cli':'traeModel','workbuddy-cli':'workbuddyModel'})[getConfig().engine] || 'dshModel';
+  const nativeReasoningKey = () => ({codex:'codexReasoning','codex-cli':'codexReasoning',antigravity:'antigravityReasoning','trae-cli':'traeReasoning','workbuddy-cli':'workbuddyReasoning'})[getConfig().engine] || 'dshReasoning';
+  const acpStates = new Map();
+  const acpQueues = new Map();
+  const acpCatalogs = new Map();
+  async function changeAcpOption(kind, value) {
+    const eng = getConfig().engine;
+    if (!isAcpCli(eng)) return;
+    const opt = dshConfigOptions.find(o => o.id === kind || o.category === kind);
+    const key = kind === 'model' ? nativeModelKey() : nativeReasoningKey();
+    await setConfig({ [key]: value });
+    await refreshAcpOptions({ [opt?.configId || kind]: value });
+  }
+  async function refreshAcpCatalog() {
+    const eng = getConfig().engine;
+    if (!isAcpCli(eng) || !sessionRoot()) return { ok: false, sessions: [] };
+    try {
+      const res = await acpCall(eng, 'sessions', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId });
+      if (res?.ok && Array.isArray(res.sessions)) {
+        acpCatalogs.set(eng, res.sessions);
+        refreshHistInPlace();
+      }
+      return res;
+    } catch {
+      return { ok: false, sessions: [] };
+    }
+  }
+  function acpSessionsForHist() {
+    const eng = getConfig().engine;
+    const archOnly = !!antigravityArchiveOnly;
+    const remote = acpCatalogs.get(eng) || [];
+    const local = loadSessions();
+    const byId = new Map();
+    const running = new Set();
+    for (const s of remote) {
+      if (!s?.nativeSessionId) continue;
+      if (Boolean(s.archived) !== archOnly) continue;
+      const item = {
+        id: s.sessionId || (eng + ':' + s.nativeSessionId),
+        nativeSessionId: s.nativeSessionId,
+        rootDir: s.rootDir || s.cwd || '',
+        cwd: s.cwd || s.rootDir || '',
+        title: s.title || '新会话',
+        archived: Boolean(s.archived),
+        pinned: Boolean(local.find(x => x.id === s.sessionId)?.pinned),
+        running: Boolean(s.running),
+        ts: s.updatedAt || 0,
+      };
+      if (item.running) running.add(item.id);
+      byId.set(item.id, item);
+    }
+    for (const s of local) {
+      if (!s?.id || Boolean(s.archived) !== archOnly || byId.has(s.id)) continue;
+      byId.set(s.id, { ...s, rootDir: s.rootDir || workspaceRoot(), cwd: s.cwd || workspaceRoot() });
+    }
+    return { all: [...byId.values()].sort((a, b) => (b.ts || 0) - (a.ts || 0)), running };
+  }
+  function renderAcpInputUI(b) {
+    const eng = getConfig().engine;
+    const actions = document.getElementById('ai-running-input-actions');
+    const queueButton = document.getElementById('ai-queue-submit');
+    const steerButton = document.getElementById('ai-steer-submit');
+    const running = b && currentRun?.engine === eng;
+    if (inputEl) inputEl.placeholder = '发送消息，@ 引用文件，/ 使用命令';
+    actions?.classList.toggle('hidden', !running);
+    actions?.querySelector('span')?.classList.add('hidden');
+    const hasDraft = hasInputDraft();
+    if (queueButton) {
+      queueButton.hidden = false;
+      queueButton.classList.remove('hidden');
+      queueButton.textContent = '排队';
+      queueButton.title = '本轮正常结束后，按顺序发送到原会话（Enter）';
+      queueButton.disabled = !hasDraft || nativeInputPending;
+    }
+    if (steerButton) {
+      const canSteer = acpCap('steer', eng);
+      steerButton.classList.remove('hidden');
+      steerButton.textContent = canSteer ? '插入' : '插至队首';
+      steerButton.title = canSteer ? ('向当前 ' + nativeLabel(eng) + ' 轮次插入要求') : '排至待发队首，本轮结束后立即处理';
+      steerButton.disabled = !hasDraft || nativeInputPending;
+    }
+    const box = document.getElementById('ai-input-queue');
+    if (!box) return;
+    const q = acpQueues.get(acpStateKey(eng)) || { paused: false, items: [] };
+    const visible = (q.items || []).filter(item => !['completed', 'abandoned'].includes(item.state));
+    box.classList.toggle('hidden', !visible.length);
+    box.replaceChildren();
+    if (!visible.length) return;
+    const head = document.createElement('div'); head.className = 'ai-queue-head';
+    const label = document.createElement('span'); label.textContent = '待发 ' + visible.length + ' 条' + (q.paused ? ' · 已暂停' : '');
+    head.appendChild(label);
+    box.appendChild(head);
+    for (const item of visible) {
+      const row = document.createElement('div'); row.className = 'ai-queue-item';
+      const txt = document.createElement('span'); txt.className = 'ai-queue-text'; txt.textContent = item.text || '';
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'tb-btn'; del.textContent = '移除';
+      del.onclick = async () => {
+        const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: 'remove', itemId: item.id }).catch(() => null);
+        if (res?.queue) { acpQueues.set(acpStateKey(eng), res.queue); renderNativeInputUI(b); }
+      };
+      row.append(txt, del);
+      box.appendChild(row);
+    }
+  }
+  const acpPermissionKey = engine => engine === 'trae-cli' ? 'traePermission' : 'workbuddyPermission';
+  const acpPermissionMode = (engine = getConfig().engine) => authorityConfig?.[acpPermissionKey(engine)] || 'ask';
+  const acpStateKey = (engine = getConfig().engine) => engine + '::' + (sessionRoot() || '') + '::' + (curSessionId || '__draft__');
+  const acpState = (engine = getConfig().engine) => {
+    const k = acpStateKey(engine);
+    if (!acpStates.has(k)) acpStates.set(k, { ok: false, state: 'idle', capabilities: {}, options: [], commands: [], error: '', errorCode: '' });
+    return acpStates.get(k);
+  };
+  const acpCap = (cap, engine = getConfig().engine) => {
+    const st = acpState(engine);
+    if (cap === 'image') return st.capabilities?.image === true;
+    if (cap === 'send') return st.ok === true;
+    if (cap === 'queue') return true;
+    if (cap === 'steer') return st.capabilities?.steering === true;
+    return false;
+  };
+  const acpCall = (engine, method, ...args) => {
+    const api = window.myIDE?.ai?.acp;
+    if (!isAcpCli(engine) || !api || typeof api[method] !== 'function') {
+      return Promise.reject(Error(nativeLabel(engine) + ' 不支持此操作'));
+    }
+    return api[method](engine, ...args);
+  };
+  const acpCanSend = (engine = getConfig().engine) => {
+    const st = acpState(engine);
+    return !!sessionRoot() && !['not_installed', 'unsupported_version', 'auth_required', 'sandbox_setup_required'].includes(st.state) && !busy;
+  };
+  const acpNeedsSettings = (engine = getConfig().engine) => ['not_installed', 'unsupported_version', 'auth_required', 'sandbox_setup_required'].includes(acpState(engine).state);
+  function syncAcpAttachUI() {
+    const btn = document.getElementById('ai-attach');
+    if (!btn) return;
+    const eng = getConfig().engine;
+    const blocked = (isAcpCli(eng) && acpState(eng).ok && !acpCap('image', eng))
+      || (eng === 'antigravity' && !antigravityCap('image'))
+      || isAgyDesktop(eng);
+    btn.setAttribute('aria-disabled', blocked ? 'true' : 'false');
+    btn.title = blocked ? (nativeLabel(eng) + ' 当前未开放图片发送') : '添加图片';
+  }
+  async function refreshAcpOptions(apply = false) {
+    const eng = getConfig().engine;
+    if (!isAcpCli(eng) || panel?.classList.contains('hidden')) return;
+    if (!sessionRoot()) {
+      dshOptionsTicket++;
+      dshOptionsState = 'idle';
+      dshConfigOptions = [];
+      acpConnectionInfo();
+      refreshModelSel();
+      syncAcpAttachUI();
+      return;
+    }
+    const ticket = ++dshOptionsTicket, key = acpStateKey(eng), cfg = { ...getConfig(), ...dshView() };
+    const isCurrent = () => getConfig().engine === eng && ticket === dshOptionsTicket && key === acpStateKey(eng);
+    dshOptionsState = 'loading';
+    refreshModelSel();
+    acpConnectionInfo();
+    try {
+      const res = await acpCall(eng, 'options', cfg, cfg.sessionId, apply && typeof apply === 'object' ? apply : undefined);
+      if (!isCurrent()) return;
+      const st = acpState(eng);
+      if (res?.ok) {
+        Object.assign(st, res, { ok: true, state: 'ready', error: '', errorCode: '' });
+        dshConfigOptions = (res.options || []).map(option => ({
+          ...option,
+          configId: option.configId || option.id,
+          id: option.category === 'model' ? 'model' : ['thought_level', 'reasoning', 'reasoning_effort'].includes(option.category) ? 'reasoning_effort' : option.id,
+          options: (option.options || []).map(c => ({ ...c, name: c.name || c.label || c.value })),
+        }));
+        dshOptionsState = 'ready';
+      } else {
+        st.ok = false;
+        st.errorCode = res?.errorCode || '';
+        st.error = res?.error || '连接失败';
+        st.state = st.errorCode === 'ACP_INSTALL_NOT_FOUND' ? 'not_installed'
+          : st.errorCode === 'ACP_UNAVAILABLE' ? 'unsupported_version'
+            : st.errorCode === 'ACP_AUTH_REQUIRED' ? 'auth_required'
+              : st.errorCode === 'ACP_SANDBOX_SETUP_REQUIRED' ? 'sandbox_setup_required'
+                : 'error';
+        dshConfigOptions = [];
+        dshOptionsState = 'error';
+      }
+    } catch (error) {
+      if (!isCurrent()) return;
+      const st = acpState(eng);
+      st.ok = false; st.state = 'error'; st.error = error?.message || '连接失败';
+      dshConfigOptions = [];
+      dshOptionsState = 'error';
+    }
+    acpConnectionInfo();
+    refreshModelSel();
+    syncAcpAttachUI();
+    setBusyUI(busy);
+  }
+  function acpConnectionInfo() {
+    if (backgroundView || !isAcpCli()) return;
+    const eng = getConfig().engine, st = acpState(eng), info = document.getElementById('ai-dsh-info');
+    const noWorkspace = !sessionRoot();
+    if (info) {
+      const label = st.state === 'not_installed' ? '未安装'
+        : st.state === 'unsupported_version' ? '版本过旧'
+          : st.state === 'auth_required' ? '未登录'
+            : st.state === 'sandbox_setup_required' ? '需初始化沙箱'
+              : noWorkspace ? '未打开工程'
+                : dshOptionsState === 'loading' ? '连接中…'
+                  : st.ok ? '已连接'
+                    : (st.error || '未连接');
+      info.textContent = label;
+      info.title = [nativeLabel(eng), st.error].filter(Boolean).join('\n');
+    }
+    const tone = st.state === 'auth_required' || st.state === 'sandbox_setup_required' ? 'warn'
+      : st.state === 'not_installed' || st.state === 'unsupported_version' || (!st.ok && dshOptionsState === 'error') ? 'err'
+        : noWorkspace ? 'idle'
+          : dshOptionsState === 'loading' ? 'busy'
+            : st.ok ? 'ok' : 'idle';
+    const hint = acpNeedsSettings(eng) ? '点击前往配置' : undefined;
+    syncConnectionStatusUI(tone, hint);
+    syncPermBtn();
+  }
+  function handleAcpEvent(event) {
+    if (!event || !isAcpCli(event.engine)) return;
+    if (event.type === 'commands') {
+      const st = acpState(event.engine);
+      if (Array.isArray(event.commands)) st.commands = event.commands;
+      return;
+    }
+    if (event.engine !== getConfig().engine) return;
+    const run = currentRun;
+    if (!run || !runIsLive(run)) return;
+    if (event.type === 'thought' && event.delta) {
+      try { handleAntigravityEvent({ type: 'update', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: event.delta } }, context: event.context }); } catch {}
+    } else if (event.type === 'tool' && event.update) {
+      try { handleAntigravityEvent({ type: 'update', update: event.update, context: event.context }); } catch {}
+    } else if (event.type === 'usage' && event.usage) {
+      try { handleAntigravityEvent({ type: 'update', update: event.usage, context: event.context }); } catch {}
+    } else if (event.type === 'permission' && event.id) {
+      void acpCall(event.engine, 'review', event.context || run.stream?.context, event.id).catch(err => {
+        if (err?.code !== 'AI_PERMISSION_DENIED') MI.toast(err?.message || '确认请求已失效', 'err');
+      });
+    }
+  }
   const nativeCall = (engine,method,...args) => {
+    if (isAcpCli(engine)) return acpCall(engine, method.charAt(0).toLowerCase() + method.slice(1), ...args);
     const prefix = engine === 'codex-cli' ? 'codex' : engine === 'dsh-cli' ? 'dsh' : engine;
     if (!nativeEngine(engine) || typeof window.myIDE.ai[prefix+method] !== 'function') return Promise.reject(Error(nativeLabel(engine)+' 不支持此操作'));
     return window.myIDE.ai[prefix+method](...args);
@@ -2293,7 +2565,7 @@ const AiPanel = (() => {
   const dshScopeMismatch = () => !!dshSessionAccess && dshSessionAccess.scope !== dshScope();
   const dshScopeError = () => dshScope() === 'reader' ? '阅读页使用独立对话，请新建会话' : '当前是阅读页的独立对话，请新建项目会话';
   const dshModelUnavailable = () => dshConfigOptions.find(option=>option.id==='model')?.available === false;
-  const dshCanSend = (codexIdle = false) => isAgyDesktop() ? (!agyDesktopSending && !agyDesktopActiveId && agyDesktopBridgeStatus?.sidecarAlive === true) : getConfig().engine==='antigravity' ? antigravityCanSend() : !nativeEngine() || (codexIdle || !codexObservedRunning()) && (!isCodex()||dshOptionsState==='ready') && !historyReplayJob && (!dshSessionAccess || dshSessionAccess.state === 'ready' && !dshScopeMismatch()) && (codexDesktopOwnsCurrentSession() || !dshModelUnavailable());
+  const dshCanSend = (codexIdle = false) => isAgyDesktop() ? (!agyDesktopSending && !agyDesktopActiveId && agyDesktopBridgeStatus?.sidecarAlive === true) : getConfig().engine==='antigravity' ? antigravityCanSend() : isAcpCli() ? acpCanSend() : !nativeEngine() || (codexIdle || !codexObservedRunning()) && (!isCodex()||dshOptionsState==='ready') && !historyReplayJob && (!dshSessionAccess || dshSessionAccess.state === 'ready' && !dshScopeMismatch()) && (codexDesktopOwnsCurrentSession() || !dshModelUnavailable());
   function rejectDshSend(codexIdle = false) {
     if(isAgyDesktop()){
       if(!agyDesktopSending && !agyDesktopActiveId && agyDesktopBridgeStatus?.sidecarAlive === true)return false;
@@ -3026,9 +3298,9 @@ const AiPanel = (() => {
   const antigravityPermissionMode = () => authorityConfig?.antigravityPermission || 'ask';
   // 统一三档权限映射：在任一模式切换主档位时同步写入普通助手、Codex 与 Antigravity，避免重复配置
   const UNIFIED_PERM_PRESETS = {
-    ask: { permWrite: 'confirm', permRun: 'confirm', codexPermission: 'read-only', antigravityPermission: 'ask' },
-    auto: { permWrite: 'auto', permRun: 'auto', codexPermission: 'workspace-write', antigravityPermission: 'workspace-auto' },
-    full: { permWrite: 'full', permRun: 'full', codexPermission: 'danger-full-access', antigravityPermission: 'full-access' },
+    ask: { permWrite: 'confirm', permRun: 'confirm', codexPermission: 'read-only', antigravityPermission: 'ask', traePermission: 'ask', workbuddyPermission: 'ask' },
+    auto: { permWrite: 'auto', permRun: 'auto', codexPermission: 'workspace-write', antigravityPermission: 'workspace-auto', traePermission: 'workspace-auto', workbuddyPermission: 'workspace-auto' },
+    full: { permWrite: 'full', permRun: 'full', codexPermission: 'danger-full-access', antigravityPermission: 'full-access', traePermission: 'full-access', workbuddyPermission: 'full-access' },
   };
   const unifiedPermissionLabels = { ask: '按操作确认', auto: '工作区自动', full: '完全权限' };
   const CODEX_TO_UNIFIED = { 'read-only': 'ask', 'workspace-write': 'auto', 'danger-full-access': 'full' };
@@ -3069,6 +3341,12 @@ const AiPanel = (() => {
       const mode=antigravityPermissionMode(),text=antigravityPermissionLabels[mode]||state.permission?.label||'按操作确认';
       b.classList.toggle('on',mode!=='ask');
       b.title=['Antigravity 权限：'+text,antigravitySandboxLabel(state),reason,'点击管理权限档位与 CLI 规则'].filter(Boolean).join('\n');
+      if(label)label.textContent=text;return;
+    }
+    if(isAcpCli()){
+      const eng=getConfig().engine,mode=acpPermissionMode(eng),text=antigravityPermissionLabels[mode]||'按操作确认';
+      b.classList.toggle('on',mode!=='ask');
+      b.title=nativeLabel(eng)+' 权限：'+text+'\n点击管理权限档位';
       if(label)label.textContent=text;return;
     }
     if (isDsh()) {
@@ -3274,12 +3552,23 @@ const AiPanel = (() => {
     const pop = document.createElement('div');
     const engine = getConfig().engine;
     const native = isDsh(engine);
-    const compactStandard = !native && !isCodex(engine);
-    pop.className = (compactStandard || isCodex(engine)) ? 'ai-perm-pop ai-perm-pop--compact' : 'ai-perm-pop';
+    const acpCli = isAcpCli(engine);
+    const compactStandard = !native && !isCodex(engine) && !acpCli;
+    pop.className = (compactStandard || isCodex(engine) || acpCli) ? 'ai-perm-pop ai-perm-pop--compact' : 'ai-perm-pop';
     pop.dataset.scope = inputViewKey();
     const cfgIcon = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="11.5" r="1.4" fill="currentColor"/></svg>';
     let html = '';
-    if (compactStandard) {
+    if (acpCli) {
+      const pKey = acpPermissionKey(engine);
+      html =
+        '<div class="ai-perm-sec">' +
+          '<div class="ai-perm-hd">' +
+            '<div class="ai-perm-hd-l"><span class="ai-perm-lb">' + esc(nativeLabel(engine)) + ' 权限</span></div>' +
+            '<button type="button" class="ai-perm-icbtn" data-standard-perm-action="settings" title="AI 助手设置" aria-label="AI 助手设置">' + cfgIcon + '</button>' +
+          '</div>' +
+          segHtml(pKey, acpPermissionMode(engine), antigravityPermissionLabels) +
+        '</div>';
+    } else if (compactStandard) {
       const unified = unifiedPermissionMode();
       const inPlan = isStandardEngine(engine) && standardMode === 'plan';
       const inAsk = isStandardEngine(engine) && standardMode === 'ask';
@@ -3316,6 +3605,15 @@ const AiPanel = (() => {
     pop.style.left=Math.max(8,Math.min(anchor.left-bounds.left,bounds.width-pop.offsetWidth-8))+'px';pop.style.right='auto';
     permPop = pop;
     document.getElementById('ai-perm')?.setAttribute('aria-expanded','true');
+    const onPermKey = ev => {
+      if (ev.key === 'Escape' && permPop === pop) {
+        ev.preventDefault(); ev.stopPropagation();
+        closePermPop();
+        document.getElementById('ai-perm')?.focus?.({ preventScroll: true });
+      }
+    };
+    pop._cleanup = () => document.removeEventListener('keydown', onPermKey, true);
+    document.addEventListener('keydown', onPermKey, true);
     if (native) renderDshPermissionPresets(pop);
     pop.addEventListener('click', async (e) => {
       const t = e.target?.closest?.('button');
@@ -3341,6 +3639,9 @@ const AiPanel = (() => {
         } else if (key === 'codexPermission') {
           const unifiedKey = CODEX_TO_UNIFIED[val];
           await setConfig(unifiedKey ? UNIFIED_PERM_PRESETS[unifiedKey] : { codexPermission: val });
+        } else if (key === 'traePermission' || key === 'workbuddyPermission') {
+          const unifiedKey = AGY_TO_UNIFIED[val];
+          await setConfig(unifiedKey ? UNIFIED_PERM_PRESETS[unifiedKey] : { [key]: val });
         } else {
           await setConfig({ [key]: val });
         }
@@ -3966,11 +4267,11 @@ const AiPanel = (() => {
     const dot = document.createElement('span');
     dot.className = 'ai-cursor';
     curStream.querySelector('.ai-md').appendChild(dot);
-    const stream = { context: Object.freeze({ ...run.identity, round: ++run.round,...(run.engine==='antigravity'?{engine:'antigravity',...(run.antigravityQueueItemId?{antigravityQueueItemId:run.antigravityQueueItemId}:{}),...(dshView().projectId?{projectId:dshView().projectId}:{})}: {}) }), element: curStream, text: '', finished: false,
+    const stream = { context: Object.freeze({ ...run.identity, round: ++run.round,...(run.engine==='antigravity'?{engine:'antigravity',...(run.antigravityQueueItemId?{antigravityQueueItemId:run.antigravityQueueItemId}:{}),...(dshView().projectId?{projectId:dshView().projectId}:{})}: isAcpCli(run.engine)?{engine:run.engine,...(dshView().projectId?{projectId:dshView().projectId}:{})}: {}) }), element: curStream, text: '', finished: false,
       ...(nativeEngine(run.engine)?{timeline:[],segment:null,afterActivity:false}: {}) };
     run.stream = stream;
     let r;
-    try { r = await window.myIDE.ai.chat(cfg, run.antigravityQueueItemId?[]:buildMessages(run.summaryOnly), run.engine==='antigravity'||run.summaryOnly||run.foreignHostId?[]:availableNativeTools(usesProjectContext(), cfg), {...stream.context,page:run.initialInputDraft?.page||{...currentPage()}, ...(run.foreignHostId ? { foreignHostId:run.foreignHostId } : {})}); }
+    try { r = await window.myIDE.ai.chat(cfg, run.antigravityQueueItemId?[]:buildMessages(run.summaryOnly), run.engine==='antigravity'||isAcpCli(run.engine)||run.summaryOnly||run.foreignHostId?[]:availableNativeTools(usesProjectContext(), cfg), {...stream.context,page:run.initialInputDraft?.page||{...currentPage()}, ...(run.foreignHostId ? { foreignHostId:run.foreignHostId } : {})}); }
     catch (error) { r = { error: String(error), context: stream.context }; }
     if (run.background) {
       withBackgroundView(run.background,()=>finishStream(r?.error || r?.text || stream.text,!!r?.error,r,run,stream));
@@ -4009,7 +4310,7 @@ const AiPanel = (() => {
       } else codexModeSelections.delete(key);
     }
     if(switching){resetDshWatch();persistSession();if(['codex','codex-cli','antigravity'].includes(currentRun?.engine) || currentRun?.standardRuntime)detachRun();else stopRun(true);dshOptionsTicket++;dshConfigOptions=[];dshOptionsState='idle';}
-    const keys = ['permWrite','permRun','allowPaths','denyCmds','codexPermission','antigravityPermission'];
+    const keys = ['permWrite','permRun','allowPaths','denyCmds','codexPermission','antigravityPermission','traePermission','workbuddyPermission'];
     const other = Object.fromEntries(Object.entries(c || {}).filter(([key])=>!keys.includes(key)));
     if(Object.hasOwn(other,'enabledModels'))other.enabledModels=normalizeModelList(other.enabledModels);
     if(Object.hasOwn(other,'dshModel')||Object.hasOwn(other,'dshReasoning'))other.dshConnection='desktop-native-v1';
@@ -4272,13 +4573,14 @@ const AiPanel = (() => {
     });
     const detail = (filtered.length ? filtered : lines.filter(line => line !== label)).slice(0, 3).join('\n');
     const hint = hintOverride || (
-      engine === 'antigravity' && antigravityCliStopped ? '请点击右侧「启动 CLI」恢复'
-        : engine === 'antigravity' && antigravitySignedOut ? '请先完成 Antigravity 登录'
-          : engine === 'antigravity' && !sessionRoot() ? '打开本地项目后自动连接'
-            : isAgyDesktop(engine) ? '点击刷新状态'
-              : tone === 'busy' ? '连接中…'
-                : reconnect?.disabled ? '当前不可重连'
-                  : '点击重连'
+      isAcpCli(engine) && acpNeedsSettings(engine) ? '点击前往配置'
+        : engine === 'antigravity' && antigravityCliStopped ? '请点击右侧「启动 CLI」恢复'
+          : engine === 'antigravity' && antigravitySignedOut ? '请先完成 Antigravity 登录'
+            : (engine === 'antigravity' || isAcpCli(engine)) && !sessionRoot() ? '打开本地项目后自动连接'
+              : isAgyDesktop(engine) ? '点击刷新状态'
+                : tone === 'busy' ? '连接中…'
+                  : reconnect?.disabled ? '当前不可重连'
+                    : '点击重连'
     );
     if (anchor) anchor.dataset.tone = tone;
     if (popTitle) popTitle.textContent = label;
@@ -5270,6 +5572,7 @@ const AiPanel = (() => {
       await setConfig({ reasoningEffort: clean, modelSettings: nextMap });
       return;
     }
+    if (isAcpCli(cfg.engine)) return changeAcpOption('reasoning_effort', effort);
     if (cfg.engine === 'antigravity') return changeAntigravityOption('reasoning_effort',effort);
     if (!isCodex(cfg.engine) || !busy && !codexObservedRunning()) {
       await setConfig({ [nativeReasoningKey()]: effort });
@@ -5489,6 +5792,11 @@ const AiPanel = (() => {
       if(conversationRoot===null&&loadedSessionKey!==sessKey()){onProjectChange();return;}
       return retry&&dshSessionAccess?.state==='blocked'&&dshSessionAccess?.hostId?openAntigravitySession({id:curSessionId,nativeSessionId:dshSessionAccess.hostId},retry):refreshAntigravityOptions(apply);
     }
+    if(isAcpCli()){
+      if(panel?.classList.contains('hidden'))return;
+      if(conversationRoot===null&&loadedSessionKey!==sessKey()){onProjectChange();return;}
+      return refreshAcpOptions(apply);
+    }
     if(isCodex())return refreshCodexOptions(apply);
     if(!isDsh()||panel?.classList.contains('hidden'))return;
     // 初始化时页面通知可能早于项目恢复；先还原该项目对话，不能先生成空身份覆盖当前选择。
@@ -5547,22 +5855,25 @@ const AiPanel = (() => {
     }
     if(nativeEngine(cfg.engine)){
       if (cfg.engine === 'antigravity' && antigravitySignedOut) antigravityConnectionInfo();
+      if (isAcpCli(cfg.engine)) acpConnectionInfo();
       const model=dshConfigOptions.find(option=>option.id==='model'),choices=(model?.options||[]).flatMap(option=>option.options||[option]);
-      const ready=dshOptionsState==='ready'&&!dshScopeMismatch()&&(cfg.engine!=='antigravity'||!busy&&antigravityCap('config'))&&(!isCodex(cfg.engine)||!busy&&!codexDesktopOwnsCurrentSession());sel.disabled=!ready||cfg.engine==='antigravity'&&!choices.length;
+      const ready=dshOptionsState==='ready'&&!dshScopeMismatch()&&(cfg.engine!=='antigravity'||!busy&&antigravityCap('config'))&&(!isCodex(cfg.engine)||!busy&&!codexDesktopOwnsCurrentSession())&&(!isAcpCli(cfg.engine)||!busy);
+      sel.disabled=!ready||(cfg.engine==='antigravity'||isAcpCli(cfg.engine))&&!choices.length;
       const optionHtml=option=>'<option value="'+esc(option.value)+'"'+(option.disabled?' disabled':'')+'>'+esc(option.name)+'</option>';
       // 目录已带原生分类；只在查找选中值时展开，展示保留来源，不能按同名模型去重。
       const groupedHtml=(model?.options||[]).map(option=>Array.isArray(option.options)
         ?option.options.length?'<optgroup label="'+esc(option.name||option.group||'模型')+'" data-group="'+esc(option.group||'')+'">'+option.options.map(optionHtml).join('')+'</optgroup>':''
         :optionHtml(option)).join('');
-      sel.innerHTML=choices.length?groupedHtml:'<option value="">'+(dshOptionsState==='loading'?'正在连接 '+nativeLabel()+'…':cfg.engine==='antigravity'&&!sessionRoot()?(isReaderMode()?'打开书籍后连接':'请先打开本地项目'):cfg.engine==='antigravity'&&dshOptionsState==='ready'?'首次发送后提供模型':nativeLabel()+' 未连接')+'</option>';
+      sel.innerHTML=choices.length?groupedHtml:'<option value="">'+(dshOptionsState==='loading'?'正在连接 '+nativeLabel()+'…':(cfg.engine==='antigravity'||isAcpCli(cfg.engine))&&!sessionRoot()?(isReaderMode()?'打开书籍后连接':'请先打开本地项目'):cfg.engine==='antigravity'&&dshOptionsState==='ready'?'首次发送后提供模型':nativeLabel()+' 未连接')+'</option>';
       // 下架的是这条宿主会话的旧选择；全局缓存中另一个可用模型不能伪装成它已被替换。
-      sel.value=['codex','codex-cli','antigravity'].includes(cfg.engine)?model?.currentValue||'':!dshModelUnavailable()&&choices.some(choice=>choice.value===cfg[nativeModelKey()])?cfg[nativeModelKey()]:model?.currentValue||'';
+      sel.value=['codex','codex-cli','antigravity','trae-cli','workbuddy-cli'].includes(cfg.engine)?model?.currentValue||'':!dshModelUnavailable()&&choices.some(choice=>choice.value===cfg[nativeModelKey()])?cfg[nativeModelKey()]:model?.currentValue||'';
       const selectedGroup=sel.selectedOptions[0]?.parentElement;
-      sel.title=(cfg.engine==='antigravity'?'模型和实际配置来自 Antigravity ACP':isCodex(cfg.engine)?'模型来自本机 Codex app-server；登录与原生沙箱由 Codex 管理':cfg.engine==='dsh-cli'?'模型来自独立 DSH CLI 后台，与其原生插件和配置共用':'模型来自正在运行的桌面 DSH，与其原生插件和配置共用')+(selectedGroup?.tagName==='OPTGROUP'?'\n当前分类：'+selectedGroup.label:'');
+      sel.title=(isAcpCli(cfg.engine)?'模型和实际配置来自 '+nativeLabel(cfg.engine)+' ACP':cfg.engine==='antigravity'?'模型和实际配置来自 Antigravity ACP':isCodex(cfg.engine)?'模型来自本机 Codex app-server；登录与原生沙箱由 Codex 管理':cfg.engine==='dsh-cli'?'模型来自独立 DSH CLI 后台，与其原生插件和配置共用':'模型来自正在运行的桌面 DSH，与其原生插件和配置共用')+(selectedGroup?.tagName==='OPTGROUP'?'\n当前分类：'+selectedGroup.label:'');
       const reasoning=dshModelUnavailable()?null:dshConfigOptions.find(option=>option.id==='reasoning_effort'),select=document.getElementById('ai-dsh-reasoning');
-      if(select){const available=!!reasoning?.options?.length;select.classList.toggle('hidden',!available);document.querySelector('label[for="ai-dsh-reasoning"]')?.classList.toggle('hidden',!available);select.disabled=isCodex(cfg.engine)?!available||!codexEffortEditable():!ready;select.innerHTML=(reasoning?.options||[]).map(option=>'<option value="'+esc(option.value)+'">'+esc(option.name)+'</option>').join('');select.value=['codex','codex-cli','antigravity'].includes(cfg.engine)?reasoning?.currentValue||'':reasoning?.options?.some(choice=>choice.value===cfg[nativeReasoningKey()])?cfg[nativeReasoningKey()]:reasoning?.currentValue||'';}
+      if(select){const available=dshOptionsState==='ready'&&!!reasoning?.options?.length;select.classList.toggle('hidden',!available);document.querySelector('label[for="ai-dsh-reasoning"]')?.classList.toggle('hidden',!available);select.disabled=isCodex(cfg.engine)?!available||!codexEffortEditable():!ready;select.innerHTML=(reasoning?.options||[]).map(option=>'<option value="'+esc(option.value)+'">'+esc(option.name)+'</option>').join('');select.value=['codex','codex-cli','antigravity','trae-cli','workbuddy-cli'].includes(cfg.engine)?reasoning?.currentValue||'':reasoning?.options?.some(choice=>choice.value===cfg[nativeReasoningKey()])?cfg[nativeReasoningKey()]:reasoning?.currentValue||'';}
       const reconnect=document.getElementById('ai-dsh-reconnect');if(reconnect)reconnect.disabled=dshOptionsState==='loading'||busy||cfg.engine==='antigravity'&&(antigravityCliStopped||antigravityAccountBusy||!sessionRoot());
       syncConnectionStatusUI();
+      syncAcpAttachUI();
       syncStandardModeUI();
       return;
     }
@@ -7187,6 +7498,11 @@ const AiPanel = (() => {
     const hasFilesType = !!(dt.types && [...dt.types].includes('Files'));
     const plainText = typeof dt.getData === 'function' ? (dt.getData('text/plain') || '') : '';
     if (!(domFiles.length > 0 || (hasFilesType && !plainText.trim()))) return;
+    if (isAgyDesktop() || (isAcpCli() && acpState().ok && !acpCap('image')) || (getConfig().engine === 'antigravity' && !antigravityCap('image'))) {
+      e.preventDefault();
+      MI.toast(nativeLabel(getConfig().engine) + ' 当前未开放图片发送', 'err');
+      return;
+    }
     e.preventDefault();
     const scope = inputViewKey();
     const isRealPaste = typeof Event !== 'undefined' && e instanceof Event;
@@ -7986,6 +8302,7 @@ const AiPanel = (() => {
     if (dshRecoveredDrafts.size && typeof inputViewKey === 'function') flushRecoveredDshDraft();
     renderSendButton(b);
     if(getConfig().engine==='antigravity')return renderAntigravityInputUI(b);
+    if(isAcpCli())return renderAcpInputUI(b);
     renderObservedCodexQuestion();
     const codex = isCodex();
     const stdActive = isStandardEngine() && currentRun?.standardRuntime && currentRun.status === 'active';
@@ -8613,6 +8930,25 @@ const AiPanel = (() => {
   }
   async function submitRunningInput(mode='queue'){
     if(nativeInputPending)return;
+    if (isAcpCli()) {
+      const eng = getConfig().engine;
+      const draft = freezeInputDraft();
+      if (!draft) return;
+      nativeInputPending = true;
+      renderNativeInputUI();
+      try {
+        const res = await acpCall(eng, 'input', { ...getConfig(), ...dshView() }, { rootId: sessionRoot(), sessionId: curSessionId }, { kind: mode === 'steer' ? 'steer' : 'enqueue', text: draft.text });
+        if (!res?.ok) throw Error(res?.error || '待发消息提交失败');
+        clearAcceptedDraft(draft);
+        if (res.queue) acpQueues.set(acpStateKey(eng), res.queue);
+      } catch (err) {
+        if (draft.key === inputViewKey()) MI.toast((err?.message || err) + '，草稿已保留', 'err');
+      } finally {
+        nativeInputPending = false;
+        renderNativeInputUI();
+      }
+      return;
+    }
     if (isStandardEngine() && currentRun?.standardRuntime && currentRun.status === 'active') {
       const run = currentRun;
       const draft = freezeInputDraft();
@@ -9591,6 +9927,7 @@ const AiPanel = (() => {
     flushPendingEditorProject();
     if(isAgyDesktop())return sendAntigravityDesktop();
     if(getConfig().engine==='antigravity'&&pendingImages.length&&!antigravityCap('image')){MI.toast('当前 Antigravity 连接未开放图片发送，图片已保留','err');return;}
+    if(isAcpCli()&&pendingImages.length&&!acpCap('image')){MI.toast('当前 '+nativeLabel()+' 未开放图片发送，图片已保留','err');return;}
     if (standardSelectedSessionArchived()) { MI.toast('请先取消归档再发送', 'err'); return; }
     if (busy || isCodex() && nativeInputPending || rejectDshSend(inputOptions?.codexIdle)) return;
     const directDraft = inputOptions?.directDraft || null;
@@ -10776,6 +11113,7 @@ const AiPanel = (() => {
   function visibleHistoryRefresh() {
     if(isAgyDesktop() && (histSidebarVisible || panel&&!panel.classList.contains('hidden')))return refreshAntigravityDesktopCatalog;
     if(getConfig().engine==='antigravity' && (histSidebarVisible || panel&&!panel.classList.contains('hidden')))return refreshAntigravityCatalog;
+    if(isAcpCli() && (histSidebarVisible || panel&&!panel.classList.contains('hidden')))return refreshAcpCatalog;
     if (isDsh() && (histSidebarVisible || panel && !panel.classList.contains('hidden'))) return refreshDshCatalog;
     if (codexProjectHistory() && (histSidebarVisible || panel && !panel.classList.contains('hidden'))) return refreshCodexCatalog;
     return null;
@@ -11053,6 +11391,7 @@ const AiPanel = (() => {
   function sessionsForHist() {
     if(isAgyDesktop())return antigravityDesktopSessionsForHist();
     if(getConfig().engine==='antigravity')return antigravitySessionsForHist();
+    if(isAcpCli())return acpSessionsForHist();
     if (codexProjectHistory()) return codexSessionsForHist();
     if (isStandardEngine()) return standardSessionsForHist();
     const local = loadSessions().filter(s => !s.archived);
@@ -12796,6 +13135,15 @@ const AiPanel = (() => {
     if (!act || act === 'open') {
       App.showAi();
       if(getConfig().engine==='antigravity')await openAntigravitySession(target,true);
+      else if(isAcpCli()){
+        const eng=getConfig().engine;
+        const targetRoot=target.rootDir||target.cwd||sessionRoot();
+        const res=await acpCall(eng,'history',{...getConfig(),...dshView()},{rootId:targetRoot,sessionId:target.id,nativeSessionId:target.nativeSessionId}).catch(e=>({ok:false,error:e.message}));
+        if(!res?.ok){MI.toast(res?.error||'无法打开历史会话','err');return;}
+        curSessionId=target.id;
+        await refreshAcpOptions(false);
+        renderCurrentSessionTitle();
+      }
       else if (target.codexThreadId) await openCodexHistory(target);
       else if (isStandardEngine()) await openStandardSession(target);
       else if (target.foreign) await openForeignSession(target);
@@ -12832,6 +13180,14 @@ const AiPanel = (() => {
         const res = await persistAntigravityHistoryMeta(target, { title });
         if (!res.ok) return;
         refreshHistInPlace(); renderCurrentSessionTitle();
+        return;
+      }
+      if (isAcpCli(engine)) {
+        const targetRoot = target.rootDir || target.cwd || sessionRoot();
+        const res = await acpCall(engine, 'rename', getConfig(), { rootId: targetRoot, sessionId: target.id, nativeSessionId: target.nativeSessionId }, title).catch(e => ({ ok: false, error: e.message }));
+        if (!res?.ok) { MI.toast(res?.error || '重命名失败', 'err'); return; }
+        await refreshAcpCatalog();
+        renderCurrentSessionTitle();
         return;
       }
       // 用户要求「这里的名称修改和 DSH 同步」：写成以宿主为准。
@@ -14322,7 +14678,7 @@ const AiPanel = (() => {
     const droppedFiles = [...(droppedFileObjects || [])];
     const projectCtx = usesProjectContext();
     const cfg = getConfig();
-    const imageAllowed = !isAgyDesktop() && !(cfg.engine === 'antigravity' && !antigravityCap('image'));
+    const imageAllowed = !isAgyDesktop() && !(cfg.engine === 'antigravity' && !antigravityCap('image')) && !(isAcpCli(cfg.engine) && acpState(cfg.engine).ok && !acpCap('image', cfg.engine));
     const refsToInsert = [];
     let added = 0;
     let imageAdded = false;
@@ -14337,6 +14693,10 @@ const AiPanel = (() => {
       const ref = mentionRefForPath(p);
       if (DROP_IMAGE_RE.test(p)) {
         let attached = false;
+        if (!imageAllowed) {
+          MI.toast(nativeLabel(cfg.engine) + ' 当前未开放图片发送', 'err');
+          continue;
+        }
         if (imageAllowed) {
           const fo = droppedFiles.find((f) => {
             const fp = window.myIDE?.fs?.pathOfDroppedFile?.(f) || f?.path || f?.name || '';
@@ -15458,8 +15818,11 @@ const AiPanel = (() => {
     if(steerButton){
       const canSteer=antigravityCap('steer'),canCut=antigravityCap('queue');
       steerButton.classList.toggle('hidden',!canSteer&&!canCut);
-      steerButton.textContent=canSteer?'插入':'插队发送';
-      steerButton.title=canSteer?'向当前 Antigravity 轮次插入要求（Alt+Enter）':'停止当前轮次并立即发送这条消息（Ctrl+Enter / Alt+Enter）';
+      const isPrioritizeOnly = !canSteer && isAcpCli();
+      steerButton.textContent = canSteer ? '插入' : (isPrioritizeOnly ? '插至队首' : '插队发送');
+      steerButton.title = canSteer
+        ? '向当前 ' + nativeLabel() + ' 轮次插入要求（Alt+Enter）'
+        : (isPrioritizeOnly ? '排至待发队首，本轮结束后立即处理' : '停止当前轮次并立即发送这条消息（Ctrl+Enter / Alt+Enter）');
       steerButton.disabled=!target||!hasInputDraft()||nativeInputPending||stopping;
     }
     const box=document.getElementById('ai-input-queue');if(!box)return;
@@ -16053,6 +16416,7 @@ const AiPanel = (() => {
       }
       if(isAgyDesktop()){void refreshDshOptions(false,true);return;}
       if(getConfig().engine==='antigravity'){void reconnectAntigravity();return;}
+      if(isAcpCli()){if(acpNeedsSettings())Settings.open('ai');else void refreshAcpOptions(false);return;}
       syncAiLifecycle(true);
       if (isCodex() && dshSessionAccess?.restoreTarget) {
         restoreCodexModeSelection(dshSessionAccess.restoreTarget);
@@ -16074,10 +16438,11 @@ const AiPanel = (() => {
     window.myIDE.ai.onDshEvent?.(handleDshEvent);
     window.myIDE.ai.onCodexEvent?.(handleDshEvent);
     window.myIDE.ai.onAntigravityEvent?.(handleAntigravityEvent);
+    const offAcpEvent = window.myIDE.ai.onAcpEvent?.(handleAcpEvent);
     const offDshWatch = window.myIDE.ai.onDshWatch?.(receiveDshWatch);
     const offStdEvent = window.myIDE.ai.standard?.onEvent?.(handleStandardEvent);
     const offStdTool = window.myIDE.ai.standard?.onInvokeTool?.(handleStandardInvokeTool);
-    window.addEventListener('beforeunload',()=>{resetDshWatch();offDshWatch?.();offStdEvent?.();offStdTool?.();},{once:true});
+    window.addEventListener('beforeunload',()=>{resetDshWatch();offDshWatch?.();offStdEvent?.();offStdTool?.();offAcpEvent?.();},{once:true});
     window.myIDE.ai.onPermissionsChanged(receivePermissions);
     window.myIDE.ai.onStopped(context=>{if(identityMatches(context,currentRun?.stream?.context))stopRun();});
     refreshPermissions().catch(error=>MI.toast(error.message,'err'));
@@ -16130,6 +16495,7 @@ const AiPanel = (() => {
       try {
         const dsh=nativeEngine();
         if(getConfig().engine==='antigravity'){await changeAntigravityOption('model',m);return;}
+        if(isAcpCli()){await changeAcpOption('model',m);return;}
         // 旧强度属于失效模型/全局缓存；恢复时由 Native 为用户所选目标模型验证实际允许值。
         if (dsh) {
           await setConfig({[nativeModelKey()]:m,...(dshModelUnavailable()?{[nativeReasoningKey()]:undefined}:{})});
@@ -16222,7 +16588,11 @@ const AiPanel = (() => {
     const undoBtn = document.getElementById('ai-undo');
     if (undoBtn) undoBtn.onclick = undoCheckpoint;
     const permBtn = document.getElementById('ai-perm');
-    document.getElementById('ai-attach')?.addEventListener('click',()=>document.getElementById('ai-image-picker').click());
+    document.getElementById('ai-attach')?.addEventListener('click',()=>{
+      const btn=document.getElementById('ai-attach');
+      if(btn?.getAttribute('aria-disabled')==='true'){MI.toast(btn.title||'当前模式暂不支持图片','err');return;}
+      document.getElementById('ai-image-picker').click();
+    });
     document.getElementById('ai-image-picker')?.addEventListener('change',event=>{
       for(const file of event.target.files||[])onPasteImage({clipboardData:{items:[{kind:'file',type:file.type,getAsFile:()=>file}]},preventDefault(){}});
       event.target.value='';

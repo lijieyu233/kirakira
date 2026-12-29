@@ -1086,6 +1086,44 @@ const ANTIGRAVITY = require('./src/main/antigravity/ai-antigravity').createServi
   },
 });
 const aiRuns = require('./src/main/ai/ai-runs').createRegistry();
+const { isNativeEngine: isNativeEngineFromRouter } = require('./src/main/ai/ai-owner-router');
+const acpProviders = require('./src/main/acp/providers');
+const acpIpc = require('./src/main/acp/acp-cli-ipc');
+const acpQueueReady = new Map();
+const acpAdmissions = new Set();
+function cliAcpLifecycle() {
+  return !UI_CHECK && !LIVE_CHECK && !SMOKE && ownsWindow;
+}
+function buildAcpSystemProxyResolver() {
+  return async probeUrl => {
+    try {
+      const isolated = session.fromPartition('acp-system-network', { cache: false });
+      return await isolated.resolveProxy(probeUrl);
+    } catch {
+      return '';
+    }
+  };
+}
+const acpSharedHosts = Object.fromEntries(acpProviders.ACP_CLI_ENGINES.map(engineId => [
+  engineId,
+  require('./src/main/acp/acp-cli-shared-host').createSharedHost({
+    engineId,
+    stateDirectory: () => path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'MyIDE', 'acp-cli', engineId),
+  }),
+]));
+const acpServices = Object.fromEntries(acpProviders.ACP_CLI_ENGINES.map(engineId => [
+  engineId,
+  require('./src/main/acp/acp-cli-service').createService({
+    engineId,
+    dataDir: () => path.join(UI_CHECK || LIVE_CHECK || SMOKE ? app.getPath('userData') : app.getPath('userData'), 'acp-cli', engineId),
+    resolveSystemProxy: buildAcpSystemProxyResolver(),
+    sharedHost: () => cliAcpLifecycle() ? acpSharedHosts[engineId] : null,
+    getPermissionMode: () => aiPermissionsBridge.acpPermission(engineId),
+    onEvent: event => {
+      try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ai:acp-event', event); } catch {}
+    },
+  }),
+]));
 const aiOwners=require('./src/main/ai/ai-owner-router').createRouter();
 const AiToolContract = require('./src/main/ai/ai-tool-contract');
 const aiTools = require('./src/main/ai/ai-tool-execution').createService(aiRuns, { application: (call,context) => require('./renderer/ai-workbench-tools').has(call.name)?aiWorkbenchTools.prepare(call,context):require('./renderer/ai-project-tools').has(call.name)?aiProjectTools.prepare(call,context):require('./renderer/ai-browser-tools').has(call.name)?aiBrowserTools.prepare(call,context):require('./renderer/ai-ssh-tools').has(call.name)?aiSshTools.prepare(call):aiLaunchTools.prepare(call) });
@@ -1188,8 +1226,9 @@ const aiPermissionsBridge = require('./src/main/ai/ai-permission-bridge').create
   ownerOf: (event,context) => aiSender(event,context), windowFor: owner => mainWindow && mainWindow.webContents.id === aiOwners.host(owner) ? mainWindow : null,
   policyFile: () => path.join(UI_CHECK ? app.getPath('userData') : path.join(os.homedir(), '.myide'), 'ai-permissions.json'),
   onAntigravityPermissionChange: () => ANTIGRAVITY.syncPermissionMode(),
+  onAcpPermissionChange: (engineId) => acpServices[engineId]?.syncPermissionMode?.(),
   onClearSession: (sessionId) => { if (sessionId && typeof standardAgentRuntime !== 'undefined') standardAgentRuntime.clearSessionApprovals(sessionId); },
-  stopRequest: (owner,context)=>{const result=aiRuns.finish(owner,context,'cancelled');if(result.ok){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.abort(context.requestId);CODEX_CLI.abort(context.requestId);cancelAiSearch(context.requestId);mainWindow?.webContents.send('ai:stopped',context);}},
+  stopRequest: (owner,context)=>{const result=aiRuns.finish(owner,context,'cancelled');if(result.ok){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.abort(context.requestId);CODEX_CLI.abort(context.requestId);ANTIGRAVITY.abort(context.requestId);for(const svc of Object.values(acpServices))svc.abort(context.requestId);cancelAiSearch(context.requestId);mainWindow?.webContents.send('ai:stopped',context);}},
 });
 
 function loadState() {
@@ -1423,7 +1462,7 @@ function createWindow() {
   launchExit.bindWindow(mainWindow);
   const aiHost = mainWindow.webContents;
   const aiHostId = aiHost.id;
-  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);cancelAiSearch(context.requestId);}} if(typeof dshWatches!=='undefined'){for(const [key,slot] of [...dshWatches]){let parsed;try{parsed=JSON.parse(key);}catch{continue;}if(parsed?.[0]===aiHostId)slot?.close?.();}} antigravityQueueReady.clear(); if(typeof standardAgentRuntime!=='undefined'){for(const [sid] of [...standardRunAuthMap]){const st=standardAgentRuntime.getRunState?.(sid);if(!st||!['running','waiting_question','waiting_approval','max_rounds'].includes(st.status))standardRunAuthMap.delete(sid);}}else{standardRunAuthMap.clear();} standardAuthGenBySender.delete(aiHostId); };
+  const resetAi = () => { for(const owner of aiOwners.reset(aiHostId)){const context = aiRuns.reset(owner);aiTools.reset(owner);aiPermissionsBridge.reset(owner);if(context){AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.detach(context.requestId);CODEX_CLI.detach(context.requestId);ANTIGRAVITY.detach(context.requestId);for(const svc of Object.values(acpServices))svc.detach(context.requestId);cancelAiSearch(context.requestId);}} if(typeof dshWatches!=='undefined'){for(const [key,slot] of [...dshWatches]){let parsed;try{parsed=JSON.parse(key);}catch{continue;}if(parsed?.[0]===aiHostId)slot?.close?.();}} antigravityQueueReady.clear(); acpQueueReady.clear(); if(typeof standardAgentRuntime!=='undefined'){for(const [sid] of [...standardRunAuthMap]){const st=standardAgentRuntime.getRunState?.(sid);if(!st||!['running','waiting_question','waiting_approval','max_rounds'].includes(st.status))standardRunAuthMap.delete(sid);}}else{standardRunAuthMap.clear();} standardAuthGenBySender.delete(aiHostId); };
   // ── 宿主窗口不许被导航走（2026-10-29）────────────────────────────────
   // 事故：用户点击 AI 回复里的普通 <a href="..."> 链接，整个窗口从
   // file:///.../index.html 导航到外网地址 —— 应用界面全消失，只剩一片空白，
@@ -5288,6 +5327,39 @@ function assertAntigravityRun(event, context) {
   }
   return { owner, scope: record.antigravityScope };
 }
+function assertAcpRun(event, context, engineId) {
+  const owner = aiSender(event, context);
+  const record = aiRuns.assert(owner, context);
+  if (aiOwners.engine(event.sender.id, context) !== engineId || !record.acpScope || record.acpScope.engine !== engineId) {
+    throw Object.assign(Error('ACP CLI 运行归属已变化'), { code: 'INVALID_ACP_TARGET' });
+  }
+  return { owner, scope: record.acpScope };
+}
+const acpBridge = acpIpc.createIpc({
+  ipcMain,
+  services: acpServices,
+  sender: (event, context) => aiSender(event, context),
+  readView: antigravityView,
+  assertRun: assertAcpRun,
+  openApproval: (owner, scope, request) => aiPermissionsBridge.reviewAcp(owner, scope, request),
+  getPermissionMode: engineId => aiPermissionsBridge.acpPermission(engineId),
+  ensurePermissions: event => aiPermissionsBridge.initialize(event.sender),
+  openTerminalAction: async ({ command, args }) => {
+    if (process.platform !== 'win32') return { ok: false, errorCode: 'ACP_TERMINAL_UNSUPPORTED', error: '请手动在终端运行登录命令' };
+    const { spawn } = require('child_process');
+    const quote = v => `'${String(v).replace(/'/g, "''")}'`;
+    const invocation = '& ' + [command, ...args].map(quote).join(' ');
+    const child = spawn('cmd.exe', ['/c', 'start', 'powershell.exe', '-NoExit', '-Command', invocation], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+      shell: false,
+    });
+    child.unref?.();
+    return { ok: true, launched: true };
+  },
+});
+
 const antigravityBridge = antigravityIpc.createIpc({
   ipcMain, service: ANTIGRAVITY, sender: (event, context) => aiSender(event, context), readView: antigravityView, assertRun: assertAntigravityRun,
   openApproval: (owner, scope, request) => aiPermissionsBridge.reviewAntigravity(owner, scope, request),
@@ -5337,8 +5409,11 @@ async function codexSessionView(event, context, expectedEngine) {
 ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
   const requestedPage=context?.page, foreignHostId=context?.foreignHostId;
   const antigravityQueueItemId = context?.antigravityQueueItemId;
+  const acpQueueItemId = context?.acpQueueItemId;
+  const isAcpEngine = acpProviders.isAcpCliEngine(cfg?.engine);
   let nativeStart=null,dshAdmission=null,codexView=null;
   let antigravityScope = null, antigravityAdmission = null, queued = null;
+  let acpScope = null, acpAdmission = null;
   const send = (ch, d) => { try { if (!e.sender.isDestroyed()) e.sender.send(ch, d); } catch {} };
   let record;
   try {
@@ -5378,6 +5453,20 @@ ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
       antigravityAdmissions.add(admission);
       antigravityAdmission = admission;
     }
+    if (isAcpEngine) {
+      if (acpQueueItemId) {
+        const normRoot = value => String(value || '').replace(/\\/g, '/').toLowerCase();
+        const key = JSON.stringify([e.sender.id, cfg.engine, normRoot(context.rootId), context.sessionId, acpQueueItemId]);
+        acpScope = acpQueueReady.get(key) || await acpBridge.currentTarget(e, cfg.engine, cfg, context).catch(() => null);
+        if (!acpScope) throw Object.assign(Error('待发会话已变化，请刷新后再继续'), { code: 'ACP_QUEUE_STALE' });
+      } else {
+        acpScope = await acpBridge.currentTarget(e, cfg.engine, cfg, context);
+      }
+      const admission = JSON.stringify([e.sender.id, cfg.engine, acpScope.workspaceRoot, acpScope.projectId, acpScope.sessionId]);
+      if (acpAdmissions.has(admission)) throw Object.assign(Error('当前会话仍在运行，请使用待发队列'), { code: 'ACP_BUSY' });
+      acpAdmissions.add(admission);
+      acpAdmission = admission;
+    }
     await aiPermissionsBridge.initialize(e.sender);
     const owner = aiOwners.register(e.sender.id, context, cfg?.engine);
     const start = aiRuns.begin(owner, context); record = start.record; context = record.context;
@@ -5386,15 +5475,18 @@ ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
     }
     if (antigravityScope) {
       record.antigravityScope = { ...antigravityScope, ...context };
+    } else if (acpScope) {
+      record.acpScope = { ...acpScope, ...context, engine: cfg.engine };
     } else {
       aiTools.bind(owner, context);
       if (start.previous && start.previous.context.requestId !== context.requestId) aiPermissionsBridge.cancel(owner);
       aiPermissionsBridge.newSession(owner, context);
     }
-    if (start.previous) { AI.abortChat(start.previous.context.requestId);DSH.abort(start.previous.context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(start.previous.context.requestId);CODEX.abort(start.previous.context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(start.previous.context.requestId);if(typeof ANTIGRAVITY!=='undefined')ANTIGRAVITY?.abort(start.previous.context.requestId); cancelAiSearch(start.previous.context.requestId); }
+    if (start.previous) { AI.abortChat(start.previous.context.requestId);DSH.abort(start.previous.context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(start.previous.context.requestId);CODEX.abort(start.previous.context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(start.previous.context.requestId);if(typeof ANTIGRAVITY!=='undefined')ANTIGRAVITY?.abort(start.previous.context.requestId);for(const svc of Object.values(acpServices))svc.abort(start.previous.context.requestId); cancelAiSearch(start.previous.context.requestId); }
   } catch (error) { if(dshAdmission)dshChatAdmissions.delete(dshAdmission);
     if (antigravityAdmission) antigravityAdmissions.delete(antigravityAdmission);
-    return { ...(cfg?.engine === 'antigravity' ? antigravityIpc.failure(error) : { error: error.message, errorCode: error.code }), context }; }
+    if (acpAdmission) acpAdmissions.delete(acpAdmission);
+    return { ...(cfg?.engine === 'antigravity' ? antigravityIpc.failure(error) : isAcpEngine ? acpIpc.failure(error, acpProviders.getProvider(cfg.engine).label) : { error: error.message, errorCode: error.code }), context }; }
   let r;
   if(isDshEngine(cfg?.engine)){
     const dshSvc = dshServiceOf(cfg.engine);
@@ -5446,6 +5538,29 @@ ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
       r = { ...antigravityIpc.failure(error), status: 'failed', complete: false, engine: 'antigravity', context };
     } finally {
       antigravityAdmissions.delete(antigravityAdmission);
+    }
+  } else if (isAcpEngine) {
+    const scope = record.acpScope;
+    const svc = acpServices[cfg.engine];
+    context = { ...record.context, engine: cfg.engine, projectId: scope.projectId, page: scope.page };
+    const emit = event => {
+      if (record.status !== 'active') return;
+      if (event.type === 'text') send('ai:chunk', { delta: event.delta, messageId: event.messageId, context });
+      else send('ai:acp-event', { engine: cfg.engine, ...event, context });
+    };
+    try {
+      if (acpQueueItemId) {
+        const normRoot = String(scope.rootId || scope.workspaceRoot || '').replace(/\\/g, '/').toLowerCase();
+        acpQueueReady.delete(JSON.stringify([e.sender.id, cfg.engine, normRoot, scope.sessionId, acpQueueItemId]));
+      }
+      r = acpQueueItemId
+        ? await svc.dispatchQueued(cfg, scope, acpQueueItemId, emit)
+        : await svc.chat(cfg, messages, [], scope, emit);
+      r = { ...r, engine: cfg.engine, context };
+    } catch (error) {
+      r = { ...acpIpc.failure(error, acpProviders.getProvider(cfg.engine).label), status: 'failed', complete: false, engine: cfg.engine, context };
+    } finally {
+      acpAdmissions.delete(acpAdmission);
     }
   } else r = await AI.chatStream(cfg, messages, delta => {
     if (record.status === 'active') send('ai:chunk', { delta, context });
@@ -5863,10 +5978,17 @@ ipcMain.handle('ai:dsh-permission-presets',async(event,target,preset)=>{
 ipcMain.handle('ai:abort', async (e, context) => {
   try {
     aiSender(e);
-    if (aiOwners.engine(e.sender.id, context) === 'antigravity') {
+    const eng = aiOwners.engine(e.sender.id, context);
+    if (eng === 'antigravity') {
       const { owner, scope } = assertAntigravityRun(e, context);
       aiPermissionsBridge.cancel(owner);
       const sent = await ANTIGRAVITY.abort(scope.requestId);
+      return { ok: !!sent, stopping: !!sent };
+    }
+    if (acpProviders.isAcpCliEngine(eng)) {
+      const { owner, scope } = assertAcpRun(e, context, eng);
+      aiPermissionsBridge.cancel(owner);
+      const sent = await acpServices[eng].abort(scope.requestId);
       return { ok: !!sent, stopping: !!sent };
     }
     const result = aiRuns.finish(aiSender(e,context), context, 'cancelled'); if (result.ok) { aiPermissionsBridge.cancel(aiSender(e,context)); AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.abort(context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(context.requestId); cancelAiSearch(context.requestId); } return result; }
@@ -5955,7 +6077,7 @@ const standardToolPending = new Map();
 const standardRunAuthMap = new Map();
 const standardAuthGenBySender = new Map();
 function nativeEnginesSetHas(eng) {
-  return ['dsh', 'dsh-cli', 'codex', 'codex-cli', 'antigravity'].includes(eng);
+  return isNativeEngineFromRouter(eng);
 }
 
 function dispatchStandardRendererTool({ sessionId, runId, turnId, callId, name, args, projectRoot, signal }) {
@@ -7460,5 +7582,5 @@ app.whenReady().then(async () => {
 });
 
 const launchExit = require('./src/main/launch/launch-exit').createExitCoordinator({ app, service: launchService, dialog,
-  getWindow: () => mainWindow, beforeQuit: () => Promise.all([DSH.dispose(),DSH_CLI.dispose(),CODEX.dispose(),CODEX_CLI.dispose(),ANTIGRAVITY.dispose(),antigravityBridge.dispose?.(),shieldDecrypt.dispose()]), report: result => LOG('退出未确认: ' + JSON.stringify(result)) });
+  getWindow: () => mainWindow, beforeQuit: () => Promise.all([DSH.dispose(),DSH_CLI.dispose(),CODEX.dispose(),CODEX_CLI.dispose(),ANTIGRAVITY.dispose(),...Object.values(acpServices).map(s=>s.dispose()),antigravityBridge.dispose?.(),shieldDecrypt.dispose()]), report: result => LOG('退出未确认: ' + JSON.stringify(result)) });
 process.on('uncaughtException', (e) => { if (e && e.code === 'EPIPE') return; LOG('MAIN CRASH: ' + (e && e.stack || e)); if (SMOKE) app.exit(1); });

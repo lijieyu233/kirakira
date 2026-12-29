@@ -382,6 +382,16 @@ contextBridge.exposeInMainWorld('myIDE', {
       ipcRenderer.on('ai:antigravity-desktop-event', listener);
       return () => ipcRenderer.removeListener('ai:antigravity-desktop-event', listener);
     },
+    acp: Object.fromEntries(Object.entries({
+      status: 'status', connect: 'connect', lifecycle: 'lifecycle', account: 'account', options: 'options',
+      sessions: 'sessions', history: 'history', rename: 'rename', archive: 'archive', delete: 'delete',
+      queue: 'queue', input: 'input', review: 'review', questionResult: 'question-result', terminalAction: 'terminal-action',
+    }).map(([method, operation]) => [method, (engineId, ...args) => ipcRenderer.invoke('ai:acp-' + operation, engineId, ...args)])),
+    onAcpEvent: callback => {
+      const listener = (_event, value) => callback(value);
+      ipcRenderer.on('ai:acp-event', listener);
+      return () => ipcRenderer.removeListener('ai:acp-event', listener);
+    },
     codexToolResult:(context,id,result)=>ipcRenderer.invoke('ai:codex-tool-result',context,id,result),
     codexPermissionResult:(context,id,optionId)=>ipcRenderer.invoke('ai:codex-permission-result',context,id,optionId),
     codexQuestionResult:(context,id,answers)=>ipcRenderer.invoke('ai:codex-question-result',context,id,answers),

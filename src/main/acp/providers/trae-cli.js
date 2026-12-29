@@ -1,0 +1,127 @@
+'use strict';
+
+const path = require('path');
+
+const ID = 'trae-cli';
+const LABEL = 'Trae CLI';
+const SHORT_LABEL = 'Trae';
+const INSTALL_CMD = 'irm https://trae.cn/trae-cli/install.ps1 | iex';
+
+function executableNames(platform = process.platform) {
+  return platform === 'win32'
+    ? ['traex.exe', 'traecli.cmd', 'traecli.exe', 'trae-cli.cmd']
+    : ['traecli', 'traex'];
+}
+
+function defaultPaths({ env = process.env, platform = process.platform, api = path.win32 } = {}) {
+  const out = [];
+  if (platform === 'win32' && env.LOCALAPPDATA) {
+    out.push(api.join(env.LOCALAPPDATA, 'Programs', 'TraeCLI', 'bin', 'traex.exe'));
+    out.push(api.join(env.LOCALAPPDATA, 'Programs', 'TraeCLI', 'bin', 'traecli.cmd'));
+  } else if (env.HOME) {
+    out.push(api.join(env.HOME, '.local', 'bin', 'traecli'));
+    out.push(api.join(env.HOME, '.trae-cli', 'bin', 'traecli'));
+  }
+  return out;
+}
+
+function buildSpawnArgs({ permissionMode = 'ask' } = {}) {
+  const args = ['acp', 'serve'];
+  // Only pass --yolo when the user explicitly authorized full-access via main-process policy store.
+  if (permissionMode === 'full-access') {
+    args.push('--yolo');
+  }
+  return args;
+}
+
+function buildProviderEnv() {
+  return {};
+}
+
+function probeUrl() {
+  return 'https://trae.cn/';
+}
+
+function initializeParams() {
+  return {
+    protocolVersion: 1,
+    clientCapabilities: {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+    },
+    clientInfo: { name: 'kirakira', version: '1.0.0' },
+  };
+}
+
+function classifyRemoteError(error, method) {
+  const code = error?.code;
+  const message = String(error?.message || '');
+  const data = error?.data;
+  const dataStr = typeof data === 'string' ? data : (data ? JSON.stringify(data) : '');
+  if (code === -32000 && /authentication required|not logged in|unauthorized/i.test(message)) {
+    return {
+      code: 'ACP_AUTH_REQUIRED',
+      kind: 'authenticationRequired',
+      message: '请先登录 Trae CLI（可在设置中点「终端登录」）',
+    };
+  }
+  if (/filesystem sandbox cannot be enforced/i.test(dataStr) || /filesystem sandbox cannot be enforced/i.test(message)) {
+    return {
+      code: 'ACP_SANDBOX_SETUP_REQUIRED',
+      kind: 'sandboxSetupRequired',
+      message: 'Trae CLI 需首次初始化本地沙箱，请在终端运行 traecli 并按回车创建沙箱',
+    };
+  }
+  if (code === -32601 || /method not found/i.test(message) || /method not found/i.test(dataStr)) {
+    return {
+      code: 'ACP_METHOD_UNSUPPORTED',
+      kind: 'unsupportedMethod',
+      message: `${LABEL} 不支持 ${method}`,
+    };
+  }
+  if (/corrupt or unreadable/i.test(dataStr)) {
+    return {
+      code: 'ACP_SESSION_ERROR',
+      kind: 'remoteError',
+      message: 'Trae CLI 创建会话失败，请检查本地状态或重新登录',
+    };
+  }
+  return {
+    code: code ?? 'ACP_REMOTE_ERROR',
+    kind: 'remoteError',
+    message: `${LABEL} 请求失败`,
+  };
+}
+
+function terminalActionArgs(action) {
+  if (action === 'login') return ['login', '--from-app'];
+  if (action === 'login-browser') return ['login', '--personal'];
+  if (action === 'sandbox-setup') return [];
+  return null;
+}
+
+module.exports = Object.freeze({
+  id: ID,
+  label: LABEL,
+  shortLabel: SHORT_LABEL,
+  permissionKey: 'traePermission',
+  pathCfgKey: 'traePath',
+  proxyCfgKey: 'traeProxy',
+  installCommand: INSTALL_CMD,
+  allowedEnvKeys: Object.freeze(['TRAECLI_PERSONAL_ACCESS_TOKEN', 'TRAECLI_HOST']),
+  versionArgs: Object.freeze(['--version']),
+  acpHelpArgs: Object.freeze(['acp', '--help']),
+  acpHelpPattern: /\bagent client protocol\b|\bacp server\b|\bserve\b/i,
+  requiresLocalSessionCheckBeforeLoad: false,
+  exitNeedsKill: false,
+  supportsSteering: true,
+  executableNames,
+  defaultPaths,
+  buildSpawnArgs,
+  buildProviderEnv,
+  probeUrl,
+  initializeParams,
+  classifyRemoteError,
+  terminalActionArgs,
+  configFingerprintExtras: () => ({}),
+});
