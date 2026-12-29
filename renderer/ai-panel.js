@@ -2295,7 +2295,10 @@ const AiPanel = (() => {
         try {
           const result = await acpCall(event.engine, 'review', event.context || run.stream?.context, event.id);
           if (result?.ok) close();
-          else MI.toast(result?.error || '审批请求已结束', 'err');
+          else {
+            if (result?.errorCode === 'ACP_REVIEW_EXPIRED') close();
+            MI.toast(result?.error || '审批请求已结束', 'err');
+          }
         } catch (err) {
           if (err?.code !== 'AI_PERMISSION_DENIED') MI.toast(err?.message || '确认请求已失效', 'err');
         } finally {
@@ -13198,7 +13201,7 @@ const AiPanel = (() => {
         const res=await acpCall(eng,'history',{...getConfig(),...dshView()},{rootId:targetRoot,sessionId:target.id,nativeSessionId:target.nativeSessionId}).catch(e=>({ok:false,error:e.message}));
         if(!res?.ok){MI.toast(res?.error||'无法打开历史会话','err');return;}
         curSessionId=target.id;
-        dshSessionAccess={state:'ready',hostId:target.nativeSessionId,sessionId:target.id,rootDir:targetRoot,title:target.title||''};
+        dshSessionAccess={state:'ready',hostId:target.nativeSessionId,sessionId:target.id,rootDir:targetRoot,title:target.title||'',...(targetRoot&&pathKey(targetRoot)!==pathKey(workspaceRoot())?{foreign:true}:{})};
         msgs=[];
         msgsEl?.replaceChildren();
         for(const m of (Array.isArray(res.messages)?res.messages:[])){
