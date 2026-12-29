@@ -4,7 +4,12 @@ const { pathToFileURL } = require('url');
 const { randomUUID } = require('crypto');
 
 const SHORTCUT_RE = /\s+\(((?:Ctrl|Alt|Shift|Cmd|Meta)\+[^)]+|F\d{1,2})\)$/;
-const ALLOWED_ICONS = new Set(['bookmark', 'open-all', 'manage', 'folder', '']);
+const ALLOWED_ICONS = new Set([
+  'bookmark', 'open-all', 'manage', 'folder',
+  'find', 'zoom', 'appearance', 'fullscreen', 'popout', 'open-default',
+  'proxy', 'bili-purify', 'favbar', 'history', 'trash', 'devtools',
+  '',
+]);
 
 function unescapeMnemonic(label) {
   return String(label || '').replace(/&&/g, '&');
@@ -25,6 +30,7 @@ function splitLabelAndShortcut(rawLabel, explicitShortcut) {
 
 function serializeItems(template) {
   const actions = new Map();
+  const pinActions = new Map();
   const build = (list, prefix) => {
     if (!Array.isArray(list)) return [];
     const out = [];
@@ -56,6 +62,11 @@ function serializeItems(template) {
         danger: Boolean(item.danger),
         shortcut,
       };
+      if (typeof item.pinKey === 'string' && item.pinKey.trim() && typeof item.onTogglePin === 'function') {
+        serialized.pinKey = item.pinKey.trim();
+        serialized.pinned = Boolean(item.pinned);
+        pinActions.set(id, item.onTogglePin);
+      }
       if (submenu && submenu.length > 0) {
         serialized.submenu = submenu;
       } else if (typeof item.click === 'function') {
@@ -68,7 +79,7 @@ function serializeItems(template) {
     }
     return out;
   };
-  return { items: build(template, 'm'), actions };
+  return { items: build(template, 'm'), actions, pinActions };
 }
 
 const ALLOWED_MODIFIERS = new Set(['shift', 'control', 'alt', 'meta']);
@@ -267,6 +278,24 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
       closeActive('pick', { id, action });
       return { ok: true };
     });
+    ipcMain.handle('browser-menu:toggle-pin', async (event, token, id) => {
+      if (!isAuthorizedSender(event, token)) {
+        return { ok: false, errorCode: 'INVALID_MENU_SENDER' };
+      }
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, errorCode: 'INVALID_MENU_ITEM' };
+      }
+      const handler = active.pinActions?.get(id);
+      if (!handler) {
+        return { ok: false, errorCode: 'PIN_ITEM_NOT_FOUND' };
+      }
+      try {
+        const res = await handler();
+        return { ok: true, pinned: Boolean(res?.pinned) };
+      } catch {
+        return { ok: false, errorCode: 'PIN_TOGGLE_FAILED' };
+      }
+    });
     ipcMain.handle('browser-menu:dismiss', (event, token, click) => {
       if (!isAuthorizedSender(event, token)) {
         return { ok: false, errorCode: 'INVALID_MENU_SENDER' };
@@ -370,7 +399,7 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
     }
     if (active) closeActive('cancel');
 
-    const { items, actions } = serializeItems(template);
+    const { items, actions, pinActions } = serializeItems(template);
     if (!items.length) {
       if (onCancel) onCancel();
       return { cancelled: true };
@@ -413,6 +442,7 @@ function createService({ ipcMain, WebContentsView, getAppearance = async () => (
         win,
         entry,
         actions,
+        pinActions,
         onCancel,
         resolve,
         anchorRect: normalizeAnchorRect(options.anchorRect),

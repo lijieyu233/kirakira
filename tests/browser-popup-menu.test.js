@@ -357,6 +357,77 @@ function createFakeEnv({ appearance = { light: false, tokens: { '--bg-panel': '#
     win.emit('closed');
   });
 
+  await test('togglePin：serializeItems 隔离回调且 browser-menu:toggle-pin 保持菜单打开实时切换', async () => {
+    let pinnedState = false;
+    let toggleCalls = 0;
+    const { items, pinActions } = serializeItems([
+      {
+        label: '页内查找… (Ctrl+F)',
+        icon: 'find',
+        pinKey: 'find',
+        pinned: false,
+        onTogglePin: () => ({ pinned: true }),
+        click: () => {},
+      },
+      {
+        label: '网页缩放（100%）',
+        icon: 'zoom',
+        submenu: [{ label: '放大', click: () => {} }],
+      },
+    ]);
+    assert.equal(items[0].icon, 'find');
+    assert.equal(items[0].pinKey, 'find');
+    assert.equal(items[0].pinned, false);
+    assert.equal(typeof items[0].onTogglePin, 'undefined', 'onTogglePin 回调不得泄漏到序列化对象');
+    assert.equal(typeof pinActions.get(items[0].id), 'function');
+    assert.equal(items[1].pinKey, undefined);
+
+    const env = createFakeEnv();
+    const win = new env.FakeWindow();
+    const p = env.service.popup(win, [
+      {
+        label: '浏览器代理（跟随系统）',
+        icon: 'proxy',
+        pinKey: 'proxy',
+        pinned: pinnedState,
+        onTogglePin: () => {
+          toggleCalls++;
+          pinnedState = !pinnedState;
+          return { pinned: pinnedState };
+        },
+        click: () => {},
+      },
+    ], { x: 100, y: 60 });
+    await new Promise((r) => setTimeout(r, 10));
+    const view = env.createdViews[0];
+    const openMsg = view.webContents.sent.find((m) => m.ch === 'browser-menu:open');
+    const token = openMsg.payload.token;
+    const itemId = openMsg.payload.items[0].id;
+    const pinHandler = env.handlers.get('browser-menu:toggle-pin');
+    assert.equal(typeof pinHandler, 'function');
+
+    // 非法 sender / 错误 token 必须拒绝
+    assert.equal((await pinHandler(env.makeSenderEvent(view.webContents), 'bad-token', itemId)).ok, false);
+    assert.equal((await pinHandler(env.makeSenderEvent(view.webContents, { senderFrame: { id: 'sub' } }), token, itemId)).ok, false);
+    assert.equal(toggleCalls, 0);
+
+    // 连续切换两次，菜单浮层始终保持挂载不关闭
+    const r1 = await pinHandler(env.makeSenderEvent(view.webContents), token, itemId);
+    assert.deepEqual(r1, { ok: true, pinned: true });
+    assert.equal(win.contentView.children.length, 1, '切换固定状态不得关闭弹窗');
+
+    const r2 = await pinHandler(env.makeSenderEvent(view.webContents), token, itemId);
+    assert.deepEqual(r2, { ok: true, pinned: false });
+    assert.equal(toggleCalls, 2);
+    assert.equal(win.contentView.children.length, 1, '第二次切换仍保持弹窗打开');
+
+    // 最后正常关闭
+    const dismissHandler = env.handlers.get('browser-menu:dismiss');
+    await dismissHandler(env.makeSenderEvent(view.webContents), token);
+    assert.equal((await p).cancelled, true);
+    win.emit('closed');
+  });
+
   await test('browser-context-menu：注入 popupMenu 时优先走主题化菜单，异常降级原生 Menu.popup', async () => {
     const wc = new EventEmitter();
     wc.isDestroyed = () => false;

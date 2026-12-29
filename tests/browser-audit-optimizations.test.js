@@ -46,6 +46,7 @@ function makeBrowserDom() {
   let newTabCb = null;
   let findResultCb = null;
   let biliStateCb = null;
+  let toolbarPinCb = null;
   let proxyConfig = { mode: 'system', server: '', bypass: '' };
   let biliConfig = { enabled: true, minDurationSec: 180, minViews: 3000, minLikeRatioPct: 0, blockAdsAndLive: true, disableHoverPreview: true, blockedKeywords: [], blockedAuthors: [] };
 
@@ -90,6 +91,7 @@ function makeBrowserDom() {
       openDevTools: async () => { calls.openDevTools.push(1); return { ok: true }; },
       popupMoreMenu: async (payload) => { calls.popupMoreMenu.push(payload); return moreMenuResult; },
       popupProxyMenu: async (payload) => { calls.popupProxyMenu.push(payload); return proxyMenuResult; },
+      onToolbarPinChange: (cb) => { toolbarPinCb = cb; return () => {}; },
       popout: async (url, opts) => { calls.popout.push({ url, opts }); return { ok: true, url }; },
       openDefault: async (url) => { calls.openDefault.push(url); return { ok: true, url }; },
       fullscreen: async (enabled) => ({ ok: true, fullscreen: !!enabled }),
@@ -118,6 +120,7 @@ function makeBrowserDom() {
     pushCmd: (c) => cmdCb?.(c),
     pushNewTab: (n) => newTabCb?.(n),
     pushFindResult: (r) => findResultCb?.(r),
+    pushToolbarPin: (info) => toolbarPinCb?.(info),
     pushBiliState: (s) => biliStateCb?.(s),
     close: () => w.close(),
   };
@@ -681,6 +684,66 @@ function makeBrowserDom() {
       // main.js 契约校验
       assert(mainSrc.includes("ipcMain.handle('browser:popup-proxy-menu'"), 'main.js 注册 browser:popup-proxy-menu');
       assert(mainSrc.includes('submenu: buildProxyMenuItems(proxyMode, proxyServer, done)'), '⋯ 更多菜单代理项已升级为二级直切菜单');
+
+      // 16. 扩展式工具栏固定管理：默认仅固定代理、实时联动显隐/持久化、未固定代理恢复 ⋯ 圆点、B 站净化常驻固定、快捷按钮点击可用
+      assert.deepEqual([...w.BrowserPanel.getPinnedTools()], ['proxy'], '默认仅固定浏览器代理');
+      assert.equal(d.getElementById('bw-proxy-quick').hidden, false);
+      assert.equal(d.getElementById('bw-dark').hidden, true);
+      assert.equal(d.getElementById('bw-pin-find').hidden, true);
+      assert.equal(d.getElementById('bw-pin-favbar').hidden, true);
+      assert.equal(d.getElementById('bw-pin-history').hidden, true);
+      assert.equal(d.getElementById('bw-pin-devtools').hidden, true);
+
+      // 实时接收主进程 onToolbarPinChange 事件
+      f.pushToolbarPin({ key: 'find', pinned: true });
+      f.pushToolbarPin({ key: 'dark', pinned: true });
+      f.pushToolbarPin({ key: 'favbar', pinned: true });
+      f.pushToolbarPin({ key: 'history', pinned: true });
+      f.pushToolbarPin({ key: 'devtools', pinned: true });
+      f.pushToolbarPin({ key: 'bili-purify', pinned: true });
+      assert.equal(d.getElementById('bw-pin-find').hidden, false);
+      assert.equal(d.getElementById('bw-dark').hidden, false);
+      assert.equal(d.getElementById('bw-pin-favbar').hidden, false);
+      assert.equal(d.getElementById('bw-pin-history').hidden, false);
+      assert.equal(d.getElementById('bw-pin-devtools').hidden, false);
+      assert.equal(d.getElementById('bw-bili-purify').hidden, false, '固定 B 站净化后非 B 站域名也保持可见');
+      const savedPins = JSON.parse(w.localStorage.getItem('myide-browser-pinned-tools') || '[]');
+      assert(savedPins.includes('find') && savedPins.includes('dark') && savedPins.includes('devtools'), '固定状态持久化到 localStorage');
+
+      // 取消固定代理后恢复 ⋯ 菜单代理覆盖圆点标记 class
+      f.pushToolbarPin({ key: 'proxy', pinned: false });
+      assert.equal(d.getElementById('bw-proxy-quick').hidden, true);
+      assert.equal(d.getElementById('bw-more-btn').classList.contains('is-proxy-unpinned'), true);
+
+      // openMoreMenu 传递最新 pinnedTools
+      calls.popupMoreMenu.length = 0;
+      f.setMoreMenuResult({ action: 'cancel' });
+      d.getElementById('bw-more-btn').click();
+      await tick();
+      assert(Array.isArray(calls.popupMoreMenu[0]?.pinnedTools), 'popupMoreMenu 透传 pinnedTools');
+      assert(!calls.popupMoreMenu[0].pinnedTools.includes('proxy'), '未固定代理不再出现在 pinnedTools');
+      assert(calls.popupMoreMenu[0].pinnedTools.includes('find'), '已固定页内查找出现在 pinnedTools');
+
+      // 点击已固定按钮直达功能
+      d.getElementById('bw-pin-find').click();
+      assert.equal(d.getElementById('bw-find-bar').hidden, false);
+      assert.equal(d.getElementById('bw-pin-find').getAttribute('aria-pressed'), 'true');
+      d.getElementById('bw-pin-find').click();
+      assert.equal(d.getElementById('bw-find-bar').hidden, true);
+
+      const favModeBefore = w.BrowserPanel.favBarMode;
+      d.getElementById('bw-pin-favbar').click();
+      assert.notEqual(w.BrowserPanel.favBarMode, favModeBefore, '固定收藏夹栏按钮一键切换显示模式');
+
+      d.getElementById('bw-pin-history').click();
+      assert.equal(w.BrowserPanel.historyPanelOpen, true);
+      assert.equal(d.getElementById('bw-pin-history').getAttribute('aria-pressed'), 'true');
+      d.getElementById('bw-pin-history').click();
+      assert.equal(w.BrowserPanel.historyPanelOpen, false);
+
+      const devBefore = calls.openDevTools.length;
+      d.getElementById('bw-pin-devtools').click();
+      assert.equal(calls.openDevTools.length, devBefore + 1, '固定开发者工具按钮点击直开 DevTools');
 
       const beforeDlClose = calls.downloadsClose;
       w.BrowserPanel.hide();

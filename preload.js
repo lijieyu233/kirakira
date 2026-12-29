@@ -571,6 +571,11 @@ contextBridge.exposeInMainWorld('myIDE', {
     popupFavFolder: (payload) => ipcRenderer.invoke('browser:popup-fav-folder', payload),
     popupProxyMenu: (payload) => ipcRenderer.invoke('browser:popup-proxy-menu', payload),
     popupMoreMenu: (payload) => ipcRenderer.invoke('browser:popup-more-menu', payload),
+    onToolbarPinChange: (cb) => {
+      const fn = (_e, info) => cb(info);
+      ipcRenderer.on('browser:toolbar-pin-change', fn);
+      return () => ipcRenderer.removeListener('browser:toolbar-pin-change', fn);
+    },
     // 主进程转发的 view 内导航快捷键命令（toggle/back/forward/reload/focus-url）
     onCmd: (cb) => ipcRenderer.on('browser:cmd', (_e, cmd) => cb(cmd)),
     onTranslate: (cb) => ipcRenderer.on('browser:translate', (_e, text) => cb(text)),

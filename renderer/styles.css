@@ -7448,13 +7448,16 @@ body[data-app-space="browser"] #browser-panel #bw-htabs :is(button, .bw-htab, .b
   background: var(--bg-hover);
   color: var(--text-bright);
 }
+.browser-toolbar .vt-btn[hidden] { display: none !important; }
 .bw-favs-btn.active,
 .bw-dl-btn.active,
+.bw-pin-tool.active,
 #bw-proxy.active,
 .bw-more-btn.active {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
 }
+.bw-pin-tool svg.ic { width: 14px; height: 14px; }
 .bw-overflow-compat { display: none !important; }
 .bw-more-btn { position: relative; }
 .bw-more-proxy-dot {
@@ -7463,7 +7466,7 @@ body[data-app-space="browser"] #browser-panel #bw-htabs :is(button, .bw-htab, .b
   background: var(--yellow, var(--accent));
   display: none; pointer-events: none;
 }
-.bw-more-btn.has-proxy-override .bw-more-proxy-dot { display: none; }
+.bw-more-btn.has-proxy-override.is-proxy-unpinned .bw-more-proxy-dot { display: block; }
 .browser-toolbar .vt-btn.bw-proxy-quick {
   display: inline-flex; align-items: center; gap: 4px;
   width: auto; height: 26px; padding: 0 8px; margin: 0 2px;

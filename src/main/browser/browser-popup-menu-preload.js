@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld('browserMenu', {
   pick(token, id) {
     return ipcRenderer.invoke('browser-menu:pick', token, id);
   },
+  togglePin(token, id) {
+    return ipcRenderer.invoke('browser-menu:toggle-pin', token, id);
+  },
   dismiss(token, click) {
     return ipcRenderer.invoke('browser-menu:dismiss', token, click);
   },

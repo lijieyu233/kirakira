@@ -2921,13 +2921,30 @@ ipcMain.handle('browser:popup-proxy-menu', async (event, payload = {}) => {
   });
 });
 
+const PINNABLE_BROWSER_TOOLS = new Set([
+  'find', 'dark', 'fullscreen', 'popout', 'open-default',
+  'proxy', 'bili-purify', 'favbar', 'history', 'devtools',
+]);
+
+function stripNativeMenuExtras(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const { pinKey: _pk, pinned: _p, onTogglePin: _tp, icon: _ic, submenu, ...rest } = item;
+    if (Array.isArray(submenu)) rest.submenu = stripNativeMenuExtras(submenu);
+    return rest;
+  });
+}
+
 // 工具栏「⋯ 更多」菜单：透明主题化覆盖层优先（同步 KiraKira 主题、零视图摘除、播放不冻帧），异常降级原生 Menu.popup。
 ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
   if (!isMainWinAlive() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
     return { action: 'cancel' };
   }
   const darkMode = ['dark', 'light', 'system'].includes(payload.darkMode) ? payload.darkMode : 'dark';
+  const darkLabel = darkMode === 'dark' ? '深色' : (darkMode === 'light' ? '浅色' : '跟随系统');
   const favBarMode = ['always', 'newtab', 'never'].includes(payload.favBarMode) ? payload.favBarMode : 'always';
+  const favBarLabel = favBarMode === 'always' ? '总是显示' : (favBarMode === 'newtab' ? '仅新标签页' : '已隐藏');
   const proxyMode = ['system', 'direct', 'custom'].includes(payload.proxyMode) ? payload.proxyMode : 'system';
   const proxyServer = String(payload.proxyServer || '').trim();
   const proxyLabel = proxyMode === 'custom' ? '自定义' : (proxyMode === 'direct' ? '直连' : '跟随系统');
@@ -2939,6 +2956,24 @@ ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
   const canOpenUrl = !!payload.canOpenUrl;
   const fullscreen = !!payload.fullscreen;
   const historyCount = Math.max(0, Number(payload.historyCount) || 0);
+  const pinnedSet = new Set(
+    Array.isArray(payload.pinnedTools)
+      ? payload.pinnedTools.filter((k) => typeof k === 'string' && PINNABLE_BROWSER_TOOLS.has(k))
+      : ['proxy']
+  );
+  const makePinProps = (pinKey) => ({
+    pinKey,
+    pinned: pinnedSet.has(pinKey),
+    onTogglePin: () => {
+      const next = !pinnedSet.has(pinKey);
+      if (next) pinnedSet.add(pinKey);
+      else pinnedSet.delete(pinKey);
+      if (isMainWinAlive()) {
+        try { mainWindow.webContents.send('browser:toolbar-pin-change', { key: pinKey, pinned: next }); } catch {}
+      }
+      return { pinned: next };
+    },
+  });
   const winZoom = Number(mainWindow.webContents?.getZoomFactor?.() || 1) || 1;
   const x = Number.isFinite(payload.x) ? Math.max(0, Math.round(payload.x * winZoom)) : undefined;
   const y = Number.isFinite(payload.y) ? Math.max(0, Math.round(payload.y * winZoom)) : undefined;
@@ -2947,9 +2982,10 @@ ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
     let settled = false;
     const done = (result) => { if (settled) return; settled = true; resolve(result); };
     const template = [
-      { label: '页内查找… (Ctrl+F)', enabled: hasPage, click: () => done({ action: 'find' }) },
+      { label: '页内查找… (Ctrl+F)', icon: 'find', enabled: hasPage, ...makePinProps('find'), click: () => done({ action: 'find' }) },
       {
         label: `网页缩放（${zoomPct}%）`,
+        icon: 'zoom',
         enabled: hasPage,
         submenu: [
           { label: '放大 (Ctrl++)', click: () => done({ action: 'zoom', delta: 1 }) },
@@ -2958,19 +2994,27 @@ ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
           { label: '重置为 100% (Ctrl+0)', enabled: zoomPct !== 100, click: () => done({ action: 'zoom', delta: 0 }) },
         ],
       },
-      { type: 'separator' },
-      { label: '网页外观：强制深色', type: 'radio', checked: darkMode === 'dark', click: () => done({ action: 'color-scheme', mode: 'dark' }) },
-      { label: '网页外观：浅色', type: 'radio', checked: darkMode === 'light', click: () => done({ action: 'color-scheme', mode: 'light' }) },
-      { label: '网页外观：跟随系统（不强制反色）', type: 'radio', checked: darkMode === 'system', click: () => done({ action: 'color-scheme', mode: 'system' }) },
-      { type: 'separator' },
-      { label: '浏览器全屏 (F11)', type: 'checkbox', checked: fullscreen, click: () => done({ action: 'fullscreen' }) },
-      { label: '独立小窗预览', enabled: canOpenUrl, click: () => done({ action: 'popout' }) },
-      { label: '用默认浏览器打开', enabled: canOpenUrl, click: () => done({ action: 'open-default' }) },
-      { type: 'separator' },
-      { label: `浏览器代理（${proxyLabel}）`, submenu: buildProxyMenuItems(proxyMode, proxyServer, done) },
-      { label: `B 站推荐净化（${biliLabel}）`, click: () => done({ action: 'bili-purify' }) },
       {
-        label: '收藏夹栏',
+        label: `网页外观（${darkLabel}）`,
+        icon: 'appearance',
+        ...makePinProps('dark'),
+        submenu: [
+          { label: '强制深色', type: 'radio', checked: darkMode === 'dark', click: () => done({ action: 'color-scheme', mode: 'dark' }) },
+          { label: '浅色', type: 'radio', checked: darkMode === 'light', click: () => done({ action: 'color-scheme', mode: 'light' }) },
+          { label: '跟随系统（不强制反色）', type: 'radio', checked: darkMode === 'system', click: () => done({ action: 'color-scheme', mode: 'system' }) },
+        ],
+      },
+      { type: 'separator' },
+      { label: '浏览器全屏 (F11)', icon: 'fullscreen', type: 'checkbox', checked: fullscreen, ...makePinProps('fullscreen'), click: () => done({ action: 'fullscreen' }) },
+      { label: '独立小窗预览', icon: 'popout', enabled: canOpenUrl, ...makePinProps('popout'), click: () => done({ action: 'popout' }) },
+      { label: '用默认浏览器打开', icon: 'open-default', enabled: canOpenUrl, ...makePinProps('open-default'), click: () => done({ action: 'open-default' }) },
+      { type: 'separator' },
+      { label: `浏览器代理（${proxyLabel}）`, icon: 'proxy', ...makePinProps('proxy'), submenu: buildProxyMenuItems(proxyMode, proxyServer, done) },
+      { label: `B 站推荐净化（${biliLabel}）`, icon: 'bili-purify', ...makePinProps('bili-purify'), click: () => done({ action: 'bili-purify' }) },
+      {
+        label: `收藏夹栏（${favBarLabel}）`,
+        icon: 'favbar',
+        ...makePinProps('favbar'),
         submenu: [
           { label: '总是显示', type: 'radio', checked: favBarMode === 'always', click: () => done({ action: 'favbar-mode', mode: 'always' }) },
           { label: '仅新标签页显示', type: 'radio', checked: favBarMode === 'newtab', click: () => done({ action: 'favbar-mode', mode: 'newtab' }) },
@@ -2978,14 +3022,14 @@ ipcMain.handle('browser:popup-more-menu', async (event, payload = {}) => {
         ],
       },
       { type: 'separator' },
-      { label: '浏览历史 (Ctrl+H)', click: () => done({ action: 'history' }) },
-      { label: '清空浏览历史…', enabled: historyCount > 0, click: () => done({ action: 'clear-history' }) },
+      { label: '浏览历史 (Ctrl+H)', icon: 'history', ...makePinProps('history'), click: () => done({ action: 'history' }) },
+      { label: '清空浏览历史…', icon: 'trash', enabled: historyCount > 0, click: () => done({ action: 'clear-history' }) },
       { type: 'separator' },
-      { label: '网页开发者工具 (F12)', enabled: hasPage, click: () => done({ action: 'devtools' }) },
+      { label: '网页开发者工具 (F12)', icon: 'devtools', enabled: hasPage, ...makePinProps('devtools'), click: () => done({ action: 'devtools' }) },
     ];
     const fallbackNative = () => {
       try {
-        const menu = Menu.buildFromTemplate(template);
+        const menu = Menu.buildFromTemplate(stripNativeMenuExtras(template));
         menu.popup({ window: mainWindow, ...(x !== undefined && y !== undefined ? { x, y } : {}), callback: () => setTimeout(() => done({ action: 'cancel' }), 0) });
       } catch (error) {
         done({ action: 'cancel', error: String(error?.message || error) });

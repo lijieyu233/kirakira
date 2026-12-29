@@ -56,7 +56,7 @@ body {
   position: fixed;
   z-index: 10;
   min-width: 196px;
-  max-width: 320px;
+  max-width: 348px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
   overflow-x: hidden;
@@ -171,6 +171,75 @@ body.style-pop .bm-panel {
   gap: 1px;
 }
 
+.bm-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+}
+
+.bm-row > .bm-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.bm-pin-btn {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-radius, 6px);
+  background: transparent;
+  color: var(--text-dim);
+  opacity: .42;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  transition: opacity .1s ease, background-color .08s ease, color .08s ease;
+}
+
+.bm-row:hover .bm-pin-btn,
+.bm-pin-btn:focus-visible {
+  opacity: .88;
+}
+
+.bm-pin-btn:hover {
+  opacity: 1;
+  background: var(--bg-hover);
+  color: var(--text-bright);
+}
+
+.bm-pin-btn.is-pinned {
+  opacity: 1;
+  color: var(--accent);
+}
+
+.bm-pin-btn.is-pinned:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.bm-pin-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.bm-pin-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.bm-pin-spacer {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  pointer-events: none;
+}
+
 .bm-item {
   display: flex;
   align-items: center;
@@ -191,7 +260,9 @@ body.style-pop .bm-panel {
 }
 
 body.style-pixel .bm-item,
-body.style-construct .bm-item {
+body.style-construct .bm-item,
+body.style-pixel .bm-pin-btn,
+body.style-construct .bm-pin-btn {
   border-radius: 2px;
 }
 
@@ -322,7 +393,8 @@ body.style-construct .bm-item {
   .bm-panel.is-animating {
     animation: none;
   }
-  .bm-item {
+  .bm-item,
+  .bm-pin-btn {
     transition: none;
   }
 }

@@ -62,6 +62,84 @@
     if (name === 'caret') {
       return svgEl(['M6 3.8l4.2 4.2L6 12.2'], { 'stroke-width': '1.6' });
     }
+    if (name === 'find') {
+      const svg = svgEl(['M10.4 10.4l3.2 3.2']);
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', '7');
+      c.setAttribute('cy', '7');
+      c.setAttribute('r', '4.3');
+      svg.insertBefore(c, svg.firstChild);
+      return svg;
+    }
+    if (name === 'zoom') {
+      const svg = svgEl(['M7 5.2v3.6', 'M5.2 7h3.6', 'M10.4 10.4l3.2 3.2']);
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', '7');
+      c.setAttribute('cy', '7');
+      c.setAttribute('r', '4.3');
+      svg.insertBefore(c, svg.firstChild);
+      return svg;
+    }
+    if (name === 'appearance') {
+      return svgEl(['M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z']);
+    }
+    if (name === 'fullscreen') {
+      return svgEl(['M6 2H2v4', 'M10 2h4v4', 'M2 10v4h4', 'M14 10v4h-4']);
+    }
+    if (name === 'popout') {
+      const svg = svgEl([]);
+      const r1 = document.createElementNS(SVG_NS, 'rect');
+      r1.setAttribute('x', '2.2'); r1.setAttribute('y', '3.2');
+      r1.setAttribute('width', '11.6'); r1.setAttribute('height', '9.6');
+      r1.setAttribute('rx', '1.4');
+      const r2 = document.createElementNS(SVG_NS, 'rect');
+      r2.setAttribute('x', '7.4'); r2.setAttribute('y', '6.8');
+      r2.setAttribute('width', '5'); r2.setAttribute('height', '4.4');
+      r2.setAttribute('rx', '.8');
+      svg.appendChild(r1);
+      svg.appendChild(r2);
+      return svg;
+    }
+    if (name === 'open-default') {
+      return svgEl(['M9 2h5v5', 'M14 2L7 9', 'M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3']);
+    }
+    if (name === 'proxy') {
+      const svg = svgEl(['M2.6 8h10.8', 'M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6', 'M8 2.4C6.4 3.9 5.6 5.8 5.6 8s.8 4.1 2.4 5.6']);
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', '8');
+      c.setAttribute('cy', '8');
+      c.setAttribute('r', '5.6');
+      svg.insertBefore(c, svg.firstChild);
+      return svg;
+    }
+    if (name === 'bili-purify') {
+      return svgEl(['M2.4 3.2h11.2L9.4 8.1v4.2l-2.8 1.3V8.1z']);
+    }
+    if (name === 'favbar') {
+      return svgEl(['M2.2 4.2h11.6', 'M2.2 8h8', 'M2.2 11.8h5.5', 'M11.6 8.2l.8 1.7 1.9.3-1.4 1.3.3 1.9-1.6-.9-1.6.9.3-1.9-1.4-1.3 1.9-.3z']);
+    }
+    if (name === 'history') {
+      return svgEl(['M3 8a5 5 0 1 0 1.5-3.6L3 5.8', 'M3 2.8v3h3', 'M8 5.2V8l2 1.4']);
+    }
+    if (name === 'trash') {
+      return svgEl(['M3 4.5h10', 'M6 4.5V3h4v1.5', 'M4.5 4.5l.6 8.5h5.8l.6-8.5']);
+    }
+    if (name === 'devtools') {
+      return svgEl(['M5.8 4.8L2.6 8l3.2 3.2', 'M10.2 4.8L13.4 8l-3.2 3.2', 'M9 3.2L7 12.8']);
+    }
+    if (name === 'pin') {
+      return svgEl(['M5.6 2.8h4.8', 'M6.4 2.8l-.4 4.2-2.2 2.2v1h8.4v-1l-2.2-2.2-.4-4.2', 'M8 10.2v3.6']);
+    }
+    if (name === 'pin-filled') {
+      const svg = svgEl(['M8 10.2v3.6']);
+      const body = document.createElementNS(SVG_NS, 'path');
+      body.setAttribute('d', 'M5.6 2.4h4.8v.8l-.7.2.4 3.6 2.1 2v1.2H3.8V9l2.1-2 .4-3.6-.7-.2z');
+      body.setAttribute('fill', 'currentColor');
+      body.setAttribute('stroke', 'currentColor');
+      body.setAttribute('stroke-width', '0.8');
+      svg.insertBefore(body, svg.firstChild);
+      return svg;
+    }
     return null;
   }
 
@@ -160,6 +238,37 @@
     hidePanel(menuEl);
   }
 
+  function renderPinIcon(pinBtn, item) {
+    if (!pinBtn || !item) return;
+    const pinned = Boolean(item.pinned);
+    pinBtn.classList.toggle('is-pinned', pinned);
+    pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+    const tip = pinned ? '从工具栏取消固定' : '固定到工具栏';
+    pinBtn.title = tip;
+    pinBtn.setAttribute('aria-label', tip);
+    pinBtn.innerHTML = '';
+    const ic = makeIcon(pinned ? 'pin-filled' : 'pin');
+    if (ic) pinBtn.appendChild(ic);
+  }
+
+  async function togglePinItem(item, pinBtn) {
+    if (!activeToken || !item || !item.pinKey || !pinBtn || pinBtn.dataset.busy === '1') return;
+    const token = activeToken;
+    pinBtn.dataset.busy = '1';
+    try {
+      const res = await window.browserMenu?.togglePin?.(token, item.id);
+      if (activeToken !== token) return;
+      if (res && res.ok) {
+        item.pinned = Boolean(res.pinned);
+        renderPinIcon(pinBtn, item);
+      }
+    } catch {
+      // 忽略异常，保留原状态
+    } finally {
+      if (pinBtn) delete pinBtn.dataset.busy;
+    }
+  }
+
   function buildList(panel, items, { header = null, isSubmenu = false } = {}) {
     panel.innerHTML = '';
     if (header && header.title) {
@@ -185,6 +294,7 @@
     const list = document.createElement('div');
     list.className = 'bm-list';
     const hasLead = items.some((it) => it && it.type !== 'separator' && (it.icon || it.type === 'radio' || it.type === 'checkbox'));
+    const hasPin = !isSubmenu && items.some((it) => it && it.type !== 'separator' && it.pinKey);
     const buttons = [];
 
     for (const item of items) {
@@ -285,7 +395,41 @@
         pickItem(item);
       });
 
-      list.appendChild(btn);
+      if (hasPin) {
+        const row = document.createElement('div');
+        row.className = 'bm-row';
+        row.appendChild(btn);
+        if (item.pinKey) {
+          const pinBtn = document.createElement('button');
+          pinBtn.type = 'button';
+          pinBtn.className = 'bm-pin-btn';
+          pinBtn.dataset.pinKey = item.pinKey;
+          renderPinIcon(pinBtn, item);
+          btn._bmPinBtn = pinBtn;
+          pinBtn.addEventListener('mouseenter', () => {
+            focusInSub = false;
+            setActiveButton(mainButtons, idx, true);
+            closeSubmenu();
+          });
+          pinBtn.addEventListener('mousedown', (ev) => {
+            ev.stopPropagation();
+          });
+          pinBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+            void togglePinItem(item, pinBtn);
+          });
+          row.appendChild(pinBtn);
+        } else {
+          const spacer = document.createElement('span');
+          spacer.className = 'bm-pin-spacer';
+          spacer.setAttribute('aria-hidden', 'true');
+          row.appendChild(spacer);
+        }
+        list.appendChild(row);
+      } else {
+        list.appendChild(btn);
+      }
     }
 
     panel.appendChild(list);
@@ -307,12 +451,14 @@
     submenuEl.style.left = '0px';
     submenuEl.style.top = '0px';
 
-    const parentRect = ownerBtn.getBoundingClientRect();
+    const rowEl = ownerBtn.closest('.bm-row');
+    const parentRect = (rowEl || ownerBtn).getBoundingClientRect();
+    const menuRect = menuEl.getBoundingClientRect();
     const subW = submenuEl.offsetWidth || 184;
     const subH = submenuEl.offsetHeight || 100;
-    let left = parentRect.right - 2;
+    let left = rowEl ? menuRect.right + 4 : parentRect.right - 2;
     if (left + subW > viewportW - VIEWPORT_MARGIN) {
-      left = parentRect.left - subW + 2;
+      left = rowEl ? menuRect.left - subW - 4 : parentRect.left - subW + 2;
     }
     const top = parentRect.top - 5;
     const pos = clampPosition(left, top, subW, subH, viewportW, viewportH);
@@ -458,6 +604,15 @@
     if (ev.key === 'ArrowLeft' && inSub) {
       ev.preventDefault();
       closeSubmenu({ restoreFocus: true });
+      return;
+    }
+    if (isMain && cur >= 0 && (ev.key === 'p' || ev.key === 'P') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      const btn = mainButtons[cur];
+      const item = btn?._bmItem;
+      if (btn?._bmPinBtn && item?.pinKey) {
+        ev.preventDefault();
+        void togglePinItem(item, btn._bmPinBtn);
+      }
       return;
     }
     if ((ev.key === 'Enter' || ev.key === ' ') && cur >= 0) {

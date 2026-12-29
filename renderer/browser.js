@@ -6,6 +6,9 @@ const BrowserPanel = (() => {
   const HISTORY_KEY = 'myide-browser-history';
   const FAV_KEY = 'myide-browser-favs';
   const FOLDER_KEY = 'myide-browser-folders'; // 显式创建的空文件夹（有收藏的文件夹从收藏数据推导）
+  const PINNED_TOOLS_KEY = 'myide-browser-pinned-tools';
+  const PINNABLE_TOOL_KEYS = ['find', 'dark', 'fullscreen', 'popout', 'open-default', 'favbar', 'history', 'devtools', 'bili-purify', 'proxy'];
+  const DEFAULT_PINNED_TOOLS = ['proxy'];
   const HOME = 'https://www.bing.com';
   const SEARCH = 'https://www.bing.com/search?q=';
 
@@ -13,6 +16,9 @@ const BrowserPanel = (() => {
   let favBarEl, favBarItemsEl, favBarOverflowBtn;
   let favsBtnEl, favsPanelEl, favsSearchEl, favsSearchClearEl, favsTreeEl;
   let moreBtnEl, zoomPillEl;
+  let pinFindBtnEl, pinFavbarBtnEl, pinHistoryBtnEl, pinDevtoolsBtnEl;
+  let pinnedTools = loadPinnedTools();
+  let pinListenerBound = false;
   let findBarEl, findInputEl, findCountEl, findPrevEl, findNextEl, findCloseEl;
   let historyPanelEl, historySearchEl, historySearchClearEl, historyListEl;
   let historyPanelOpen = false, historyPanelFilter = '';
@@ -2602,6 +2608,98 @@ const BrowserPanel = (() => {
       const isHttp = /^https?:\/\//i.test(currentUrl || '');
       clipBtn.disabled = clippingToReader || !isHttp;
     }
+    renderPinnedToolStates();
+  }
+
+  function loadPinnedTools() {
+    try {
+      const raw = localStorage.getItem(PINNED_TOOLS_KEY);
+      if (!raw) return new Set(DEFAULT_PINNED_TOOLS);
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return new Set(DEFAULT_PINNED_TOOLS);
+      return new Set(parsed.filter((k) => typeof k === 'string' && PINNABLE_TOOL_KEYS.includes(k)));
+    } catch {
+      return new Set(DEFAULT_PINNED_TOOLS);
+    }
+  }
+
+  function savePinnedTools() {
+    try {
+      localStorage.setItem(PINNED_TOOLS_KEY, JSON.stringify([...pinnedTools]));
+    } catch {}
+  }
+
+  function isToolPinned(key) {
+    return typeof key === 'string' && pinnedTools.has(key);
+  }
+
+  function getPinnedTools() {
+    return PINNABLE_TOOL_KEYS.filter((k) => pinnedTools.has(k));
+  }
+
+  function renderPinnedToolStates() {
+    const findBtn = pinFindBtnEl || document.getElementById('bw-pin-find');
+    if (findBtn) {
+      findBtn.disabled = !hasPage;
+      findBtn.classList.toggle('active', !!findBarOpen);
+      findBtn.setAttribute('aria-pressed', findBarOpen ? 'true' : 'false');
+    }
+    const favbarBtn = pinFavbarBtnEl || document.getElementById('bw-pin-favbar');
+    if (favbarBtn) {
+      const active = favBarMode === 'always';
+      favbarBtn.classList.toggle('active', active);
+      favbarBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      const lbl = favBarMode === 'always' ? '总是显示' : (favBarMode === 'newtab' ? '仅新标签页' : '已隐藏');
+      favbarBtn.title = `收藏夹栏（当前：${lbl}，点击切换）`;
+    }
+    const histBtn = pinHistoryBtnEl || document.getElementById('bw-pin-history');
+    if (histBtn) {
+      histBtn.classList.toggle('active', !!historyPanelOpen);
+      histBtn.setAttribute('aria-pressed', historyPanelOpen ? 'true' : 'false');
+    }
+    const devBtn = pinDevtoolsBtnEl || document.getElementById('bw-pin-devtools');
+    if (devBtn) {
+      devBtn.disabled = !hasPage;
+    }
+  }
+
+  function syncPinnedToolbar() {
+    const map = [
+      ['find', 'bw-pin-find'],
+      ['dark', 'bw-dark'],
+      ['fullscreen', 'bw-fullscreen'],
+      ['popout', 'bw-popout'],
+      ['open-default', 'bw-open-default'],
+      ['favbar', 'bw-pin-favbar'],
+      ['history', 'bw-pin-history'],
+      ['devtools', 'bw-pin-devtools'],
+      ['proxy', 'bw-proxy-quick'],
+    ];
+    for (const [key, id] of map) {
+      const el = document.getElementById(id);
+      if (el) el.hidden = !pinnedTools.has(key);
+    }
+    const moreBtn = moreBtnEl || document.getElementById('bw-more-btn');
+    if (moreBtn) {
+      moreBtn.classList.toggle('is-proxy-unpinned', !pinnedTools.has('proxy'));
+    }
+    renderBiliPurifyButton();
+    renderPinnedToolStates();
+  }
+
+  function setToolPinned(key, pinned, { persist = true } = {}) {
+    if (typeof key !== 'string' || !PINNABLE_TOOL_KEYS.includes(key)) return false;
+    const next = Boolean(pinned);
+    if (next) pinnedTools.add(key);
+    else pinnedTools.delete(key);
+    if (persist) savePinnedTools();
+    syncPinnedToolbar();
+    return next;
+  }
+
+  function toggleToolPinned(key) {
+    if (typeof key !== 'string' || !PINNABLE_TOOL_KEYS.includes(key)) return false;
+    return setToolPinned(key, !pinnedTools.has(key));
   }
   async function popout(rawUrl = '', opts = {}) {
     const target = normalizeInput(rawUrl || currentUrl);
@@ -3070,7 +3168,7 @@ const BrowserPanel = (() => {
     if (!biliPurifyBtn) return;
     const onBili = isBiliDomain(currentUrl);
     const onBiliHome = isBiliHome(currentUrl);
-    biliPurifyBtn.hidden = !(onBili || biliPurifyOpen());
+    biliPurifyBtn.hidden = !(isToolPinned('bili-purify') || onBili || biliPurifyOpen());
     const enabled = !!biliPurifyConfig.enabled;
     const activeStats = activeBiliPurifyStats();
     const total = Math.max(0, Number(activeStats.total) || 0);
@@ -3980,6 +4078,7 @@ const BrowserPanel = (() => {
     if (!wasOpen) syncDrawerBounds();
     input.focus({ preventScroll: true });
     input.select();
+    renderPinnedToolStates();
     if (input.value) runFindInPage({ forward: true, findNext: false });
     return true;
   }
@@ -3992,6 +4091,7 @@ const BrowserPanel = (() => {
     if (bar) bar.hidden = true;
     updateFindCount(0, 0, '');
     B()?.setFindBarState?.(false);
+    renderPinnedToolStates();
     if (wasOpen) {
       B()?.stopFind?.('clearSelection');
       syncDrawerBounds();
@@ -4081,6 +4181,7 @@ const BrowserPanel = (() => {
     const el = historyPanelEl || document.getElementById('bw-history-panel');
     if (el) el.classList.toggle('hidden', !next);
     if (next) renderHistoryPanel();
+    renderPinnedToolStates();
     if (sync && visible && changed) syncDrawerBounds();
     return historyPanelOpen;
   }
@@ -4119,6 +4220,7 @@ const BrowserPanel = (() => {
       canOpenUrl: /^(?:https?|file):\/\//i.test(currentUrl),
       fullscreen: fullscreenWanted,
       historyCount: history().length,
+      pinnedTools: getPinnedTools(),
       ...(r ? {
         x: Math.round(r.left),
         y: Math.round(r.bottom + 4),
@@ -4794,6 +4896,7 @@ const BrowserPanel = (() => {
     }
     renderFavBar();
     syncFavBarVisibility({ sync });
+    renderPinnedToolStates();
     return favBarMode;
   }
   function getFavBarMode() { return favBarMode; }
@@ -5410,6 +5513,34 @@ const BrowserPanel = (() => {
     favsTreeEl = document.getElementById('bw-favs-tree');
     moreBtnEl = document.getElementById('bw-more-btn');
     zoomPillEl = document.getElementById('bw-zoom-pill');
+    pinFindBtnEl = document.getElementById('bw-pin-find');
+    pinFavbarBtnEl = document.getElementById('bw-pin-favbar');
+    pinHistoryBtnEl = document.getElementById('bw-pin-history');
+    pinDevtoolsBtnEl = document.getElementById('bw-pin-devtools');
+    pinnedTools = loadPinnedTools();
+    if (pinFindBtnEl) pinFindBtnEl.onclick = (e) => {
+      e.stopPropagation();
+      if (findBarOpen) closeFindBar({ focusPage: true });
+      else openFindBar();
+    };
+    if (pinFavbarBtnEl) pinFavbarBtnEl.onclick = (e) => {
+      e.stopPropagation();
+      toggleFavBar();
+    };
+    if (pinHistoryBtnEl) pinHistoryBtnEl.onclick = (e) => {
+      e.stopPropagation();
+      toggleHistoryPanel();
+    };
+    if (pinDevtoolsBtnEl) pinDevtoolsBtnEl.onclick = (e) => {
+      e.stopPropagation();
+      void openDevTools();
+    };
+    if (!pinListenerBound && B()?.onToolbarPinChange) {
+      pinListenerBound = true;
+      B().onToolbarPinChange((info) => {
+        if (info && typeof info.key === 'string') setToolPinned(info.key, !!info.pinned);
+      });
+    }
     findBarEl = document.getElementById('bw-find-bar');
     findInputEl = document.getElementById('bw-find-input');
     findCountEl = document.getElementById('bw-find-count');
@@ -5424,6 +5555,7 @@ const BrowserPanel = (() => {
     darkBtnEl = document.getElementById('bw-dark');
     if (darkBtnEl) darkBtnEl.onclick = (e) => { e.stopPropagation(); cycleDarkMode(); };
     if (moreBtnEl) moreBtnEl.onclick = (e) => { e.stopPropagation(); void openMoreMenu(moreBtnEl); };
+    syncPinnedToolbar();
     if (zoomPillEl) zoomPillEl.onclick = (e) => { e.stopPropagation(); void zoomPage('reset'); };
     if (findInputEl) {
       findInputEl.addEventListener('input', () => runFindInPage({ forward: true, findNext: false }));
@@ -6122,6 +6254,7 @@ const BrowserPanel = (() => {
     setVtabsExpanded, get vtabsExpanded() { return vtabsExpanded; },
     setTabLayout, toggleTabLayout, get tabLayout() { return tabLayout; },
     setFavBarMode, getFavBarMode, toggleFavBar, get favBarMode() { return favBarMode; },
+    getPinnedTools, setToolPinned, toggleToolPinned, isToolPinned,
     setFavsPanelOpen, toggleFavsPanel, get favsPanelOpen() { return favsPanelOpen; },
     // 仅自检用：从 localStorage 重新读一遍标签（验证截断列表、老数据迁移等
     // 需要「先塞数据再加载」的场景；正常流程只在启动时 load 一次）
