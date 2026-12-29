@@ -721,9 +721,13 @@ ok('extractSubdiagramCode：嵌套子图/中文标签/链式边/& 并联/classDe
     assert.ok(renderedCalls[0].includes('节点A') && renderedCalls[0].includes('节点B') && renderedCalls[0].includes('节点C'));
     assert.equal(renderedCalls[0].includes('节点D'), false, '直连模式下不应包含 D');
     assert.equal(card.querySelector('svg').getAttribute('data-tag'), 'sub-1');
-    assert.ok(box.querySelector('[data-ix-sub-exit]'), '重排态应显示「还原全图」');
+    const isoInSub = box.querySelector('[data-ix-isolate]');
+    const relInSub = box.querySelector('[data-ix-sub-relayout]');
+    assert.ok(isoInSub && isoInSub.getAttribute('aria-pressed') === 'false', '固定槽位：隐藏无关保留且与精简重排互斥');
+    assert.ok(relInSub && relInSub.classList.contains('active') && relInSub.getAttribute('aria-pressed') === 'true', '精简重排保持原槽位高亮');
+    assert.equal(relInSub.textContent, '精简重排', '不改名不瞬移');
     const copyBtn = box.querySelector('[data-ix-copy-sub]');
-    assert.ok(copyBtn, '重排态应显示「复制代码」');
+    assert.ok(copyBtn, '重排态应在其右侧显示「复制代码」');
 
     // 复制代码
     copyBtn.click();
@@ -731,14 +735,41 @@ ok('extractSubdiagramCode：嵌套子图/中文标签/链式边/& 并联/classDe
     assert.ok(copied.startsWith('%%rewritten%%\nflowchart LR'), '应复制重排后的代码');
     assert.equal(box.querySelector('[data-ix-copy-sub]').textContent, '已复制');
 
-    // 精简重排态下切「全链路」自动重新提取包含 D
+    // 精简重排态下点空白处仅取消高亮，留在子图不踢回全图
+    card.querySelector('svg').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    assert.equal(ctrl.isSubView(), true, '点子图空白不应踢回全图');
+    assert.equal(ctrl.getSelection(), null, '点子图空白应取消高亮看纯净成品图');
+    // 再次选中 B 并再点同一节点也只取消高亮
+    ctrl.setSelection({ kind: 'node', id: 'B' });
+    card.querySelector('#flowchart-B-1').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    assert.equal(ctrl.isSubView(), true, '再次点击已选节点不应踢回全图');
+    assert.equal(ctrl.getSelection(), null);
+
+    // 精简重排态下切「全链路」仍基于原锚点自动重新提取包含 D
     box.querySelector('[data-ix-mode="chain"]').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(renderedCalls.length, 2);
     assert.ok(renderedCalls[1].includes('节点D'), '全链路模式下应重新提取包含 D');
     assert.equal(card.querySelector('svg').getAttribute('data-tag'), 'sub-2');
 
-    // Esc 调用 clearSelection 先退出精简重排回到原图，再按一次才清选中
+    // 再点同一位置的「精简重排」按钮直接还原完整图（且未误开隐藏无关）
+    box.querySelector('[data-ix-sub-relayout]').click();
+    assert.equal(ctrl.isSubView(), false);
+    assert.equal(card.querySelector('svg').getAttribute('data-tag'), 'full');
+    assert.equal(box.querySelector('[data-ix-isolate]').getAttribute('aria-pressed'), 'false');
+
+    // 精简重排态下直接点「隐藏无关」，一步退出重排并开启原位隐藏
+    box.querySelector('[data-ix-sub-relayout]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ctrl.isSubView(), true);
+    box.querySelector('[data-ix-isolate]').click();
+    assert.equal(ctrl.isSubView(), false);
+    assert.equal(box.querySelector('[data-ix-isolate]').getAttribute('aria-pressed'), 'true');
+
+    // 再次进入精简重排，Esc 调用 clearSelection 先退出精简重排回到原图，再按一次才清选中
+    box.querySelector('[data-ix-sub-relayout]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ctrl.isSubView(), true);
     assert.equal(ctrl.clearSelection(), true);
     assert.equal(ctrl.isSubView(), false);
     assert.equal(card.querySelector('svg').getAttribute('data-tag'), 'full');

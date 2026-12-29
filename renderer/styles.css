@@ -3071,6 +3071,7 @@ body.theme-light-family .mmd-ix-bar {
   color: var(--green, var(--mmd-ix-down)); font-weight: 500;
   background: color-mix(in srgb, var(--green, var(--mmd-ix-down)) 15%, transparent);
 }
+.mmd-ix-copy-btn { min-width: 64px; }
 .mmd-ix-op-btn:disabled,
 .mmd-ix-rel-btn:disabled { opacity: .45; cursor: default; }
 .mmd-ix-cnt { font-size: 11.5px; font-variant-numeric: tabular-nums; font-weight: 500; }

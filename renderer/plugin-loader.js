@@ -1728,6 +1728,10 @@ MI.showSvgFullscreen = function (svgEl, opts) {
   }
   stage.addEventListener('click', (e) => {
     if (z.wasDragged && z.wasDragged()) return;
+    if (ix && ix.isSubView && ix.isSubView()) {
+      if (e.target === stage || e.target === card) ix.clearHighlightOnly?.();
+      return;
+    }
     if (ix && ix.hasSelection && ix.hasSelection()) {
       if (e.target === stage || e.target === card) ix.clearSelection();
       return;

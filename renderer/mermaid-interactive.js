@@ -1818,7 +1818,7 @@ function initMermaidInteractive() {
       }
     }
 
-    function exitSubView({ clearSel = false } = {}) {
+    function exitSubView({ clearSel = false, enterIsolate = false } = {}) {
       if (!subView) return false;
       ++subSeq;
       subLoading = false;
@@ -1837,7 +1837,7 @@ function initMermaidInteractive() {
       graph = snap.fullGraph;
       bindSvg(snap.fullSvg);
       if (zoomer && typeof zoomer.setElement === 'function') zoomer.setElement(snap.fullSvg, true);
-      isolate = snap.fullIsolate;
+      isolate = Boolean(enterIsolate);
       selection = clearSel ? null : snap.rootSelection;
       if (typeof onSubViewChange === 'function') {
         onSubViewChange({ active: false });
@@ -1845,6 +1845,15 @@ function initMermaidInteractive() {
       rebuildMinimapContent();
       recomputeAndPaint();
       requestAnimationFrame(updateMinimapViewport);
+      return true;
+    }
+
+    function clearHighlightOnly() {
+      if (!selection) return false;
+      relOpen = false;
+      selection = null;
+      recomputeAndPaint();
+      lastClearAt = Date.now();
       return true;
     }
 
@@ -2109,7 +2118,13 @@ function initMermaidInteractive() {
     }
 
     function focusSelection() {
-      if (!lastResult || !lastResult.hasSelection) return;
+      if (!lastResult || !lastResult.hasSelection) {
+        if (subView && zoomer) {
+          if (typeof zoomer.fit === 'function') zoomer.fit();
+          else if (typeof zoomer.setElement === 'function') zoomer.setElement(curSvg, true);
+        }
+        return;
+      }
       const els = [];
       for (const nid of [...lastResult.selectedNodes, ...lastResult.upstreamNodes, ...lastResult.downstreamNodes, ...lastResult.bothNodes]) {
         const n = graph.nodes.get(nid);
@@ -2182,17 +2197,12 @@ function initMermaidInteractive() {
           ].filter(Boolean).join('') || '<div class="mmd-ix-empty">无关联节点</div>'
         : '';
 
-      const opBtnsHtml = subView
-        ? `
-          <button type="button" class="mmd-ix-op-btn active" data-ix-sub-exit aria-pressed="true" title="退出精简重排，还原完整流程图（快捷键 R / Esc）">还原全图</button>
-          <button type="button" class="mmd-ix-op-btn${copyDone ? ' is-copied' : ''}" data-ix-copy-sub title="复制当前重排后的 Mermaid 源码">${copyDone ? '已复制' : '复制代码'}</button>
-          <button type="button" class="mmd-ix-op-btn" data-ix-focus${hasSel ? '' : ' disabled'} title="缩放居中到高亮区域（快捷键 F）">聚焦</button>
-        `
-        : `
-          <button type="button" class="mmd-ix-op-btn${isolate ? ' active' : ''}" data-ix-isolate aria-pressed="${isolate}" title="隐藏所有无关节点和连线（快捷键 I）">隐藏无关</button>
-          ${canSubRelayout() ? `<button type="button" class="mmd-ix-op-btn" data-ix-sub-relayout${subLoading ? ' disabled' : ''} title="仅保留当前相关节点并重新排版（快捷键 R）">${subLoading ? '重排中…' : '精简重排'}</button>` : ''}
-          <button type="button" class="mmd-ix-op-btn" data-ix-focus title="缩放居中到高亮区域（快捷键 F）">聚焦</button>
-        `;
+      const opBtnsHtml = `
+        <button type="button" class="mmd-ix-op-btn${!subView && isolate ? ' active' : ''}" data-ix-isolate aria-pressed="${!subView && isolate}" title="${subView ? '还原完整图并原位隐藏无关节点（快捷键 I）' : '隐藏所有无关节点和连线（快捷键 I）'}">隐藏无关</button>
+        ${canSubRelayout() ? `<button type="button" class="mmd-ix-op-btn${subView ? ' active' : ''}" data-ix-sub-relayout aria-pressed="${Boolean(subView)}"${subLoading ? ' disabled' : ''} title="${subView ? '退出精简重排，还原完整流程图（快捷键 R / Esc）' : '仅保留当前相关节点并重新排版（快捷键 R）'}">${subLoading ? '重排中…' : '精简重排'}</button>` : ''}
+        ${subView ? `<button type="button" class="mmd-ix-op-btn mmd-ix-copy-btn${copyDone ? ' is-copied' : ''}" data-ix-copy-sub title="复制当前重排后的 Mermaid 源码">${copyDone ? '已复制' : '复制代码'}</button>` : ''}
+        <button type="button" class="mmd-ix-op-btn" data-ix-focus title="${subView && !hasSel ? '居中自适应当前精简子图（快捷键 F）' : '缩放居中到高亮区域（快捷键 F）'}">聚焦</button>
+      `;
 
       inspector.innerHTML = `
         <div class="mmd-ix-bar" role="toolbar" aria-label="高亮控制">
@@ -2220,14 +2230,16 @@ function initMermaidInteractive() {
         });
       });
       inspector.querySelector('[data-ix-isolate]')?.addEventListener('click', () => {
-        isolate = !isolate;
-        recomputeAndPaint();
+        if (subView) {
+          exitSubView({ clearSel: false, enterIsolate: true });
+        } else {
+          isolate = !isolate;
+          recomputeAndPaint();
+        }
       });
       inspector.querySelector('[data-ix-sub-relayout]')?.addEventListener('click', () => {
-        void enterOrRefreshSubView();
-      });
-      inspector.querySelector('[data-ix-sub-exit]')?.addEventListener('click', () => {
-        exitSubView({ clearSel: false });
+        if (subView) exitSubView({ clearSel: false });
+        else void enterOrRefreshSubView();
       });
       inspector.querySelector('[data-ix-copy-sub]')?.addEventListener('click', async () => {
         const text = subView?.copyCode || subView?.baseCode || '';
@@ -2345,10 +2357,18 @@ function initMermaidInteractive() {
         e.preventDefault();
         e.stopPropagation();
         if (selection && selection.kind === hit.kind && selection.id === hit.id) {
-          clearSelection();
+          if (subView) clearHighlightOnly();
+          else clearSelection();
         } else {
           setSelection({ kind: hit.kind, id: hit.id });
         }
+        return;
+      }
+      // 精简重排态下点空白只清高亮看干净成品图，不退出子图、不误关全屏
+      if (subView) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (selection) clearHighlightOnly();
         return;
       }
       // 点图内空白：有选中时先取消选中并阻止关全屏；无选中时不拦，交由外部处理
@@ -2393,14 +2413,17 @@ function initMermaidInteractive() {
       }
       if (!selection && !subView) return;
       if (e.key === 'f' || e.key === 'F') {
-        if (!selection) return;
+        if (!selection && !subView) return;
         e.preventDefault();
         focusSelection();
       } else if (e.key === 'i' || e.key === 'I') {
-        if (subView) return;
         e.preventDefault();
-        isolate = !isolate;
-        recomputeAndPaint();
+        if (subView) {
+          exitSubView({ clearSel: false, enterIsolate: true });
+        } else {
+          isolate = !isolate;
+          recomputeAndPaint();
+        }
       } else if ((selection?.kind || subView?.rootSelection?.kind) !== 'edge' && ['1', '2', '3', '4'].includes(e.key)) {
         // 有选中时 1..4 优先切换高亮模式（注意阻止 zoomer 自己的 '1' 1:1 抢键）
         const map = { '1': 'direct', '2': 'chain', '3': 'upstream', '4': 'downstream' };
@@ -2486,6 +2509,7 @@ function initMermaidInteractive() {
       getSelection: () => (selection ? { ...selection } : null),
       setSelection,
       clearSelection,
+      clearHighlightOnly,
       isSubView: () => Boolean(subView),
       getSubViewCode: () => (subView ? subView.baseCode : ''),
       enterSubView: () => enterOrRefreshSubView(),
