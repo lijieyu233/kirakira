@@ -21,6 +21,206 @@ const MP4_AUDIO_CODECS = {
 };
 const MP4_MAX_MOOV = 8 * 1024 * 1024;
 const MP4_MAX_STEPS = 256;
+const AAC_SAMPLE_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+const AAC_CHANNELS = [0, 1, 2, 3, 4, 5, 6, 8];
+const AAC_GA_AOTS = new Set([1, 2, 3, 4, 6, 7, 17, 19, 20, 21, 22, 23]);
+
+function parseAudioSpecificConfig(buf) {
+  if (!buf || buf.length < 2) return {};
+  let bitPos = 0;
+  const totalBits = buf.length * 8;
+  const readBits = (n) => {
+    if (n <= 0 || bitPos + n > totalBits) return -1;
+    let val = 0;
+    for (let i = 0; i < n; i++) {
+      const idx = bitPos + i;
+      val = (val << 1) | ((buf[idx >> 3] >> (7 - (idx & 7))) & 1);
+    }
+    bitPos += n;
+    return val >>> 0;
+  };
+  const readAot = () => {
+    const a = readBits(5);
+    if (a < 0) return -1;
+    if (a !== 31) return a;
+    const ext = readBits(6);
+    return ext < 0 ? -1 : 32 + ext;
+  };
+  const readFreq = () => {
+    const idx = readBits(4);
+    if (idx < 0) return -1;
+    if (idx === 15) return readBits(24);
+    return AAC_SAMPLE_RATES[idx] || 0;
+  };
+
+  try {
+    const aot = readAot();
+    if (aot < 0) return {};
+    let sampleRate = readFreq();
+    if (sampleRate < 0) return {};
+    const chanCfg = readBits(4);
+    if (chanCfg < 0) return {};
+    let channels = AAC_CHANNELS[chanCfg] || 0;
+
+    if (aot === 5 || aot === 29) {
+      const extSr = readFreq();
+      if (extSr > 0) sampleRate = extSr;
+      if (aot === 29 && channels === 1) channels = 2;
+      const baseAot = readAot();
+      if (baseAot === 22) {
+        const extChanCfg = readBits(4);
+        if (extChanCfg > 0 && AAC_CHANNELS[extChanCfg]) channels = AAC_CHANNELS[extChanCfg];
+      }
+    } else if (AAC_GA_AOTS.has(aot) && chanCfg > 0) {
+      const frameLengthFlag = readBits(1);
+      const dependsOnCoreCoder = readBits(1);
+      if (frameLengthFlag >= 0 && dependsOnCoreCoder >= 0) {
+        if (dependsOnCoreCoder === 1) {
+          if (readBits(14) < 0) return { sampleRate, channels };
+        }
+        const extensionFlag = readBits(1);
+        if (extensionFlag === 0 && totalBits - bitPos >= 16) {
+          const syncExt = readBits(11);
+          if (syncExt === 0x2b7) {
+            const extAot = readBits(5);
+            if (extAot === 5) {
+              const sbrPresent = readBits(1);
+              if (sbrPresent === 1) {
+                const extSr = readFreq();
+                if (extSr > 0) sampleRate = extSr;
+                if (totalBits - bitPos >= 12) {
+                  const psSync = readBits(11);
+                  const psPresent = readBits(1);
+                  if (psSync === 0x548 && psPresent === 1 && channels === 1) channels = 2;
+                }
+              }
+            } else if (extAot === 22) {
+              const sbrPresent = readBits(1);
+              if (sbrPresent === 1) {
+                const extSr = readFreq();
+                if (extSr > 0) sampleRate = extSr;
+              }
+              const extChanCfg = readBits(4);
+              if (extChanCfg > 0 && AAC_CHANNELS[extChanCfg]) channels = AAC_CHANNELS[extChanCfg];
+            }
+          }
+        }
+      }
+    }
+
+    const res = {};
+    if (sampleRate > 0) res.sampleRate = sampleRate;
+    if (channels > 0) res.channels = channels;
+    return res;
+  } catch {
+    return {};
+  }
+}
+
+function parseEsds(buf) {
+  const out = {};
+  if (!buf || buf.length < 6) return out;
+  let objectTypeIndication = 0;
+
+  const parseDescriptors = (start, end, depth) => {
+    if (depth > 8) return;
+    let p = start;
+    while (p + 2 <= end) {
+      const tag = buf[p++];
+      let len = 0;
+      let bytes = 0;
+      let b = 0;
+      do {
+        if (p >= end || bytes >= 4) return;
+        b = buf[p++];
+        len = (len << 7) | (b & 0x7f);
+        bytes++;
+      } while (b & 0x80);
+      const bodyEnd = Math.min(end, p + len);
+      if (tag === 0x03 && bodyEnd - p >= 3) {
+        let q = p + 2; // ES_ID
+        const flags = buf[q++];
+        if (flags & 0x80) q += 2; // streamDependenceFlag
+        if (flags & 0x40) {       // URL_Flag
+          if (q >= bodyEnd) break;
+          q += 1 + buf[q];
+        }
+        if (flags & 0x20) q += 2; // OCRstreamFlag
+        if (q < bodyEnd) parseDescriptors(q, bodyEnd, depth + 1);
+      } else if (tag === 0x04 && bodyEnd - p >= 13) {
+        objectTypeIndication = buf[p];
+        if (objectTypeIndication === 0x69 || objectTypeIndication === 0x6b) {
+          out.codec = 'MP3';
+        }
+        if (p + 13 < bodyEnd) parseDescriptors(p + 13, bodyEnd, depth + 1);
+      } else if (tag === 0x05) {
+        const canParseAsc = objectTypeIndication === 0
+          || objectTypeIndication === 0x40
+          || objectTypeIndication === 0x66
+          || objectTypeIndication === 0x67
+          || objectTypeIndication === 0x68;
+        if (canParseAsc) {
+          const asc = parseAudioSpecificConfig(buf.subarray(p, bodyEnd));
+          if (asc.sampleRate > 0) out.sampleRate = asc.sampleRate;
+          if (asc.channels > 0) out.channels = asc.channels;
+        }
+      }
+      p = bodyEnd;
+    }
+  };
+
+  try {
+    parseDescriptors(4, buf.length, 0);
+  } catch {
+    return out;
+  }
+  return out;
+}
+
+function parseMp4AudioEntry(entryBuf, format, track) {
+  if (!entryBuf || entryBuf.length < 36) return;
+  const version = entryBuf.readUInt16BE(16);
+  let channels = entryBuf.readUInt16BE(24);
+  let sampleRate = entryBuf.readUInt32BE(32) >>> 16;
+  if (version === 2 && entryBuf.length >= 52) {
+    const v2Rate = Math.round(entryBuf.readDoubleBE(40));
+    const v2Ch = entryBuf.readUInt32BE(48);
+    if (Number.isFinite(v2Rate) && v2Rate > 0 && v2Rate <= 768000) sampleRate = v2Rate;
+    if (v2Ch > 0 && v2Ch <= 64) channels = v2Ch;
+  }
+  if (channels) track.channels = channels;
+  if (sampleRate) track.sampleRate = sampleRate;
+
+  const headerLen = version === 2 ? 72 : version === 1 ? 52 : 36;
+  if (headerLen >= entryBuf.length) return;
+
+  const scanChildBoxes = (buf, start, end, depth) => {
+    if (depth > 2) return;
+    readBoxes(buf, start, end, (childType, childBody, childEnd) => {
+      const child = buf.subarray(childBody, childEnd);
+      if (childType === 'wave') {
+        scanChildBoxes(child, 0, child.length, depth + 1);
+      } else if (childType === 'esds') {
+        const esds = parseEsds(child);
+        if (esds.codec) track.codec = esds.codec;
+        if (esds.channels > 0) track.channels = esds.channels;
+        if (esds.sampleRate > 0) track.sampleRate = esds.sampleRate;
+      } else if (childType === 'dOps' && child.length >= 2 && child[1] > 0) {
+        track.channels = child[1];
+        track.sampleRate = 48000;
+      } else if (childType === 'dfLa' && child.length >= 26 && (child[4] & 0x7f) === 0) {
+        const b = child.subarray(8, 26);
+        const sr = (b[10] << 12) | (b[11] << 4) | (b[12] >> 4);
+        const ch = ((b[12] >> 1) & 0x07) + 1;
+        const bd = (((b[12] & 0x01) << 4) | (b[13] >> 4)) + 1;
+        if (sr > 0) track.sampleRate = sr;
+        if (ch > 0) track.channels = ch;
+        if (bd > 0) track.bitDepth = bd;
+      }
+    }, depth);
+  };
+  scanChildBoxes(entryBuf, headerLen, entryBuf.length, 0);
+}
 
 const WAV_FORMATS = { 1: 'PCM', 3: 'IEEE Float' };
 const PNG_COLOR_TYPES = { 0: '灰度', 2: 'RGB', 3: '索引色', 4: '灰度+Alpha', 6: 'RGBA' };
@@ -90,7 +290,7 @@ async function probeMp4(fh, size, out) {
   let mvhdDurationSec = 0;
 
   const parseTrak = (tbuf) => {
-    const track = { handler: '', timescale: 0, duration: 0, width: 0, height: 0, codec: '', channels: 0, sampleRate: 0, stts: null };
+    const track = { handler: '', timescale: 0, duration: 0, width: 0, height: 0, codec: '', channels: 0, sampleRate: 0, bitDepth: 0, stts: null };
     readBoxes(tbuf, 0, tbuf.length, (type, body, end) => {
       const b = tbuf.subarray(body, end);
       if (type === 'tkhd' && b.length >= 84) {
@@ -139,11 +339,8 @@ async function probeMp4(fh, size, out) {
                       }
                     } else if (MP4_AUDIO_CODECS[format]) {
                       track.codec = track.codec || MP4_AUDIO_CODECS[format];
-                      if (b4.length >= off + 36) {
-                        const channels = b4.readUInt16BE(off + 24);
-                        const sampleRate = b4.readUInt32BE(off + 32) >>> 16;
-                        if (channels) track.channels = channels;
-                        if (sampleRate) track.sampleRate = sampleRate;
+                      if (entrySize >= 8) {
+                        parseMp4AudioEntry(b4.subarray(off, Math.min(b4.length, off + entrySize)), format, track);
                       }
                     }
                     if (entrySize < 8) break;
@@ -215,6 +412,7 @@ async function probeMp4(fh, size, out) {
     if (audioTrack.codec) out.audioCodec = audioTrack.codec;
     if (audioTrack.channels > 0) out.channels = audioTrack.channels;
     if (audioTrack.sampleRate > 0) out.sampleRate = audioTrack.sampleRate;
+    if (audioTrack.bitDepth > 0) out.bitDepth = audioTrack.bitDepth;
     if (!out.durationSec && audioTrack.timescale > 0 && audioTrack.duration > 0) {
       out.durationSec = audioTrack.duration / audioTrack.timescale;
     }
