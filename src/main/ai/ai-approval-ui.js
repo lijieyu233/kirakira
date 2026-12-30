@@ -1,22 +1,39 @@
 const path = require('path'), { pathToFileURL } = require('url'), { randomUUID } = require('crypto');
 const fail = (code, message) => Object.assign(Error(message), { code });
+function normalizeFileUrl(raw) {
+  const s = String(raw || '').replace(/^(file:\/\/\/)([a-zA-Z])(:\/|%3A\/)/i, (_m, p, d) => `${p}${d.toLowerCase()}:/`);
+  return process.platform === 'win32' && s.toLowerCase().startsWith('file:///') ? s.toLowerCase() : s;
+}
 function createUI({ ipcMain, WebContentsView, getWindow, getAppearance = async () => ({}), stopRequest }) {
-  const pending = new Map(), file = path.join(__dirname, '../../../renderer', 'ai-approval.html'), allowedURL = pathToFileURL(file).href;
+  const pending = new Map(), liveViews = new WeakMap(), file = path.join(__dirname, '../../../renderer', 'ai-approval.html'), allowedURL = normalizeFileUrl(pathToFileURL(file).href);
+  const isTrustedUrl = wc => {
+    try { return normalizeFileUrl(wc?.getURL?.()) === allowedURL; } catch { return false; }
+  };
   ipcMain.handle('ai-approval:answer', (event, id, answer) => {
     const record = pending.get(id);
-    if (!record || event.sender !== record.view.webContents || event.senderFrame !== event.sender.mainFrame || event.sender.getURL() !== allowedURL) return { ok: false, errorCode: 'INVALID_AI_APPROVAL_SENDER' };
+    if (!record) {
+      const stale = liveViews.get(event.sender);
+      if (stale && answer?.approved === false && event.senderFrame === event.sender.mainFrame && isTrustedUrl(event.sender)) {
+        liveViews.delete(event.sender);
+        if (stale.win && !stale.win.isDestroyed()) { try { stale.win.contentView.removeChildView(stale.view); } catch {} }
+        if (!event.sender.isDestroyed()) { try { event.sender.close(); } catch {} }
+        return { ok: true, closedStale: true };
+      }
+      return { ok: false, errorCode: 'INVALID_AI_APPROVAL_SENDER' };
+    }
+    if (event.sender !== record.view.webContents || event.senderFrame !== event.sender.mainFrame || !isTrustedUrl(event.sender)) return { ok: false, errorCode: 'INVALID_AI_APPROVAL_SENDER' };
     if (!answer || typeof answer.approved !== 'boolean' || !['once', 'project', 'session', 'command'].includes(answer.scope)
       || record.data.type === 'operation' && (record.data.danger || record.data.effect?.application) && answer.scope !== 'once' || record.data.type !== 'operation' && answer.scope !== 'once') return { ok: false, errorCode: 'INVALID_AI_APPROVAL' };
     record.finish(null, { approved: answer.approved, scope: answer.scope }); return { ok: true };
   });
   ipcMain.handle('ai-approval:stop', (event, id) => {
     const record=pending.get(id);
-    if(!record||record.data.type!=='operation'||event.sender!==record.view.webContents||event.senderFrame!==event.sender.mainFrame||event.sender.getURL()!==allowedURL)return {ok:false,errorCode:'INVALID_AI_APPROVAL_SENDER'};
+    if(!record||record.data.type!=='operation'||event.sender!==record.view.webContents||event.senderFrame!==event.sender.mainFrame||!isTrustedUrl(event.sender))return {ok:false,errorCode:'INVALID_AI_APPROVAL_SENDER'};
     record.finish(fail('CANCELLED_AI_REQUEST','用户停止了本次任务'));stopRequest(record.data.owner,record.data.context);return {ok:true};
   });
   ipcMain.handle('ai-approval:resize', (event, id, nextHeight) => {
     const record = pending.get(id);
-    if (!record || event.sender !== record.view.webContents || event.senderFrame !== event.sender.mainFrame || event.sender.getURL() !== allowedURL) return { ok: false, errorCode: 'INVALID_AI_APPROVAL_SENDER' };
+    if (!record || event.sender !== record.view.webContents || event.senderFrame !== event.sender.mainFrame || !isTrustedUrl(event.sender)) return { ok: false, errorCode: 'INVALID_AI_APPROVAL_SENDER' };
     if (!Number.isFinite(nextHeight)) return { ok: false, errorCode: 'INVALID_AI_APPROVAL_SIZE' };
     const h = Math.max(110, Math.min(560, Math.ceil(nextHeight)));
     record.resize(h);
@@ -60,12 +77,13 @@ function createUI({ ipcMain, WebContentsView, getWindow, getAppearance = async (
       };
       const cancel = () => finish(fail('CANCELLED_AI_REQUEST', '本次AI确认已取消'));
       const finish = (error, answer) => {
-        if (settled) return; settled = true; pending.delete(id);
+        if (settled) return; settled = true; pending.delete(id); liveViews.delete(wc);
         signal.removeEventListener('abort', cancel); win.removeListener('resize', onWinResize); win.removeListener('closed', cancel); win.removeListener('close', cancel);
         if (!win.isDestroyed()) { try { win.contentView.removeChildView(view); } catch {} }
         if (!wc.isDestroyed()) wc.close();
         error ? reject(error) : resolve(answer);
       };
+      liveViews.set(wc, { win, view });
       pending.set(id, { win, view, data, finish, resize: h => { contentHeight = h; bounds(); } }); signal.addEventListener('abort', cancel, { once: true });
       win.on('resize', onWinResize); win.once('closed', cancel); win.once('close', cancel);
       wc.setWindowOpenHandler(() => ({ action: 'deny' }));

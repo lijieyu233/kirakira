@@ -44,5 +44,41 @@ function fixture(appearance={}){
     assert.equal(s.view.bounds.x,640,'宽 AI 面板内水平居中');
     s.controller.abort();await assert.rejects(s.promise);
   });
+  await test('Windows 盘符大小写与 %3A 编码差异不误拦 resize/answer/stop，陌生路径仍严格拒绝',async()=>{
+    const f=fixture(),realUrl=pathToFileURL(path.join(__dirname,'../renderer/ai-approval.html')).href;
+    const variants=[
+      realUrl.replace(/^(file:\/\/\/)([a-zA-Z]):\//,(_,p,d)=>p+d.toUpperCase()+':/'),
+      realUrl.replace(/^(file:\/\/\/)([a-zA-Z]):\//,(_,p,d)=>p+d.toLowerCase()+':/'),
+      realUrl.replace(/^(file:\/\/\/)([a-zA-Z]):\//,(_,p,d)=>p+d.toLowerCase()+'%3A/'),
+    ];
+    for(const v of variants){
+      const s=await f.start(),id=s.view.webContents.data.id;
+      s.view.webContents.getURL=()=>v;
+      assert.equal(f.handlers.get('ai-approval:resize')(s.event,id,200).ok,true,'resize 应兼容 '+v);
+      assert.equal(f.handlers.get('ai-approval:answer')(s.event,id,{approved:true,scope:'once'}).ok,true,'answer 应兼容 '+v);
+      assert.deepEqual(await s.promise,{approved:true,scope:'once'});
+    }
+    const sStop=await f.start(),stopId=sStop.view.webContents.data.id;
+    sStop.view.webContents.getURL=()=>variants[0];
+    assert.equal(f.handlers.get('ai-approval:stop')(sStop.event,stopId).ok,true,'stop 应兼容大写盘符');
+    await assert.rejects(sStop.promise,e=>e.code==='CANCELLED_AI_REQUEST');
+
+    const sBad=await f.start(),badId=sBad.view.webContents.data.id;
+    sBad.view.webContents.getURL=()=>realUrl.replace('ai-approval.html','other.html');
+    assert.equal(f.handlers.get('ai-approval:answer')(sBad.event,badId,{approved:true,scope:'once'}).errorCode,'INVALID_AI_APPROVAL_SENDER');
+    sBad.controller.abort();await assert.rejects(sBad.promise);
+  });
+  await test('孤儿浮层在 pending 丢失时拒绝按钮可安全摘除关闭，批准与伪造请求仍被拒绝',async()=>{
+    const f=fixture(),s=await f.start(),id=s.view.webContents.data.id,answer=f.handlers.get('ai-approval:answer');
+    // 模拟已不在 pending 中但视图仍残留的孤儿卡片（使用未知 id 触发 !record 分支）
+    assert.equal(answer(s.event,'stale-id',{approved:true,scope:'once'}).errorCode,'INVALID_AI_APPROVAL_SENDER','孤儿卡片绝不能批准');
+    assert.equal(answer({...s.event,senderFrame:{}},'stale-id',{approved:false,scope:'once'}).errorCode,'INVALID_AI_APPROVAL_SENDER','子 frame 不能关闭孤儿卡片');
+    assert(!s.view.webContents.closed);
+    const closed=answer(s.event,'stale-id',{approved:false,scope:'once'});
+    assert.equal(closed.ok,true);
+    assert.equal(closed.closedStale,true);
+    assert(s.view.webContents.closed,'孤儿卡片点拒绝后应关闭视图');
+    await assert.rejects(s.promise,e=>e.code==='CANCELLED_AI_REQUEST');
+  });
   console.log('独立AI确认：'+passed+' 通过 / 0 失败');
 })().catch(e=>{console.error(e.stack);process.exitCode=1;});
