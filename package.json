@@ -28,7 +28,8 @@
     "test:create": "node tests/path-create.test.js",
     "test": "npm run check:js && npm run test:reader && npm run test:layout && npm run test:tool-strip && npm run test:icons && npm run test:motion && npm run test:browser && npm run test:startup && npm run test:remote && npm run test:md-shortcuts && npm run test:md-image-move && npm run test:md-images && npm run test:git && npm run test:search && npm run test:dom && npm run test:pet && npm run test:outline-keyboard && npm run test:preview && npm run test:tree-search && npm run test:package && npm run test:files && npm run test:text && npm run test:paths && npm run test:create && npm run test:copy && npm run test:delete && npm run test:hunks && npm run test:status && npm run test:ai && npm run test:projects && npm run test:session && npm run test:quick-launch && npm run test:launch && npm run test:project-discovery",
     "demo": "node scripts/make-demo.js",
-    "build": "electron-builder --win portable",
+    "build": "node scripts/build-win.js --win nsis",
+    "build:portable": "node scripts/build-win.js --win portable",
     "bench": "node scripts/bench.js",
     "shield": "node scripts/decrypt-shield.js",
     "check:js": "node scripts/syntax-check.js",
@@ -199,13 +200,22 @@
     ],
     "win": {
       "target": [
-        "portable"
+        "nsis"
       ],
       "icon": "build/icon.png",
       "signExecutable": false
     },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "KiraKira",
+      "artifactName": "KiraKira-Setup-${version}.exe"
+    },
     "portable": {
-      "artifactName": "KiraKira-${version}.exe"
+      "artifactName": "KiraKira-${version}-portable.exe"
     },
     "directories": {
       "output": "dist"
