@@ -25,8 +25,13 @@ function defaultPaths({ env = process.env, platform = process.platform, api = pa
   return out;
 }
 
-function buildSpawnArgs({ permissionMode = 'ask' } = {}) {
+function buildSpawnArgs({ permissionMode = 'ask', platform = process.platform } = {}) {
   const args = ['acp', 'serve'];
+  // Trae CLI 0.226.0 on Windows fails session/new when managed deny_read carveouts
+  // collide with the AGENTS.md fs_sandbox walk; skipping project doc loading avoids the crash.
+  if (platform === 'win32') {
+    args.push('-c', 'project_doc_max_bytes=0');
+  }
   // Only pass --yolo when the user explicitly authorized full-access via main-process policy store.
   if (permissionMode === 'full-access') {
     args.push('--yolo');
@@ -93,10 +98,11 @@ function classifyRemoteError(error, method) {
   };
 }
 
-function terminalActionArgs(action) {
-  if (action === 'login') return ['login', '--from-app'];
+function terminalActionArgs(action, { platform = process.platform } = {}) {
+  if (action === 'login') return ['login', '--personal'];
+  if (action === 'login-app') return ['login', '--from-app'];
   if (action === 'login-browser') return ['login', '--personal'];
-  if (action === 'sandbox-setup') return [];
+  if (action === 'sandbox-setup') return platform === 'win32' ? ['-c', 'project_doc_max_bytes=0'] : [];
   return null;
 }
 
@@ -113,7 +119,7 @@ module.exports = Object.freeze({
   acpHelpArgs: Object.freeze(['acp', '--help']),
   acpHelpPattern: /\bagent client protocol\b|\bacp server\b|\bserve\b/i,
   requiresLocalSessionCheckBeforeLoad: false,
-  exitNeedsKill: false,
+  exitNeedsKill: true,
   supportsSteering: true,
   executableNames,
   defaultPaths,

@@ -173,6 +173,18 @@ test('quotePowerShell escapes all 5 PowerShell 5.1 single-quote delimiters and r
   }
 });
 
+test('trae-cli provider bypasses broken Windows AGENTS.md sandbox walk and uses personal login', () => {
+  const trae = getProvider('trae-cli');
+  assert.equal(trae.exitNeedsKill, true);
+  assert.deepEqual(trae.buildSpawnArgs({ permissionMode: 'ask', platform: 'win32' }), ['acp', 'serve', '-c', 'project_doc_max_bytes=0']);
+  assert.deepEqual(trae.buildSpawnArgs({ permissionMode: 'full-access', platform: 'win32' }), ['acp', 'serve', '-c', 'project_doc_max_bytes=0', '--yolo']);
+  assert.deepEqual(trae.buildSpawnArgs({ permissionMode: 'ask', platform: 'linux' }), ['acp', 'serve']);
+  assert.deepEqual(trae.terminalActionArgs('sandbox-setup', { platform: 'win32' }), ['-c', 'project_doc_max_bytes=0']);
+  assert.deepEqual(trae.terminalActionArgs('sandbox-setup', { platform: 'linux' }), []);
+  assert.deepEqual(trae.terminalActionArgs('login'), ['login', '--personal']);
+  assert.deepEqual(trae.terminalActionArgs('login-app'), ['login', '--from-app']);
+});
+
 test('parseShimTarget ignores shell metacharacters', () => {
   const res = parseShimTarget('"%~dp0foo.js&calc.exe" %*', 'C:\\bin', path.win32, 'win32');
   assert.equal(res, null);

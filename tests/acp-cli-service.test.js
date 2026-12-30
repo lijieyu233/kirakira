@@ -333,3 +333,50 @@ test('terminal-action IPC forwards validated workspace cwd to openTerminalAction
     fs.rmSync(projDir, { recursive: true, force: true });
   }
 });
+
+test('openHistory captures replayed user/agent message chunks during session/load', async () => {
+  const toolDir = makeTmpDir('acp-replay-mock-');
+  const projDir = makeTmpDir('acp-replay-proj-');
+  const dataDir = makeTmpDir('acp-replay-data-');
+  const mockPath = path.join(toolDir, 'replay-mock.js');
+  fs.writeFileSync(mockPath, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+    rl.on('line', line => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: {} } } });
+      } else if (m.method === 'session/load') {
+        const sid = m.params.sessionId;
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '你' } } } });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '好' } } } });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } } } });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '联' } } } });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '通' } } } });
+        send({ jsonrpc: '2.0', id: m.id, result: { models: { currentModelId: 'm1', availableModels: [{ modelId: 'm1', name: 'M1' }] } } });
+      }
+    });
+  `, 'utf8');
+  const svc = createService({
+    engineId: 'trae-cli',
+    dataDir,
+    resolveExecImpl: async () => ({ command: process.execPath, baseArgs: [mockPath], resolvedPath: mockPath, source: 'explicit' }),
+    spawnImpl: spawn,
+    getPermissionMode: () => 'ask',
+  });
+  try {
+    const scope = { workspaceRoot: projDir, projectId: projDir, sessionId: 's-replay', nativeSessionId: 'native-replay-1' };
+    const res = await svc.openHistory({}, scope);
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.messages, [
+      { role: 'user', content: '你好' },
+      { role: 'assistant', content: '联通' },
+    ]);
+  } finally {
+    await svc.dispose();
+    fs.rmSync(toolDir, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

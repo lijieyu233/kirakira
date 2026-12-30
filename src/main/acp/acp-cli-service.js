@@ -261,6 +261,7 @@ function createService({
   const activeRuns = new Map(); // requestId -> { scope, worker, nativeSessionId, emit, aborted, settled, cancelSent }
   const pendingPermissions = new Map(); // id -> { scope, req, options, canAllow, toolCall, signal, resolve, reject }
   const commandsCache = new Map(); // nativeSessionId -> commands[]
+  const loadingCaptures = new Map(); // nativeSessionId -> { messages: [] }
   let cliStopped = false;
   let disposed = false;
 
@@ -367,6 +368,22 @@ function createService({
       const cmds = normalizeAvailableCommands(update.availableCommands);
       boundedMapSet(commandsCache, nativeId, cmds);
       emitGlobal({ type: 'commands', nativeSessionId: nativeId, commands: cmds });
+      return;
+    }
+
+    const capture = loadingCaptures.get(nativeId);
+    if (capture && (kind === 'user_message_chunk' || kind === 'agent_message_chunk')) {
+      const text = update.content?.type === 'text' ? String(update.content.text || '') : '';
+      if (!text) return;
+      const role = kind === 'user_message_chunk' ? 'user' : 'assistant';
+      const last = capture.messages[capture.messages.length - 1];
+      if (last && last.role === role) {
+        if (last.content.length < 65536) {
+          last.content = (last.content + text).slice(0, 65536);
+        }
+      } else if (capture.messages.length < 200) {
+        capture.messages.push({ role, content: text.slice(0, 65536) });
+      }
       return;
     }
 
@@ -848,11 +865,18 @@ function createService({
     if (!worker.capabilities.loadSession) {
       throw fail('ACP_LOAD_UNSUPPORTED', `${provider.label} 当前版本不支持恢复历史会话`);
     }
-    const loaded = await worker.transport.request('session/load', {
-      sessionId: nativeId,
-      cwd: context.workspaceRoot,
-      mcpServers: [],
-    }, { timeoutMs: 20000 });
+    const capture = { messages: [] };
+    loadingCaptures.set(nativeId, capture);
+    let loaded;
+    try {
+      loaded = await worker.transport.request('session/load', {
+        sessionId: nativeId,
+        cwd: context.workspaceRoot,
+        mcpServers: [],
+      }, { timeoutMs: 20000 });
+    } finally {
+      loadingCaptures.delete(nativeId);
+    }
     const options = normalizeSessionConfig(loaded || {});
     worker.sessions.set(nativeId, { options, createdAt: Date.now() });
     await store.transaction(next => {
@@ -868,7 +892,8 @@ function createService({
         updatedAt: Date.now(),
       };
     });
-    return { ok: true, engine: provider.id, nativeSessionId: nativeId, options, messages: Array.isArray(loaded?.messages) ? loaded.messages : [] };
+    const replayed = Array.isArray(loaded?.messages) && loaded.messages.length ? loaded.messages : capture.messages;
+    return { ok: true, engine: provider.id, nativeSessionId: nativeId, options, messages: replayed };
   }
 
   async function renameHistory(_cfg = {}, context = {}, title = '') {
