@@ -5352,7 +5352,7 @@ const acpBridge = acpIpc.createIpc({
     if (process.platform !== 'win32') return { ok: false, errorCode: 'ACP_TERMINAL_UNSUPPORTED', error: '请手动在终端运行登录命令' };
     const { spawn } = require('child_process');
     const { buildInteractiveTerminalLauncher } = require('./src/main/acp/acp-cli-runtime');
-    const { launcherEncoded } = buildInteractiveTerminalLauncher(command, args, {
+    const { launcherEncoded, powershellExe } = buildInteractiveTerminalLauncher(command, args, {
       cwd,
       title: label ? `${label} - KiraKira` : 'KiraKira CLI',
     });
@@ -5363,16 +5363,15 @@ const acpBridge = acpIpc.createIpc({
     return new Promise((resolve) => {
       let settled = false;
       let stdout = '';
-      let stderr = '';
       const finish = (result) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         resolve(result);
       };
-      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', launcherEncoded], {
+      const child = spawn(powershellExe, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', launcherEncoded], {
         env,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
         shell: false,
       });
@@ -5382,7 +5381,6 @@ const acpBridge = acpIpc.createIpc({
       }, 10000);
       timer.unref?.();
       child.stdout?.on('data', chunk => { if (stdout.length < 4096) stdout += chunk.toString('utf8'); });
-      child.stderr?.on('data', chunk => { if (stderr.length < 4096) stderr += chunk.toString('utf8'); });
       child.on('error', () => finish({ ok: false, errorCode: 'ACP_TERMINAL_FAILED', error: '无法打开交互终端窗口' }));
       child.on('close', (code) => {
         const pid = Number(stdout.trim().split(/\s+/).pop());

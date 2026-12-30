@@ -480,14 +480,29 @@ async function probeAcpCli({ provider, executablePath, env = process.env, platfo
   };
 }
 
+function quotePowerShell(value) {
+  const s = String(value);
+  if (s.includes('\0')) throw failure('ACP_INVALID_ARG', '命令行参数包含非法空字符');
+  return `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}'`;
+}
+
+function resolvePowerShellExe(env = process.env, platform = process.platform) {
+  if (platform === 'win32') {
+    const candidate = path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    try {
+      if (fsSync.existsSync(candidate)) return candidate;
+    } catch {}
+  }
+  return 'powershell.exe';
+}
+
 function buildPowerShellEncodedCommand(command, args = []) {
-  const quote = v => `'${String(v).replace(/'/g, "''")}'`;
-  const script = '& ' + [command, ...args].map(quote).join(' ');
+  const script = '& ' + [command, ...args].map(quotePowerShell).join(' ');
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
-function buildInteractiveTerminalLauncher(command, args = [], { cwd, title } = {}) {
-  const quote = v => `'${String(v).replace(/'/g, "''")}'`;
+function buildInteractiveTerminalLauncher(command, args = [], { cwd, title, env = process.env, platform = process.platform } = {}) {
+  const powershellExe = resolvePowerShellExe(env, platform);
   const innerParts = [
     'Remove-Item Env:TERM -ErrorAction SilentlyContinue',
     'Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue',
@@ -495,18 +510,19 @@ function buildInteractiveTerminalLauncher(command, args = [], { cwd, title } = {
   if (title && typeof title === 'string') {
     const safeTitle = title.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 80);
     if (safeTitle) {
-      innerParts.push(`try { $Host.UI.RawUI.WindowTitle = ${quote(safeTitle)} } catch {}`);
+      innerParts.push(`try { $Host.UI.RawUI.WindowTitle = ${quotePowerShell(safeTitle)} } catch {}`);
     }
   }
-  innerParts.push('& ' + [command, ...args].map(quote).join(' '));
+  innerParts.push('& ' + [command, ...args].map(quotePowerShell).join(' '));
   const innerEncoded = Buffer.from(innerParts.join('; '), 'utf16le').toString('base64');
   const outerParts = [
     "$ErrorActionPreference = 'Stop'",
     "$ProgressPreference = 'SilentlyContinue'",
-    `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-EncodedCommand', ${quote(innerEncoded)}) -WindowStyle Normal${cwd ? ` -WorkingDirectory ${quote(cwd)}` : ''} -PassThru`,
+    `$p = Start-Process -FilePath ${quotePowerShell(powershellExe)} -ArgumentList @('-NoExit', '-EncodedCommand', ${quotePowerShell(innerEncoded)}) -WindowStyle Normal${cwd ? ` -WorkingDirectory ${quotePowerShell(cwd)}` : ''} -PassThru`,
     '$p.Id',
   ];
   return {
+    powershellExe,
     innerEncoded,
     launcherEncoded: Buffer.from(outerParts.join('; '), 'utf16le').toString('base64'),
   };
@@ -516,6 +532,8 @@ module.exports = {
   resolveCliExecutable,
   parseShimTarget,
   buildCleanEnvironment,
+  quotePowerShell,
+  resolvePowerShellExe,
   buildPowerShellEncodedCommand,
   buildInteractiveTerminalLauncher,
   normalizeProxyUrl,

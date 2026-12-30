@@ -10,6 +10,8 @@ const {
   resolveCliExecutable,
   parseShimTarget,
   buildCleanEnvironment,
+  quotePowerShell,
+  resolvePowerShellExe,
   buildPowerShellEncodedCommand,
   buildInteractiveTerminalLauncher,
   stopChildProcess,
@@ -132,8 +134,8 @@ test('buildPowerShellEncodedCommand safely encodes special chars without cmd.exe
 
 test('buildInteractiveTerminalLauncher uses Start-Process with real TTY and strips TERM/NODE_OPTIONS', () => {
   const cmd = "C:\\Users\\O'Brien & 中文\\traex.exe";
-  const cwd = "D:\\work\\a & b\\proj";
-  const { innerEncoded, launcherEncoded } = buildInteractiveTerminalLauncher(cmd, ['login', '--from-app'], {
+  const cwd = "D:\\work\\a\u2019 & b\\proj";
+  const { powershellExe, innerEncoded, launcherEncoded } = buildInteractiveTerminalLauncher(cmd, ['login', '--from-app'], {
     cwd,
     title: 'Trae CLI - KiraKira',
   });
@@ -143,13 +145,32 @@ test('buildInteractiveTerminalLauncher uses Start-Process with real TTY and stri
   assert.match(inner, /Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue/);
   assert.match(inner, /WindowTitle = 'Trae CLI - KiraKira'/);
   assert.match(inner, /& 'C:\\Users\\O''Brien & 中文\\traex\.exe' 'login' '--from-app'/);
-  assert.match(outer, /Start-Process -FilePath 'powershell\.exe'/);
+  assert.ok(outer.includes(`Start-Process -FilePath '${powershellExe}'`));
+  if (process.platform === 'win32') {
+    assert.match(powershellExe, /\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i);
+  }
   assert.match(outer, /-WindowStyle Normal/);
-  assert.match(outer, /-WorkingDirectory 'D:\\work\\a & b\\proj'/);
+  assert.match(outer, /-WorkingDirectory 'D:\\work\\a\u2019\u2019 & b\\proj'/);
   assert.match(outer, /-PassThru; \$p\.Id/);
   const noCwd = buildInteractiveTerminalLauncher(cmd, []);
   const noCwdOuter = Buffer.from(noCwd.launcherEncoded, 'base64').toString('utf16le');
   assert.doesNotMatch(noCwdOuter, /-WorkingDirectory/);
+});
+
+test('quotePowerShell escapes all 5 PowerShell 5.1 single-quote delimiters and rejects NUL', () => {
+  assert.throws(() => quotePowerShell('bad\0arg'), err => err.code === 'ACP_INVALID_ARG');
+  const payload = "a'b\u2018c\u2019d\u201ae\u201bf; Write-Output INJECTED; #";
+  const quoted = quotePowerShell(payload);
+  assert.equal(quoted, "'a''b\u2018\u2018c\u2019\u2019d\u201a\u201ae\u201b\u201bf; Write-Output INJECTED; #'");
+  if (process.platform === 'win32') {
+    const { execFileSync } = require('node:child_process');
+    const psExe = resolvePowerShellExe();
+    const encoded = Buffer.from(`Write-Output ${quoted}`, 'utf16le').toString('base64');
+    const out = execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+      encoding: 'utf8',
+    }).trim();
+    assert.equal(out, payload);
+  }
 });
 
 test('parseShimTarget ignores shell metacharacters', () => {
