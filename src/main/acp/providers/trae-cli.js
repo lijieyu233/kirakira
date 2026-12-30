@@ -113,6 +113,8 @@ module.exports = Object.freeze({
   permissionKey: 'traePermission',
   pathCfgKey: 'traePath',
   proxyCfgKey: 'traeProxy',
+  modelCfgKey: 'traeModel',
+  reasoningCfgKey: 'traeReasoning',
   installCommand: INSTALL_CMD,
   allowedEnvKeys: Object.freeze(['TRAECLI_PERSONAL_ACCESS_TOKEN', 'TRAECLI_HOST']),
   versionArgs: Object.freeze(['--version']),

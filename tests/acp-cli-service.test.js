@@ -380,3 +380,67 @@ test('openHistory captures replayed user/agent message chunks during session/loa
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('ensureNativeSession applies saved model and reasoning preferences on session/new and skips unknown values', async () => {
+  const toolDir = makeTmpDir('acp-pref-mock-');
+  const projDir = makeTmpDir('acp-pref-proj-');
+  const dataDir = makeTmpDir('acp-pref-data-');
+  const mockPath = path.join(toolDir, 'pref-mock.js');
+  const logFile = path.join(toolDir, 'rpc.log');
+  fs.writeFileSync(mockPath, `
+    const fs = require('node:fs');
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const log = entry => fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(entry) + '\\n');
+    const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+    let curModel = 'm1';
+    let curEffort = 'high';
+    const buildOpts = () => ([
+      { id: 'model', category: 'model', name: 'Model', currentValue: curModel, options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] },
+      { id: 'reasoning_effort', category: 'thought_level', name: 'Effort', currentValue: curEffort, options: curModel === 'm2' ? [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] : [{ value: 'high', name: 'High' }] },
+    ]);
+    rl.on('line', line => {
+      const m = JSON.parse(line);
+      log({ method: m.method, params: m.params });
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: {} } } });
+      } else if (m.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'pref-sess-1', configOptions: buildOpts() } });
+      } else if (m.method === 'session/set_config_option') {
+        if (m.params.configId === 'model') curModel = m.params.value;
+        if (m.params.configId === 'reasoning_effort') curEffort = m.params.value;
+        send({ jsonrpc: '2.0', id: m.id, result: { configOptions: buildOpts() } });
+      } else if (m.method === 'session/prompt') {
+        send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+      }
+    });
+  `, 'utf8');
+  const svc = createService({
+    engineId: 'trae-cli',
+    dataDir,
+    resolveExecImpl: async () => ({ command: process.execPath, baseArgs: [mockPath], resolvedPath: mockPath, source: 'explicit' }),
+    spawnImpl: spawn,
+    getPermissionMode: () => 'ask',
+  });
+  try {
+    const scope = { workspaceRoot: projDir, projectId: projDir, sessionId: 's-pref', requestId: 'r-pref' };
+    const r1 = await svc.chat({ traeModel: 'm2', traeReasoning: 'low' }, [{ role: 'user', content: 'hi' }], [], scope, () => {});
+    assert.equal(r1.ok, true);
+    const events = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const seq = events.filter(e => ['session/new', 'session/set_config_option', 'session/prompt'].includes(e.method));
+    assert.deepEqual(seq.map(e => e.method), ['session/new', 'session/set_config_option', 'session/set_config_option', 'session/prompt']);
+    assert.equal(seq[1].params.configId, 'model');
+    assert.equal(seq[1].params.value, 'm2');
+    assert.equal(seq[2].params.configId, 'reasoning_effort');
+    assert.equal(seq[2].params.value, 'low');
+
+    // Unknown model should be skipped without throwing
+    const r2 = await svc.chat({ traeModel: 'does-not-exist', traeReasoning: 'invalid' }, [{ role: 'user', content: 'hi2' }], [], { ...scope, sessionId: 's-pref-2', requestId: 'r-pref-2' }, () => {});
+    assert.equal(r2.ok, true);
+  } finally {
+    await svc.dispose();
+    fs.rmSync(toolDir, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

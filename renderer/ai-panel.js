@@ -2336,9 +2336,11 @@ const AiPanel = (() => {
     if (!bgRecord) sessionLoadTicket++;
     const bgEngine = bgRecord?.run?.engine || (nativeEngine() ? getConfig().engine : 'standard');
     const antigravityBefore = bgEngine === 'antigravity' ? antigravityState() : null;
+    const acpBefore = isAcpCli(bgEngine) ? acpState(bgEngine) : null;
     const unique = () => window.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
     if (!curSessionId) curSessionId = 's-' + unique();
     if (antigravityBefore) antigravityStates.set(antigravityStateKey(), antigravityBefore);
+    if (acpBefore) acpStates.set(acpStateKey(bgEngine), acpBefore);
     if (nativeEngine(bgEngine) && !dshSessionAccess) dshSessionAccess = { sessionId: curSessionId, hostId: '', state: 'ready', scope: dshScope(), epoch: pageEpoch, error: '' };
     const rootId = bgRecord?.run?.identity?.rootId ?? sessionRoot();
     const pageId = bgRecord?.run?.pageId ?? currentPage().id;

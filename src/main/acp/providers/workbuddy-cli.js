@@ -131,6 +131,8 @@ module.exports = Object.freeze({
   permissionKey: 'workbuddyPermission',
   pathCfgKey: 'workbuddyPath',
   proxyCfgKey: 'workbuddyProxy',
+  modelCfgKey: 'workbuddyModel',
+  reasoningCfgKey: 'workbuddyReasoning',
   installCommand: INSTALL_CMD,
   allowedEnvKeys: Object.freeze(['CODEBUDDY_INTERNET_ENVIRONMENT']),
   versionArgs: Object.freeze(['--version']),

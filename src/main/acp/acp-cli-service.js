@@ -372,7 +372,7 @@ function createService({
     }
 
     const capture = loadingCaptures.get(nativeId);
-    if (capture && (kind === 'user_message_chunk' || kind === 'agent_message_chunk')) {
+    if (capture && capture.worker === worker && (kind === 'user_message_chunk' || kind === 'agent_message_chunk')) {
       const text = update.content?.type === 'text' ? String(update.content.text || '') : '';
       if (!text) return;
       const role = kind === 'user_message_chunk' ? 'user' : 'assistant';
@@ -534,7 +534,7 @@ function createService({
     return worker;
   }
 
-  async function ensureNativeSession(worker, scope, { forceNew = false } = {}) {
+  async function ensureNativeSession(worker, scope, { forceNew = false, cfg = {} } = {}) {
     await store.load();
     const sk = sessionKey(scope.workspaceRoot, scope.sessionId);
     let rec = store.snapshot().sessions[sk];
@@ -571,7 +571,29 @@ function createService({
     if (!nativeId || typeof nativeId !== 'string') {
       throw fail('ACP_SESSION_FAILED', `${provider.label} 未返回有效的会话标识`);
     }
-    const options = normalizeSessionConfig(created);
+    let options = normalizeSessionConfig(created);
+    const preferredModel = provider.modelCfgKey ? String(cfg?.[provider.modelCfgKey] || '').trim() : '';
+    if (preferredModel) {
+      const modelOpt = options.find(o => o.id === 'model' || o.configId === 'model' || o.category === 'model');
+      if (modelOpt && modelOpt.currentValue !== preferredModel && (modelOpt.options || []).some(c => c.value === preferredModel)) {
+        try {
+          const updated = await applyOneOption(worker, nativeId, modelOpt, preferredModel);
+          if (updated) options = updated;
+        } catch {}
+      }
+    }
+    const preferredReasoning = provider.reasoningCfgKey ? String(cfg?.[provider.reasoningCfgKey] || '').trim() : '';
+    if (preferredReasoning) {
+      const effortOpt = options.find(o =>
+        o.id === 'reasoning_effort' || o.configId === 'reasoning_effort' || ['thought_level', 'reasoning', 'reasoning_effort'].includes(o.category)
+      );
+      if (effortOpt && effortOpt.currentValue !== preferredReasoning && (effortOpt.options || []).some(c => c.value === preferredReasoning)) {
+        try {
+          const updated = await applyOneOption(worker, nativeId, effortOpt, preferredReasoning);
+          if (updated) options = updated;
+        } catch {}
+      }
+    }
     boundedMapSet(worker.sessions, nativeId, { options, createdAt: Date.now() });
     await store.transaction(next => {
       store.clearDeletedIn(next, nativeId);
@@ -627,7 +649,7 @@ function createService({
 
   async function inspect(cfg = {}, context = {}) {
     const worker = await ensureWorker(context.workspaceRoot, cfg);
-    const { nativeSessionId, options } = await ensureNativeSession(worker, context);
+    const { nativeSessionId, options } = await ensureNativeSession(worker, context, { cfg });
     return formatStatusBase({
       ok: true,
       state: 'ready',
@@ -668,7 +690,7 @@ function createService({
 
   async function setConfig(cfg = {}, context = {}, apply = {}) {
     const worker = await ensureWorker(context.workspaceRoot, cfg);
-    const { nativeSessionId, options } = await ensureNativeSession(worker, context);
+    const { nativeSessionId, options } = await ensureNativeSession(worker, context, { cfg });
     let nextOptions = options;
     const entries = Object.entries(apply || {});
     for (const [k, v] of entries) {
@@ -678,7 +700,7 @@ function createService({
       const updated = await applyOneOption(worker, nativeSessionId, opt, v);
       if (updated) nextOptions = updated;
     }
-    worker.sessions.set(nativeSessionId, { options: nextOptions, createdAt: Date.now() });
+    boundedMapSet(worker.sessions, nativeSessionId, { options: nextOptions, createdAt: Date.now() });
     return formatStatusBase({
       ok: true,
       state: 'ready',
@@ -699,7 +721,7 @@ function createService({
     }
     const worker = await ensureWorker(scope.workspaceRoot, cfg);
     const prompt = promptBlocksFromMessages(messages, { allowImage: worker.capabilities.image });
-    const { nativeSessionId } = await ensureNativeSession(worker, scope);
+    const { nativeSessionId } = await ensureNativeSession(worker, scope, { cfg });
 
     const summary = promptTextSummary(messages);
     if (summary) {
@@ -865,7 +887,14 @@ function createService({
     if (!worker.capabilities.loadSession) {
       throw fail('ACP_LOAD_UNSUPPORTED', `${provider.label} 当前版本不支持恢复历史会话`);
     }
-    const capture = { messages: [] };
+    if (loadingCaptures.has(nativeId)) {
+      throw fail('ACP_LOAD_BUSY', `${provider.label} 正在加载该历史会话，请稍候`);
+    }
+    const busySame = [...activeRuns.values()].some(r => !r.settled && r.worker === worker && r.nativeSessionId === nativeId);
+    if (busySame) {
+      throw fail('ACP_BUSY', `${provider.label} 当前会话仍在运行，无法重复加载`);
+    }
+    const capture = { worker, messages: [] };
     loadingCaptures.set(nativeId, capture);
     let loaded;
     try {
@@ -878,7 +907,7 @@ function createService({
       loadingCaptures.delete(nativeId);
     }
     const options = normalizeSessionConfig(loaded || {});
-    worker.sessions.set(nativeId, { options, createdAt: Date.now() });
+    boundedMapSet(worker.sessions, nativeId, { options, createdAt: Date.now() });
     await store.transaction(next => {
       const sk = sessionKey(context.workspaceRoot, context.sessionId);
       const prev = next.sessions[sk];
