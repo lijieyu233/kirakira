@@ -125,6 +125,12 @@ test('provider error classifiers sanitize CodeBuddy 403/MethodNotFound and Trae 
   const trae = getProvider('trae-cli');
   const sErr = trae.classifyRemoteError({ code: -32603, message: 'Internal error', data: 'filesystem sandbox cannot be enforced on this executor' }, 'session/new');
   assert.equal(sErr.code, 'ACP_SANDBOX_SETUP_REQUIRED');
+  const nfTrae = trae.classifyRemoteError({ code: -32002, message: 'Resource not found' }, 'session/load');
+  assert.equal(nfTrae.code, 'ACP_SESSION_NOT_FOUND');
+  assert.equal(nfTrae.kind, 'sessionNotFound');
+  const nfWb = wb.classifyRemoteError({ code: -32002, message: 'Resource not found' }, 'session/load');
+  assert.equal(nfWb.code, 'ACP_SESSION_NOT_FOUND');
+  assert.equal(nfWb.kind, 'sessionNotFound');
 });
 
 test('service lifecycle: inspect, null update tolerance, tombstone防复活, local session check, elevated mode block', async () => {
@@ -166,6 +172,8 @@ test('service lifecycle: inspect, null update tolerance, tombstone防复活, loc
     const rOk = await wbSvc.chat({}, [{ role: 'user', content: 'hi' }], [], scope, e => chunks.push(e));
     assert.equal(rOk.ok, true);
     assert.equal(rOk.status, 'completed');
+    assert.equal(rOk.finishReason, 'stop');
+    assert.deepEqual(rOk.toolCalls, []);
     assert.ok(chunks.some(c => c.type === 'usage' && c.usage.used === 1200));
 
     // Delete writes tombstone -> listHistory does not resurrect even though mock session/list returns it
@@ -437,6 +445,82 @@ test('ensureNativeSession applies saved model and reasoning preferences on sessi
     // Unknown model should be skipped without throwing
     const r2 = await svc.chat({ traeModel: 'does-not-exist', traeReasoning: 'invalid' }, [{ role: 'user', content: 'hi2' }], [], { ...scope, sessionId: 's-pref-2', requestId: 'r-pref-2' }, () => {});
     assert.equal(r2.ok, true);
+  } finally {
+    await svc.dispose();
+    fs.rmSync(toolDir, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('E2E-02/E2E-03/E2E-04: catalog filtering, full-access allow_once auto-approval, and pre-prompt abort', async () => {
+  const toolDir = makeTmpDir('acp-e2e-mock-');
+  const projDir = makeTmpDir('acp-e2e-proj-');
+  const dataDir = makeTmpDir('acp-e2e-data-');
+  const mockPath = path.join(toolDir, 'e2e-mock.js');
+  fs.writeFileSync(mockPath, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+    let seq = 0;
+    let permOutcome = null;
+    rl.on('line', line => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: {}, sessionCapabilities: { list: {} } } } });
+      } else if (m.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'nid-' + (++seq), models: { currentModelId: 'm1', availableModels: [{ modelId: 'm1', name: 'M1' }] } } });
+      } else if (m.method === 'session/list') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessions: [{ sessionId: 'nid-1', cwd: m.params.cwd || '', title: '' }, { sessionId: 'nid-blank', cwd: m.params.cwd || '', title: '' }, { sessionId: 'nid-2', cwd: m.params.cwd || '', title: 'Real chat' }] } });
+      } else if (m.method === 'session/prompt') {
+        send({ jsonrpc: '2.0', id: 'perm-1', method: 'session/request_permission', params: { sessionId: m.params.sessionId, toolCall: { title: 'run' }, options: [{ kind: 'allow_once', optionId: 'opt-allow' }, { kind: 'reject_once', optionId: 'opt-deny' }] } });
+        m._pending = setTimeout(() => {
+          send({ jsonrpc: '2.0', id: m.id, result: { stopReason: permOutcome === 'opt-allow' ? 'end_turn' : 'refusal' } });
+        }, 40);
+      } else if (m.id === 'perm-1' && m.result) {
+        permOutcome = m.result.outcome?.optionId || null;
+      }
+    });
+  `, 'utf8');
+  const svc = createService({
+    engineId: 'trae-cli',
+    dataDir,
+    resolveExecImpl: async () => ({ command: process.execPath, baseArgs: [mockPath], resolvedPath: mockPath, source: 'explicit' }),
+    spawnImpl: spawn,
+    getPermissionMode: () => 'full-access',
+  });
+  try {
+    // 1. Inspect with catalog sessionId creates nid-1 (empty catalog session)
+    await svc.inspect({}, { workspaceRoot: projDir, projectId: projDir, sessionId: 'trae-cli-catalog' });
+    // 2. Real chat creates nid-2, auto-approves allow_once without emitting permission card, returns finishReason:'stop', toolCalls:[]
+    const emitted = [];
+    const r = await svc.chat({}, [{ role: 'user', content: 'Real chat' }], [], { workspaceRoot: projDir, projectId: projDir, sessionId: 'real-1', requestId: 'req-real-1' }, ev => emitted.push(ev.type));
+    assert.equal(r.ok, true);
+    assert.equal(r.finishReason, 'stop');
+    assert.deepEqual(r.toolCalls, []);
+    assert.equal(emitted.includes('permission'), false);
+    // 3. listHistory hides catalog nid-1 and blank nid-blank, keeping nid-2
+    const hist = await svc.listHistory({}, { workspaceRoot: projDir, projectId: projDir, sessionId: 'real-1' });
+    assert.deepEqual(hist.sessions.map(s => s.nativeSessionId), ['nid-2']);
+    // 4. Pre-prompt abort returns true immediately
+    const slowSvc = createService({
+      engineId: 'trae-cli',
+      dataDir,
+      resolveExecImpl: async () => { await new Promise(res => setTimeout(res, 120)); return { command: process.execPath, baseArgs: [mockPath], resolvedPath: mockPath, source: 'explicit' }; },
+      spawnImpl: spawn,
+      getPermissionMode: () => 'ask',
+    });
+    try {
+      const pChat = slowSvc.chat({}, [{ role: 'user', content: 'cancel early' }], [], { workspaceRoot: projDir, projectId: projDir, sessionId: 'real-2', requestId: 'req-early-1' }, () => {});
+      await new Promise(res => setTimeout(res, 20));
+      const aborted = await slowSvc.abort('req-early-1');
+      assert.equal(aborted, true);
+      const rCancel = await pChat;
+      assert.equal(rCancel.cancelled, true);
+      assert.equal(rCancel.finishReason, 'cancelled');
+    } finally {
+      await slowSvc.dispose();
+    }
   } finally {
     await svc.dispose();
     fs.rmSync(toolDir, { recursive: true, force: true });

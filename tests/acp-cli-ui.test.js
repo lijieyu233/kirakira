@@ -82,7 +82,7 @@ test('renderer wiring contains both new engines, neutral queue aria-label, scrol
   assert.match(settings, /id="ai-cfg-workbuddy-wrap"/);
   assert.match(settings, /id="ai-cfg-workbuddy-env"/);
   assert.match(settings, /id="ai-trae-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录<\/button>/);
-  assert.match(settings, /id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">初始化沙箱<\/button>/);
+  assert.match(settings, /id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">打开 CLI 终端<\/button>/);
   assert.match(settings, /id="ai-workbuddy-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录<\/button>/);
   assert.match(panel, /getAcpState:\s*\(engine\)\s*=>/);
   assert.match(settings, /traePermission:\s*'workspace-auto'/);

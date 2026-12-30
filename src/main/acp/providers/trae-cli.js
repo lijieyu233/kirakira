@@ -32,8 +32,10 @@ function buildSpawnArgs({ permissionMode = 'ask', platform = process.platform } 
   if (platform === 'win32') {
     args.push('-c', 'project_doc_max_bytes=0');
   }
-  // Only pass --yolo when the user explicitly authorized full-access via main-process policy store.
-  if (permissionMode === 'full-access') {
+  // On Windows, --yolo sets approval_policy=never which hard-blocks PowerShell fallback under App
+  // credential protection. Leave approval_policy at default on win32 so acp-cli-service can
+  // auto-approve allow_once via session/request_permission when the main-process store is full-access.
+  if (permissionMode === 'full-access' && platform !== 'win32') {
     args.push('--yolo');
   }
   return args;
@@ -82,6 +84,13 @@ function classifyRemoteError(error, method) {
       code: 'ACP_METHOD_UNSUPPORTED',
       kind: 'unsupportedMethod',
       message: `${LABEL} 不支持 ${method}`,
+    };
+  }
+  if (code === -32002 || /resource not found|session.*not found|no such session/i.test(`${message} ${dataStr}`)) {
+    return {
+      code: 'ACP_SESSION_NOT_FOUND',
+      kind: 'sessionNotFound',
+      message: `${LABEL} 未找到该会话`,
     };
   }
   if (/corrupt or unreadable/i.test(dataStr)) {

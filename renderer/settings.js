@@ -2530,7 +2530,7 @@ const Settings = (() => {
                   <div class="set-item-ctrl" style="margin-left:auto">
                     <button type="button" id="ai-trae-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
                     <button type="button" id="ai-trae-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录</button>
-                    <button type="button" id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">初始化沙箱</button>
+                    <button type="button" id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">打开 CLI 终端</button>
                     <button type="button" id="ai-trae-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
                   </div>
                 </div>
@@ -3186,7 +3186,7 @@ const Settings = (() => {
         void launchTerminalAction(loginBtn, 'login', '已打开终端，完成登录后回到 AI 面板重连');
       });
       sandboxBtn?.addEventListener('click', () => {
-        void launchTerminalAction(sandboxBtn, 'sandbox-setup', '已打开终端，按回车创建沙箱后回到 AI 面板重连');
+        void launchTerminalAction(sandboxBtn, 'sandbox-setup', '已打开 Trae CLI 终端');
       });
       detectBtn?.addEventListener('click', async () => {
         if (detectBtn.disabled || !window.myIDE?.ai?.acp?.status) return;

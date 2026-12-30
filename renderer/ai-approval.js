@@ -90,7 +90,7 @@
         }
       }
       const acpChanges = [
-        [data.traeChanged, 'traePermission', 'Trae CLI', '--yolo'],
+        [data.traeChanged, 'traePermission', 'Trae CLI', ''],
         [data.workbuddyChanged, 'workbuddyPermission', 'WorkBuddy CLI', '--permission-mode bypassPermissions'],
       ];
       let hasEngineNote = Boolean(data.modeChanged || data.antigravityChanged);
@@ -100,7 +100,9 @@
         line(`${engineLabel} 权限：` + (labels[data.before[key]] || data.before[key] || '按操作确认') + ' → ' + (labels[data.after[key]] || data.after[key]));
         if (data.after[key] === 'full-access') {
           $('note').classList.add('danger');
-          const acpNote = `${engineLabel} 将以 ${fullFlag} 启动，所有工具与命令无需确认自动执行。`;
+          const acpNote = fullFlag
+            ? `${engineLabel} 将以 ${fullFlag} 启动，所有工具与命令无需确认自动执行。`
+            : `${engineLabel} 将在完全权限下运行，所有工具与命令无需确认自动执行。`;
           $('note').textContent = hasEngineNote ? $('note').textContent + '\n' + acpNote : acpNote;
           hasEngineNote = true;
         } else if (data.after[key] === 'workspace-auto') {

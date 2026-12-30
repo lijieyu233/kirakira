@@ -98,6 +98,13 @@ function classifyRemoteError(error, method) {
       message: display || '请先登录 WorkBuddy CLI（可在设置中点「终端登录」）',
     };
   }
+  if (code === -32002 || /resource not found|session.*not found|no such session/i.test(`${message} ${details}`)) {
+    return {
+      code: 'ACP_SESSION_NOT_FOUND',
+      kind: 'sessionNotFound',
+      message: `${LABEL} 未找到该会话`,
+    };
+  }
   if (statusCode === 403 && display) {
     return {
       code: 'ACP_ACCOUNT_RESTRICTED',

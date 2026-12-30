@@ -6023,7 +6023,8 @@ ipcMain.handle('ai:abort', async (e, context) => {
       const { owner, scope } = assertAcpRun(e, context, eng);
       aiPermissionsBridge.cancel(owner);
       const sent = await acpServices[eng].abort(scope.requestId);
-      return { ok: !!sent, stopping: !!sent };
+      aiRuns.finish(owner, context, 'cancelled');
+      return { ok: true, stopping: true, cancelSent: !!sent };
     }
     const result = aiRuns.finish(aiSender(e,context), context, 'cancelled'); if (result.ok) { aiPermissionsBridge.cancel(aiSender(e,context)); AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.abort(context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(context.requestId); cancelAiSearch(context.requestId); } return result; }
   catch (error) { return { error: error.message, errorCode: error.code }; }

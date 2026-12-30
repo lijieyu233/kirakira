@@ -177,7 +177,8 @@ test('trae-cli provider bypasses broken Windows AGENTS.md sandbox walk and uses 
   const trae = getProvider('trae-cli');
   assert.equal(trae.exitNeedsKill, true);
   assert.deepEqual(trae.buildSpawnArgs({ permissionMode: 'ask', platform: 'win32' }), ['acp', 'serve', '-c', 'project_doc_max_bytes=0']);
-  assert.deepEqual(trae.buildSpawnArgs({ permissionMode: 'full-access', platform: 'win32' }), ['acp', 'serve', '-c', 'project_doc_max_bytes=0', '--yolo']);
+  assert.deepEqual(trae.buildSpawnArgs({ permissionMode: 'full-access', platform: 'win32' }), ['acp', 'serve', '-c', 'project_doc_max_bytes=0']);
+  assert.deepEqual(trae.buildSpawnArgs({ permissionMode: 'full-access', platform: 'linux' }), ['acp', 'serve', '--yolo']);
   assert.deepEqual(trae.buildSpawnArgs({ permissionMode: 'ask', platform: 'linux' }), ['acp', 'serve']);
   assert.deepEqual(trae.terminalActionArgs('sandbox-setup', { platform: 'win32' }), ['-c', 'project_doc_max_bytes=0']);
   assert.deepEqual(trae.terminalActionArgs('sandbox-setup', { platform: 'linux' }), []);

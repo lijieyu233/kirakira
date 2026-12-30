@@ -2040,9 +2040,12 @@ const AiPanel = (() => {
     const remote = acpCatalogs.get(eng) || [];
     const local = loadSessions();
     const byId = new Map();
+    const seenNative = new Set();
     const running = new Set();
+    const isCatalog = id => typeof id === 'string' && id.endsWith('-catalog');
     for (const s of remote) {
       if (!s?.nativeSessionId) continue;
+      if (isCatalog(s.sessionId) || isCatalog(s.id)) continue;
       if (Boolean(s.archived) !== archOnly) continue;
       const item = {
         id: s.sessionId || (eng + ':' + s.nativeSessionId),
@@ -2051,16 +2054,20 @@ const AiPanel = (() => {
         cwd: s.cwd || s.rootDir || '',
         title: s.title || '新会话',
         archived: Boolean(s.archived),
-        pinned: Boolean(local.find(x => x.id === s.sessionId)?.pinned),
+        pinned: Boolean(local.find(x => x.id === s.sessionId || (x.nativeSessionId && x.nativeSessionId === s.nativeSessionId))?.pinned),
         running: Boolean(s.running),
         ts: s.updatedAt || 0,
       };
       if (item.running) running.add(item.id);
       byId.set(item.id, item);
+      seenNative.add(s.nativeSessionId);
     }
     for (const s of local) {
-      if (!s?.id || Boolean(s.archived) !== archOnly || byId.has(s.id)) continue;
+      if (!s?.id || isCatalog(s.id) || Boolean(s.archived) !== archOnly) continue;
+      if (byId.has(s.id) || (s.nativeSessionId && seenNative.has(s.nativeSessionId))) continue;
+      if (!s.nativeSessionId) continue;
       byId.set(s.id, { ...s, rootDir: s.rootDir || workspaceRoot(), cwd: s.cwd || workspaceRoot() });
+      seenNative.add(s.nativeSessionId);
     }
     return { all: [...byId.values()].sort((a, b) => (b.ts || 0) - (a.ts || 0)), running };
   }
@@ -2540,7 +2547,7 @@ const AiPanel = (() => {
           ...(nativeEngine(run.engine)?{_dshTimeline:run.stream.timeline}: {}) });
       }
       if (sendBtn) { sendBtn.disabled = true; sendBtn.title = '正在停止'; }
-      const context = run.stream?.context || { ...run.identity, round: 0 };
+      const context = run.stream?.context || { ...run.identity, round: 0, ...(isAcpCli(run.engine) ? { engine: run.engine } : {}) };
       Promise.resolve(window.myIDE.ai.abort(context)).catch(() => ({ ok: false })).then(result => {
         if (!runIsCurrent(run)) return;
         endRun(run, 'cancelled');
@@ -10200,9 +10207,13 @@ const AiPanel = (() => {
     if (isDsh(run.engine) && r?.hostId && dshSessionAccess?.sessionId === run.identity?.sessionId && !dshSessionAccess.hostId) {
       dshSessionAccess.hostId = r.hostId;
     }
+    if (isAcpCli(run.engine) && r?.nativeSessionId && dshSessionAccess?.sessionId === run.identity?.sessionId) {
+      dshSessionAccess.hostId = r.nativeSessionId;
+    }
     if(stream.timeline.length)msgs.push({role:'assistant',content:stream.partText??stream.text,_dshTimeline:stream.timeline});
     curStream=null;curText='';scrollBottom();
     endRun(run,isErr?'failed':r?.aborted?'cancelled':complete?'completed':'incomplete');
+    if (isAcpCli(run.engine) && !backgroundView) void refreshAcpCatalog();
   }
 
   // 收尾一轮回复：渲染 + 入历史 + 若有工具调用则续跑 Agent 循环（保持 busy）
@@ -10535,7 +10546,8 @@ const AiPanel = (() => {
     const codexProjectId = isCodex() && codexDraftProjectId();
     const dshHostId = isDsh() ? (((!dshSessionAccess?.sessionId || dshSessionAccess.sessionId === curSessionId) ? dshSessionAccess?.hostId : '') || previous?.hostId || '') : '';
     const antigravityFields=getConfig().engine==='antigravity'?{nativeSessionId:dshSessionAccess?.hostId || previous?.nativeSessionId,antigravityProjectId:antigravityDraftProjectId() || previous?.antigravityProjectId}:{};
-    const nextEntry = { ...previous, ...antigravityFields, ...(dshHostId ? { hostId: dshHostId } : {}), ...(codexProjectId ? { codexProjectId } : {}),
+    const acpNativeId = isAcpCli() ? (((!dshSessionAccess?.sessionId || dshSessionAccess.sessionId === curSessionId) ? dshSessionAccess?.hostId : '') || previous?.nativeSessionId || '') : '';
+    const nextEntry = { ...previous, ...antigravityFields, ...(acpNativeId ? { nativeSessionId: acpNativeId } : {}), ...(dshHostId ? { hostId: dshHostId } : {}), ...(codexProjectId ? { codexProjectId } : {}),
       ...(isStandardEngine() && currentRun?.standardRuntime && currentRun.standardRunId && currentRun._runUsage ? { stdRunUsage: { runId: currentRun.standardRunId, ...currentRun._runUsage } } : {}),
       id: curSessionId,
       ts: preserveTs ? toEpochMs(previous.ts) : Date.now(),

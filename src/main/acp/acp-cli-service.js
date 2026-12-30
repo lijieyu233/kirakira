@@ -266,6 +266,7 @@ function createService({
   let disposed = false;
 
   const sessionKey = (cwd, sessionId) => JSON.stringify([norm(cwd), String(sessionId || '')]);
+  const isCatalogId = id => typeof id === 'string' && (id === `${provider.id}-catalog` || id.endsWith('-catalog'));
   const currentPermMode = () => {
     const raw = typeof getPermissionMode === 'function' ? getPermissionMode() : acpPermissions.defaultMode;
     return acpPermissions.valid(raw) ? raw : acpPermissions.defaultMode;
@@ -425,6 +426,10 @@ function createService({
     const options = Array.isArray(params.options) ? params.options : [];
     // Gate 1 G1-03: strictly allow ONLY allow_once; never auto-map allow_always to "仅允许本次".
     const accept = options.find(o => String(o.kind || '') === 'allow_once');
+    // Authoritative main-process policy only: auto-approve allow_once when user enabled full-access.
+    if (currentPermMode() === 'full-access' && accept) {
+      return Promise.resolve({ outcome: { outcome: 'selected', optionId: accept.optionId } });
+    }
     const toolCall = params.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
     const permId = crypto.randomUUID();
     return new Promise((resolve, reject) => {
@@ -544,7 +549,8 @@ function createService({
       if (worker.sessions.has(rec.id)) {
         return { nativeSessionId: rec.id, options: worker.sessions.get(rec.id).options || [] };
       }
-      if (worker.capabilities.loadSession) {
+      const skipEmptyCatalogLoad = (rec.catalog === true || isCatalogId(scope.sessionId)) && !rec.hasMessages;
+      if (!skipEmptyCatalogLoad && worker.capabilities.loadSession) {
         try {
           const loaded = await worker.transport.request('session/load', {
             sessionId: rec.id,
@@ -604,6 +610,8 @@ function createService({
         projectId: scope.projectId || scope.workspaceRoot,
         title: rec?.title || '',
         archived: Boolean(rec?.archived),
+        catalog: isCatalogId(scope.sessionId),
+        hasMessages: Boolean(rec?.hasMessages),
         updatedAt: Date.now(),
       };
     });
@@ -719,23 +727,10 @@ function createService({
     if (busySame) {
       throw fail('ACP_BUSY', `${provider.label} 当前会话仍在运行，请使用待发队列`);
     }
-    const worker = await ensureWorker(scope.workspaceRoot, cfg);
-    const prompt = promptBlocksFromMessages(messages, { allowImage: worker.capabilities.image });
-    const { nativeSessionId } = await ensureNativeSession(worker, scope, { cfg });
-
-    const summary = promptTextSummary(messages);
-    if (summary) {
-      await store.transaction(next => {
-        const sk = sessionKey(scope.workspaceRoot, scope.sessionId);
-        if (next.sessions[sk] && !next.sessions[sk].title) next.sessions[sk].title = summary;
-        if (next.sessions[sk]) next.sessions[sk].updatedAt = Date.now();
-      });
-    }
-
     const run = {
       scope,
-      worker,
-      nativeSessionId,
+      worker: null,
+      nativeSessionId: null,
       messageId: crypto.randomUUID(),
       emit,
       aborted: false,
@@ -744,6 +739,29 @@ function createService({
     };
     activeRuns.set(scope.requestId, run);
     try {
+      const worker = await ensureWorker(scope.workspaceRoot, cfg);
+      run.worker = worker;
+      if (run.aborted) {
+        return { ok: false, status: 'cancelled', complete: false, cancelled: true, finishReason: 'cancelled', toolCalls: [] };
+      }
+      const prompt = promptBlocksFromMessages(messages, { allowImage: worker.capabilities.image });
+      const { nativeSessionId } = await ensureNativeSession(worker, scope, { cfg });
+      run.nativeSessionId = nativeSessionId;
+      if (run.aborted) {
+        return { ok: false, status: 'cancelled', complete: false, cancelled: true, finishReason: 'cancelled', toolCalls: [], nativeSessionId };
+      }
+
+      const summary = promptTextSummary(messages);
+      await store.transaction(next => {
+        const sk = sessionKey(scope.workspaceRoot, scope.sessionId);
+        if (next.sessions[sk]) {
+          if (summary && !next.sessions[sk].title) next.sessions[sk].title = summary;
+          next.sessions[sk].hasMessages = true;
+          next.sessions[sk].catalog = false;
+          next.sessions[sk].updatedAt = Date.now();
+        }
+      });
+
       const res = await worker.transport.request('session/prompt', {
         sessionId: nativeSessionId,
         prompt,
@@ -756,23 +774,27 @@ function createService({
         status: cancelled ? 'cancelled' : 'completed',
         complete: !cancelled,
         cancelled,
+        finishReason: cancelled ? 'cancelled' : 'stop',
+        toolCalls: [],
         stopReason,
         nativeSessionId,
         ...(validUsage ? { usage: { used: validUsage.used, size: validUsage.size } } : {}),
       };
     } catch (error) {
       if (run.aborted) {
-        return { ok: false, status: 'cancelled', complete: false, cancelled: true, nativeSessionId };
+        return { ok: false, status: 'cancelled', complete: false, cancelled: true, finishReason: 'cancelled', toolCalls: [], ...(run.nativeSessionId ? { nativeSessionId: run.nativeSessionId } : {}) };
       }
       const unknown = error.submissionUnknown === true && !error.rpcResponseReceived;
       return {
         ok: false,
         status: unknown ? 'unknown' : 'failed',
         complete: false,
+        finishReason: 'error',
+        toolCalls: [],
         errorCode: error.code || 'ACP_PROMPT_FAILED',
         error: error.message || `${provider.label} 生成失败`,
         submissionUnknown: unknown,
-        nativeSessionId,
+        ...(run.nativeSessionId ? { nativeSessionId: run.nativeSessionId } : {}),
       };
     } finally {
       run.settled = true;
@@ -798,6 +820,7 @@ function createService({
         entry.resolve({ outcome: { outcome: 'cancelled' } });
       }
     }
+    if (!run.worker || !run.nativeSessionId) return true;
     try {
       await run.worker.transport.notify('session/cancel', { sessionId: run.nativeSessionId });
       return true;
@@ -821,9 +844,18 @@ function createService({
     await store.load();
     const snap = store.snapshot();
     const merged = new Map();
+    const catalogNativeIds = new Set();
     for (const rec of Object.values(snap.sessions || {})) {
-      if (!rec?.id || store.isDeleted(rec.id)) continue;
+      if (!rec?.id) continue;
+      if (rec.catalog === true || isCatalogId(rec.sessionId)) {
+        if (!rec.hasMessages && !String(rec.title || '').trim()) {
+          catalogNativeIds.add(rec.id);
+          continue;
+        }
+      }
+      if (store.isDeleted(rec.id)) continue;
       if (!allWorkspaces && context.workspaceRoot && norm(rec.cwd) !== norm(context.workspaceRoot)) continue;
+      if (!rec.hasMessages && !String(rec.title || '').trim()) continue;
       merged.set(rec.id, {
         id: rec.id,
         nativeSessionId: rec.id,
@@ -848,8 +880,10 @@ function createService({
         const rows = Array.isArray(res?.sessions) ? res.sessions : (Array.isArray(res?.items) ? res.items : []);
         for (const row of rows) {
           const nid = row?.sessionId || row?.id;
-          if (!nid || store.isDeleted(nid)) continue;
+          if (!nid || store.isDeleted(nid) || catalogNativeIds.has(nid)) continue;
           const local = merged.get(nid);
+          const remoteTitle = String(row.title || row.name || '').trim();
+          if (!local && !remoteTitle) continue;
           merged.set(nid, {
             id: nid,
             nativeSessionId: nid,
@@ -857,7 +891,7 @@ function createService({
             cwd: row.cwd || local?.cwd || context.workspaceRoot || '',
             rootDir: row.cwd || local?.rootDir || context.workspaceRoot || '',
             projectId: local?.projectId || row.cwd || context.workspaceRoot || '',
-            title: local?.title || row.title || '新会话',
+            title: local?.title || remoteTitle || '新会话',
             archived: Boolean(local?.archived ?? row.archived),
             updatedAt: Math.max(Number(local?.updatedAt) || 0, Number(row.updatedAt) || Date.parse(row.updatedAt || '') || 0),
             source: local ? 'merged' : 'native',
@@ -918,6 +952,8 @@ function createService({
         projectId: context.projectId || context.workspaceRoot,
         title: prev?.title || '',
         archived: Boolean(prev?.archived),
+        catalog: false,
+        hasMessages: true,
         updatedAt: Date.now(),
       };
     });
