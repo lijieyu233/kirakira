@@ -69,7 +69,7 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
     w.idleTimer = setTimeout(async () => {
       w.idleTimer = null;
       if (shuttingDown || workers.get(w.key) !== w || w.transport?.closed) return;
-      if (w.activeTurn) {
+      if (w.activeTurn || w.inboundRequests.size > 0) {
         w.lastUsedAt = Date.now();
         scheduleIdleTimer(w);
         return;
@@ -391,6 +391,7 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
   async function shutdown() {
     if (shuttingDown) return;
     shuttingDown = true;
+    await Promise.allSettled([...pendingWorkers.values()].map(entry => entry.promise));
     for (const w of [...workers.values()]) {
       await destroyWorker(w);
     }

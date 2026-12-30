@@ -753,6 +753,7 @@ function createService({
 
   async function stopCli() {
     cliStopped = true;
+    await Promise.allSettled([...pendingWorkers.values()].map(entry => entry.promise));
     for (const w of [...workers.values()]) await destroyWorker(w);
     const host = typeof sharedHost === 'function' ? sharedHost() : null;
     if (host) await host.stop().catch(() => {});
@@ -1290,6 +1291,7 @@ function createService({
 
   async function dispose() {
     disposed = true;
+    await Promise.allSettled([...pendingWorkers.values()].map(entry => entry.promise));
     for (const w of [...workers.values()]) await destroyWorker(w);
     await store.flush();
   }

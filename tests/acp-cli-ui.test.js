@@ -84,6 +84,10 @@ test('renderer wiring contains both new engines, neutral queue aria-label, scrol
   assert.match(settings, /id="ai-cfg-workbuddy-env"/);
   assert.match(settings, /id="ai-cfg-cli-idle"/);
   assert.match(preload, /setCliIdleTimeout:/);
+  const mainSrc = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  assert.match(mainSrc, /ipcMain\.handle\('ai:cli-idle-timeout',\s*\(e,\s*minutes\)\s*=>\s*\{\s*try\s*\{\s*aiSender\(e\);/);
+  assert.match(mainSrc, /get connectionIdleMs\(\)\s*\{\s*return currentCliIdleMs\(\);\s*\}/);
+  assert.doesNotMatch(mainSrc, /connectionIdleMs:.*24 \* 60 \* 60 \* 1000/);
   assert.match(settings, /id="ai-trae-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录<\/button>/);
   assert.match(settings, /id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">打开 CLI 终端<\/button>/);
   assert.match(settings, /id="ai-workbuddy-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录<\/button>/);

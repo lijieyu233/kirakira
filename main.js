@@ -1065,21 +1065,31 @@ function normalizeCliIdleMinutes(raw) {
   if (n === 0) return 0;
   return Math.max(1, Math.min(1440, Math.round(n)));
 }
-let aiCliIdleMinutes = (() => {
+let aiCliIdleMinutes = null;
+function currentCliIdleMinutes() {
+  if (aiCliIdleMinutes !== null) return aiCliIdleMinutes;
   try {
-    const mirror = JSON.parse(fs.readFileSync(path.join(UI_CHECK ? app.getPath('userData') : path.join(os.homedir(), '.myide'), 'settings.json'), 'utf8'));
+    const mirror = readMirror();
     const raw = mirror && mirror['myide-ai-cfg'];
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (parsed && Object.hasOwn(parsed, 'cliIdleMinutes')) return normalizeCliIdleMinutes(parsed.cliIdleMinutes);
+    if (parsed && Object.hasOwn(parsed, 'cliIdleMinutes')) {
+      aiCliIdleMinutes = normalizeCliIdleMinutes(parsed.cliIdleMinutes);
+      return aiCliIdleMinutes;
+    }
   } catch {}
-  return 30;
-})();
+  aiCliIdleMinutes = 30;
+  return aiCliIdleMinutes;
+}
+function currentCliIdleMs() {
+  const mins = currentCliIdleMinutes();
+  return mins > 0 ? mins * 60 * 1000 : 0;
+}
 const ANTIGRAVITY = require('./src/main/antigravity/ai-antigravity').createService({
   dataDir: () => path.join(app.getPath('userData'), 'antigravity'),
   resolveEnvironment: antigravityEnvironment,
   projectMcp: antigravityProjectMcp,
   sharedHost: () => cliAntigravityLifecycle() ? cliAntigravityHost : null,
-  connectionIdleMs: aiCliIdleMinutes > 0 ? aiCliIdleMinutes * 60 * 1000 : 24 * 60 * 60 * 1000,
+  get connectionIdleMs() { return currentCliIdleMs(); },
   onBackgroundEvent: event => {
     try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ai:antigravity-event', event); } catch {}
   },
@@ -1140,7 +1150,7 @@ const acpServices = Object.fromEntries(acpProviders.ACP_CLI_ENGINES.map(engineId
     resolveSystemProxy: buildAcpSystemProxyResolver(),
     sharedHost: () => cliAcpLifecycle() ? acpSharedHosts[engineId] : null,
     getPermissionMode: () => aiPermissionsBridge.acpPermission(engineId),
-    getIdleTimeoutMs: () => (aiCliIdleMinutes > 0 ? aiCliIdleMinutes * 60 * 1000 : 0),
+    getIdleTimeoutMs: () => currentCliIdleMs(),
     onEvent: event => {
       try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ai:acp-event', event); } catch {}
     },
@@ -5458,12 +5468,17 @@ async function codexSessionView(event, context, expectedEngine) {
   }
   return view;
 }
-ipcMain.handle('ai:cli-idle-timeout', (_e, minutes) => {
-  aiCliIdleMinutes = normalizeCliIdleMinutes(minutes);
-  for (const svc of Object.values(acpServices)) {
-    try { svc.refreshIdleTimers?.(); } catch {}
+ipcMain.handle('ai:cli-idle-timeout', (e, minutes) => {
+  try {
+    aiSender(e);
+    aiCliIdleMinutes = normalizeCliIdleMinutes(minutes);
+    for (const svc of Object.values(acpServices)) {
+      try { svc.refreshIdleTimers?.(); } catch {}
+    }
+    return { ok: true, minutes: aiCliIdleMinutes };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error), ...(error?.code ? { errorCode: error.code } : {}) };
   }
-  return { ok: true, minutes: aiCliIdleMinutes };
 });
 
 ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
