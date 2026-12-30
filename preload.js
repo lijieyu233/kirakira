@@ -447,6 +447,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     dshLifecycle: action => ipcRenderer.invoke('ai:dsh-lifecycle', action),
     abort: (context) => ipcRenderer.invoke('ai:abort', context),
     finish: (context) => ipcRenderer.invoke('ai:finish', context),
+    setCliIdleTimeout: (minutes) => ipcRenderer.invoke('ai:cli-idle-timeout', minutes),
     ssh: (context,call) => ipcRenderer.invoke('ai:ssh',context,call),
     browser: (context,call) => ipcRenderer.invoke('ai:browser',context,call),
     workbenchAiPending:(context,call)=>ipcRenderer.invoke('ai:workbench-ai-pending',context,call),

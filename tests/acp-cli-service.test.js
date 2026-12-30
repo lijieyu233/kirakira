@@ -528,3 +528,78 @@ test('E2E-02/E2E-03/E2E-04: catalog filtering, full-access allow_once auto-appro
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('ensureWorker coalesces concurrent spawns and idle timeout reclaims idle workers only', async () => {
+  const toolDir = makeTmpDir('acp-idle-mock-');
+  const projDir = makeTmpDir('acp-idle-proj-');
+  const dataDir = makeTmpDir('acp-idle-data-');
+  const mockPath = path.join(toolDir, 'idle-mock.js');
+  fs.writeFileSync(mockPath, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+    rl.on('line', line => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        setTimeout(() => {
+          send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: {}, sessionCapabilities: { list: {} } } } });
+        }, 50);
+      } else if (m.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'nid-idle-1', models: { currentModelId: 'm1', availableModels: [{ modelId: 'm1', name: 'M1' }] } } });
+      } else if (m.method === 'session/list') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessions: [] } });
+      } else if (m.method === 'session/prompt') {
+        setTimeout(() => {
+          send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+        }, 260);
+      }
+    });
+  `, 'utf8');
+  let spawns = 0;
+  let idleMs = 150;
+  const events = [];
+  const svc = createService({
+    engineId: 'trae-cli',
+    dataDir,
+    resolveExecImpl: async () => ({ command: process.execPath, baseArgs: [mockPath], resolvedPath: mockPath, source: 'explicit' }),
+    spawnImpl: (...args) => { spawns++; return spawn(...args); },
+    getIdleTimeoutMs: () => idleMs,
+    onEvent: ev => events.push(ev),
+  });
+  try {
+    // 1. Concurrent inspect + listHistory must spawn EXACTLY ONE worker
+    const scope = { workspaceRoot: projDir, projectId: projDir, sessionId: 's-idle-1' };
+    await Promise.all([
+      svc.inspect({}, scope),
+      svc.inspect({}, scope),
+      svc.listHistory({}, scope),
+    ]);
+    assert.equal(spawns, 1, 'concurrent ensureWorker calls must coalesce into 1 spawn');
+    assert.equal(svc._internal.workers.size, 1);
+
+    // 2. While chat() is running past idleMs, worker must NOT be reclaimed
+    const chatPromise = svc.chat({}, [{ role: 'user', content: 'hold open' }], [], { ...scope, requestId: 'r-hold-1' }, () => {});
+    await new Promise(res => setTimeout(res, 200));
+    assert.equal(svc._internal.workers.size, 1, 'busy worker must not be reclaimed');
+    const chatRes = await chatPromise;
+    assert.equal(chatRes.ok, true);
+
+    // 3. Disabling idle timeout via refreshIdleTimers(0) prevents reclaim
+    idleMs = 0;
+    svc.refreshIdleTimers();
+    await new Promise(res => setTimeout(res, 220));
+    assert.equal(svc._internal.workers.size, 1, 'worker must stay alive when idle timeout is 0');
+
+    // 4. Re-enabling idle timeout reclaims the idle worker cleanly
+    idleMs = 100;
+    svc.refreshIdleTimers();
+    await new Promise(res => setTimeout(res, 260));
+    assert.equal(svc._internal.workers.size, 0, 'idle worker must be reclaimed after timeout');
+    assert.ok(events.some(ev => ev.type === 'idleReclaimed'));
+  } finally {
+    await svc.dispose();
+    fs.rmSync(toolDir, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

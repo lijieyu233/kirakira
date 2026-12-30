@@ -36,7 +36,7 @@ function writeLine(socket, payload) {
   }
 }
 
-async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExecImpl = resolveCliExecutable, onShutdown } = {}) {
+async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExecImpl = resolveCliExecutable, idleTimeoutMs = 30 * 60 * 1000, onShutdown } = {}) {
   // Gate 1 Q-04: strictly whitelist engineId and statically resolve provider; never accept arbitrary command/args.
   if (!isAcpCliEngine(engineId)) {
     throw Object.assign(new Error('非法的 ACP CLI 引擎标识'), { code: 'INVALID_ACP_ENGINE' });
@@ -49,8 +49,45 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
   await fsPromises.writeFile(tokenFile, token, { mode: 0o600 });
 
   const workers = new Map();
+  const pendingWorkers = new Map();
   let shuttingDown = false;
   const startedAt = Date.now();
+
+  function clearIdleTimer(w) {
+    if (w?.idleTimer) {
+      clearTimeout(w.idleTimer);
+      w.idleTimer = null;
+    }
+  }
+
+  function scheduleIdleTimer(w) {
+    clearIdleTimer(w);
+    if (!w || shuttingDown || w.transport?.closed) return;
+    const ms = Number(idleTimeoutMs);
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    const delay = Math.max(50, ms - (Date.now() - (w.lastUsedAt || Date.now())));
+    w.idleTimer = setTimeout(async () => {
+      w.idleTimer = null;
+      if (shuttingDown || workers.get(w.key) !== w || w.transport?.closed) return;
+      if (w.activeTurn) {
+        w.lastUsedAt = Date.now();
+        scheduleIdleTimer(w);
+        return;
+      }
+      if (Date.now() - (w.lastUsedAt || 0) < ms - 40) {
+        scheduleIdleTimer(w);
+        return;
+      }
+      await destroyWorker(w);
+    }, delay);
+    w.idleTimer.unref?.();
+  }
+
+  function touchWorker(w) {
+    if (!w) return;
+    w.lastUsedAt = Date.now();
+    scheduleIdleTimer(w);
+  }
 
   function workerSnapshot(w) {
     return {
@@ -72,7 +109,8 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
   }
 
   async function destroyWorker(w) {
-    workers.delete(w.key);
+    clearIdleTimer(w);
+    if (workers.get(w.key) === w) workers.delete(w.key);
     try { w.transport?.close(); } catch {}
     await stopChildProcess(w.child, { graceMs: provider.exitNeedsKill ? 50 : 300, killMs: 1500 });
     for (const sock of [...w.clients]) {
@@ -83,83 +121,125 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
 
   async function ensureWorker({ cwd, configFingerprint, cfg = {}, permissionMode = 'ask', env = {} }) {
     const key = normRoot(cwd);
-    const existing = workers.get(key);
-    if (existing && !existing.transport?.closed) {
-      if (existing.configFingerprint === configFingerprint) {
+    while (true) {
+      const existing = workers.get(key);
+      if (existing && !existing.transport?.closed && existing.configFingerprint === configFingerprint) {
+        touchWorker(existing);
         return existing;
       }
-      if (existing.activeTurn) {
-        throw Object.assign(
-          new Error(`${provider.label} 当前任务仍在运行，请完成后再切换配置`),
-          { code: 'ACP_WORKER_BUSY' }
-        );
-      }
-      await destroyWorker(existing);
-    }
-
-    const explicitPath = cfg?.[provider.pathCfgKey] || '';
-    const spec = await resolveExecImpl({
-      provider,
-      executablePath: explicitPath,
-      projectRoot: cwd,
-    });
-    const extraArgs = provider.buildSpawnArgs({ permissionMode });
-    const providerEnv = provider.buildProviderEnv(cfg);
-    const child = spawnAcpCli(spec, {
-      cwd,
-      env: { ...process.env, ...env },
-      extraArgs,
-      allowedEnvKeys: provider.allowedEnvKeys,
-      extraEnv: providerEnv,
-      spawnImpl: spawnCliImpl,
-    });
-    const transport = new AcpTransport({
-      child,
-      label: provider.label,
-      classifyRemoteError: provider.classifyRemoteError,
-    });
-    const worker = {
-      key,
-      cwd,
-      configFingerprint,
-      child,
-      transport,
-      initResult: null,
-      clients: new Set(),
-      activeTurn: null,
-      completedTurns: new Map(),
-      inboundRequests: new Map(),
-    };
-
-    transport.on('notification', msg => {
-      if (worker.activeTurn) {
-        const size = Buffer.byteLength(JSON.stringify(msg));
-        if (worker.activeTurn.bytes + size <= MAX_ACTIVE_BUFFER) {
-          worker.activeTurn.updates.push(msg);
-          worker.activeTurn.bytes += size;
-        } else {
-          worker.activeTurn.truncated = true;
+      const inflight = pendingWorkers.get(key);
+      if (inflight) {
+        if (inflight.configFingerprint === configFingerprint) {
+          const w = await inflight.promise;
+          if (!w.transport?.closed && workers.get(key) === w) {
+            touchWorker(w);
+            return w;
+          }
+          continue;
         }
+        await inflight.promise.catch(() => {});
+        continue;
       }
-      broadcast(worker, { event: 'notification', notification: msg });
-    });
 
-    transport.setRequestHandler(req => new Promise((resolve, reject) => {
-      const reqId = crypto.randomUUID();
-      worker.inboundRequests.set(reqId, { resolve, reject });
-      broadcast(worker, { event: 'inboundRequest', reqId, request: { method: req.method, params: req.params } });
-    }));
+      const promise = (async () => {
+        const cur = workers.get(key);
+        if (cur && !cur.transport?.closed) {
+          if (cur.configFingerprint === configFingerprint) {
+            touchWorker(cur);
+            return cur;
+          }
+          if (cur.activeTurn) {
+            throw Object.assign(
+              new Error(`${provider.label} 当前任务仍在运行，请完成后再切换配置`),
+              { code: 'ACP_WORKER_BUSY' }
+            );
+          }
+          await destroyWorker(cur);
+        }
 
-    transport.on('close', info => {
-      if (workers.get(key) === worker) workers.delete(key);
-      broadcast(worker, { event: 'closed', reason: info?.reason?.message || `${provider.label} 进程已退出` });
-      for (const slot of worker.inboundRequests.values()) slot.reject({ code: -32800 });
-      worker.inboundRequests.clear();
-    });
+        const explicitPath = cfg?.[provider.pathCfgKey] || '';
+        const spec = await resolveExecImpl({
+          provider,
+          executablePath: explicitPath,
+          projectRoot: cwd,
+        });
+        const extraArgs = provider.buildSpawnArgs({ permissionMode });
+        const providerEnv = provider.buildProviderEnv(cfg);
+        const child = spawnAcpCli(spec, {
+          cwd,
+          env: { ...process.env, ...env },
+          extraArgs,
+          allowedEnvKeys: provider.allowedEnvKeys,
+          extraEnv: providerEnv,
+          spawnImpl: spawnCliImpl,
+        });
+        const transport = new AcpTransport({
+          child,
+          label: provider.label,
+          classifyRemoteError: provider.classifyRemoteError,
+        });
+        const worker = {
+          key,
+          cwd,
+          configFingerprint,
+          child,
+          transport,
+          initResult: null,
+          clients: new Set(),
+          activeTurn: null,
+          completedTurns: new Map(),
+          inboundRequests: new Map(),
+          lastUsedAt: Date.now(),
+          idleTimer: null,
+        };
 
-    worker.initResult = await transport.request('initialize', provider.initializeParams(), { timeoutMs: 25000 });
-    workers.set(key, worker);
-    return worker;
+        transport.on('notification', msg => {
+          touchWorker(worker);
+          if (worker.activeTurn) {
+            const size = Buffer.byteLength(JSON.stringify(msg));
+            if (worker.activeTurn.bytes + size <= MAX_ACTIVE_BUFFER) {
+              worker.activeTurn.updates.push(msg);
+              worker.activeTurn.bytes += size;
+            } else {
+              worker.activeTurn.truncated = true;
+            }
+          }
+          broadcast(worker, { event: 'notification', notification: msg });
+        });
+
+        transport.setRequestHandler(req => new Promise((resolve, reject) => {
+          const reqId = crypto.randomUUID();
+          worker.inboundRequests.set(reqId, { resolve, reject });
+          broadcast(worker, { event: 'inboundRequest', reqId, request: { method: req.method, params: req.params } });
+        }));
+
+        transport.on('close', info => {
+          clearIdleTimer(worker);
+          if (workers.get(key) === worker) workers.delete(key);
+          broadcast(worker, { event: 'closed', reason: info?.reason?.message || `${provider.label} 进程已退出` });
+          for (const slot of worker.inboundRequests.values()) slot.reject({ code: -32800 });
+          worker.inboundRequests.clear();
+        });
+
+        worker.initResult = await transport.request('initialize', provider.initializeParams(), { timeoutMs: 25000 });
+        if (shuttingDown) {
+          await destroyWorker(worker);
+          throw Object.assign(new Error(`${provider.label} 守护进程正在关闭`), { code: 'ACP_CLI_STOPPED' });
+        }
+        const stale = workers.get(key);
+        if (stale && stale !== worker) await destroyWorker(stale);
+        workers.set(key, worker);
+        touchWorker(worker);
+        return worker;
+      })();
+
+      pendingWorkers.set(key, { configFingerprint, promise });
+      try {
+        return await promise;
+      } finally {
+        if (pendingWorkers.get(key)?.promise === promise) pendingWorkers.delete(key);
+      }
+    }
   }
 
   function handleClient(socket) {
@@ -266,10 +346,12 @@ async function createDaemonServer({ engineId, stateDir, spawnCliImpl, resolveExe
             };
           }
           try {
+            touchWorker(attachedWorker);
             const result = await attachedWorker.transport.request(msg.method, msg.params, { timeoutMs: msg.timeoutMs });
             writeLine(socket, { id: msg.id, ok: true, result });
           } finally {
             if (isPrompt) attachedWorker.activeTurn = null;
+            touchWorker(attachedWorker);
           }
         } else if (msg.op === 'notify') {
           await attachedWorker.transport.notify(msg.method, msg.params);

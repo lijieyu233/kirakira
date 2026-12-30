@@ -4347,7 +4347,7 @@ const AiPanel = (() => {
 
   function getConfig() {
     try {
-      const config={ autoIdeContext:false, injectMyideRules:true, protocol:'auto', maxRounds:30, ...JSON.parse(localStorage.getItem(LS_CFG) || '{}'), ...(authorityConfig || {}) };
+      const config={ autoIdeContext:false, injectMyideRules:true, protocol:'auto', maxRounds:30, cliIdleMinutes:30, ...JSON.parse(localStorage.getItem(LS_CFG) || '{}'), ...(authorityConfig || {}) };
       // ACP 的旧模型即使在桌面目录里仍然可用，也不能自动覆盖用户原生 DSH 的选择。
       if(config.dshConnection!=='desktop-native-v1'){delete config.dshModel;delete config.dshReasoning;}
       const bgRun = backgroundView?.run;
@@ -4373,6 +4373,10 @@ const AiPanel = (() => {
     const keys = ['permWrite','permRun','allowPaths','denyCmds','codexPermission','antigravityPermission','traePermission','workbuddyPermission'];
     const other = Object.fromEntries(Object.entries(c || {}).filter(([key])=>!keys.includes(key)));
     if(Object.hasOwn(other,'enabledModels'))other.enabledModels=normalizeModelList(other.enabledModels);
+    if(Object.hasOwn(other,'cliIdleMinutes')){
+      const rawIdle=Number(other.cliIdleMinutes);
+      other.cliIdleMinutes=(rawIdle===0)?0:(Number.isFinite(rawIdle)&&rawIdle>0?Math.max(1,Math.min(1440,Math.round(rawIdle))):30);
+    }
     if(Object.hasOwn(other,'dshModel')||Object.hasOwn(other,'dshReasoning'))other.dshConnection='desktop-native-v1';
     let result = { ok: true };
     if (keys.some(key=>Object.hasOwn(c || {},key))) {
@@ -4393,6 +4397,9 @@ const AiPanel = (() => {
     // 确认取消时保留整份草稿；等待期间的新模型选择也不能被旧配置快照覆盖。
     localStorage.setItem(LS_CFG, JSON.stringify({ ...getConfig(), ...other }));
     const nextCfg = getConfig();
+    if (Object.hasOwn(other, 'cliIdleMinutes')) {
+      try { void window.myIDE?.ai?.setCliIdleTimeout?.(nextCfg.cliIdleMinutes)?.catch?.(() => {}); } catch {}
+    }
     const stdMetaChanged = previousConfig.model !== nextCfg.model
       || previousConfig.customContextWindow !== nextCfg.customContextWindow
       || JSON.stringify(previousConfig.modelSettings || {}) !== JSON.stringify(nextCfg.modelSettings || {});
@@ -16674,6 +16681,7 @@ const AiPanel = (() => {
     });
     if (permBtn) permBtn.onclick = (e) => { e.stopPropagation(); if(codexDesktopOwnsCurrentSession())void updateNativeQueue(null,'openDesktop');else togglePermPop(); };
     syncPermBtn();
+    try { void window.myIDE?.ai?.setCliIdleTimeout?.(getConfig().cliIdleMinutes)?.catch?.(() => {}); } catch {}
     const contextDetails = document.getElementById('ai-context-details');
     if (contextDetails) {
       contextDetails.onclick = (e) => { e.stopPropagation(); showCtxBreakdown(); };

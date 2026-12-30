@@ -246,6 +246,7 @@ function createService({
   sharedHost,
   onEvent,
   getPermissionMode,
+  getIdleTimeoutMs = () => 30 * 60 * 1000,
   spawnImpl,
   resolveExecImpl = resolveCliExecutable,
   probeImpl = probeAcpCli,
@@ -258,12 +259,69 @@ function createService({
   const store = createStore(storeFile, { engineId: provider.id });
 
   const workers = new Map(); // norm(cwd) -> { key, cwd, child, transport, initResult, configFingerprint, sessions: Map, ... }
+  const pendingWorkers = new Map(); // norm(cwd) -> { fp, promise }
   const activeRuns = new Map(); // requestId -> { scope, worker, nativeSessionId, emit, aborted, settled, cancelSent }
   const pendingPermissions = new Map(); // id -> { scope, req, options, canAllow, toolCall, signal, resolve, reject }
   const commandsCache = new Map(); // nativeSessionId -> commands[]
   const loadingCaptures = new Map(); // nativeSessionId -> { messages: [] }
   let cliStopped = false;
   let disposed = false;
+
+  const isWorkerBusy = worker => (
+    [...activeRuns.values()].some(r => r.worker === worker && !r.settled)
+    || [...pendingPermissions.values()].some(entry => entry.worker === worker)
+    || [...loadingCaptures.values()].some(cap => cap.worker === worker)
+  );
+
+  function clearIdleTimer(worker) {
+    if (worker?.idleTimer) {
+      clearTimeout(worker.idleTimer);
+      worker.idleTimer = null;
+    }
+  }
+
+  function resolveIdleMs() {
+    const raw = typeof getIdleTimeoutMs === 'function' ? getIdleTimeoutMs() : getIdleTimeoutMs;
+    const ms = Number(raw);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+
+  function scheduleIdleTimer(worker) {
+    clearIdleTimer(worker);
+    if (!worker || disposed || worker.transport?.closed) return;
+    const idleMs = resolveIdleMs();
+    if (!idleMs) return;
+    const elapsed = Date.now() - (worker.lastUsedAt || Date.now());
+    const delay = Math.max(50, idleMs - elapsed);
+    worker.idleTimer = setTimeout(async () => {
+      worker.idleTimer = null;
+      if (disposed || workers.get(worker.key) !== worker || worker.transport?.closed) return;
+      if (isWorkerBusy(worker)) {
+        worker.lastUsedAt = Date.now();
+        scheduleIdleTimer(worker);
+        return;
+      }
+      const curIdleMs = resolveIdleMs();
+      if (!curIdleMs) return;
+      if (Date.now() - (worker.lastUsedAt || 0) < curIdleMs - 40) {
+        scheduleIdleTimer(worker);
+        return;
+      }
+      await destroyWorker(worker);
+      emitGlobal({ type: 'idleReclaimed', cwd: worker.cwd });
+    }, delay);
+    worker.idleTimer.unref?.();
+  }
+
+  function touchWorker(worker) {
+    if (!worker) return;
+    worker.lastUsedAt = Date.now();
+    scheduleIdleTimer(worker);
+  }
+
+  function refreshIdleTimers() {
+    for (const w of [...workers.values()]) scheduleIdleTimer(w);
+  }
 
   const sessionKey = (cwd, sessionId) => JSON.stringify([norm(cwd), String(sessionId || '')]);
   const isCatalogId = id => typeof id === 'string' && (id === `${provider.id}-catalog` || id.endsWith('-catalog'));
@@ -343,7 +401,8 @@ function createService({
   }
 
   async function destroyWorker(worker) {
-    workers.delete(worker.key);
+    clearIdleTimer(worker);
+    if (workers.get(worker.key) === worker) workers.delete(worker.key);
     try { worker.transport?.close(); } catch {}
     await stopChildProcess(worker.child, { graceMs: provider.exitNeedsKill ? 50 : 300, killMs: 1500 });
     for (const [permId, entry] of [...pendingPermissions.entries()]) {
@@ -355,6 +414,7 @@ function createService({
   }
 
   function handleNotification(worker, msg) {
+    touchWorker(worker);
     if (msg?.method !== 'session/update') return;
     const params = msg.params;
     if (!params || typeof params !== 'object') return;
@@ -465,78 +525,122 @@ function createService({
     const permMode = currentPermMode();
     const fp = configFingerprint(cfg, permMode);
     const key = norm(cwd);
-    const existing = workers.get(key);
-    if (existing && !existing.transport?.closed) {
-      if (existing.configFingerprint === fp) return existing;
-      const busy = [...activeRuns.values()].some(r => r.worker === existing && !r.settled);
-      if (busy) throw fail('ACP_WORKER_BUSY', `${provider.label} 当前任务仍在运行，请完成后再切换配置`);
-      await destroyWorker(existing);
-    }
-
-    const explicitPath = cfg?.[provider.pathCfgKey] || '';
-    const spec = await resolveExecImpl({ provider, executablePath: explicitPath, projectRoot: cwd });
-    const proxyRaw = String(cfg?.[provider.proxyCfgKey] || '').trim();
-    if (proxyRaw) normalizeProxyUrl(proxyRaw, provider.label);
-    const baseEnv = await resolveProxyEnvironment({
-      proxyUrl: proxyRaw,
-      probeUrl: provider.probeUrl(cfg),
-      resolveSystemProxy,
-      env: process.env,
-      label: provider.label,
-    });
-    const extraArgs = provider.buildSpawnArgs({ permissionMode: permMode });
-    const providerEnv = provider.buildProviderEnv(cfg);
-    const child = spawnAcpCli(spec, {
-      cwd,
-      env: baseEnv,
-      extraArgs,
-      allowedEnvKeys: provider.allowedEnvKeys,
-      extraEnv: providerEnv,
-      spawnImpl,
-    });
-    const transport = new AcpTransport({
-      child,
-      label: provider.label,
-      classifyRemoteError: provider.classifyRemoteError,
-    });
-    const worker = {
-      key,
-      cwd,
-      spec,
-      child,
-      transport,
-      configFingerprint: fp,
-      initResult: null,
-      capabilities: buildCapabilities({}),
-      sessions: new Map(), // nativeId -> { options, createdAt }
-    };
-    transport.on('notification', msg => handleNotification(worker, msg));
-    transport.setRequestHandler(req => handleInboundRequest(worker, req));
-    transport.on('close', () => {
-      if (workers.get(key) === worker) workers.delete(key);
-      for (const [id, run] of [...activeRuns.entries()]) {
-        if (run.worker === worker && !run.settled) {
-          run.settled = true;
-          activeRuns.delete(id);
-        }
+    while (true) {
+      if (cliStopped || disposed) throw fail('ACP_CLI_STOPPED', `${provider.label} 已关闭，请重新连接`);
+      const existing = workers.get(key);
+      if (existing && !existing.transport?.closed && existing.configFingerprint === fp) {
+        touchWorker(existing);
+        return existing;
       }
-      for (const [permId, entry] of [...pendingPermissions.entries()]) {
-        if (entry.worker === worker) {
-          pendingPermissions.delete(permId);
-          entry.resolve({ outcome: { outcome: 'cancelled' } });
+      const inflight = pendingWorkers.get(key);
+      if (inflight) {
+        if (inflight.fp === fp) {
+          const w = await inflight.promise;
+          if (!w.transport?.closed && workers.get(key) === w) {
+            touchWorker(w);
+            return w;
+          }
+          continue;
         }
+        await inflight.promise.catch(() => {});
+        continue;
       }
-    });
 
-    try {
-      worker.initResult = await transport.request('initialize', provider.initializeParams(), { timeoutMs: 25000 });
-      worker.capabilities = buildCapabilities(worker.initResult);
-    } catch (error) {
-      await destroyWorker(worker);
-      throw error;
+      const promise = (async () => {
+        const cur = workers.get(key);
+        if (cur && !cur.transport?.closed) {
+          if (cur.configFingerprint === fp) {
+            touchWorker(cur);
+            return cur;
+          }
+          const busy = [...activeRuns.values()].some(r => r.worker === cur && !r.settled);
+          if (busy) throw fail('ACP_WORKER_BUSY', `${provider.label} 当前任务仍在运行，请完成后再切换配置`);
+          await destroyWorker(cur);
+        }
+
+        const explicitPath = cfg?.[provider.pathCfgKey] || '';
+        const spec = await resolveExecImpl({ provider, executablePath: explicitPath, projectRoot: cwd });
+        const proxyRaw = String(cfg?.[provider.proxyCfgKey] || '').trim();
+        if (proxyRaw) normalizeProxyUrl(proxyRaw, provider.label);
+        const baseEnv = await resolveProxyEnvironment({
+          proxyUrl: proxyRaw,
+          probeUrl: provider.probeUrl(cfg),
+          resolveSystemProxy,
+          env: process.env,
+          label: provider.label,
+        });
+        const extraArgs = provider.buildSpawnArgs({ permissionMode: permMode });
+        const providerEnv = provider.buildProviderEnv(cfg);
+        const child = spawnAcpCli(spec, {
+          cwd,
+          env: baseEnv,
+          extraArgs,
+          allowedEnvKeys: provider.allowedEnvKeys,
+          extraEnv: providerEnv,
+          spawnImpl,
+        });
+        const transport = new AcpTransport({
+          child,
+          label: provider.label,
+          classifyRemoteError: provider.classifyRemoteError,
+        });
+        const worker = {
+          key,
+          cwd,
+          spec,
+          child,
+          transport,
+          configFingerprint: fp,
+          initResult: null,
+          capabilities: buildCapabilities({}),
+          sessions: new Map(), // nativeId -> { options, createdAt }
+          lastUsedAt: Date.now(),
+          idleTimer: null,
+        };
+        transport.on('notification', msg => handleNotification(worker, msg));
+        transport.setRequestHandler(req => handleInboundRequest(worker, req));
+        transport.on('close', () => {
+          clearIdleTimer(worker);
+          if (workers.get(key) === worker) workers.delete(key);
+          for (const [id, run] of [...activeRuns.entries()]) {
+            if (run.worker === worker && !run.settled) {
+              run.settled = true;
+              activeRuns.delete(id);
+            }
+          }
+          for (const [permId, entry] of [...pendingPermissions.entries()]) {
+            if (entry.worker === worker) {
+              pendingPermissions.delete(permId);
+              entry.resolve({ outcome: { outcome: 'cancelled' } });
+            }
+          }
+        });
+
+        try {
+          worker.initResult = await transport.request('initialize', provider.initializeParams(), { timeoutMs: 25000 });
+          worker.capabilities = buildCapabilities(worker.initResult);
+        } catch (error) {
+          await destroyWorker(worker);
+          throw error;
+        }
+        if (disposed || cliStopped) {
+          await destroyWorker(worker);
+          throw fail('ACP_CLI_STOPPED', `${provider.label} 已关闭，请重新连接`);
+        }
+        const stale = workers.get(key);
+        if (stale && stale !== worker) await destroyWorker(stale);
+        workers.set(key, worker);
+        touchWorker(worker);
+        return worker;
+      })();
+
+      pendingWorkers.set(key, { fp, promise });
+      try {
+        return await promise;
+      } finally {
+        if (pendingWorkers.get(key)?.promise === promise) pendingWorkers.delete(key);
+      }
     }
-    workers.set(key, worker);
-    return worker;
   }
 
   async function ensureNativeSession(worker, scope, { forceNew = false, cfg = {} } = {}) {
@@ -805,6 +909,7 @@ function createService({
           entry.resolve({ outcome: { outcome: 'cancelled' } });
         }
       }
+      if (run.worker) touchWorker(run.worker);
     }
   }
 
@@ -1214,6 +1319,7 @@ function createService({
     permissionResult,
     syncPermissionMode,
     resolveTerminalLaunch,
+    refreshIdleTimers,
     dispose,
     _internal: { workers, activeRuns, normalizeSessionConfig, compactTurnUpdate, extractValidUsage },
   };

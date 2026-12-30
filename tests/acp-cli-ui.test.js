@@ -63,6 +63,7 @@ test('renderer wiring contains both new engines, neutral queue aria-label, scrol
   const panel = fs.readFileSync(path.join(root, 'renderer', 'ai-panel.js'), 'utf8');
   const settings = fs.readFileSync(path.join(root, 'renderer', 'settings.js'), 'utf8');
   const approval = fs.readFileSync(path.join(root, 'renderer', 'ai-approval.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(root, 'preload.js'), 'utf8');
   const pkgCheck = fs.readFileSync(path.join(root, 'scripts', 'check-package.js'), 'utf8');
 
   assert.match(html, /value="trae-cli">Trae（CLI）<\/option>/);
@@ -81,6 +82,8 @@ test('renderer wiring contains both new engines, neutral queue aria-label, scrol
   assert.match(settings, /id="ai-cfg-trae-wrap"/);
   assert.match(settings, /id="ai-cfg-workbuddy-wrap"/);
   assert.match(settings, /id="ai-cfg-workbuddy-env"/);
+  assert.match(settings, /id="ai-cfg-cli-idle"/);
+  assert.match(preload, /setCliIdleTimeout:/);
   assert.match(settings, /id="ai-trae-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录<\/button>/);
   assert.match(settings, /id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">打开 CLI 终端<\/button>/);
   assert.match(settings, /id="ai-workbuddy-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录<\/button>/);

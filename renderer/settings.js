@@ -37,6 +37,7 @@ const Settings = (() => {
     { cat: 'editor', title: 'Markdown 粘贴图片', kw: 'markdown 图片 paste cos 腾讯云 assets 目录' },
     { cat: 'ai', title: '执行引擎', kw: 'ai engine harness dsh codex antigravity trae traecli workbuddy codebuddy 普通助手 standard api base url key 模型' },
     { cat: 'ai', sub: 'engines', title: '引擎与快捷栏', kw: '快捷栏 顶栏 引擎 显示 启动器 路径 代理 proxy agy codex dsh trae traecli workbuddy codebuddy' },
+    { cat: 'ai', sub: 'engines', title: '后台进程空闲自动回收', kw: '空闲 超时 回收 内存 进程 cli idle timeout' },
     { cat: 'ai', title: '访问权限', kw: '权限 permission ask auto full 确认 自动 完全' },
     { cat: 'ai', title: '自动附带当前文件 / 附加项目规范', kw: '上下文 context rules 规范 规则' },
     { cat: 'ai', sub: 'toolkits', title: '扩展工具', kw: '工具 toolkit 浏览器 git 数据库 ssh 学习 阅读器' },
@@ -2450,6 +2451,22 @@ const Settings = (() => {
         </div>
 
         <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">后台进程</h3></div>
+          <div class="set-card">
+            <div class="set-item">
+              <label class="set-toggle-title" for="ai-cfg-cli-idle">空闲自动回收</label>
+              <select id="ai-cfg-cli-idle" class="set-select-compact" aria-label="空闲自动回收">
+                <option value="15"${Number(cfg.cliIdleMinutes ?? 30) === 15 ? ' selected' : ''}>15 分钟</option>
+                <option value="30"${Number(cfg.cliIdleMinutes ?? 30) === 30 ? ' selected' : ''}>30 分钟</option>
+                <option value="60"${Number(cfg.cliIdleMinutes ?? 30) === 60 ? ' selected' : ''}>60 分钟</option>
+                <option value="120"${Number(cfg.cliIdleMinutes ?? 30) === 120 ? ' selected' : ''}>2 小时</option>
+                <option value="0"${Number(cfg.cliIdleMinutes ?? 30) === 0 ? ' selected' : ''}>不自动回收</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-group">
           <div class="set-group-head"><h3 class="set-group-title">启动器路径与代理</h3></div>
           <div class="set-card">
             <details class="set-fold set-fold-first" id="ai-cfg-dsh-wrap" ${cfg.dshPath ? 'open' : ''}>
@@ -3222,6 +3239,15 @@ const Settings = (() => {
     };
     const updateTraeMeta = bindAcpEngineCard('trae-cli', 'trae', { sandboxBtnId: 'ai-trae-sandbox' });
     const updateWorkbuddyMeta = bindAcpEngineCard('workbuddy-cli', 'workbuddy', { envId: 'ai-cfg-workbuddy-env' });
+    const cliIdleSel = document.getElementById('ai-cfg-cli-idle');
+    if (cliIdleSel) {
+      cliIdleSel.addEventListener('change', async () => {
+        const minutes = Number(cliIdleSel.value);
+        cfg.cliIdleMinutes = minutes;
+        await AiPanel.setConfig({ cliIdleMinutes: minutes });
+        if (aiAlive()) flashSaved();
+      });
+    }
     document.getElementById('ai-codex-pick').onclick = async () => {
       const file = await window.myIDE.fs.pickFile('选择 Codex 启动器', [{ name: 'Codex 启动器', extensions: ['cmd', 'exe', 'ps1'] }]);
       if (!aiAlive()) return;
@@ -4467,6 +4493,7 @@ const Settings = (() => {
           workbuddyPath: document.getElementById('ai-cfg-workbuddy')?.value.trim() || '',
           workbuddyProxy: wbProxyVal,
           workbuddyEnv: document.getElementById('ai-cfg-workbuddy-env')?.value || '',
+          cliIdleMinutes: cliIdleSel ? Number(cliIdleSel.value) : (cfg.cliIdleMinutes ?? 30),
           dshPath: document.getElementById('ai-cfg-dsh').value.trim(),
           codexPath: document.getElementById('ai-cfg-codex').value.trim(),
           codexDesktopPath: document.getElementById('ai-cfg-codex-desktop').value.trim(),

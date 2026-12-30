@@ -73,7 +73,21 @@ async function test(name, fn) {
       'src/main/files/locate-file-project.js',
       'src/main/study/study-popout-preload.js',
       'src/main/launch/project-hub-service.js',
-      'src/main/launch/project-hub-ops.js'
+      'src/main/launch/project-hub-ops.js',
+      'src/main/acp/providers/index.js',
+      'src/main/acp/providers/trae-cli.js',
+      'src/main/acp/providers/workbuddy-cli.js',
+      'src/main/acp/acp-cli-runtime.js',
+      'src/main/acp/acp-transport.js',
+      'src/main/acp/acp-permissions.js',
+      'src/main/acp/acp-cli-store.js',
+      'src/main/acp/acp-cli-service.js',
+      'src/main/acp/acp-cli-ipc.js',
+      'src/main/acp/acp-cli-shared-host.js',
+      'src/main/acp/acp-cli-daemon.js',
+      'src/main/browser/browser-permissions.js',
+      'src/main/browser/browser-popout.js',
+      'src/main/browser/browser-popup-menu.js'
     );
     for (const file of production) put(file, fs.readFileSync(path.join(root, file)));
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -134,7 +148,7 @@ async function test(name, fn) {
       const file = required[i], bytes = fs.readFileSync(path.join(source, file));
       fs.unlinkSync(path.join(source, file));
       const archive = await pack('missing-' + i);
-      await test('删除必需资源被拒绝：' + file, () => assert.throws(() => checkPackage(archive), (e) => e.message.includes(file)));
+      await test('删除必需资源被拒绝：' + file, () => assert.throws(() => checkPackage(archive), (e) => e.message.includes(file) || (file.endsWith('/index.js') && e.message.includes(file.replace(/\/index\.js$/, '.js')))));
       put(file, bytes);
     }
     put('src/main/git/git-native.js', fs.readFileSync(path.join(root, 'src/main/git/git-native.js'), 'utf8') + '\nrequire("./future-service");');
@@ -168,15 +182,15 @@ async function test(name, fn) {
     await test('npm的相对目录main与条件exports入口可校验', async () => {
       put('node_modules/mysql2/package.json', '{"main":"./lib"}');
       put('node_modules/mysql2/lib/index.js');
-      put('node_modules/docx-preview/package.json', '{"exports":{".":{"require":"./dist/preview.js","import":"./dist/preview.mjs"}}}');
-      put('node_modules/docx-preview/dist/preview.js');
+      put('node_modules/ssh2/package.json', '{"exports":{".":{"require":"./dist/preview.js","import":"./dist/preview.mjs"}}}');
+      put('node_modules/ssh2/dist/preview.js');
       const archive = await pack('npm-exports');
       assert(checkPackage(archive).checked > 40);
-      fs.unlinkSync(path.join(source, 'node_modules/docx-preview/dist/preview.js'));
+      fs.unlinkSync(path.join(source, 'node_modules/ssh2/dist/preview.js'));
       const missing = await pack('npm-exports-missing');
-      assert.throws(() => checkPackage(missing), /docx-preview\/dist\/preview.js/);
+      assert.throws(() => checkPackage(missing), /ssh2\/dist\/preview.js/);
       put('node_modules/mysql2/package.json', '{"main":"index.js"}');
-      put('node_modules/docx-preview/package.json', '{"main":"index.js"}');
+      put('node_modules/ssh2/package.json', '{"main":"index.js"}');
     });
     fs.unlinkSync(path.join(source, 'plugins/example.js'));
     await test('全部内置插件遗漏被拒绝', async () => {
