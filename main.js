@@ -5348,20 +5348,51 @@ const acpBridge = acpIpc.createIpc({
   openApproval: (owner, scope, request) => aiPermissionsBridge.reviewAcp(owner, scope, request),
   getPermissionMode: engineId => aiPermissionsBridge.acpPermission(engineId),
   ensurePermissions: event => aiPermissionsBridge.initialize(event.sender),
-  openTerminalAction: async ({ command, args, cwd }) => {
+  openTerminalAction: async ({ command, args, cwd, label }) => {
     if (process.platform !== 'win32') return { ok: false, errorCode: 'ACP_TERMINAL_UNSUPPORTED', error: '请手动在终端运行登录命令' };
     const { spawn } = require('child_process');
-    const { buildPowerShellEncodedCommand } = require('./src/main/acp/acp-cli-runtime');
-    const encoded = buildPowerShellEncodedCommand(command, args);
-    const child = spawn('powershell.exe', ['-NoExit', '-EncodedCommand', encoded], {
-      ...(cwd ? { cwd } : {}),
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: false,
-      shell: false,
+    const { buildInteractiveTerminalLauncher } = require('./src/main/acp/acp-cli-runtime');
+    const { launcherEncoded } = buildInteractiveTerminalLauncher(command, args, {
+      cwd,
+      title: label ? `${label} - KiraKira` : 'KiraKira CLI',
     });
-    child.unref?.();
-    return { ok: true, launched: true };
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) {
+      if (/^(term|node_options)$/i.test(k)) delete env[k];
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let stdout = '';
+      let stderr = '';
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', launcherEncoded], {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        shell: false,
+      });
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        finish({ ok: false, errorCode: 'ACP_TERMINAL_TIMEOUT', error: '打开交互终端超时，请重试' });
+      }, 10000);
+      timer.unref?.();
+      child.stdout?.on('data', chunk => { if (stdout.length < 4096) stdout += chunk.toString('utf8'); });
+      child.stderr?.on('data', chunk => { if (stderr.length < 4096) stderr += chunk.toString('utf8'); });
+      child.on('error', () => finish({ ok: false, errorCode: 'ACP_TERMINAL_FAILED', error: '无法打开交互终端窗口' }));
+      child.on('close', (code) => {
+        const pid = Number(stdout.trim().split(/\s+/).pop());
+        if (code === 0 && Number.isInteger(pid) && pid > 0) {
+          finish({ ok: true, launched: true, pid });
+        } else {
+          finish({ ok: false, errorCode: 'ACP_TERMINAL_FAILED', error: '无法打开交互终端窗口' });
+        }
+      });
+    });
   },
 });
 

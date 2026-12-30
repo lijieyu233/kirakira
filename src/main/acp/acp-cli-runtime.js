@@ -486,11 +486,38 @@ function buildPowerShellEncodedCommand(command, args = []) {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
+function buildInteractiveTerminalLauncher(command, args = [], { cwd, title } = {}) {
+  const quote = v => `'${String(v).replace(/'/g, "''")}'`;
+  const innerParts = [
+    'Remove-Item Env:TERM -ErrorAction SilentlyContinue',
+    'Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue',
+  ];
+  if (title && typeof title === 'string') {
+    const safeTitle = title.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 80);
+    if (safeTitle) {
+      innerParts.push(`try { $Host.UI.RawUI.WindowTitle = ${quote(safeTitle)} } catch {}`);
+    }
+  }
+  innerParts.push('& ' + [command, ...args].map(quote).join(' '));
+  const innerEncoded = Buffer.from(innerParts.join('; '), 'utf16le').toString('base64');
+  const outerParts = [
+    "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-EncodedCommand', ${quote(innerEncoded)}) -WindowStyle Normal${cwd ? ` -WorkingDirectory ${quote(cwd)}` : ''} -PassThru`,
+    '$p.Id',
+  ];
+  return {
+    innerEncoded,
+    launcherEncoded: Buffer.from(outerParts.join('; '), 'utf16le').toString('base64'),
+  };
+}
+
 module.exports = {
   resolveCliExecutable,
   parseShimTarget,
   buildCleanEnvironment,
   buildPowerShellEncodedCommand,
+  buildInteractiveTerminalLauncher,
   normalizeProxyUrl,
   environmentWithProxy,
   environmentFromSystemProxy,

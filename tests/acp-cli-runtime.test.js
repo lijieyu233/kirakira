@@ -11,6 +11,7 @@ const {
   parseShimTarget,
   buildCleanEnvironment,
   buildPowerShellEncodedCommand,
+  buildInteractiveTerminalLauncher,
   stopChildProcess,
   normalizeProxyUrl,
 } = require('../src/main/acp/acp-cli-runtime');
@@ -127,6 +128,28 @@ test('buildPowerShellEncodedCommand safely encodes special chars without cmd.exe
   const encoded = buildPowerShellEncodedCommand(cmd, args);
   const decoded = Buffer.from(encoded, 'base64').toString('utf16le');
   assert.equal(decoded, "& 'C:\\Users\\a & b 中文\\traex.exe' 'login' '--from-app'");
+});
+
+test('buildInteractiveTerminalLauncher uses Start-Process with real TTY and strips TERM/NODE_OPTIONS', () => {
+  const cmd = "C:\\Users\\O'Brien & 中文\\traex.exe";
+  const cwd = "D:\\work\\a & b\\proj";
+  const { innerEncoded, launcherEncoded } = buildInteractiveTerminalLauncher(cmd, ['login', '--from-app'], {
+    cwd,
+    title: 'Trae CLI - KiraKira',
+  });
+  const inner = Buffer.from(innerEncoded, 'base64').toString('utf16le');
+  const outer = Buffer.from(launcherEncoded, 'base64').toString('utf16le');
+  assert.match(inner, /Remove-Item Env:TERM -ErrorAction SilentlyContinue/);
+  assert.match(inner, /Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue/);
+  assert.match(inner, /WindowTitle = 'Trae CLI - KiraKira'/);
+  assert.match(inner, /& 'C:\\Users\\O''Brien & 中文\\traex\.exe' 'login' '--from-app'/);
+  assert.match(outer, /Start-Process -FilePath 'powershell\.exe'/);
+  assert.match(outer, /-WindowStyle Normal/);
+  assert.match(outer, /-WorkingDirectory 'D:\\work\\a & b\\proj'/);
+  assert.match(outer, /-PassThru; \$p\.Id/);
+  const noCwd = buildInteractiveTerminalLauncher(cmd, []);
+  const noCwdOuter = Buffer.from(noCwd.launcherEncoded, 'base64').toString('utf16le');
+  assert.doesNotMatch(noCwdOuter, /-WorkingDirectory/);
 });
 
 test('parseShimTarget ignores shell metacharacters', () => {
