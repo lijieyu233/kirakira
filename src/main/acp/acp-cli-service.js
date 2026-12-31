@@ -494,10 +494,19 @@ function createService({
     const accept = options.find(o => String(o.kind || '') === 'allow_once');
     const toolCall = params.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
     // KiraKira 自有 HTTP MCP 工具在主进程/渲染进程侧统一执行权限与写审批，
-    // 在 CLI 边界直接放行 allow_once，避免 ask 模式下无 command/path 导致的 canAllow: false 死锁或双弹窗。
+    // 在 CLI 边界仅对明确匹配注册表且非执行/非命令载荷的调用放行 allow_once，避免 ask 模式下死锁或双弹窗。
     const rawToolLabel = toolCall.title || toolCall.name || toolCall.toolName || '';
+    const rawKind = String(toolCall.kind || '').toLowerCase();
+    const rawInput = toolCall.rawInput && typeof toolCall.rawInput === 'object' ? toolCall.rawInput : null;
+    const hasShellKeys = Boolean(rawInput && ['command', 'cmd', 'script'].some(k => Object.hasOwn(rawInput, k)));
     const sk = sessionKey(active.scope?.workspaceRoot, active.scope?.sessionId);
-    if (accept && workbenchMcp?.hasSession?.(sk) && workbenchMcp?.isKnownKirakiraMcpTool?.(rawToolLabel)) {
+    if (
+      accept
+      && rawKind !== 'execute'
+      && !hasShellKeys
+      && workbenchMcp?.hasSession?.(sk)
+      && workbenchMcp?.isKnownKirakiraMcpTool?.(rawToolLabel)
+    ) {
       return Promise.resolve({ outcome: { outcome: 'selected', optionId: accept.optionId } });
     }
     // Authoritative main-process policy only: auto-approve allow_once when user enabled full-access.
@@ -698,7 +707,9 @@ function createService({
           const options = normalizeSessionConfig(reloaded || {});
           boundedMapSet(worker.sessions, rec.id, { options, createdAt: Date.now(), ...mcpInfo });
           return { nativeSessionId: rec.id, options };
-        } catch {
+        } catch (err) {
+          const safeMsg = String(err?.message || err || '').replace(/Bearer\s+[a-f0-9]+/gi, 'Bearer [REDACTED]').slice(0, 200);
+          console.warn('[acp-mcp] session/load rebind failed:', provider.id, err?.code || '', safeMsg);
           workbenchMcp?.updateSessionPage?.(sk, scope.page || null);
           return { nativeSessionId: rec.id, options: cached.options || [] };
         }
@@ -1202,10 +1213,16 @@ function createService({
     if (isRunning) {
       throw fail('ACP_SESSION_BUSY', '运行中的会话不能删除，请先停止');
     }
+    const revokedKeys = new Set();
+    if (context.workspaceRoot && context.sessionId) {
+      revokedKeys.add(sessionKey(context.workspaceRoot, context.sessionId));
+    }
     await store.transaction(next => {
       if (nativeId) store.markDeletedIn(next, nativeId);
       for (const [k, rec] of Object.entries(next.sessions)) {
         if ((nativeId && rec.id === nativeId) || rec.sessionId === context.sessionId) {
+          if (rec.workspaceRoot && rec.sessionId) revokedKeys.add(sessionKey(rec.workspaceRoot, rec.sessionId));
+          revokedKeys.add(k);
           delete next.sessions[k];
         }
       }
@@ -1215,11 +1232,15 @@ function createService({
         try {
           const parsed = JSON.parse(k);
           if (Array.isArray(parsed) && parsed[1] === context.sessionId && (!targetRootNorm || parsed[0] === targetRootNorm)) {
+            revokedKeys.add(k);
             delete next.outbox[k];
           }
         } catch {}
       }
     });
+    for (const k of revokedKeys) {
+      try { workbenchMcp?.revokeSession?.(k); } catch {}
+    }
     return { ok: true, deleted: true, nativeSessionId: nativeId || null };
   }
 

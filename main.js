@@ -1167,16 +1167,21 @@ function dispatchAcpRendererTool({ engineId, sessionId, requestId, callId, name,
     return new Promise((resolve) => {
       let settled = false;
       let timer = null;
+      let waitTimer = null;
+      const isAborted = () => Boolean(settled || signal?.aborted);
       const startExecTimer = () => {
-        if (settled || timer) return;
+        if (settled || timer) return false;
+        if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
         timer = setTimeout(() => finish({ ok: false, text: `工作台工具 ${name} 响应超时（60秒）` }), 60000);
         if (typeof timer.unref === 'function') timer.unref();
+        return true;
       };
       const finish = (value) => {
         if (settled) return;
         settled = true;
         acpToolPending.delete(invokeId);
         if (timer) { clearTimeout(timer); timer = null; }
+        if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
         if (signal) {
           try { signal.removeEventListener('abort', onAbort); } catch {}
         }
@@ -1192,9 +1197,15 @@ function dispatchAcpRendererTool({ engineId, sessionId, requestId, callId, name,
         finish({ ok: false, text: '工作台工具调用已中止' });
       };
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
-      acpToolPending.set(invokeId, { finish, startExecTimer });
-      // 只读工具立即开始 60s 执行计时；写工具等待渲染进程通知审批完成（toolExecuting）再计时，避免人工审阅超时后误执行副作用
-      if (!isWrite) startExecTimer();
+      acpToolPending.set(invokeId, { finish, startExecTimer, isAborted });
+      // 只读工具立即开始 60s 执行计时；写工具等待渲染进程通知审批完成（toolExecuting）再计时，
+      // 并设 5 分钟审批等待兜底，防止渲染进程挂死导致 acpWriteQueue 永久阻塞。
+      if (!isWrite) {
+        startExecTimer();
+      } else {
+        waitTimer = setTimeout(() => finish({ ok: false, text: `工作台工具 ${name} 等待审批超时` }), 5 * 60 * 1000);
+        if (typeof waitTimer.unref === 'function') waitTimer.unref();
+      }
       try {
         mainWindow.webContents.send('ai:acp:invokeTool', {
           invokeId,
@@ -3298,8 +3309,9 @@ ipcMain.handle('ai:acp:toolExecuting', (event, invokeId) => {
   try {
     aiSender(event);
     const pending = acpToolPending.get(String(invokeId || ''));
-    if (pending) pending.startExecTimer();
-    return { ok: Boolean(pending) };
+    if (!pending || pending.isAborted?.()) return { ok: false, aborted: true };
+    const started = pending.startExecTimer();
+    return { ok: Boolean(started), aborted: !started };
   } catch (error) {
     return { ok: false, error: error?.message || String(error) };
   }
@@ -6177,9 +6189,9 @@ ipcMain.handle('ai:abort', async (e, context) => {
     }
     if (acpProviders.isAcpCliEngine(eng)) {
       const { owner, scope } = assertAcpRun(e, context, eng);
+      aiRuns.finish(owner, context, 'cancelled');
       aiPermissionsBridge.cancel(owner);
       const sent = await acpServices[eng].abort(scope.requestId);
-      aiRuns.finish(owner, context, 'cancelled');
       return { ok: true, stopping: true, cancelSent: !!sent };
     }
     const result = aiRuns.finish(aiSender(e,context), context, 'cancelled'); if (result.ok) { aiPermissionsBridge.cancel(aiSender(e,context)); AI.abortChat(context.requestId);DSH.abort(context.requestId);if(typeof DSH_CLI!=='undefined')DSH_CLI.abort(context.requestId);CODEX.abort(context.requestId);if(typeof CODEX_CLI!=='undefined')CODEX_CLI.abort(context.requestId); cancelAiSearch(context.requestId); } return result; }

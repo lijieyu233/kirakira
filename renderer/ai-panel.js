@@ -9508,8 +9508,13 @@ const AiPanel = (() => {
           return;
         }
       }
-      // 审批通过后才通知主进程开始 60s 执行计时，避免人工审阅超时引发副作用错位
-      try { await window.myIDE?.ai?.acpToolExecuting?.(req.invokeId); } catch {}
+      // 审批通过后才通知主进程开始 60s 执行计时；若主进程已中止或失效则立即停手，绝不穿透执行副作用
+      const execAck = await window.myIDE?.ai?.acpToolExecuting?.(req.invokeId);
+      if (execAck && execAck.ok === false) {
+        result = { ok: false, text: '工具调用已中止或失效，未执行' };
+        try { await window.myIDE?.ai?.acpToolResult?.(req.invokeId, result); } catch {}
+        return;
+      }
       if (window.AiWorkbenchTools?.has?.(validCall.name) && window.myIDE?.ai?.workbench) {
         const r = await window.myIDE.ai.workbench(ctx, validCall);
         result = { ok: r?.ok === true, text: JSON.stringify(r) };

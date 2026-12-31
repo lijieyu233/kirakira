@@ -53,21 +53,27 @@ function truncateUtf8(text, maxBytes = MAX_OUTPUT_BYTES) {
   if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
   const suffix = '\n...(输出超出 100 KiB 预算已截断)';
   const limit = Math.max(0, maxBytes - Buffer.byteLength(suffix, 'utf8'));
-  let buf = Buffer.from(str, 'utf8').subarray(0, limit);
-  // 退回至合法 UTF-8 字符边界
-  while (buf.length > 0 && (buf[buf.length - 1] & 0xc0) === 0x80) {
-    buf = buf.subarray(0, buf.length - 1);
+  const rawBuf = Buffer.from(str, 'utf8');
+  let end = limit;
+  let dropped = 0;
+  // 退回至多字节 UTF-8 字符首字节，仅在字符被截断时才丢弃该字符
+  while (end > 0 && (rawBuf[end - 1] & 0xc0) === 0x80) {
+    end--;
+    dropped++;
   }
-  if (buf.length > 0 && (buf[buf.length - 1] & 0x80) !== 0) {
-    const last = buf[buf.length - 1];
-    const need = (last & 0xe0) === 0xc0 ? 2 : (last & 0xf0) === 0xe0 ? 3 : (last & 0xf8) === 0xf0 ? 4 : 1;
-    if (need > 1) buf = buf.subarray(0, buf.length - 1);
+  let cut = limit;
+  if (end > 0 && (rawBuf[end - 1] & 0x80) !== 0) {
+    const lead = rawBuf[end - 1];
+    const need = (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : (lead & 0xf8) === 0xf0 ? 4 : 1;
+    if (dropped + 1 < need) {
+      cut = end - 1;
+    }
   }
-  return buf.toString('utf8') + suffix;
+  return rawBuf.subarray(0, cut).toString('utf8') + suffix;
 }
 
 function stripKirakiraMcpPrefix(rawName) {
-  const name = String(rawName || '').trim();
+  const name = String(rawName || '').trim().replace(/^Run\s+/i, '');
   const match = /^mcp(?:__|_)kirakira(?:__|_)(.+)$/i.exec(name);
   return match ? match[1] : null;
 }
@@ -309,6 +315,7 @@ function createAcpWorkbenchMcp({
         void handleRequest(req, res);
       });
       next.headersTimeout = 5000;
+      next.requestTimeout = 10000;
       next.maxConnections = 32;
       next.once('error', err => {
         starting = null;
@@ -407,6 +414,8 @@ function createAcpWorkbenchMcp({
     const activeServer = server;
     server = null;
     if (activeServer) {
+      try { activeServer.closeIdleConnections?.(); } catch {}
+      try { activeServer.closeAllConnections?.(); } catch {}
       await new Promise(resolve => {
         try { activeServer.close(() => resolve()); } catch { resolve(); }
       });
@@ -443,6 +452,7 @@ module.exports = {
   SUPPORTED_PROTOCOLS,
   MAX_BODY_BYTES,
   MAX_OUTPUT_BYTES,
+  truncateUtf8,
   stripKirakiraMcpPrefix,
   createAcpWorkbenchMcp,
 };
