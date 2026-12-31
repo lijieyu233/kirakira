@@ -4155,6 +4155,64 @@ const AiPanel = (() => {
     if (observers) { for (const observer of observers) observer.disconnect(); observers.clear(); }
     msgsEl.replaceChildren();
   }
+  let activeSessionSwitchToken = 0;
+  function ensureSessionLoadingEl() {
+    let el = document.getElementById('ai-session-loading');
+    if (el) return el;
+    const host = document.querySelector('.ai-transcript') || msgsEl?.parentElement;
+    if (!host) return null;
+    el = document.createElement('div');
+    el.id = 'ai-session-loading';
+    el.className = 'ai-session-loading';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.hidden = true;
+    el.innerHTML = '<div class="ai-session-loading-bar" aria-hidden="true"></div>'
+      + '<div class="ai-session-loading-card">'
+      + '<span class="ai-session-loading-spin" aria-hidden="true"></span>'
+      + '<span class="ai-session-loading-text">正在加载会话…</span>'
+      + '<span class="ai-session-loading-sub" hidden></span>'
+      + '</div>';
+    host.appendChild(el);
+    return el;
+  }
+  function beginSessionSwitchUI(title, actionText = '正在加载会话…') {
+    const token = ++activeSessionSwitchToken;
+    const el = ensureSessionLoadingEl();
+    if (el) {
+      const textEl = el.querySelector('.ai-session-loading-text');
+      const subEl = el.querySelector('.ai-session-loading-sub');
+      if (textEl) textEl.textContent = actionText;
+      const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+      if (subEl) {
+        if (cleanTitle && !['新对话', '新会话'].includes(cleanTitle)) {
+          subEl.textContent = cleanTitle.slice(0, 48);
+          subEl.title = cleanTitle;
+          subEl.hidden = false;
+        } else {
+          subEl.textContent = '';
+          subEl.hidden = true;
+        }
+      }
+      el.hidden = false;
+    }
+    const histBtn = document.getElementById('ai-history');
+    if (histBtn) {
+      histBtn.classList.add('is-loading');
+      histBtn.setAttribute('aria-busy', 'true');
+    }
+    return token;
+  }
+  function endSessionSwitchUI(token) {
+    if (token != null && token !== activeSessionSwitchToken) return;
+    const el = document.getElementById('ai-session-loading');
+    if (el) el.hidden = true;
+    const histBtn = document.getElementById('ai-history');
+    if (histBtn) {
+      histBtn.classList.remove('is-loading');
+      histBtn.removeAttribute('aria-busy');
+    }
+  }
   function observeActivityGroup(group, data) {
     const { scrollport, items } = data;
     data.follow = data.restoredScroll?.follow ?? true;
@@ -5016,8 +5074,14 @@ const AiPanel = (() => {
     setBusyUI(false);
     if(!sessionRoot() || !nativeId){void refreshAntigravityOptions();return;}
     if(antigravityCliStopped||antigravitySignedOut||antigravityAccountBusy)return;
-    let result;try{result=await window.myIDE.ai.antigravityHistory({...getConfig(),...dshView()}, {...antigravityTarget(),nativeSessionId:nativeId});}catch(error){result={ok:false,error:error.message};}
-    if(ticket!==sessionLoadTicket||scope!==sessKey()||curSessionId!==id||getConfig().engine!=='antigravity')return;
+    let result;
+    const switchToken = beginSessionSwitchUI(target.title || saved?.title, '正在加载会话…');
+    try {
+      try{result=await window.myIDE.ai.antigravityHistory({...getConfig(),...dshView()}, {...antigravityTarget(),nativeSessionId:nativeId});}catch(error){result={ok:false,error:error.message};}
+      if(ticket!==sessionLoadTicket||scope!==sessKey()||curSessionId!==id||getConfig().engine!=='antigravity')return;
+    } finally {
+      endSessionSwitchUI(switchToken);
+    }
     if(['AGY_CLI_STOPPED','AGY_ACCOUNT_BUSY'].includes(result?.errorCode))return;
     if(!result?.ok){dshSessionAccess.state='blocked';dshSessionAccess.error=result?.error || '原会话恢复失败，已保留缓存和草稿';setBusyUI(false);antigravityConnectionInfo();if(showNotice)MI.toast(dshSessionAccess.error,'err');return;}
     if(result.rootDir && pathKey(result.rootDir)!==pathKey(sessionRoot())){dshSessionAccess.state='blocked';dshSessionAccess.error='原会话目录不一致';setBusyUI(false);return;}
@@ -5469,9 +5533,14 @@ const AiPanel = (() => {
     renderCurrentSessionTitle();
     refreshHistInPlace();
     let res;
-    try { res = await window.myIDE?.ai?.antigravityDesktopRead?.({ conversationId: nativeId }); }
-    catch (error) { res = { ok: false, error: error.message }; }
-    if (ticket !== agyDesktopLoadTicket || !isAgyDesktop() || agyDesktopActiveId !== nativeId) return;
+    const switchToken = beginSessionSwitchUI(target?.title, '正在加载会话…');
+    try {
+      try { res = await window.myIDE?.ai?.antigravityDesktopRead?.({ conversationId: nativeId }); }
+      catch (error) { res = { ok: false, error: error.message }; }
+      if (ticket !== agyDesktopLoadTicket || !isAgyDesktop() || agyDesktopActiveId !== nativeId) return;
+    } finally {
+      endSessionSwitchUI(switchToken);
+    }
     if (!res?.ok) { MI.toast(res?.error || '无法读取桌面端会话记录', 'err'); return; }
     agyDesktopActiveData = res;
     if (showNotice || !res.running) clearAgyDesktopUnread(nativeId, target?.rootDir || '');
@@ -13223,6 +13292,7 @@ const AiPanel = (() => {
     const targetKey = (targetRoot && !isReaderKey) ? (LS_SESS + ':' + targetRoot) : sessKey();
     let se = ((targetRoot && !isReaderKey) ? loadStandardLocalSessions(targetRoot) : loadSessions(targetKey)).find(x => x.id === id);
     if (targetRoot && !isReaderKey && (!se || !Array.isArray(se.msgs) || !se.msgs.length) && typeof window.myIDE?.ai?.standard?.sessions?.get === 'function') {
+      const switchToken = beginSessionSwitchUI(target?.title || se?.title, '正在加载会话…');
       try {
         const got = await window.myIDE.ai.standard.sessions.get(targetRoot, id);
         if (ticket !== sessionLoadTicket || !isStandardEngine()) return;
@@ -13234,7 +13304,9 @@ const AiPanel = (() => {
             : [se, ...existing];
           saveSessions(merged, targetKey);
         }
-      } catch {}
+      } catch {} finally {
+        endSessionSwitchUI(switchToken);
+      }
     }
     if (!se) {
       MI.toast('找不到该会话', 'err');
@@ -13280,19 +13352,30 @@ const AiPanel = (() => {
       else if(isAcpCli()){
         const eng=getConfig().engine;
         const targetRoot=target.rootDir||target.cwd||sessionRoot();
-        const res=await acpCall(eng,'history',{...getConfig(),...dshView()},{rootId:targetRoot,sessionId:target.id,nativeSessionId:target.nativeSessionId}).catch(e=>({ok:false,error:e.message}));
-        if(!res?.ok){MI.toast(res?.error||'无法打开历史会话','err');return;}
-        curSessionId=target.id;
-        dshSessionAccess={state:'ready',hostId:target.nativeSessionId,sessionId:target.id,rootDir:targetRoot,title:target.title||'',...(targetRoot&&pathKey(targetRoot)!==pathKey(workspaceRoot())?{foreign:true}:{})};
-        msgs=[];
-        msgsEl?.replaceChildren();
-        for(const m of (Array.isArray(res.messages)?res.messages:[])){
-          const role=m?.role==='assistant'?'assistant':'user';
-          const text=typeof m?.content==='string'?m.content:Array.isArray(m?.content)?m.content.filter(p=>p?.type==='text').map(p=>p.text||'').join('\n'):'';
-          if(text){msgs.push({role,content:text});addMsg(role,text);}
+        const ticket=++sessionLoadTicket;
+        const switchToken=beginSessionSwitchUI(target.title,'正在加载会话…');
+        let res;
+        try{
+          res=await acpCall(eng,'history',{...getConfig(),...dshView()},{rootId:targetRoot,sessionId:target.id,nativeSessionId:target.nativeSessionId}).catch(e=>({ok:false,error:e.message}));
+          if(ticket!==sessionLoadTicket||getConfig().engine!==eng)return;
+          if(!res?.ok){MI.toast(res?.error||'无法打开历史会话','err');return;}
+          curSessionId=target.id;
+          dshSessionAccess={state:'ready',hostId:target.nativeSessionId,sessionId:target.id,rootDir:targetRoot,title:target.title||'',...(targetRoot&&pathKey(targetRoot)!==pathKey(workspaceRoot())?{foreign:true}:{})};
+          msgs=[];
+          msgsEl?.replaceChildren();
+          for(const m of (Array.isArray(res.messages)?res.messages:[])){
+            const role=m?.role==='assistant'?'assistant':'user';
+            const text=typeof m?.content==='string'?m.content:Array.isArray(m?.content)?m.content.filter(p=>p?.type==='text').map(p=>p.text||'').join('\n'):'';
+            if(text){msgs.push({role,content:text});addMsg(role,text);}
+          }
+          rememberSession();
+          renderSessionOrigin();
+          renderCurrentSessionTitle();
+          refreshHistInPlace();
+        } finally {
+          endSessionSwitchUI(switchToken);
         }
-        await refreshAcpOptions(false);
-        renderCurrentSessionTitle();
+        void refreshAcpOptions(false);
       }
       else if (target.codexThreadId) await openCodexHistory(target);
       else if (isStandardEngine()) await openStandardSession(target);
@@ -13413,6 +13496,8 @@ const AiPanel = (() => {
       refreshHistInPlace(); refreshDshOptions(); return true;
     }
     beginDshSessionLoad(id,hostId,target);
+    const switchToken = beginSessionSwitchUI(target?.title, '正在加载会话…');
+    try {
     // 会话使用自己的工作区，当前 IDE 工具页变化不会作废读取。
     const wanted = () => ticket === sessionLoadTicket && isDsh() && curSessionId === id && dshSessionAccess?.foreign && workspaceRoot() === root;
     const result = await window.myIDE.ai.dshHistory({...getConfig(),catalogScope:'all',catalogRoot:target.rootDir},hostId).catch(error => ({ok:false,error:error.message}));
@@ -13432,6 +13517,9 @@ const AiPanel = (() => {
     if (ready) await refreshDshOptions();
     else { blockDshSession(dshSessionAccess.error); MI.toast(dshSessionAccess.error, 'err'); }
     return ready;
+    } finally {
+      endSessionSwitchUI(switchToken);
+    }
   }
   async function manageCodexRename(target, title, refresh = true) {
     const config = getConfig(), threadId = target.codexThreadId;
@@ -13535,6 +13623,7 @@ const AiPanel = (() => {
       return;
     }
     if (fork) { codexForksInFlight.add(threadId); App.showAi(); }
+    const switchToken = beginSessionSwitchUI(target.title, fork ? '正在分叉会话…' : '正在加载会话…');
     try {
       const result = await (fork ? window.myIDE.ai.codexFork(getConfig(), threadId) : window.myIDE.ai.codexHistory(getConfig(), threadId, target.archived));
       if (!current() || ticket !== sessionLoadTicket) return;
@@ -13565,6 +13654,7 @@ const AiPanel = (() => {
     } catch (error) {
       if (current()) MI.toast(error.message, 'err');
     } finally {
+      endSessionSwitchUI(switchToken);
       if (fork) codexForksInFlight.delete(threadId);
     }
   }
@@ -14070,6 +14160,8 @@ const AiPanel = (() => {
     const root = workspaceRoot();
     beginDshSessionLoad(id,hostId);
     const scope = dshScope();
+    const switchToken = beginSessionSwitchUI(catalogOf(id)?.title, '正在加载会话…');
+    try {
     const stillWanted = () => ticket === sessionLoadTicket && isDsh() && workspaceRoot() === root && dshScope() === scope;
     const result = await window.myIDE.ai.dshHistory(getConfig(), hostId).catch(error => ({ ok: false, error: error.message }));
     if (!stillWanted()) return;
@@ -14104,6 +14196,9 @@ const AiPanel = (() => {
     }
     MI.log?.('INFO', 'ai.dsh', '会话正文已载入 ' + id + '：' + msgs.length + ' 条消息 / ' + turns.length + ' 轮');
     return canContinue;
+    } finally {
+      endSessionSwitchUI(switchToken);
+    }
   }
 
   // ---------- 切换项目 ----------
@@ -14511,6 +14606,8 @@ const AiPanel = (() => {
     agyBgActivity = null;
     renderAgyDetachedRunState(null, true);
     sessionLoadTicket++;
+    activeSessionSwitchToken++;
+    endSessionSwitchUI();
     // 2026-11-01：切项目也不中断（用户要求「其他任务操作都不中断」）。
     // 原任务是 DSH 就整块挂起在后台记录里，切回来或点后台状态条都能接上。
     const detached = detachRun();
@@ -16471,6 +16568,8 @@ const AiPanel = (() => {
     resetDshWatch();
     renderAgyDetachedRunState(null, true);
     sessionLoadTicket++;
+    activeSessionSwitchToken++;
+    endSessionSwitchUI();
     // 2026-11-01：新建对话也是「切换会话」，同样不能掐断正在跑的 DSH 任务。
     // 从会话栏选回原会话可继续查看后台输出。
     persistSession();          // 先把当前这轮存进历史，再开新的

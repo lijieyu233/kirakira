@@ -11490,7 +11490,59 @@ body[class*="style-"] #ai-send {
   overscroll-behavior: contain; scrollbar-gutter: stable both-edges;
 }
 #ai-msgs:focus { outline: none; }
-
+/* 切换历史会话非破坏式加载遮罩：顶部细进度条 + 紧凑状态卡片，保留原消息不闪白 */
+.ai-session-loading {
+  position: absolute; inset: 0; z-index: 25;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg-panel) 72%, transparent);
+  backdrop-filter: blur(2px);
+  pointer-events: auto;
+}
+.ai-session-loading[hidden] { display: none; }
+.ai-session-loading-bar {
+  position: absolute; top: 0; left: 0; right: 0; height: 2px; overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.ai-session-loading-bar::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 38%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: aiSessionLoadBar 1.15s ease-in-out infinite;
+}
+.ai-session-loading-card {
+  display: flex; align-items: center; gap: 9px;
+  max-width: min(300px, calc(100% - 32px));
+  padding: 10px 14px; border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
+  color: var(--text-bright); font-size: 12.5px; line-height: 1.4;
+}
+body.theme-light-family .ai-session-loading-card {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .12);
+}
+.ai-session-loading-spin {
+  flex: 0 0 auto; width: 14px; height: 14px; border-radius: 50%;
+  border: 1.8px solid color-mix(in srgb, var(--text-dim) 28%, transparent);
+  border-top-color: var(--accent);
+  animation: aiSessionSpin .75s linear infinite;
+}
+.ai-session-loading-text { flex: 0 0 auto; font-weight: 500; white-space: nowrap; }
+.ai-session-loading-sub {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-dim); font-size: 12px;
+}
+#ai-history.is-loading { color: var(--accent); }
+@keyframes aiSessionSpin { to { transform: rotate(360deg); } }
+@keyframes aiSessionLoadBar {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
+}
+body.motion-off .ai-session-loading-spin,
+body.motion-off .ai-session-loading-bar::after { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .ai-session-loading-spin,
+  .ai-session-loading-bar::after { animation: none; }
+}
 #ai-message-nav {
   position: absolute; z-index: 1; inset: 14px auto 14px 3px;
   display: flex; flex-direction: column; justify-content: safe center; width: 22px;

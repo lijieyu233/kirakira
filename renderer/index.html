@@ -826,6 +826,14 @@
     <div class="ai-transcript">
       <nav id="ai-message-nav" aria-label="消息跳转" hidden></nav>
       <div id="ai-msgs" tabindex="-1"></div>
+      <div id="ai-session-loading" class="ai-session-loading" role="status" aria-live="polite" hidden>
+        <div class="ai-session-loading-bar" aria-hidden="true"></div>
+        <div class="ai-session-loading-card">
+          <span class="ai-session-loading-spin" aria-hidden="true"></span>
+          <span class="ai-session-loading-text">正在加载会话…</span>
+          <span class="ai-session-loading-sub" hidden></span>
+        </div>
+      </div>
       <div id="ai-message-preview" aria-hidden="true" hidden></div>
       <button id="ai-message-latest" type="button" aria-label="回到最新消息" title="回到最新消息" hidden><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg></button>
     </div>
