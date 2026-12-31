@@ -1616,10 +1616,49 @@ async function runTest(name, fn, options) {
       d.getElementById('study-quick-toggle').click();
       await tick(10);
       assert(d.getElementById('study-note-modal'), '点击速记按钮打开独立弹窗 #study-note-modal');
-      w.StudyPanel.closeQuickNoteModal();
-      assert.equal(d.getElementById('study-note-modal'), null, '关闭速记弹窗后清理 DOM');
+      // Shift+Enter 换行不提交；Enter 提交防重入（连按两次仅写入一次）并自动关闭
+      const noteInput = d.getElementById('study-quick-note');
+      const noteSubmit = d.getElementById('study-quick-submit');
+      noteInput.value = '第一行';
+      noteInput.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
+      await tick(10);
+      assert(d.getElementById('study-note-modal'), 'Shift+Enter 不得关闭或提交速记弹窗');
+
+      const origWriteFile = w.myIDE.fs.writeFile;
+      let noteWriteCount = 0;
+      let bulletWriteCount = 0;
+      let releaseWrite = null;
+      w.myIDE.fs.writeFile = async (p, content, enc) => {
+        if (String(p).toLowerCase().endsWith('notes.md')) {
+          noteWriteCount++;
+          if (String(content || '').includes('防重入测试要点')) bulletWriteCount++;
+          if (noteWriteCount === 1) {
+            await new Promise((r) => { releaseWrite = r; });
+          }
+        }
+        return origWriteFile(p, content, enc);
+      };
+      noteInput.value = '防重入测试要点';
+      noteInput.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      noteSubmit.click();
+      await tick(10);
+      assert.equal(noteWriteCount, 1, '连续 Enter/点击在写入完成前防重入，仅进入 1 次写入链路');
+      if (releaseWrite) releaseWrite();
+      await tick(40);
+      w.myIDE.fs.writeFile = origWriteFile;
+      assert.equal(bulletWriteCount, 1, '防重入锁确保要点内容仅落盘 1 次');
+      assert.equal(d.getElementById('study-note-modal'), null, '提交成功后自动关闭速记弹窗');
       assert(d.querySelector('.study-stage').classList.contains('is-center-docked'), '中栏播放时左侧 .study-stage 收起避免双处残留');
       assert.equal(d.getElementById('study-video').controls, false, '中栏统一使用下方 KiraKira 播控栏，避免双进度条');
+
+      // 切换学习项目自动关闭未提交的速记弹窗（先完成中栏断言后再切作用域）
+      w.StudyPanel.openQuickNoteModal();
+      assert(d.getElementById('study-note-modal'), '再次打开速记弹窗');
+      await w.StudyPanel.onStudyScopeChange('D:\\another_study_scope');
+      assert.equal(d.getElementById('study-note-modal'), null, '切换项目时自动关闭速记弹窗避免写错项目');
+      await w.StudyPanel.importLocalVideo(['D:\\courses\\lecture1.mp4']);
+      d.getElementById('study-local-center-btn').click();
+      await tick(15);
 
       d.getElementById('study-local-popout-btn').click();
       await tick(20);

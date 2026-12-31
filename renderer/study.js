@@ -2268,6 +2268,7 @@ const StudyPanel = (() => {
     editingVideoId = '';
     editingFolderId = '';
     if (addBarOpen) closeAddVideoModal();
+    closeQuickNoteModal();
 
     await ensureCacheScope(nextRoot);
     if (seq !== projectLoadSeq || revAtStart !== stateRevision) return;
@@ -7820,11 +7821,21 @@ const StudyPanel = (() => {
       quickToggleBtnEl.classList.add('active');
       quickToggleBtnEl.setAttribute('aria-expanded', 'true');
     }
+    let submitting = false;
     const submit = async () => {
+      if (submitting) return;
       const val = quickNoteInputEl?.value ?? '';
-      const res = await addQuickNote(val, { inputEl: quickNoteInputEl });
-      if (res?.ok) closeQuickNoteModal();
-      else quickNoteInputEl?.focus?.();
+      submitting = true;
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const res = await addQuickNote(val, { inputEl: quickNoteInputEl });
+        if (quickNoteModalBox !== box) return;
+        if (res?.ok) closeQuickNoteModal();
+        else quickNoteInputEl?.focus?.();
+      } finally {
+        submitting = false;
+        if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
+      }
     };
     if (closeBtn) closeBtn.onclick = () => closeQuickNoteModal();
     if (cancelBtn) cancelBtn.onclick = () => closeQuickNoteModal();
@@ -7848,13 +7859,12 @@ const StudyPanel = (() => {
   }
 
   function showCtxMenuAt(anchorBtn, items) {
-    const menu = window.App?.resetCtxMenu?.('study-ctx-menu') || document.getElementById('ctx-menu');
+    const hasReset = typeof window.App?.resetCtxMenu === 'function';
+    const menu = hasReset ? window.App.resetCtxMenu('study-ctx-menu') : document.getElementById('ctx-menu');
     if (!menu) return;
-    if (!window.App?.resetCtxMenu) {
+    if (!hasReset) {
       menu.className = 'study-ctx-menu';
       menu.replaceChildren();
-    } else {
-      menu.classList.add('study-ctx-menu');
     }
     menu.setAttribute('role', 'menu');
     for (const it of items) {
