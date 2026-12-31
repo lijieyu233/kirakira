@@ -1343,8 +1343,12 @@ const StudyPanel = (() => {
           const nextFolders = Array.isArray(parsed?.folders)
             ? parsed.folders.map((f) => normalizeFolderEntry(f, usedFolderIds)).filter(Boolean)
             : playlist.folders;
+          const folderSet = new Set(nextFolders.map((f) => f.id));
           const usedIds = new Set();
           const normalized = parsed.videos.map((v) => normalizePlaylistEntry(v, usedIds)).filter(Boolean);
+          for (const v of normalized) {
+            if (v.folderId && !folderSet.has(v.folderId)) v.folderId = '';
+          }
           const curFolderJson = JSON.stringify(playlist.folders.map((f) => [f.id, f.name, !!f.collapsed]));
           const nextFolderJson = JSON.stringify(nextFolders.map((f) => [f.id, f.name, !!f.collapsed]));
           const curJson = JSON.stringify(playlist.videos.map((v) => [v.id, v.title, v.mode, v.url || v.path, v.folderId || '']));
@@ -2635,7 +2639,7 @@ const StudyPanel = (() => {
     }
 
     if (undoBtnEl) undoBtnEl.classList.remove('hidden');
-    setStatus(`已移除 ${target.id.toUpperCase()} · ${target.title}`, { keepUndo: true });
+    setStatus(`已移除：${target.title}`, { keepUndo: true });
     undoTimer = setTimeout(() => {
       const staleUndo = lastRemovedUndo;
       clearUndoState();
@@ -2643,7 +2647,7 @@ const StudyPanel = (() => {
         void deleteCacheFile(transcriptCacheRel(staleUndo.video.id), staleUndo.scopeRoot);
         void deleteCacheFile(outlineCacheRel(staleUndo.video.id), staleUndo.scopeRoot);
       }
-      if (statusEl && statusEl.textContent?.startsWith('已移除 ')) {
+      if (statusEl && statusEl.textContent?.startsWith('已移除：')) {
         setStatus('就绪');
       }
     }, 8000);
@@ -2673,14 +2677,20 @@ const StudyPanel = (() => {
       renderSubList();
       notify();
     }
-    setStatus(`已撤销移除 ${rec.video.id.toUpperCase()}`);
+    setStatus(`已撤销移除：${rec.video.title}`);
     return { ok: true, id: rec.video.id };
   }
 
   async function createVideoFolder(rawName) {
     let name = typeof rawName === 'string' ? rawName.trim() : '';
     if (rawName === undefined) {
+      const scopeAtStart = loadedScopeRoot;
+      const seqAtStart = projectLoadSeq;
+      const revAtStart = stateRevision;
       const prompted = await window.Modal?.prompt?.('新建视频文件夹', '用于分组管理学习清单中的视频', '', { placeholder: '输入文件夹名称' });
+      if (seqAtStart !== projectLoadSeq || loadedScopeRoot !== scopeAtStart || revAtStart !== stateRevision) {
+        return { ok: false, stale: true };
+      }
       if (prompted == null) return { ok: false, cancelled: true };
       name = String(prompted).trim();
     }
@@ -2722,26 +2732,38 @@ const StudyPanel = (() => {
 
   async function deleteVideoFolder(folderId, { skipConfirm = false } = {}) {
     const targetId = String(folderId || '').trim().toLowerCase();
-    const idx = playlist.folders.findIndex((f) => f.id === targetId);
-    if (idx < 0) return { ok: false, error: '未找到文件夹' };
-    const folder = playlist.folders[idx];
-    const memberCount = playlist.videos.filter((v) => v.folderId === targetId).length;
+    const initialIdx = playlist.folders.findIndex((f) => f.id === targetId);
+    if (initialIdx < 0) return { ok: false, error: '未找到文件夹' };
+    const folder = playlist.folders[initialIdx];
+    const initialMemberCount = playlist.videos.filter((v) => v.folderId === targetId).length;
     if (!skipConfirm && typeof window.Modal?.confirm === 'function') {
-      const msg = memberCount > 0
-        ? `删除文件夹「${folder.name}」？其中的 ${memberCount} 个视频会移回根目录，不会被删除。`
+      const scopeAtStart = loadedScopeRoot;
+      const seqAtStart = projectLoadSeq;
+      const revAtStart = stateRevision;
+      const msg = initialMemberCount > 0
+        ? `删除文件夹「${folder.name}」？其中的 ${initialMemberCount} 个视频会移回根目录，不会被删除。`
         : `删除空文件夹「${folder.name}」？`;
       const ok = await window.Modal.confirm('删除视频文件夹', msg, '删除');
+      if (seqAtStart !== projectLoadSeq || loadedScopeRoot !== scopeAtStart || revAtStart !== stateRevision) {
+        return { ok: false, stale: true };
+      }
       if (!ok) return { ok: false, cancelled: true };
     }
+    const idx = playlist.folders.findIndex((f) => f.id === targetId);
+    if (idx < 0) return { ok: false, error: '未找到文件夹' };
+    let movedToRoot = 0;
     playlist.folders.splice(idx, 1);
     for (const v of playlist.videos) {
-      if (v.folderId === targetId) v.folderId = '';
+      if (v.folderId === targetId) {
+        v.folderId = '';
+        movedToRoot++;
+      }
     }
     await persistPlaylistCache();
     syncUi();
     renderSubList();
     notify();
-    return { ok: true, removedId: targetId, movedToRoot: memberCount };
+    return { ok: true, removedId: targetId, movedToRoot };
   }
 
   async function moveVideoToFolder(videoId, folderId = '') {
@@ -2775,9 +2797,15 @@ const StudyPanel = (() => {
 
   function closeAddVideoModal() {
     if (addModalBox && addModalBox.isConnected) {
-      if (Array.isArray(window.Modal?.stack) && window.Modal.stack.at(-1) === addModalBox) {
+      const stack = window.Modal?.stack;
+      if (Array.isArray(stack) && stack.at(-1) === addModalBox) {
         window.Modal.hide();
       } else {
+        if (Array.isArray(stack)) {
+          const stackIdx = stack.indexOf(addModalBox);
+          if (stackIdx >= 0) stack.splice(stackIdx, 1);
+          if (!stack.length) document.getElementById('modal-mask')?.classList.add('hidden');
+        }
         addModalBox.remove();
         addModalBox.onModalHide?.();
       }
@@ -4746,6 +4774,11 @@ const StudyPanel = (() => {
     }
     const menu = window.App?.resetCtxMenu?.('') || document.getElementById('ctx-menu');
     if (!menu) return;
+    if (!window.App?.resetCtxMenu) {
+      menu.className = '';
+      menu.replaceChildren();
+    }
+    menu.setAttribute('role', 'menu');
     menu.innerHTML = '';
     for (const it of items) {
       if (it.sep) {
@@ -4762,6 +4795,7 @@ const StudyPanel = (() => {
       btn.onclick = (e) => {
         e.stopPropagation();
         menu.classList.add('hidden');
+        scheduleDockSync();
         void it.act?.();
       };
       menu.appendChild(btn);
@@ -4773,6 +4807,7 @@ const StudyPanel = (() => {
     const h = menu.offsetHeight || 160;
     menu.style.left = Math.max(8, Math.min(x, window.innerWidth - w - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(y, window.innerHeight - h - 8)) + 'px';
+    scheduleDockSync();
   }
 
   function renderPlaylistList() {

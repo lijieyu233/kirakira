@@ -978,9 +978,10 @@ async function runTest(name, fn, options) {
     assert(!centerStage.classList.contains('hidden'));
     assert(centerSlot.contains(d.getElementById('study-video')), '本地视频无损迁入中栏舞台');
 
-    // Esc 在焦点位于笔记/非视频区时不误退出；焦点在视频区时退出
+    // Esc 在焦点位于笔记/非视频区时不误退出（含中栏内的 #study-quick-note 直派发）；焦点在视频区时退出
     const quickNote = d.getElementById('study-quick-note');
     quickNote.focus();
+    quickNote.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     d.getElementById('panel-study').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert.equal(w.StudyPanel.getState().centerStageMode, true);
     centerStage.focus();
@@ -1837,12 +1838,68 @@ async function runTest(name, fn, options) {
     assert.equal(w.StudyPanel.getPlaylist().folders.length, 0);
     assert.equal(w.StudyPanel.getPlaylist().videos[0].folderId, '', '删除文件夹仅移回根目录不删除视频');
 
-    // 3) 底部状态条仅在撤销窗口显现
+    // 2.5) 拖拽视频移入文件夹与拖回根目录 + 删除文件夹取消/切项目竞态保护
+    const dragFolderRes = await w.StudyPanel.createVideoFolder('拖拽目标');
+    const dragFolderId = dragFolderRes.folder.id;
+    const makeDragEv = (type, payload) => {
+      const store = { ...(payload || {}) };
+      const ev = new w.Event(type, { bubbles: true, cancelable: true });
+      ev.dataTransfer = {
+        effectAllowed: '',
+        dropEffect: '',
+        getData: (k) => store[k] || '',
+        setData: (k, v) => { store[k] = String(v); },
+      };
+      return { ev, store };
+    };
+    const rootItemEl = d.querySelector('.study-pl-item');
+    const dragStart = makeDragEv('dragstart');
+    rootItemEl.dispatchEvent(dragStart.ev);
+    assert.equal(dragStart.store['application/x-myide-study-video-id'], addedVid.id);
+    const folderEl = d.querySelector('.study-pl-folder');
+    folderEl.dispatchEvent(makeDragEv('drop', dragStart.store).ev);
+    await tick(20);
+    assert.equal(w.StudyPanel.getPlaylist().videos[0].folderId, dragFolderId, '拖拽视频至文件夹成功移入');
+    const plTreeEl = d.querySelector('.study-pl-tree');
+    plTreeEl.dispatchEvent(makeDragEv('drop', dragStart.store).ev);
+    await tick(20);
+    assert.equal(w.StudyPanel.getPlaylist().videos[0].folderId, '', '拖拽视频至列表空白区成功移回根目录');
+
+    // 确认取消不删文件夹；确认期间切换项目则丢弃过期操作
+    const origConfirm = w.Modal.confirm;
+    try {
+      w.Modal.confirm = async () => false;
+      const cancelRes = await w.StudyPanel.deleteVideoFolder(dragFolderId);
+      assert.equal(cancelRes.cancelled, true);
+      assert.equal(w.StudyPanel.getPlaylist().folders.length, 1);
+
+      let resolveConfirm;
+      w.Modal.confirm = () => new Promise((r) => { resolveConfirm = r; });
+      const pendingDel = w.StudyPanel.deleteVideoFolder(dragFolderId);
+      await tick(5);
+      const otherRoot = 'D:\\study_proj_other';
+      w.App.root = otherRoot;
+      await w.StudyPanel.onStudyScopeChange(otherRoot);
+      resolveConfirm(true);
+      const staleRes = await pendingDel;
+      assert.equal(staleRes.stale, true, '确认期间切换项目应中止过期删除');
+      assert.equal(w.StudyPanel.getPlaylist().folders.length, 0);
+
+      w.App.root = root;
+      await w.StudyPanel.onStudyScopeChange(root);
+      await tick(10);
+      assert.equal(w.StudyPanel.getPlaylist().folders.length, 1, '原项目文件夹未被过期删除误删');
+    } finally {
+      w.Modal.confirm = origConfirm;
+    }
+
+    // 3) 底部状态条仅在撤销窗口显现（且不残留内部 V1 编号）
     const statusBar = d.querySelector('.study-status-bar');
     assert.equal(statusBar.classList.contains('has-undo'), false, '普通状态下底部文字条隐藏');
     await w.StudyPanel.removeVideo(addedVid.id);
     await tick(10);
     assert.equal(statusBar.classList.contains('has-undo'), true, '移除视频后底部撤销条显现');
+    assert.equal(d.getElementById('study-status').textContent.startsWith('已移除：'), true, '撤销条文案不含内部编号');
     await w.StudyPanel.undoRemoveVideo();
     await tick(10);
     assert.equal(statusBar.classList.contains('has-undo'), false, '撤销后底部撤销条立即隐藏');
