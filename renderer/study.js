@@ -2937,7 +2937,10 @@ const StudyPanel = (() => {
     box.setAttribute('aria-label', '添加视频');
     box.innerHTML = `
       <div class="study-add-modal-head">
-        <h3>添加视频</h3>
+        <div class="study-modal-title-group">
+          <span class="study-modal-ic" aria-hidden="true">${SVG.video}</span>
+          <h3>添加视频</h3>
+        </div>
         <button type="button" class="study-ic-btn" id="study-add-close" title="关闭 (Esc)" aria-label="关闭">${SVG.clear}</button>
       </div>
       <div class="study-add-modal-body">
@@ -7771,7 +7774,8 @@ const StudyPanel = (() => {
     box.setAttribute('aria-label', '时间戳速记');
     box.innerHTML = `
       <div class="study-add-modal-head">
-        <div class="study-note-modal-title">
+        <div class="study-modal-title-group">
+          <span class="study-modal-ic" aria-hidden="true">${SVG.edit}</span>
           <h3>时间戳速记</h3>
           <span class="study-note-ts" id="study-note-ts" title="当前时间戳">${secLabel}</span>
         </div>

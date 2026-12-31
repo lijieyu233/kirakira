@@ -1034,39 +1034,96 @@
   display: none;
 }
 
-/* 独立「添加视频」弹窗 */
-.study-add-modal {
-  width: min(440px, calc(100vw - 32px));
-  padding: 0;
+/* 独立浮岛弹窗（添加视频 / 时间戳速记 — 对齐 KiraKira Calm UI 浮岛规范） */
+.modal-panel.study-add-modal,
+.study-add-modal,
+.modal-panel.study-note-modal,
+.study-note-modal {
+  width: min(432px, calc(100vw - 32px));
+  padding: 18px 20px 16px;
+  gap: 14px;
+  border-radius: calc(var(--island-radius, 10px) + 4px);
+  background: var(--bg-panel);
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  box-shadow:
+    0 22px 56px rgba(0, 0, 0, .5),
+    0 0 0 1px color-mix(in srgb, var(--text) 4%, transparent) inset;
   overflow: hidden;
+}
+
+body.theme-light-family .modal-panel.study-add-modal,
+body.theme-light-family .study-add-modal,
+body.theme-light-family .modal-panel.study-note-modal,
+body.theme-light-family .study-note-modal {
+  box-shadow:
+    0 18px 46px rgba(15, 23, 42, .16),
+    0 1px 3px rgba(15, 23, 42, .06);
 }
 
 .study-add-modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 14px 10px 16px;
-  border-bottom: 1px solid var(--border-pane);
+  gap: 10px;
+  padding: 0;
+  border-bottom: 0;
+}
+
+.study-modal-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.study-modal-ic {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+
+.study-modal-ic svg.ic {
+  width: 15px;
+  height: 15px;
 }
 
 .study-add-modal-head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--text-bright);
+  line-height: 1.3;
 }
 
 .study-add-modal-body {
-  padding: 14px 16px 16px;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .study-add-input-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+
+.study-add-input-row .study-url-input {
+  height: 30px;
+  border-radius: 7px;
+}
+
+.study-add-input-row #study-add-go {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 7px;
+  flex-shrink: 0;
 }
 
 .study-add-folder-row {
@@ -1080,20 +1137,22 @@
 
 .study-add-folder-row .study-select {
   min-width: 160px;
-  height: 28px;
+  height: 30px;
+  border-radius: 7px;
 }
 
 .study-add-acts {
   display: flex;
-  gap: 6px;
+  gap: 8px;
 }
 
 .study-add-acts .study-mini-btn {
   flex: 1;
   min-width: 0;
-  height: 23px;
-  padding: 0 6px;
-  font-size: 0.84em;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
 }
 
 /* 字幕 / 大纲搜索框（独占行，300px 下无挤压） */
@@ -2578,17 +2637,25 @@ body.study-doc-outline-resizing {
   color: var(--text-dim);
 }
 
-/* ---------- 学习空间精致菜单（#ctx-menu.study-ctx-menu） ---------- */
+/* ---------- 学习空间浮岛菜单（#ctx-menu.study-ctx-menu — 对齐 .space-switcher-menu / .rs-lib-menu） ---------- */
 #ctx-menu.study-ctx-menu {
-  min-width: 192px;
+  min-width: 196px;
   padding: 5px;
-  border-radius: 10px;
+  border-radius: var(--island-radius, 10px);
   background: var(--bg-panel);
-  border: 1px solid var(--border-pane);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, .42),
+    0 0 0 1px color-mix(in srgb, var(--text) 4%, transparent) inset;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+}
+
+body.theme-light-family #ctx-menu.study-ctx-menu {
+  box-shadow:
+    0 12px 32px rgba(15, 23, 42, .14),
+    0 1px 3px rgba(15, 23, 42, .06);
 }
 
 #ctx-menu.study-ctx-menu.hidden {
@@ -2597,10 +2664,10 @@ body.study-doc-outline-resizing {
 
 #ctx-menu.study-ctx-menu .ctx-item {
   width: 100%;
-  height: 29px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -2609,9 +2676,9 @@ body.study-doc-outline-resizing {
   text-align: left;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   cursor: pointer;
-  transition: background-color .12s ease, color .12s ease;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
 }
 
 #ctx-menu.study-ctx-menu .ctx-item:hover:not(:disabled) {
@@ -2647,7 +2714,9 @@ body.study-doc-outline-resizing {
 }
 
 #ctx-menu.study-ctx-menu .ctx-item.is-checked {
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--text-bright);
   font-weight: 500;
 }
 
@@ -2658,8 +2727,8 @@ body.study-doc-outline-resizing {
 }
 
 #ctx-menu.study-ctx-menu .ctx-item.is-checked:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text-bright);
 }
 
 #ctx-menu.study-ctx-menu .ctx-item.danger {
@@ -2678,12 +2747,12 @@ body.study-doc-outline-resizing {
 
 #ctx-menu.study-ctx-menu .ctx-sep {
   height: 1px;
-  margin: 4px 6px;
-  background: var(--border-pane);
+  margin: 3px 6px;
+  background: var(--border);
 }
 
 #ctx-menu.study-ctx-menu .study-ctx-header {
-  padding: 4px 9px 2px;
+  padding: 5px 10px 3px;
   font-size: 11px;
   font-weight: 500;
   color: var(--text-dim);
@@ -2692,26 +2761,15 @@ body.study-doc-outline-resizing {
   user-select: none;
 }
 
-/* ---------- 时间戳速记独立弹窗（#study-note-modal） ---------- */
-.study-note-modal {
-  width: min(440px, calc(100vw - 32px));
-}
-
-.study-note-modal-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
+/* ---------- 时间戳速记浮岛弹窗（#study-note-modal） ---------- */
 .study-note-textarea {
   width: 100%;
-  min-height: 82px;
+  min-height: 86px;
   max-height: 220px;
-  padding: 9px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border-pane);
-  background: var(--bg-input);
+  padding: 10px 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  background: color-mix(in srgb, var(--text) 3.5%, var(--bg-input));
   color: var(--text-bright);
   font: inherit;
   font-size: 13px;
@@ -2719,10 +2777,11 @@ body.study-doc-outline-resizing {
   resize: vertical;
   outline: none;
   box-sizing: border-box;
-  transition: border-color .14s ease, box-shadow .14s ease;
+  transition: border-color .14s ease, box-shadow .14s ease, background-color .14s ease;
 }
 
 .study-note-textarea:focus {
+  background: var(--bg-input);
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
@@ -2751,6 +2810,24 @@ body.study-doc-outline-resizing {
 .study-note-modal-acts {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.study-note-modal-acts .study-mini-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.study-note-modal-acts #study-note-cancel {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  border-color: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+.study-note-modal-acts #study-note-cancel:hover {
+  background: var(--bg-hover);
+  color: var(--text-bright);
 }
