@@ -5103,7 +5103,7 @@ const GitPanel = (() => {
   function inspectTreeTargets(targets) {
     const isRepo = !!state?.isRepo;
     const repoRoot = (state && state.root) || root || '';
-    const empty = { isRepo, repoRoot, canMutate: false, changedFiles: [], untrackedOnly: false, conflictFiles: [], relPaths: [], allIgnored: false };
+    const empty = { isRepo, repoRoot, canMutate: false, changedFiles: [], diffFiles: [], untrackedOnly: false, conflictFiles: [], relPaths: [], allIgnored: false };
     if (!isRepo || !repoRoot || !Array.isArray(targets) || !targets.length) return empty;
     const canMutate = statusComplete();
     const changedList = Array.isArray(state?.changed) ? state.changed : [];
@@ -5111,14 +5111,19 @@ const GitPanel = (() => {
     const changedByFile = new Map(changedList.map((c) => [String(c.file || '').replace(/\\/g, '/'), c]));
     const changedFiles = [];
     const changedSeen = new Set();
+    const diffFiles = [];
+    const diffSeen = new Set();
     const conflictOut = [];
     const conflictSeen = new Set();
     const relPaths = [];
     const relSeen = new Set();
-    const addChanged = (file) => {
-      if (!file || changedSeen.has(file) || ignoredAll.has(file)) return;
-      changedSeen.add(file);
-      changedFiles.push(file);
+    const addChanged = (c) => {
+      const file = String(c?.file || '').replace(/\\/g, '/');
+      if (!file || ignoredAll.has(file)) return;
+      if (!diffSeen.has(file)) { diffSeen.add(file); diffFiles.push(file); }
+      // Gate 1 G1-M02：全暂存只读项（inIndexOnly）不可参与提交勾选/搁置/回滚，仅允许查看差异
+      if (c.inIndexOnly) return;
+      if (!changedSeen.has(file)) { changedSeen.add(file); changedFiles.push(file); }
     };
     const addConflict = (file) => {
       if (!file || conflictSeen.has(file)) return;
@@ -5147,7 +5152,7 @@ const GitPanel = (() => {
       }
       for (const c of changedList) {
         const cf = String(c.file || '').replace(/\\/g, '/');
-        if (matchTarget(rel, type, cf)) addChanged(cf);
+        if (matchTarget(rel, type, cf)) addChanged(c);
       }
       for (const cf of conflictFiles) {
         if (!cf || !cf.file || cf.resolved) continue;
@@ -5160,20 +5165,23 @@ const GitPanel = (() => {
       return !!(c && (c.status === 'added' || c.xy === '??'));
     });
     const allIgnored = relPaths.length > 0 && relPaths.every((x) => x.ignored);
-    return { isRepo: true, repoRoot, canMutate, changedFiles, untrackedOnly, conflictFiles: conflictOut, relPaths, allIgnored };
+    return { isRepo: true, repoRoot, canMutate, changedFiles, diffFiles, untrackedOnly, conflictFiles: conflictOut, relPaths, allIgnored };
   }
   function openCommitForFiles(files) {
     if (!root) { MI.toast('请先打开一个文件夹', 'err'); return; }
     if (!Array.isArray(files) || !files.length) { openCommit(); return; }
     openCommit();
     if (!state?.isRepo) return;
-    const validSet = new Set((state.changed || []).map((c) => String(c.file || '').replace(/\\/g, '/')).filter((f) => !ignoredAll.has(f)));
+    const validSet = new Set((state.changed || []).filter((c) => !c.inIndexOnly).map((c) => String(c.file || '').replace(/\\/g, '/')).filter((f) => !ignoredAll.has(f)));
     const picked = files.map((f) => String(f || '').replace(/\\/g, '/')).filter((f) => validSet.has(f));
-    if (picked.length) {
-      checked.clear();
-      for (const f of picked) checked.add(f);
+    checked.clear();
+    if (!picked.length) {
       render();
+      MI.toast('所选文件当前无可提交的未暂存更改', 'err');
+      return;
     }
+    for (const f of picked) checked.add(f);
+    render();
     focusMessage();
   }
   function openDiffForFiles(files) {
@@ -5189,8 +5197,9 @@ const GitPanel = (() => {
   async function rollbackFiles(files) {
     if (!allowMutation()) return;
     const operationRoot = root, epoch = rootGeneration;
-    const validFiles = (Array.isArray(files) ? files : []).map((f) => String(f || '').replace(/\\/g, '/')).filter((f) => f && !ignoredAll.has(f));
-    if (!validFiles.length) { MI.toast('没有可回滚的文件', 'err'); return; }
+    const byFile = new Map((state?.changed || []).map((c) => [String(c.file || '').replace(/\\/g, '/'), c]));
+    const validFiles = (Array.isArray(files) ? files : []).map((f) => String(f || '').replace(/\\/g, '/')).filter((f) => f && !ignoredAll.has(f) && !byFile.get(f)?.inIndexOnly);
+    if (!validFiles.length) { MI.toast('没有可回滚的未暂存修改', 'err'); return; }
     const untracked = validFiles.filter((f) => {
       const c = state?.changed?.find((x) => String(x.file || '').replace(/\\/g, '/') === f);
       return c && (c.status === 'added' || c.xy === '??');

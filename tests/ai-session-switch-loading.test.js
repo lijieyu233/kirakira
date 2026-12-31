@@ -142,3 +142,37 @@ test('会话切换加载控制行为：立即展示、快速连点 A→B 防错�
 
   dom.window.close();
 });
+
+test('G1-M06/M07、后台隐藏面板静默恢复与浏览器底部提示带契约', () => {
+  const aiSrc = fs.readFileSync(path.join(ROOT, 'renderer', 'ai-panel.js'), 'utf8');
+  assert.match(aiSrc, /const isAiPanelVisible = \(\) => !document\.getElementById\('ai-panel'\)\?\.classList\.contains\('hidden'\);/);
+  assert.ok(aiSrc.includes('restoreDshSession(curSessionId,sessionLoadTicket,false,isAiPanelVisible());'), '切项目自动恢复 DSH 应按面板显隐控制 toast');
+  assert.ok(aiSrc.includes('if (showNotice && isAiPanelVisible()) MI.toast(error,\'err\')'), 'loadHostSession 隐藏时不应误弹全局 toast');
+
+  // G1-M06：openForeignSession 与 loadHostSession 中 refreshDshOptions 均在 finally 关闭遮罩之后调用
+  for (const fnName of ['async function openForeignSession(', 'async function loadHostSession(']) {
+    const start = aiSrc.indexOf(fnName);
+    const chunk = aiSrc.slice(start, start + 3800);
+    const beginIdx = chunk.indexOf('beginSessionSwitchUI(');
+    const finEnd = chunk.indexOf('endSessionSwitchUI(switchToken);');
+    assert.ok(beginIdx > 0 && finEnd > beginIdx, `${fnName} 应包含 begin/endSessionSwitchUI`);
+    assert.ok(!chunk.slice(beginIdx, finEnd).includes('refreshDshOptions('), `${fnName} 的 try/finally 内不应阻塞等待 refreshDshOptions`);
+    assert.ok(chunk.indexOf('refreshDshOptions()', finEnd) > finEnd, `${fnName} 应在 endSessionSwitchUI 之后后台刷新选项`);
+  }
+
+  // G1-M07：切换引擎清理 loading 遮罩
+  const engIdx = aiSrc.indexOf('if (engine) engine.onchange = async () => {');
+  assert.ok(engIdx > 0 && aiSrc.slice(engIdx, engIdx + 220).includes('endSessionSwitchUI()'));
+
+  // G1-M03：共享 #ctx-submenu 清理 ctx-submenu-grouped
+  const browserSrc = fs.readFileSync(path.join(ROOT, 'renderer', 'browser.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  assert.ok(browserSrc.includes("sub.classList.remove('ctx-submenu-grouped');"));
+  assert.ok(browserSrc.includes("viewEl.classList.toggle('has-bottom-notice', Boolean(overlaps));"));
+  assert.ok(appSrc.includes("sub.classList.remove('ctx-submenu-grouped');"));
+  assert.ok(appSrc.includes('if(menu&&!menu.classList.contains(\'hidden\')){resetCtxMenu();return;}'));
+
+  const css = fs.readFileSync(path.join(ROOT, 'renderer', 'styles.css'), 'utf8');
+  assert.ok(css.includes('#browser-view.has-bottom-notice { background: var(--bg-panel); }'));
+  assert.ok(css.includes('body:has(#browser-panel:not(.hidden)) #message-overlay { bottom: 28px; }'));
+});

@@ -4203,6 +4203,7 @@ const AiPanel = (() => {
     }
     return token;
   }
+  const isAiPanelVisible = () => !document.getElementById('ai-panel')?.classList.contains('hidden');
   function endSessionSwitchUI(token) {
     if (token != null && token !== activeSessionSwitchToken) return;
     const el = document.getElementById('ai-session-loading');
@@ -4482,6 +4483,8 @@ const AiPanel = (() => {
       && JSON.stringify(previousConfig.toolkitPolicy || {}) !== JSON.stringify(getConfig().toolkitPolicy || {});
     if(switching && !isAgyDesktop(getConfig().engine)){agyDesktopActiveId='';agyDesktopActiveData=null;stopAgyDesktopRunState(true);void window.myIDE?.ai?.antigravityDesktopWatch?.('');}
     if(switching) {
+      activeSessionSwitchToken++;
+      endSessionSwitchUI();
       agyDetachedRun = null;
       agyBgActivity = null;
       renderAgyDetachedRunState(null, true);
@@ -5083,7 +5086,7 @@ const AiPanel = (() => {
       endSessionSwitchUI(switchToken);
     }
     if(['AGY_CLI_STOPPED','AGY_ACCOUNT_BUSY'].includes(result?.errorCode))return;
-    if(!result?.ok){dshSessionAccess.state='blocked';dshSessionAccess.error=result?.error || '原会话恢复失败，已保留缓存和草稿';setBusyUI(false);antigravityConnectionInfo();if(showNotice)MI.toast(dshSessionAccess.error,'err');return;}
+    if(!result?.ok){dshSessionAccess.state='blocked';dshSessionAccess.error=result?.error || '原会话恢复失败，已保留缓存和草稿';setBusyUI(false);antigravityConnectionInfo();if(showNotice && isAiPanelVisible())MI.toast(dshSessionAccess.error,'err');return;}
     if(result.rootDir && pathKey(result.rootDir)!==pathKey(sessionRoot())){dshSessionAccess.state='blocked';dshSessionAccess.error='原会话目录不一致';setBusyUI(false);return;}
     msgs=Array.isArray(result.messages)?result.messages:dshTurnsMessages(result.turns||[]);
     const resolvedNativeId = result.nativeSessionId || nativeId;
@@ -5541,7 +5544,7 @@ const AiPanel = (() => {
     } finally {
       endSessionSwitchUI(switchToken);
     }
-    if (!res?.ok) { MI.toast(res?.error || '无法读取桌面端会话记录', 'err'); return; }
+    if (!res?.ok) { if (showNotice && isAiPanelVisible()) MI.toast(res?.error || '无法读取桌面端会话记录', 'err'); return; }
     agyDesktopActiveData = res;
     if (showNotice || !res.running) clearAgyDesktopUnread(nativeId, target?.rootDir || '');
     usageSum = { in: 0, out: 0, cacheHit: 0, cacheMiss: 0 };
@@ -13497,29 +13500,30 @@ const AiPanel = (() => {
     }
     beginDshSessionLoad(id,hostId,target);
     const switchToken = beginSessionSwitchUI(target?.title, '正在加载会话…');
+    let ready = false;
     try {
-    // 会话使用自己的工作区，当前 IDE 工具页变化不会作废读取。
-    const wanted = () => ticket === sessionLoadTicket && isDsh() && curSessionId === id && dshSessionAccess?.foreign && workspaceRoot() === root;
-    const result = await window.myIDE.ai.dshHistory({...getConfig(),catalogScope:'all',catalogRoot:target.rootDir},hostId).catch(error => ({ok:false,error:error.message}));
-    if (!wanted()) return false;
-    if (!result?.ok || result.readOnly !== true || pathKey(result.rootDir) !== pathKey(target.rootDir) || result.sessionId !== hostId) {
-      const message = '跨工程正文读取失败：' + (result?.error || '宿主未确认会话归属');
-      blockDshSession(message); clearMessageView(); MI.toast(message, 'err'); return false;
-    }
-    const bound = await window.myIDE.ai.dshBind(getConfig(), dshView(),hostId).catch(error => ({ok:false,error:error.message}));
-    if (!wanted()) return false;
-    msgs=dshTurnsMessages(Array.isArray(result.turns)?result.turns:[]);
-    const ready = bound?.ok === true && bound.canContinue === true;
-    dshSessionAccess={...dshSessionAccess,state:ready?'ready':'blocked',error:ready?'':bound?.error||'会话尚未连接，可以重试续聊'};
-    dshConfigOptions=[];dshOptionsState='error';usageSum={in:0,out:0,cacheHit:0,cacheMiss:0};
-    if(!await replayHistory(wanted))return false;
-    renderUsage();refreshModelSel();setBusyUI(false);renderBackgroundStatus();
-    if (ready) await refreshDshOptions();
-    else { blockDshSession(dshSessionAccess.error); MI.toast(dshSessionAccess.error, 'err'); }
-    return ready;
+      // 会话使用自己的工作区，当前 IDE 工具页变化不会作废读取。
+      const wanted = () => ticket === sessionLoadTicket && isDsh() && curSessionId === id && dshSessionAccess?.foreign && workspaceRoot() === root;
+      const result = await window.myIDE.ai.dshHistory({...getConfig(),catalogScope:'all',catalogRoot:target.rootDir},hostId).catch(error => ({ok:false,error:error.message}));
+      if (!wanted()) return false;
+      if (!result?.ok || result.readOnly !== true || pathKey(result.rootDir) !== pathKey(target.rootDir) || result.sessionId !== hostId) {
+        const message = '跨工程正文读取失败：' + (result?.error || '宿主未确认会话归属');
+        blockDshSession(message); clearMessageView(); if (isAiPanelVisible()) MI.toast(message, 'err'); return false;
+      }
+      const bound = await window.myIDE.ai.dshBind(getConfig(), dshView(),hostId).catch(error => ({ok:false,error:error.message}));
+      if (!wanted()) return false;
+      msgs=dshTurnsMessages(Array.isArray(result.turns)?result.turns:[]);
+      ready = bound?.ok === true && bound.canContinue === true;
+      dshSessionAccess={...dshSessionAccess,state:ready?'ready':'blocked',error:ready?'':bound?.error||'会话尚未连接，可以重试续聊'};
+      dshConfigOptions=[];dshOptionsState='error';usageSum={in:0,out:0,cacheHit:0,cacheMiss:0};
+      if(!await replayHistory(wanted))return false;
+      renderUsage();refreshModelSel();setBusyUI(false);renderBackgroundStatus();
+      if (!ready) { blockDshSession(dshSessionAccess.error); if (isAiPanelVisible()) MI.toast(dshSessionAccess.error, 'err'); }
     } finally {
       endSessionSwitchUI(switchToken);
     }
+    if (ready) void refreshDshOptions();
+    return ready;
   }
   async function manageCodexRename(target, title, refresh = true) {
     const config = getConfig(), threadId = target.codexThreadId;
@@ -14131,7 +14135,7 @@ const AiPanel = (() => {
     const info=document.getElementById('ai-dsh-info');if(info){info.textContent='DSH 会话未连接';info.title=error;}
     syncConnectionStatusUI('err');
   }
-  async function restoreDshSession(id,ticket,retry = false) {
+  async function restoreDshSession(id,ticket,retry = false,showNotice = true) {
     const root=workspaceRoot(),scope=dshScope();
     beginDshSessionLoad(id,'');
     await (retry ? refreshDshCatalog() : ensureDshCatalog());
@@ -14146,59 +14150,60 @@ const AiPanel = (() => {
     if(host&&(!host.cwd||(pathKey(host.cwd)!==pathKey(root)&&!(isDetachedHost&&(!root||scope==='reader'))))){
       const rootDir=host.rootDir||(/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(host.cwd||'')?host.cwd:'');
       if(rootDir)return openForeignSession({hostId:host.sessionId,rootDir,title:host.title||saved?.title});
-      blockDshSession('宿主未确认会话工作区，不能在当前项目续聊');clearMessageView();MI.toast(dshSessionAccess.error,'err');return false;
+      blockDshSession('宿主未确认会话工作区，不能在当前项目续聊');clearMessageView();if(showNotice&&isAiPanelVisible())MI.toast(dshSessionAccess.error,'err');return false;
     }
     const nativeId=id?.startsWith('host:')?id.slice(5):/^(session-|myide-)/.test(id||'')?id:'';
     const hostId=nativeId || host?.sessionId || saved?.hostId;
-    if(hostId)return loadHostSession(id,hostId,ticket);
+    if(hostId)return loadHostSession(id,hostId,ticket,showNotice);
     blockDshSession('无法确认这条历史的 DSH 会话身份，请重新连接或新建对话');
     msgs=repairToolHistory((saved?.msgs||[]).slice());
     await replayHistory(()=>ticket===sessionLoadTicket&&root===workspaceRoot()&&scope===dshScope());
     return false;
   }
-  async function loadHostSession(id, hostId, ticket) {
+  async function loadHostSession(id, hostId, ticket, showNotice = true) {
     const root = workspaceRoot();
     beginDshSessionLoad(id,hostId);
     const scope = dshScope();
-    const switchToken = beginSessionSwitchUI(catalogOf(id)?.title, '正在加载会话…');
-    try {
     const stillWanted = () => ticket === sessionLoadTicket && isDsh() && workspaceRoot() === root && dshScope() === scope;
-    const result = await window.myIDE.ai.dshHistory(getConfig(), hostId).catch(error => ({ ok: false, error: error.message }));
-    if (!stillWanted()) return;
-    if (!result?.ok) {
-      const error='读取会话失败：'+(result?.error||'未返回成功');blockDshSession(error);
-      clearMessageView();MI.toast(error,'err');return false;
-    }
-    // 先绑定再读取模型选项，否则选项预取会以尚未绑定的身份创建另一条空会话。
-    const bound = await window.myIDE.ai.dshBind(getConfig(), { sessionId:id, rootId: root, page: currentPage() }, hostId).catch(error => ({ ok: false, error: error.message }));
-    if (!stillWanted()) return;
-    const canContinue=bound?.ok===true && bound.canContinue!==false;
-    const accessError=canContinue?'':bound?.error||'未能确认当前 DSH 会话可续聊，请重新连接或新建对话';
-    const turns = Array.isArray(result.turns) ? result.turns : [];
-    // 换乘成渲染层一直用的历史形状：用户发言一条、助手文字一条、工具行一条。
-    // 复用 _dshTimeline，历史回放与实时流共用同一段渲染（replayMsgs 里已有分支）。
-    msgs = dshTurnsMessages(turns);
-    const old = loadSessions(), prev = old.find(item => item.id === id), title = catalogOf(id)?.title || prev?.title || sessTitle(msgs);
-    usageSum = { in: 0, out: 0, cacheHit: 0, cacheMiss: 0, ...(prev?.usage || {}) };
-    renderUsage();
-    if(!await replayHistory(stillWanted))return false;
-    dshSessionAccess={...dshSessionAccess,state:canContinue?'ready':'blocked',error:accessError};
-    setBusyUI(false);localStorage.removeItem(sessKey()+':draft');
-    const ts = Number(catalogOf(id)?.updatedAt) || prev?.ts || Date.now();
-    saveSessions([{id,hostId,title,ts,msgs:msgs.slice(),usage:{...usageSum}}, ...old.filter(item => item.id !== id)]);
-    // 失败关闭：不能在只读分支调用 inspect，让它为这份正文暗中新建/恢复另一条宿主会话。
-    if(canContinue){
-      await refreshDshOptions();
-      if(stillWanted())await ensureDshWatch();
-    }else{
-      blockDshSession(dshSessionAccess.error);
-      MI.toast('已载入正文（只读）：'+dshSessionAccess.error,'err');
-    }
-    MI.log?.('INFO', 'ai.dsh', '会话正文已载入 ' + id + '：' + msgs.length + ' 条消息 / ' + turns.length + ' 轮');
-    return canContinue;
+    const switchToken = beginSessionSwitchUI(catalogOf(id)?.title, '正在加载会话…');
+    let canContinue = false;
+    try {
+      const result = await window.myIDE.ai.dshHistory(getConfig(), hostId).catch(error => ({ ok: false, error: error.message }));
+      if (!stillWanted()) return;
+      if (!result?.ok) {
+        const error='读取会话失败：'+(result?.error||'未返回成功');blockDshSession(error);
+        clearMessageView();if (showNotice && isAiPanelVisible()) MI.toast(error,'err');return false;
+      }
+      // 先绑定再读取模型选项，否则选项预取会以尚未绑定的身份创建另一条空会话。
+      const bound = await window.myIDE.ai.dshBind(getConfig(), { sessionId:id, rootId: root, page: currentPage() }, hostId).catch(error => ({ ok: false, error: error.message }));
+      if (!stillWanted()) return;
+      canContinue=bound?.ok===true && bound.canContinue!==false;
+      const accessError=canContinue?'':bound?.error||'未能确认当前 DSH 会话可续聊，请重新连接或新建对话';
+      const turns = Array.isArray(result.turns) ? result.turns : [];
+      // 换乘成渲染层一直用的历史形状：用户发言一条、助手文字一条、工具行一条。
+      // 复用 _dshTimeline，历史回放与实时流共用同一段渲染（replayMsgs 里已有分支）。
+      msgs = dshTurnsMessages(turns);
+      const old = loadSessions(), prev = old.find(item => item.id === id), title = catalogOf(id)?.title || prev?.title || sessTitle(msgs);
+      usageSum = { in: 0, out: 0, cacheHit: 0, cacheMiss: 0, ...(prev?.usage || {}) };
+      renderUsage();
+      if(!await replayHistory(stillWanted))return false;
+      dshSessionAccess={...dshSessionAccess,state:canContinue?'ready':'blocked',error:accessError};
+      setBusyUI(false);localStorage.removeItem(sessKey()+':draft');
+      const ts = Number(catalogOf(id)?.updatedAt) || prev?.ts || Date.now();
+      saveSessions([{id,hostId,title,ts,msgs:msgs.slice(),usage:{...usageSum}}, ...old.filter(item => item.id !== id)]);
+      if(!canContinue){
+        blockDshSession(dshSessionAccess.error);
+        if (showNotice && isAiPanelVisible()) MI.toast('已载入正文（只读）：'+dshSessionAccess.error,'err');
+      }
+      MI.log?.('INFO', 'ai.dsh', '会话正文已载入 ' + id + '：' + msgs.length + ' 条消息 / ' + turns.length + ' 轮');
     } finally {
       endSessionSwitchUI(switchToken);
     }
+    // 失败关闭：不能在只读分支调用 inspect，让它为这份正文暗中新建/恢复另一条宿主会话。
+    if (canContinue) {
+      void Promise.resolve(refreshDshOptions()).then(() => { if (stillWanted()) return ensureDshWatch(); }).catch(() => {});
+    }
+    return canContinue;
   }
 
   // ---------- 切换项目 ----------
@@ -14733,7 +14738,7 @@ const AiPanel = (() => {
     }
     else if(getConfig().engine==='antigravity'&&!restored&&curSessionId){void openAntigravitySession(saved || {id:curSessionId});}
     else if(isDsh()&&!restored&&curSessionId&&(saved?.hostId||saved?.msgs?.length||/^(session-|myide-|host:)/.test(curSessionId)))
-      restoreDshSession(curSessionId,sessionLoadTicket);
+      restoreDshSession(curSessionId,sessionLoadTicket,false,isAiPanelVisible());
     else {
       if(!restored){if(saved){msgs=saved.msgs||[];replayMsgs();}else showWelcome();renderUsage();}
       refreshDshOptions();
@@ -16640,6 +16645,8 @@ const AiPanel = (() => {
   function init() {
     const engine = document.getElementById('ai-engine');
     if (engine) engine.onchange = async () => {
+      activeSessionSwitchToken++;
+      endSessionSwitchUI();
       await setConfig({ engine: engine.value });
       syncStandardModeUI();
     };

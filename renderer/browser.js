@@ -1186,6 +1186,7 @@ const BrowserPanel = (() => {
       sub.id = 'ctx-submenu'; sub.className = 'ctx-submenu hidden'; sub.setAttribute('role', 'menu');
       document.body.append(sub);
     }
+    sub.classList.remove('ctx-submenu-grouped');
     sub.replaceChildren();
     for (const item of items) {
       const b = document.createElement('button');
@@ -1873,7 +1874,7 @@ const BrowserPanel = (() => {
     if (r.width < 2 || r.height < 2) return { x: r.x, y: r.y, width: 0, height: 0 };
     const notice = document.getElementById('message-overlay')?.getBoundingClientRect();
     const overlaps = notice?.height > 0 && notice.left < r.right && notice.right > r.left && notice.top < r.bottom && notice.bottom > r.top;
-    const height = overlaps ? Math.max(1, Math.min(r.height, notice.top - r.top - 8)) : r.height;
+    const height = overlaps ? Math.max(1, Math.min(r.height, notice.top - r.top - 4)) : r.height;
     return { x: r.x, y: r.y, width: r.width, height };
   }
   function shouldMountNativeView() {
@@ -1902,6 +1903,7 @@ const BrowserPanel = (() => {
       if (nativeMounted) {
         nativeMounted = false;
         lastSentBounds = null;
+        viewEl?.classList.remove('has-bottom-notice');
         Promise.resolve(b.viewHide({ snapshot: false })).catch(() => {});
       }
       return;
@@ -1922,7 +1924,8 @@ const BrowserPanel = (() => {
     // 网页的原生视图盖在 HTML 上方。提示出现时让出底部空间，网页其余区域仍可操作。
     const notice = document.getElementById('message-overlay')?.getBoundingClientRect();
     const overlaps = notice?.height > 0 && notice.left < r.right && notice.right > r.left && notice.top < r.bottom && notice.bottom > r.top;
-    const height = overlaps ? Math.max(1, Math.min(r.height, notice.top - r.top - 8)) : r.height;
+    viewEl.classList.toggle('has-bottom-notice', Boolean(overlaps));
+    const height = overlaps ? Math.max(1, Math.min(r.height, notice.top - r.top - 4)) : r.height;
     const nextRect = { x: r.x, y: r.y, width: r.width, height };
     const nextNorm = normBounds(nextRect);
     if (sameBounds(lastSentBounds, nextNorm)) return;

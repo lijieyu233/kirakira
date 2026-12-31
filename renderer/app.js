@@ -37,7 +37,8 @@ const App = (() => {
     delete menu.dataset.toolOwner;
     menu.removeAttribute('role');
     menu.removeAttribute('aria-label');
-    document.getElementById('ctx-submenu')?.classList.add('hidden');
+    const sub = document.getElementById('ctx-submenu');
+    if (sub) { sub.classList.add('hidden'); sub.classList.remove('ctx-submenu-grouped'); }
     return menu;
   }
   const mask = document.getElementById('modal-mask');
@@ -248,7 +249,7 @@ const App = (() => {
     const top=Modal.stack.at(-1);if(!top||document.querySelector('dialog[open]')||window.Shortcuts?.isCapturing())return;
     event.preventDefault();event.stopImmediatePropagation();if(event.repeat)return;
     const menu=document.getElementById('ctx-menu');
-    if(menu&&!menu.classList.contains('hidden')){menu.classList.add('hidden');document.getElementById('ctx-submenu')?.classList.add('hidden');return;}
+    if(menu&&!menu.classList.contains('hidden')){resetCtxMenu();return;}
     // 点击既有取消/关闭按钮才能结算confirm、prompt等Promise，单纯移除DOM会留下悬挂操作。
     if(typeof top.onModalCancel==='function')top.onModalCancel();
     else{

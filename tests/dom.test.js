@@ -10194,15 +10194,37 @@ assert_(panel, 'CM6 搜索面板出现');
       const seps = $allIn(single.sub, '.ctx-sep');
       assert_(seps.length > 0 && !single.sub.firstElementChild.classList.contains('ctx-sep') && !single.sub.lastElementChild.classList.contains('ctx-sep'), '子菜单分隔线无首尾线');
 
-      // 点击「提交此文件…」→ 打开提交面板并精准勾选 notes.txt
+      // 点击「提交此文件…」→ 打开提交面板并精准勾选 notes.txt（严格断言，无弱包装）
       const commitBtn = $allIn(single.sub, '.ctx-item').find((x) => x.textContent.trim() === '提交此文件…');
       commitBtn.click();
       await tick();
       assert_(!single.sub.classList.contains('ctx-submenu-grouped') && single.sub.classList.contains('hidden'), '点击后关闭子菜单并清理 grouped 类');
-      const checkedBoxes = $$(f, '#cd-files input[type="checkbox"]:checked').map((el) => el.dataset.file);
-      if (checkedBoxes.length) {
-        assert_(checkedBoxes.length === 1 && checkedBoxes[0] === 'notes.txt', '提交此文件仅勾选目标文件, got ' + JSON.stringify(checkedBoxes));
-      }
+      const checkedBoxes = $$(f, '#cd-files .cf-check:checked').map((el) => el.dataset.file);
+      assert_(checkedBoxes.length === 1 && checkedBoxes[0] === 'notes.txt', '提交此文件必须且仅勾选目标文件, got ' + JSON.stringify(checkedBoxes));
+
+      // G1-M02：inIndexOnly（全暂存只读项）仅展示「查看差异」，不可提交/搁置/回滚；空命中时清空旧勾不沿用
+      f.window.myIDE.git.status = async () => ({
+        isRepo: true,
+        root: P,
+        branch: 'main',
+        completeness: 'complete',
+        tracked: ['README.md', 'notes.txt', 'src/index.js', 'staged.txt'],
+        changed: [
+          { file: 'notes.txt', status: 'modified', xy: ' M' },
+          { file: 'src/index.js', status: 'modified', xy: ' M' },
+          { file: 'staged.txt', status: 'added', xy: 'A ', inIndexOnly: true },
+        ],
+      });
+      await f.window.GitPanel.refresh({ force: true });
+      await tick();
+      const stagedRes = openGitSub({ path: P + '/staged.txt', name: 'staged.txt', type: 'file' });
+      assert_(stagedRes.labels.includes('查看差异'), 'inIndexOnly 文件仍可「查看差异」, got ' + JSON.stringify(stagedRes.labels));
+      assert_(!stagedRes.labels.some((l) => l.startsWith('提交')), 'inIndexOnly 文件不显示提交入口');
+      assert_(!stagedRes.labels.includes('搁置更改…'), 'inIndexOnly 文件不显示搁置入口');
+      assert_(!stagedRes.labels.some((l) => l.startsWith('回滚')), 'inIndexOnly 文件不显示回滚入口');
+      f.window.GitPanel.openCommitForFiles(['staged.txt']);
+      await tick();
+      assert_($$(f, '#cd-files .cf-check:checked').length === 0, 'openCommitForFiles 空命中必须清空旧勾不误提交');
 
       // ③ 目录右键 → 自动汇总目录下变更文件
       const dirRes = openGitSub({ path: P + '/src', name: 'src', type: 'dir' });
@@ -10216,6 +10238,27 @@ assert_(panel, 'CM6 搜索面板出现');
       assert_(cleanInfo.changedFiles.length === 0 && cleanInfo.relPaths.length === 1 && cleanInfo.relPaths[0].rel === 'README.md', '无变更文件 inspectTreeTargets 正确');
       const dirInfo = f.window.GitPanel.inspectTreeTargets([{ path: P + '/src', type: 'dir' }]);
       assert_(dirInfo.changedFiles.length === 1 && dirInfo.changedFiles[0] === 'src/index.js', '目录递归汇总 src/index.js');
+
+      // G1-M04：被忽略的文件不显示「Blame 注解」
+      const origInspect = f.window.GitPanel.inspectTreeTargets;
+      f.window.GitPanel.inspectTreeTargets = () => ({
+        isRepo: true, repoRoot: P, canMutate: true, changedFiles: [], diffFiles: [],
+        untrackedOnly: false, conflictFiles: [], allIgnored: true,
+        relPaths: [{ path: P + '/notes.txt', rel: 'notes.txt', type: 'file', ignored: true, tracked: false }],
+      });
+      const ignoredRes = openGitSub({ path: P + '/notes.txt', name: 'notes.txt', type: 'file' });
+      assert_(!ignoredRes.labels.includes('Blame 注解'), '被忽略文件不显示「Blame 注解」');
+      f.window.GitPanel.inspectTreeTargets = origInspect;
+
+      // G1-M01：gitIsRepo 为 null 但 GitPanel.inspectTreeTargets().isRepo === false 时也不得显示 Git 子菜单
+      const origInspect2 = f.window.GitPanel.inspectTreeTargets;
+      f.window.GitPanel.inspectTreeTargets = () => ({
+        isRepo: false, repoRoot: '', canMutate: false, changedFiles: [], diffFiles: [],
+        untrackedOnly: false, conflictFiles: [], relPaths: [], allIgnored: false,
+      });
+      const unknownTreeRes = openGitSub({ path: P + '/notes.txt', name: 'notes.txt', type: 'file' });
+      assert_(!unknownTreeRes.trigger, 'GitPanel 报非仓库时隐藏 Git 子菜单');
+      f.window.GitPanel.inspectTreeTargets = origInspect2;
 
       // ⑤ 非 Git 仓库不显示 Git 入口
       f.window.myIDE.git.status = async () => ({ isRepo: false, root: P, completeness: 'not-repo', changed: [], tracked: [] });

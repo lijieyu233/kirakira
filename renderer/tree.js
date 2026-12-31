@@ -2035,22 +2035,31 @@ const Tree = (() => {
         isRepo: gitIsRepo === true,
         canMutate: false,
         changedFiles: [],
+        diffFiles: [],
         untrackedOnly: false,
         conflictFiles: [],
         relPaths: [],
         allIgnored: false,
       };
-      const showGitMenu = gitInfo.isRepo !== false || (window.GitLog?.showFileHistory && !hasRemote);
+      // Gate 1 G1-M01：当 GitPanel 可查询仓库状态时，严格仅在确认是 Git 仓库时显示 Git 子菜单
+      const showGitMenu = window.GitPanel?.inspectTreeTargets
+        ? gitInfo.isRepo === true
+        : (gitIsRepo !== false && !!window.GitLog?.showFileHistory);
       if (showGitMenu) {
         mkSubmenu('Git', 'git', ({ item: subItem, sep: subSep }) => {
           const chCount = gitInfo.changedFiles.length;
           const chCnt = chCount > 1 ? '（' + chCount + ' 项）' : '';
+          const diffList = Array.isArray(gitInfo.diffFiles) ? gitInfo.diffFiles : gitInfo.changedFiles;
+          const diffCount = diffList.length;
+          const diffCnt = diffCount > 1 ? '（' + diffCount + ' 项）' : '';
           // 组 1：提交与差异
           if (window.GitPanel) {
             if (chCount > 0) {
               const commitLabel = multi ? '提交所选' + chCnt + '…' : (item.type === 'dir' ? '提交此目录…' : '提交此文件…');
               subItem(commitLabel, () => GitPanel.openCommitForFiles(gitInfo.changedFiles), false, 'commit');
-              subItem('查看差异' + chCnt, () => GitPanel.openDiffForFiles(gitInfo.changedFiles), false, 'diff');
+            }
+            if (diffCount > 0) {
+              subItem('查看差异' + diffCnt, () => GitPanel.openDiffForFiles(diffList), false, 'diff');
             }
             if (gitInfo.conflictFiles.length > 0 && GitPanel.openConflictDialog) {
               subItem('解决冲突…', () => GitPanel.openConflictDialog(gitInfo.conflictFiles[0]), false, 'conflict');
@@ -2064,7 +2073,7 @@ const Tree = (() => {
           if (window.GitLog?.showFileHistory) {
             subItem('显示历史' + cnt, () => GitLog.showFileHistory(targets.length === 1 ? targets[0].path : targets.map((t) => t.path)), false, 'history');
           }
-          if (!multi && item.type === 'file' && !gitInfo.untrackedOnly && window.Viewer?.toggleBlame && window.Viewer?.openFile) {
+          if (!multi && item.type === 'file' && !gitInfo.untrackedOnly && !gitInfo.allIgnored && !gitInfo.relPaths[0]?.ignored && window.Viewer?.toggleBlame && window.Viewer?.openFile) {
             subItem('Blame 注解', async () => {
               const opened = await Viewer.openFile(item.path);
               if (opened?.ok === false || opened?.stale) return;
