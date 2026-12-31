@@ -443,7 +443,8 @@ function extractFunctionSource(src, name) {
     const keyMainBody = extractFunctionSource(mainSrc, 'biliVideoKeyMain');
     assert.ok(keyMainBody.includes("'BV' + m[1].slice(2)") && !keyMainBody.includes('m[1].toUpperCase()'), 'biliVideoKeyMain 应保留 Base58 BV 大小写');
     const ctrlBody = extractFunctionSource(mainSrc, 'controlBiliPlayer');
-    assert.ok(ctrlBody.includes('deltaSec') && ctrlBody.includes('isCurrentlyPaused') && ctrlBody.includes('.bpx-player-ctrl-play') && ctrlBody.includes('pApi.play()') && ctrlBody.includes('await Promise.resolve(v.play?.())'), 'controlBiliPlayer 应支持 delta、isCurrentlyPaused 防双切、window.player 与 .bpx-player-ctrl-play 兜底');
+    assert.ok(ctrlBody.includes('deltaSec') && ctrlBody.includes('isCurrentlyPaused') && ctrlBody.includes('BILI_LOGIN_REQUIRED') && ctrlBody.includes('tryCloseLoginMask') && ctrlBody.includes('.bpx-player-ctrl-play') && ctrlBody.includes('pApi.play()') && ctrlBody.includes('await Promise.resolve(v.play?.())'), 'controlBiliPlayer 应支持 delta、isCurrentlyPaused、登录遮罩关闭/透出与 250ms 复检');
+    assert.ok(mainSrc.includes('kirakira-show-bili-login') && mainSrc.includes("wc.on('media-started-playing'"), 'main.js 应支持显示 B 站登录遮罩并通过 media-started-playing 拦截片头偷跑');
     assert.ok(ctrlBody.includes('pauseArg === false && userInitiated !== false && targetUrl && isSafeBiliNavUrl(targetUrl)'), 'controlBiliPlayer 仅在用户主动起播且视图失配时才自动重导航');
     assert.ok(ctrlBody.includes("loadStudyBiliUrl(view, String(targetUrl).trim(), target ?? 0, { autoPause: false })"), '用户点播时若视图失配应自动重导航目标视频');
     assert.ok(mainSrc.includes("ipcMain.handle('study:bili-meta'") && mainSrc.includes('MAX_META_BYTES') && preloadSrc.includes("biliMeta: (url) => ipcRenderer.invoke('study:bili-meta', url)"), '应暴露带域名与响应体上限校验的 study:bili-meta 封面元数据接口');

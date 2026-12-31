@@ -3493,7 +3493,19 @@ html, body {
 #comment, #commentapp, .video-toolbar-container, .video-info-container,
 .left-container-under-player, .ad-report, .pop-live-small-mode,
 .bpx-player-auxiliary-area, .bpx-player-mini-warp, .fixed-sidenav-storage,
-.bili-mini-mask, .login-tip, .bpx-player-toast-wrap { display: none !important; }
+.login-tip, .bpx-player-toast-wrap { display: none !important; }
+.bili-mini-mask { display: none !important; }
+html.kirakira-show-bili-login .bili-mini-mask {
+  display: flex !important;
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147483647 !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: rgba(0, 0, 0, 0.72) !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+}
 #bilibili-player, .bpx-player-container {
   position: fixed !important; inset: 0 !important;
   width: 100vw !important; height: 100vh !important;
@@ -3510,7 +3522,6 @@ html, body {
   width: 100% !important; height: 100% !important;
   min-width: 0 !important; min-height: 0 !important;
   max-width: none !important; max-height: none !important;
-  z-index: 10 !important;
   background: transparent !important;
   visibility: visible !important; opacity: 1 !important;
 }
@@ -3799,10 +3810,16 @@ function installStudyAutoPauseGuard(view, seekSec = 0) {
         window.__kirakiraInitialSeekDone = false;
         const guardMedia = (v) => {
           if (!v || !window.__kirakiraAutoPauseLock) return;
-          if (!window.__kirakiraInitialSeekDone && window.__kirakiraInitialSeekSec > 0 && Number.isFinite(v.readyState) && v.readyState >= 1) {
-            const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : window.__kirakiraInitialSeekSec;
-            try { v.currentTime = Math.max(0, Math.min(dur, window.__kirakiraInitialSeekSec)); } catch {}
-            window.__kirakiraInitialSeekDone = true;
+          const target = Math.max(0, Number(window.__kirakiraInitialSeekSec) || 0);
+          if (Number.isFinite(v.readyState) && v.readyState >= 1) {
+            if (!window.__kirakiraInitialSeekDone && target > 0) {
+              const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : target;
+              try { v.currentTime = Math.max(0, Math.min(dur, target)); } catch {}
+              window.__kirakiraInitialSeekDone = true;
+            } else if (target === 0 && Number.isFinite(v.currentTime) && v.currentTime > 0.4) {
+              try { v.currentTime = 0; } catch {}
+              window.__kirakiraInitialSeekDone = true;
+            }
           }
           try { if (!v.paused) v.pause(); } catch {}
         };
@@ -4003,6 +4020,12 @@ function ensureStudyBiliView() {
   });
   wc.on('did-finish-load', () => {
     refreshStudyViewCss();
+  });
+  wc.on('media-started-playing', () => {
+    if (studyBiliAutoPauseLock && studyBiliView === view && isWcAlive(wc)) {
+      try { if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(true); } catch {}
+      installStudyAutoPauseGuard(view, studyBiliInitialSeekSec);
+    }
   });
   wc.on('did-stop-loading', () => {
     if (studyBiliPendingRevision === studyBiliNavRevision && !wc.isLoading?.()) {
@@ -4851,14 +4874,23 @@ async function controlBiliPlayer(event, { seconds, delta, pause, rate, volume, m
         if (typeof v.paused === 'boolean') return !!v.paused;
         return !!document.querySelector('.bpx-player-container.bpx-state-paused');
       };
-      if (p === true) {
-        try { if (pApi && typeof pApi.pause === 'function') pApi.pause(); } catch {}
-        try { if (!v.paused) v.pause(); } catch {}
-      } else if (p === false) {
-        try {
-          window.__kirakiraAutoPauseLock = false;
-          window.__kirakiraCleanupAutoPauseGuard?.();
-        } catch {}
+      const findLoginMask = () => document.querySelector('.bili-mini-mask');
+      const hasLoginMask = () => {
+        const m = findLoginMask();
+        return !!(m && m.childElementCount > 0);
+      };
+      const tryCloseLoginMask = () => {
+        const m = findLoginMask();
+        if (!m) return false;
+        const closeBtn = m.querySelector('.bili-mini-close-icon, .mini-close-icon, .close-icon, button[aria-label*="关闭"], [class*="close"]');
+        if (closeBtn) {
+          try { closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); } catch {}
+          try { closeBtn.click?.(); } catch {}
+          return true;
+        }
+        return false;
+      };
+      const attemptStartPlay = async () => {
         let triedDirectPlay = false;
         if (pApi && typeof pApi.play === 'function') {
           try { await Promise.resolve(pApi.play()); } catch {}
@@ -4877,11 +4909,71 @@ async function controlBiliPlayer(event, { seconds, delta, pause, rate, volume, m
             const btn = document.querySelector('.bpx-player-ctrl-play, .bpx-player-state-play');
             if (btn) btn.click();
           } catch {}
-          await new Promise((resolve) => setTimeout(resolve, 90));
+        }
+      };
+      let loginBlocked = false;
+      let playBlocked = false;
+      if (p === true) {
+        try { if (pApi && typeof pApi.pause === 'function') pApi.pause(); } catch {}
+        try { if (!v.paused) v.pause(); } catch {}
+      } else if (p === false) {
+        try {
+          window.__kirakiraAutoPauseLock = false;
+          window.__kirakiraCleanupAutoPauseGuard?.();
+        } catch {}
+        if (hasLoginMask() && tryCloseLoginMask()) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+        await attemptStartPlay();
+        // 实测 B 站 video.js 会在 play() 返回 2-12ms 后因登录遮罩强行 pause()，这里等待 250ms 核验真实播放态
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (isCurrentlyPaused() && hasLoginMask()) {
+          if (tryCloseLoginMask()) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            await attemptStartPlay();
+            await new Promise((resolve) => setTimeout(resolve, 220));
+          }
+          if (isCurrentlyPaused() && hasLoginMask()) {
+            loginBlocked = true;
+            try { document.documentElement.classList.add('kirakira-show-bili-login'); } catch {}
+          }
+        }
+        if (isCurrentlyPaused() && !loginBlocked) {
+          playBlocked = true;
+        }
+        if (!isCurrentlyPaused()) {
+          try { document.documentElement.classList.remove('kirakira-show-bili-login'); } catch {}
         }
       }
       const nextCur = Number.isFinite(v.currentTime) ? v.currentTime : (seekTarget !== null ? Math.max(0, seekTarget) : curRaw);
       const nextDur = (Number.isFinite(v.duration) && v.duration > 0 ? v.duration : dur);
+      if (loginBlocked) {
+        return {
+          ok: false,
+          errorCode: 'BILI_LOGIN_REQUIRED',
+          loginRequired: true,
+          error: 'B 站弹出登录验证拦截了播放，已显示登录窗口；关闭或登录后再点播放',
+          currentTime: nextCur,
+          duration: nextDur,
+          paused: true,
+          playbackRate: Number.isFinite(v.playbackRate) ? v.playbackRate : 1,
+          volume: Number.isFinite(v.volume) ? Math.max(0, Math.min(1, v.volume)) : 1,
+          muted: !!v.muted,
+        };
+      }
+      if (playBlocked) {
+        return {
+          ok: false,
+          errorCode: 'BILI_PLAY_BLOCKED',
+          error: 'B 站播放器阻止了播放，请直接点击视频画面或刷新重试',
+          currentTime: nextCur,
+          duration: nextDur,
+          paused: true,
+          playbackRate: Number.isFinite(v.playbackRate) ? v.playbackRate : 1,
+          volume: Number.isFinite(v.volume) ? Math.max(0, Math.min(1, v.volume)) : 1,
+          muted: !!v.muted,
+        };
+      }
       return {
         ok: true,
         currentTime: nextCur,
@@ -4919,6 +5011,9 @@ function scheduleBiliInitialSeek(view, targetUrl, seekSec, revision) {
         if (s > 0 && !window.__kirakiraInitialSeekDone) {
           const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : s;
           v.currentTime = Math.max(0, Math.min(dur, s));
+          window.__kirakiraInitialSeekDone = true;
+        } else if (s === 0 && pauseAfterSeek && Number.isFinite(v.currentTime) && v.currentTime > 0.4) {
+          v.currentTime = 0;
           window.__kirakiraInitialSeekDone = true;
         }
         if (pauseAfterSeek) v.pause();
