@@ -3896,13 +3896,16 @@ const GitPanel = (() => {
       </div>`;
     box.querySelector('#sv-x').onclick = () => Modal.hide();
 
-    // 搁置区：文件复选框（默认全选；preselect 则只选该文件）
+    // 搁置区：文件复选框（默认全选；preselect 为字符串或数组时勾选指定文件）
     if (changed.length) {
+      const preSet = Array.isArray(preselect)
+        ? new Set(preselect.filter(Boolean))
+        : (preselect ? new Set([preselect]) : null);
       const filesEl = box.querySelector('#sv-files');
       for (const c of changed) {
         const row = document.createElement('label');
         row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 10px;font-size:12px;cursor:pointer';
-        const checked = preselect ? c.file === preselect : true;
+        const checked = preSet ? preSet.has(c.file) : true;
         row.innerHTML = `<input type="checkbox" data-file="${esc(c.file)}" ${checked ? 'checked' : ''}>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.file)}</span>
           <span style="color:var(--text-dim)">${esc(c.label || c.status)}</span>`;
@@ -5086,11 +5089,175 @@ const GitPanel = (() => {
     return !!p && !p.classList.contains('hidden');
   }
 
+  // ---------- 文件树右键 Git 操作聚合接口（纯同步读缓存，避免阻塞右键弹出） ----------
+  const normRepoAbs = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  function repoRelOf(repoRoot, absPath) {
+    const base = normRepoAbs(repoRoot);
+    const full = normRepoAbs(absPath);
+    if (!base || !full) return null;
+    if (full.toLowerCase() === base.toLowerCase()) return '';
+    const prefix = base.toLowerCase() + '/';
+    if (!full.toLowerCase().startsWith(prefix)) return null;
+    return full.slice(base.length + 1);
+  }
+  function inspectTreeTargets(targets) {
+    const isRepo = !!state?.isRepo;
+    const repoRoot = (state && state.root) || root || '';
+    const empty = { isRepo, repoRoot, canMutate: false, changedFiles: [], untrackedOnly: false, conflictFiles: [], relPaths: [], allIgnored: false };
+    if (!isRepo || !repoRoot || !Array.isArray(targets) || !targets.length) return empty;
+    const canMutate = statusComplete();
+    const changedList = Array.isArray(state?.changed) ? state.changed : [];
+    const trackedSet = Array.isArray(state?.tracked) ? new Set(state.tracked.map((p) => String(p).replace(/\\/g, '/'))) : null;
+    const changedByFile = new Map(changedList.map((c) => [String(c.file || '').replace(/\\/g, '/'), c]));
+    const changedFiles = [];
+    const changedSeen = new Set();
+    const conflictOut = [];
+    const conflictSeen = new Set();
+    const relPaths = [];
+    const relSeen = new Set();
+    const addChanged = (file) => {
+      if (!file || changedSeen.has(file) || ignoredAll.has(file)) return;
+      changedSeen.add(file);
+      changedFiles.push(file);
+    };
+    const addConflict = (file) => {
+      if (!file || conflictSeen.has(file)) return;
+      conflictSeen.add(file);
+      conflictOut.push(file);
+    };
+    const matchTarget = (rel, type, file) => {
+      if (rel === '') return true;
+      if (type === 'dir') return file === rel || file.startsWith(rel + '/');
+      return file === rel;
+    };
+    for (const t of targets) {
+      if (!t || !t.path) continue;
+      const rel = repoRelOf(repoRoot, t.path);
+      if (rel === null) continue;
+      const type = t.type === 'dir' ? 'dir' : 'file';
+      if (rel !== '' && !relSeen.has(rel)) {
+        relSeen.add(rel);
+        const ignored = ignoredAll.has(rel) || (type === 'dir' && ignoredAll.has(rel + '/'));
+        const ch = changedByFile.get(rel);
+        const untracked = !!(ch && (ch.status === 'added' || ch.xy === '??'));
+        const tracked = trackedSet
+          ? (type === 'dir' ? [...trackedSet].some((p) => p === rel || p.startsWith(rel + '/')) : trackedSet.has(rel))
+          : (type === 'file' && !untracked);
+        relPaths.push({ path: t.path, rel, type, ignored, tracked });
+      }
+      for (const c of changedList) {
+        const cf = String(c.file || '').replace(/\\/g, '/');
+        if (matchTarget(rel, type, cf)) addChanged(cf);
+      }
+      for (const cf of conflictFiles) {
+        if (!cf || !cf.file || cf.resolved) continue;
+        const normCf = String(cf.file).replace(/\\/g, '/');
+        if (matchTarget(rel, type, normCf)) addConflict(normCf);
+      }
+    }
+    const untrackedOnly = changedFiles.length > 0 && changedFiles.every((f) => {
+      const c = changedByFile.get(f);
+      return !!(c && (c.status === 'added' || c.xy === '??'));
+    });
+    const allIgnored = relPaths.length > 0 && relPaths.every((x) => x.ignored);
+    return { isRepo: true, repoRoot, canMutate, changedFiles, untrackedOnly, conflictFiles: conflictOut, relPaths, allIgnored };
+  }
+  function openCommitForFiles(files) {
+    if (!root) { MI.toast('请先打开一个文件夹', 'err'); return; }
+    if (!Array.isArray(files) || !files.length) { openCommit(); return; }
+    openCommit();
+    if (!state?.isRepo) return;
+    const validSet = new Set((state.changed || []).map((c) => String(c.file || '').replace(/\\/g, '/')).filter((f) => !ignoredAll.has(f)));
+    const picked = files.map((f) => String(f || '').replace(/\\/g, '/')).filter((f) => validSet.has(f));
+    if (picked.length) {
+      checked.clear();
+      for (const f of picked) checked.add(f);
+      render();
+    }
+    focusMessage();
+  }
+  function openDiffForFiles(files) {
+    if (!root || !Array.isArray(files) || !files.length) return;
+    const list = files.map((f) => String(f || '').replace(/\\/g, '/')).filter(Boolean);
+    if (!list.length) return;
+    if (list.length === 1) {
+      const c = (state?.changed || []).find((x) => String(x.file || '').replace(/\\/g, '/') === list[0]);
+      if (c) { showFileDiff(c); return; }
+    }
+    diffChecked(new Set(list));
+  }
+  async function rollbackFiles(files) {
+    if (!allowMutation()) return;
+    const operationRoot = root, epoch = rootGeneration;
+    const validFiles = (Array.isArray(files) ? files : []).map((f) => String(f || '').replace(/\\/g, '/')).filter((f) => f && !ignoredAll.has(f));
+    if (!validFiles.length) { MI.toast('没有可回滚的文件', 'err'); return; }
+    const untracked = validFiles.filter((f) => {
+      const c = state?.changed?.find((x) => String(x.file || '').replace(/\\/g, '/') === f);
+      return c && (c.status === 'added' || c.xy === '??');
+    });
+    const shown = validFiles.slice(0, 10).join('\n') + (validFiles.length > 10 ? `\n… 共 ${validFiles.length} 个` : '');
+    const tip = untracked.length ? `\n（其中 ${untracked.length} 个未版本控制文件将被删除）` : '';
+    const title = validFiles.length === 1 && untracked.length === 1 ? '删除未跟踪文件' : '回滚更改';
+    const yes = await Modal.confirm(title, `确定放弃以下 ${validFiles.length} 个文件的修改吗？此操作不可恢复。\n\n${shown}${tip}`);
+    if (!yes || root !== operationRoot || rootGeneration !== epoch || !allowMutation()) return;
+    const r = await window.myIDE.git.discardFiles(operationRoot, validFiles);
+    if (root !== operationRoot || rootGeneration !== epoch) return;
+    if (r?.failed?.length) MI.toast(`${r.ok} 个已回滚，${r.failed.length} 个失败：${r.failed[0].error}`, 'err');
+    refresh();
+  }
+  async function addPathsToGitignore(items) {
+    if (!allowMutation()) return;
+    const operationRoot = root, epoch = rootGeneration;
+    const list = (Array.isArray(items) ? items : []).filter((x) => x && x.rel);
+    if (!list.length) return;
+    let ok = 0, skipped = 0, trackedHit = 0;
+    const errs = [];
+    for (const item of list) {
+      const pattern = item.type === 'dir' ? item.rel.replace(/\/+$/, '') + '/' : item.rel;
+      if (item.tracked) trackedHit++;
+      const r = await gitSafe('addToGitignore', operationRoot, pattern);
+      if (root !== operationRoot || rootGeneration !== epoch) return;
+      if (r && r.ok) { if (r.skipped) skipped++; else ok++; }
+      else errs.push((r && r.error) || '未返回结果');
+    }
+    invalidateIgnored();
+    refresh();
+    if (errs.length) MI.toast(`添加到 .gitignore 失败：${errs[0]}`, 'err');
+    else if (trackedHit) MI.toast(`已写入 .gitignore（${trackedHit} 项已被跟踪，需在「管理忽略规则」中停止跟踪）`, 'ok');
+    else if (ok) MI.toast(`已添加 ${ok} 项到 .gitignore`, 'ok');
+    else if (skipped) MI.toast('已在 .gitignore 中', 'ok');
+  }
+  async function removePathsFromGitignore(items) {
+    if (!allowMutation()) return;
+    const operationRoot = root, epoch = rootGeneration;
+    const list = (Array.isArray(items) ? items : []).filter((x) => x && x.rel);
+    if (!list.length) return;
+    let ok = 0;
+    const errs = [];
+    for (const item of list) {
+      const candidates = item.type === 'dir' ? [item.rel.replace(/\/+$/, '') + '/', item.rel] : [item.rel];
+      let removed = false, lastErr = '';
+      for (const pattern of candidates) {
+        const r = await gitSafe('removeFromGitignore', operationRoot, pattern);
+        if (root !== operationRoot || rootGeneration !== epoch) return;
+        if (r && r.ok) { removed = true; break; }
+        lastErr = (r && r.error) || '未返回结果';
+      }
+      if (removed) ok++;
+      else errs.push(lastErr);
+    }
+    invalidateIgnored();
+    refresh();
+    if (errs.length) MI.toast(`从 .gitignore 移除失败：${errs[0]}`, 'err');
+    else if (ok) MI.toast(`已从 .gitignore 移除 ${ok} 项`, 'ok');
+  }
+
   return {
     refresh, openCommit, closeDialog, isOpen, syncVisible, openBranchDialog, openRemoteDialog, cancelDiff,
     buildDiffTable, makeHunkNav, renderDiffView, closeDiffView, esc, fmtDate, countAdd, countDel,
     doPull, doPush, updateAheadBehind,
     doCommit, focusMessage, setAllCollapsed, openCommitMoreMenu, openViewOptionsMenu, closeFloatMenu,
+    inspectTreeTargets, openCommitForFiles, openDiffForFiles, rollbackFiles, openShelveDialog, addPathsToGitignore, removePathsFromGitignore,
     get rootDir() { return root; },
     set rootDir(v) {
       const switched = v !== root;

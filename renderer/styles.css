@@ -8033,7 +8033,13 @@ body[data-app-space="browser"] #browser-panel #bw-htabs :is(button, .bw-htab, .b
   padding-left: 14px;
 }
 #ctx-submenu .ctx-item:hover { background: var(--accent); color: var(--on-accent); }
-#ctx-submenu .ctx-item:last-child { margin-top: 4px; border-top: 1px solid var(--border-pane); border-radius: 0 0 5px 5px; padding-top: 7px; }
+#ctx-submenu:not(.ctx-submenu-grouped) .ctx-item:last-child { margin-top: 4px; border-top: 1px solid var(--border-pane); border-radius: 0 0 5px 5px; padding-top: 7px; }
+#ctx-submenu.ctx-submenu-grouped { min-width: 176px; max-width: 280px; }
+#ctx-submenu.ctx-submenu-grouped .ctx-item.with-icon { padding: 6px 12px 6px 10px; gap: 9px; }
+#ctx-submenu.ctx-submenu-grouped .ctx-item.with-icon > .ctx-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+#ctx-submenu.ctx-submenu-grouped .ctx-item.danger { color: var(--danger, #e5534b); }
+#ctx-submenu.ctx-submenu-grouped .ctx-item.danger:hover { background: var(--danger, #e5534b); color: #fff; }
+#ctx-submenu.ctx-submenu-grouped .ctx-sep { height: 1px; margin: 4px 8px; background: var(--border-pane); }
 /* ---------- 新建组浮层（贴边小面板，不是居中模态框） ---------- */
 .bw-new-group-menu {
   position: fixed; z-index: 260; width: 232px; padding: 10px;
@@ -11484,6 +11490,7 @@ body[class*="style-"] #ai-send {
   overscroll-behavior: contain; scrollbar-gutter: stable both-edges;
 }
 #ai-msgs:focus { outline: none; }
+
 #ai-message-nav {
   position: absolute; z-index: 1; inset: 14px auto 14px 3px;
   display: flex; flex-direction: column; justify-content: safe center; width: 22px;

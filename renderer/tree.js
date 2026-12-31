@@ -1708,6 +1708,17 @@ const Tree = (() => {
     project: '<path d="M1.8 4h4l1.2 1.6h7.2v6.9a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"/><path d="M8 6.6v3.2M6.4 8.2 8 9.8l1.6-1.6"/>',
     history: '<circle cx="8" cy="8" r="5.6"/><path d="M8 5v3.2l2.2 1.3"/>',
     export: '<path d="M8 1.8v7.6M5.2 6.6 8 9.4l2.8-2.8"/><path d="M2.4 10.6v2.2a1 1 0 0 0 1 1h9.2a1 1 0 0 0 1-1v-2.2"/>',
+    git: '<circle cx="4.5" cy="3.8" r="1.5"/><circle cx="4.5" cy="12.2" r="1.5"/><circle cx="11.5" cy="6.6" r="1.5"/><path d="M4.5 5.3v5.4M11.5 8.1c0 2.2-2.2 2.9-7 2.9"/>',
+    commit: '<circle cx="8" cy="8" r="2.4"/><path d="M1.8 8h3.8M10.4 8h3.8"/>',
+    diff: '<path d="M5 3.4v4M3 5.4h4M9.4 5.4h3.6M9.4 10.6h3.6M3 10.6h4"/>',
+    conflict: '<path d="M8 2.2l6 10.8H2z"/><path d="M8 6.2v3.2M8 11.2v.2"/>',
+    shelve: '<rect x="2.2" y="3.2" width="11.6" height="3" rx=".8"/><path d="M3.4 6.2v6a1 1 0 0 0 1 1h7.2a1 1 0 0 0 1-1v-6M6.4 9.2h3.2"/>',
+    blame: '<circle cx="4.5" cy="4.2" r="1.5"/><circle cx="4.5" cy="11.8" r="1.5"/><circle cx="11.5" cy="7.2" r="1.5"/><path d="M4.5 5.7v4.6M6 11.5h2.2a3.3 3.3 0 0 0 3.3-2.8"/>',
+    pull: '<path d="M8 2.4v8.6M4.8 7.8 8 11l3.2-3.2M3 13.4h10"/>',
+    push: '<path d="M8 11.8V3.2M4.8 6.4 8 3.2l3.2 3.2M3 13.4h10"/>',
+    ignore: '<circle cx="8" cy="8" r="5.6"/><path d="M4.1 11.9l7.8-7.8"/>',
+    revert: '<path d="M4.2 6.2H2.2V4.2M2.6 6a5.4 5.4 0 1 1 1.4 6.2"/>',
+    caret: '<path d="M6 3.5l4.5 4.5L6 12.5"/>',
   };
   const ctxIcon = name => '<span class="ctx-item-ic">' + (CTX_ICONS[name]
     ? '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + CTX_ICONS[name] + '</svg>'
@@ -1774,9 +1785,43 @@ const Tree = (() => {
     const multi = selectedPaths.size > 1;
     // 多选时作用对象是整组，单选时就是右键那一项。
     // （右键已保证：右键项不在选中集里 → 先重置为单选，见 rowEl 的 contextmenu）
+    // 监听用 AbortController 统一管理：resetCtxMenu/hideCtxMenu 通过 __ctxCleanup 一次性卸载
+    const ac = new AbortController();
+    let subCloseTimer = null;
+    let openSubTrigger = null;
+    const clearSubTimer = () => {
+      if (subCloseTimer) { clearTimeout(subCloseTimer); subCloseTimer = null; }
+    };
+    const closeSubmenu = () => {
+      clearSubTimer();
+      const sub = document.getElementById('ctx-submenu');
+      if (sub) {
+        sub.classList.add('hidden');
+        sub.classList.remove('ctx-submenu-grouped');
+      }
+      if (openSubTrigger) {
+        openSubTrigger.classList.remove('open');
+        openSubTrigger.setAttribute('aria-expanded', 'false');
+        openSubTrigger = null;
+      }
+    };
+    const ensureSubmenu = () => {
+      let sub = document.getElementById('ctx-submenu');
+      if (!sub) {
+        sub = document.createElement('div');
+        sub.id = 'ctx-submenu';
+        sub.className = 'ctx-submenu hidden';
+        sub.setAttribute('role', 'menu');
+        document.body.appendChild(sub);
+      }
+      return sub;
+    };
+    const scheduleSubClose = () => {
+      clearSubTimer();
+      subCloseTimer = setTimeout(() => { subCloseTimer = null; closeSubmenu(); }, 160);
+    };
     const targets = multi ? selectedItems() : [item];
     const n = targets.length;
-    const files = targets.filter((t) => t.type === 'file');
     const mk = (label, fn, danger, icon) => {
       const d = document.createElement('div');
       // 复用全局 .ctx-item.with-icon + .ctx-item-ic 规范（styles.css 已定义），
@@ -1795,7 +1840,94 @@ const Tree = (() => {
       };
       // 防止文本选区拖拽或失焦打断点击：按下即记下待触发项，松开时由 mouseup 兜底或原生 click 触发
       d.addEventListener('mousedown', (e) => { if (e.button !== 0) return; e.preventDefault(); pressedRun = invoke; });
+      d.addEventListener('mouseenter', () => closeSubmenu());
       d.onclick = (e) => invoke(e);
+      menu.appendChild(d);
+    };
+    const mkSubmenu = (label, icon, buildItems) => {
+      const d = document.createElement('div');
+      d.className = 'ctx-item with-icon has-submenu';
+      d.setAttribute('role', 'menuitem');
+      d.setAttribute('aria-haspopup', 'menu');
+      d.setAttribute('aria-expanded', 'false');
+      d.tabIndex = -1;
+      d.innerHTML = ctxIcon(icon) + '<span class="ctx-label"></span><span class="ctx-sub-caret"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + CTX_ICONS.caret + '</svg></span>';
+      d.querySelector('.ctx-label').textContent = label;
+      const openHere = (focusFirst = false) => {
+        clearSubTimer();
+        const sub = ensureSubmenu();
+        sub.replaceChildren();
+        sub.classList.add('ctx-submenu-grouped');
+        let subSepOpen = false;
+        const subSep = () => {
+          if (!subSepOpen) return;
+          const sepEl = document.createElement('div');
+          sepEl.className = 'ctx-sep';
+          sub.appendChild(sepEl);
+          subSepOpen = false;
+        };
+        const subItem = (itLabel, itFn, itDanger, itIcon) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ctx-item with-icon' + (itDanger ? ' danger' : '');
+          btn.setAttribute('role', 'menuitem');
+          btn.innerHTML = ctxIcon(itIcon) + '<span class="ctx-label"></span>';
+          btn.querySelector('.ctx-label').textContent = itLabel;
+          const runSub = (e) => {
+            e?.stopPropagation?.();
+            if (activated) return;
+            activated = true;
+            pressedRun = null;
+            hideCtxMenu();
+            itFn();
+          };
+          btn.addEventListener('mousedown', (e) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); });
+          btn.onclick = runSub;
+          sub.appendChild(btn);
+          subSepOpen = true;
+        };
+        buildItems({ item: subItem, sep: subSep });
+        if (!sub.children.length) return;
+        // 清理可能落在末尾的多余分隔线
+        while (sub.lastElementChild?.classList?.contains('ctx-sep')) sub.lastElementChild.remove();
+        openSubTrigger = d;
+        d.classList.add('open');
+        d.setAttribute('aria-expanded', 'true');
+        sub.classList.remove('hidden');
+        const r = d.getBoundingClientRect();
+        const sw = sub.offsetWidth || 180;
+        const sh = sub.offsetHeight || 160;
+        const vwNow = window.innerWidth || 1200;
+        const vhNow = window.innerHeight || 800;
+        let left = r.right - 1;
+        if (left + sw > vwNow - 8) left = Math.max(8, r.left - sw + 1);
+        let top = r.top - 4;
+        if (top + sh > vhNow - 8) top = Math.max(8, vhNow - sh - 8);
+        sub.style.left = left + 'px';
+        sub.style.top = top + 'px';
+        sub.onmouseenter = () => clearSubTimer();
+        sub.onmouseleave = () => scheduleSubClose();
+        sub.onkeydown = (e) => {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeSubmenu();
+            d.focus();
+          }
+        };
+        if (focusFirst) sub.querySelector('button.ctx-item')?.focus();
+      };
+      d.addEventListener('mouseenter', () => openHere(false));
+      d.addEventListener('mouseleave', () => scheduleSubClose());
+      d.addEventListener('mousedown', (e) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); });
+      d.addEventListener('click', (e) => { e.stopPropagation(); openHere(false); });
+      d.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          openHere(true);
+        }
+      });
       menu.appendChild(d);
     };
     // 分组（2026-10-28 用户要求）：原来 15 项平铺成一长条，扫读要一行行找。
@@ -1896,9 +2028,76 @@ const Tree = (() => {
       if (dirs.length > open.length) MI.toast('已打开 ' + open.length + ' 个终端，其余 ' + (dirs.length - open.length) + ' 个未打开', 'err');
     }, false, 'terminal');
     if (item.type === 'dir' && !multi) mk('作为项目打开', () => { if (window.App) App.openProject(item.path); }, false, 'project');
-    // Git 文件历史（PyCharm 式：日志窗口过滤到该文件；多选时过滤到整组文件）
-    if (files.length && window.GitLog && GitLog.showFileHistory) {
-      mk('显示历史' + cnt, () => GitLog.showFileHistory(files.length === 1 ? files[0].path : files.map((f) => f.path)), false, 'history');
+    // Git 操作子菜单（PyCharm 式：统一收拢提交/差异/冲突/搁置/历史/Blame/拉取/推送/忽略/回滚）
+    const hasRemote = targets.some((t) => /^remote:\/\//i.test(t.path));
+    if (!hasRemote && gitIsRepo !== false && (window.GitPanel || window.GitLog)) {
+      const gitInfo = window.GitPanel?.inspectTreeTargets?.(targets) || {
+        isRepo: gitIsRepo === true,
+        canMutate: false,
+        changedFiles: [],
+        untrackedOnly: false,
+        conflictFiles: [],
+        relPaths: [],
+        allIgnored: false,
+      };
+      const showGitMenu = gitInfo.isRepo !== false || (window.GitLog?.showFileHistory && !hasRemote);
+      if (showGitMenu) {
+        mkSubmenu('Git', 'git', ({ item: subItem, sep: subSep }) => {
+          const chCount = gitInfo.changedFiles.length;
+          const chCnt = chCount > 1 ? '（' + chCount + ' 项）' : '';
+          // 组 1：提交与差异
+          if (window.GitPanel) {
+            if (chCount > 0) {
+              const commitLabel = multi ? '提交所选' + chCnt + '…' : (item.type === 'dir' ? '提交此目录…' : '提交此文件…');
+              subItem(commitLabel, () => GitPanel.openCommitForFiles(gitInfo.changedFiles), false, 'commit');
+              subItem('查看差异' + chCnt, () => GitPanel.openDiffForFiles(gitInfo.changedFiles), false, 'diff');
+            }
+            if (gitInfo.conflictFiles.length > 0 && GitPanel.openConflictDialog) {
+              subItem('解决冲突…', () => GitPanel.openConflictDialog(gitInfo.conflictFiles[0]), false, 'conflict');
+            }
+            if (chCount > 0 && GitPanel.openShelveDialog) {
+              subItem('搁置更改…', () => GitPanel.openShelveDialog(gitInfo.changedFiles), false, 'shelve');
+            }
+          }
+          // 组 2：历史与追溯
+          subSep();
+          if (window.GitLog?.showFileHistory) {
+            subItem('显示历史' + cnt, () => GitLog.showFileHistory(targets.length === 1 ? targets[0].path : targets.map((t) => t.path)), false, 'history');
+          }
+          if (!multi && item.type === 'file' && !gitInfo.untrackedOnly && window.Viewer?.toggleBlame && window.Viewer?.openFile) {
+            subItem('Blame 注解', async () => {
+              const opened = await Viewer.openFile(item.path);
+              if (opened?.ok === false || opened?.stale) return;
+              const activePath = Viewer.activeTab?.path;
+              if (activePath && norm(activePath) === norm(item.path)) Viewer.toggleBlame();
+            }, false, 'blame');
+          }
+          // 组 3：仓库同步
+          if (window.GitPanel) {
+            subSep();
+            if (GitPanel.doPull) subItem('拉取', () => GitPanel.doPull(), false, 'pull');
+            if (GitPanel.doPush) subItem('推送…', () => GitPanel.doPush(), false, 'push');
+          }
+          // 组 4：忽略规则
+          if (window.GitPanel) {
+            subSep();
+            if (gitInfo.relPaths.length > 0) {
+              if (gitInfo.allIgnored && GitPanel.removePathsFromGitignore) {
+                subItem('从 .gitignore 移除' + cnt, () => GitPanel.removePathsFromGitignore(gitInfo.relPaths), false, 'ignore');
+              } else if (GitPanel.addPathsToGitignore) {
+                subItem('添加到 .gitignore' + cnt, () => GitPanel.addPathsToGitignore(gitInfo.relPaths), false, 'ignore');
+              }
+            }
+            if (GitPanel.openIgnoreDialog) subItem('管理忽略规则…', () => GitPanel.openIgnoreDialog(), false, 'ignore');
+          }
+          // 组 5：危险操作
+          if (window.GitPanel && chCount > 0 && gitInfo.canMutate !== false && GitPanel.rollbackFiles) {
+            subSep();
+            const rbLabel = (gitInfo.untrackedOnly ? '删除未跟踪文件' : '回滚更改') + chCnt;
+            subItem(rbLabel, () => GitPanel.rollbackFiles(gitInfo.changedFiles), true, gitInfo.untrackedOnly ? 'trash' : 'revert');
+          }
+        });
+      }
     }
     // 导出为 HTML：文件树右键是最自然的入口（用户就是在这里找的，之前只加在
     // 标签页右键上，等于给了个他看不见的地方）。
@@ -1939,8 +2138,6 @@ const Tree = (() => {
     const vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
     menu.style.left = Math.max(8, Math.min(x, vw - mw - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(y, vh - mh - 8)) + 'px';
-    // 监听用 AbortController 统一管理：resetCtxMenu/hideCtxMenu 通过 __ctxCleanup 一次性卸载
-    const ac = new AbortController();
     menu.addEventListener('mouseup', (e) => {
       if (e.button !== 0 || !pressedRun || activated) return;
       const hitItem = e.target?.closest?.('.ctx-item');
@@ -1949,7 +2146,13 @@ const Tree = (() => {
     }, { signal: ac.signal });
     window.addEventListener('mouseup', () => { pressedRun = null; }, { signal: ac.signal });
     window.addEventListener('blur', () => { pressedRun = null; }, { signal: ac.signal });
-    menu.__ctxCleanup = () => { pressedRun = null; ac.abort(); };
+    menu.__ctxCleanup = () => {
+      pressedRun = null;
+      closeSubmenu();
+      const sub = document.getElementById('ctx-submenu');
+      if (sub) { sub.onmouseenter = null; sub.onmouseleave = null; sub.onkeydown = null; }
+      ac.abort();
+    };
   }
 
   // ---------- 应用内隐藏 ----------
@@ -2009,9 +2212,16 @@ const Tree = (() => {
     const cleanup = menu.__ctxCleanup;
     if (typeof cleanup === 'function') { menu.__ctxCleanup = null; try { cleanup(); } catch {} }
     menu.classList.add('hidden');
-    document.getElementById('ctx-submenu')?.classList.add('hidden');
+    const sub = document.getElementById('ctx-submenu');
+    if (sub) {
+      sub.classList.add('hidden');
+      sub.classList.remove('ctx-submenu-grouped');
+    }
   }
-  document.addEventListener('click', (e) => { if (!menu.contains(e.target)) hideCtxMenu(); });
+  document.addEventListener('click', (e) => {
+    const sub = document.getElementById('ctx-submenu');
+    if (!menu.contains(e.target) && !(sub && sub.contains(e.target))) hideCtxMenu();
+  });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) hideCtxMenu(); });
 
   async function renameItem(item, suppliedName) {

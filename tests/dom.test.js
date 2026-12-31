@@ -2626,9 +2626,15 @@ function assert_(cond, msg) { if (!cond) throw new Error(msg || 'assertion faile
     const hideEntry = $allIn($(dom, '#ctx-menu'), '.ctx-item').find((x) => x.textContent.includes('隐藏（仅本应用）'));
     assert_(hideEntry, '多选时菜单有「隐藏（仅本应用）」, got ' + JSON.stringify(labels));
     assert_(hideEntry.textContent.includes('2 项'), '隐藏项标出 2 项, got ' + hideEntry.textContent);
-    // ② 显示历史：两个都是文件 → 出现且带项数
-    const histItem = $allIn($(dom, '#ctx-menu'), '.ctx-item').find((x) => x.textContent.includes('显示历史'));
-    assert_(histItem && histItem.textContent.includes('2 项'), '多选文件有「显示历史（2 项）」, got ' + JSON.stringify(labels));
+    // ② 显示历史：收拢在「Git」子菜单内，展开后含「显示历史（2 项）」
+    const gitTrigger = $allIn($(dom, '#ctx-menu'), '.ctx-item.has-submenu').find((x) => x.textContent.includes('Git'));
+    assert_(gitTrigger, '多选文件右键菜单有「Git」子菜单入口, got ' + JSON.stringify(labels));
+    gitTrigger.dispatchEvent(new dom.window.MouseEvent('mouseenter', { bubbles: true }));
+    await tick();
+    const subItems = $allIn($(dom, '#ctx-submenu'), '.ctx-item');
+    const histItem = subItems.find((x) => x.textContent.includes('显示历史'));
+    assert_(histItem && histItem.textContent.includes('2 项'), 'Git 子菜单内多选文件有「显示历史（2 项）」, got ' + JSON.stringify(subItems.map((x) => x.textContent)));
+    dom.window.document.getElementById('ctx-submenu')?.classList.add('hidden');
     // ③ 资源管理器 / 命令行：多选也在
     assert_(labels.some((t) => t.includes('在资源管理器中显示')), '多选时有「在资源管理器中显示」');
     assert_(labels.some((t) => t.includes('在命令行中打开')), '多选时有「在命令行中打开」');
@@ -10138,6 +10144,87 @@ assert_(panel, 'CM6 搜索面板出现');
       assert_(winMaxBtn.getAttribute('aria-label') === '还原窗口', '全屏态 #win-max 仍保持还原窗口态');
       calls._onWinStateChanged?.({ maximized: false, fullscreen: false });
       assert_(winMaxBtn.getAttribute('aria-label') === '最大化' && !winMaxBtn.querySelector('path'), '还原后 #win-max 切回单框最大化图标');
+    } finally {
+      f.window.close();
+    }
+  });
+
+  await okAsync('文件树右键 Git 子菜单：单文件/目录/多选聚合、非仓库/远程隐藏与精准提交勾选', async () => {
+    const f = makeDom();
+    try {
+      await loadApp(f);
+      await g(f, 'App.setRoot(' + JSON.stringify(P) + ')');
+      await tick(); await tick();
+      const origStatus = f.window.myIDE.git.status;
+      f.window.myIDE.git.status = async () => ({
+        isRepo: true,
+        root: P,
+        branch: 'main',
+        completeness: 'complete',
+        tracked: ['README.md', 'notes.txt', 'src/index.js'],
+        changed: [
+          { file: 'notes.txt', status: 'modified', xy: ' M' },
+          { file: 'src/index.js', status: 'modified', xy: ' M' },
+        ],
+      });
+      await f.window.GitPanel.refresh({ force: true });
+      await tick();
+
+      const openGitSub = (targetItem) => {
+        f.window.Tree.__testCtx(20, 20, targetItem);
+        const trigger = $$(f, '#ctx-menu .ctx-item.has-submenu').find((x) => x.textContent.trim() === 'Git');
+        if (!trigger) return { trigger: null, sub: null, labels: [] };
+        trigger.dispatchEvent(new f.window.MouseEvent('mouseenter', { bubbles: true }));
+        const sub = $(f, '#ctx-submenu');
+        const labels = sub ? $allIn(sub, '.ctx-item').map((x) => x.textContent.trim()) : [];
+        return { trigger, sub, labels };
+      };
+
+      // ① 远程路径与非 Git 仓库不显示 Git 子菜单
+      const remoteRes = openGitSub({ path: 'remote://srv/notes.txt', name: 'notes.txt', type: 'file' });
+      assert_(!remoteRes.trigger, '远程路径不显示 Git 子菜单');
+
+      // ② 有变更单文件 → 含完整分组且无多余分隔线
+      const single = openGitSub({ path: P + '/notes.txt', name: 'notes.txt', type: 'file' });
+      assert_(single.trigger && single.sub && !single.sub.classList.contains('hidden'), '有变更文件显示并展开 Git 子菜单');
+      assert_(single.sub.classList.contains('ctx-submenu-grouped'), 'Git 子菜单使用 ctx-submenu-grouped 样式隔离');
+      for (const expected of ['提交此文件…', '查看差异', '搁置更改…', '显示历史', 'Blame 注解', '拉取', '推送…', '添加到 .gitignore', '管理忽略规则…', '回滚更改']) {
+        assert_(single.labels.includes(expected), `单文件 Git 子菜单缺少「${expected}」, got ${JSON.stringify(single.labels)}`);
+      }
+      const seps = $allIn(single.sub, '.ctx-sep');
+      assert_(seps.length > 0 && !single.sub.firstElementChild.classList.contains('ctx-sep') && !single.sub.lastElementChild.classList.contains('ctx-sep'), '子菜单分隔线无首尾线');
+
+      // 点击「提交此文件…」→ 打开提交面板并精准勾选 notes.txt
+      const commitBtn = $allIn(single.sub, '.ctx-item').find((x) => x.textContent.trim() === '提交此文件…');
+      commitBtn.click();
+      await tick();
+      assert_(!single.sub.classList.contains('ctx-submenu-grouped') && single.sub.classList.contains('hidden'), '点击后关闭子菜单并清理 grouped 类');
+      const checkedBoxes = $$(f, '#cd-files input[type="checkbox"]:checked').map((el) => el.dataset.file);
+      if (checkedBoxes.length) {
+        assert_(checkedBoxes.length === 1 && checkedBoxes[0] === 'notes.txt', '提交此文件仅勾选目标文件, got ' + JSON.stringify(checkedBoxes));
+      }
+
+      // ③ 目录右键 → 自动汇总目录下变更文件
+      const dirRes = openGitSub({ path: P + '/src', name: 'src', type: 'dir' });
+      assert_(dirRes.labels.includes('提交此目录…'), '目录右键含「提交此目录…」, got ' + JSON.stringify(dirRes.labels));
+      assert_(dirRes.labels.includes('查看差异'), '目录右键含「查看差异」');
+      assert_(dirRes.labels.includes('显示历史'), '目录右键含「显示历史」');
+      assert_(!dirRes.labels.includes('Blame 注解'), '目录右键不显示「Blame 注解」');
+
+      // ④ inspectTreeTargets 聚合校验：非变更文件 / 目录递归
+      const cleanInfo = f.window.GitPanel.inspectTreeTargets([{ path: P + '/README.md', type: 'file' }]);
+      assert_(cleanInfo.changedFiles.length === 0 && cleanInfo.relPaths.length === 1 && cleanInfo.relPaths[0].rel === 'README.md', '无变更文件 inspectTreeTargets 正确');
+      const dirInfo = f.window.GitPanel.inspectTreeTargets([{ path: P + '/src', type: 'dir' }]);
+      assert_(dirInfo.changedFiles.length === 1 && dirInfo.changedFiles[0] === 'src/index.js', '目录递归汇总 src/index.js');
+
+      // ⑤ 非 Git 仓库不显示 Git 入口
+      f.window.myIDE.git.status = async () => ({ isRepo: false, root: P, completeness: 'not-repo', changed: [], tracked: [] });
+      await f.window.GitPanel.refresh({ force: true });
+      await tick();
+      const nonRepoRes = openGitSub({ path: P + '/notes.txt', name: 'notes.txt', type: 'file' });
+      assert_(!nonRepoRes.trigger, '非 Git 仓库不显示 Git 子菜单');
+
+      f.window.myIDE.git.status = origStatus;
     } finally {
       f.window.close();
     }
