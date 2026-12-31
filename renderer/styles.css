@@ -195,34 +195,35 @@ body[data-app-space="study"] #chrome-hot-top,
 body[data-app-space="browser"] #chrome-hot-top {
   display: none !important;
 }
-/* 非开发空间（阅读 / 学习 / 浏览器）整窗即画布：四周一律零缝隙。
+/* 浏览器空间整窗即画布：四周一律零缝隙。
+   学习空间与阅读空间和开发空间保持一致，沿用三栏浮岛布局（--seam 暗槽 + 圆角描边）。
    ⚠ 实测：只要 #main 身上还留着 padding（基础值 `2px var(--seam) 4px 0`、
    非开发空间的 `--seam` 补顶，或 chrome-autohide-top/left 再补一道），
    浮岛暗槽就会沿窗口上/左/右漏出 4–6px 底板缝，浏览器标签栏与右上角窗口三键
    也跟着整体内缩一圈，截图里就是「内容外面套了一圈厚边框」。
    这里必须用 !important：body.chrome-autohide-top #main 与本条同权重(0,2,1)
    且书写在后面，普通声明压不住它。 */
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #main {
+body[data-app-space="browser"] #main {
   padding: 0 !important;
 }
-/* 同批外壳一并拍平：直接撑满窗口的 #content / #browser-panel / #bookshelf-main /
-   #study-panel 不再带外圈圆角与描边，浮岛内缩边框在这些空间下全部作废，
+/* 同批外壳一并拍平：直接撑满窗口的 #content / #browser-panel
+   不再带外圈圆角与描边，浮岛内缩边框在浏览器空间下全部作废，
    左右两栏（#sidebar / #ai-panel）也回到 0 缝隙 —— 内侧岛的 margin 同样是
    暗槽泄漏源（#ai-panel 基础 `margin-left: var(--seam)` 与布局预设里的
    `margin-right: var(--seam)` 会让右边缘留一条底板缝）。 */
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) :is(#content, #browser-panel, #bookshelf-main, #study-panel, #sidebar, #ai-panel) {
+body[data-app-space="browser"] :is(#content, #browser-panel, #sidebar, #ai-panel) {
   border-radius: 0 !important;
   box-shadow: none !important;
   margin: 0 !important;
 }
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) :is(#content, #browser-panel, #bookshelf-main, #study-panel) {
+body[data-app-space="browser"] :is(#content, #browser-panel) {
   border: 0 !important;
 }
 /* 顶栏 / 左侧工具条自动收起时，基础样式会往 #main 上补 --seam 的 padding（L469-470）。
-   那道缝原本是给浮出式 chrome 让位，但在非开发空间里顶栏已被 display:none 关掉，
+   那道缝原本是给浮出式 chrome 让位，但在浏览器空间里顶栏已被 display:none 关掉，
    补出来的只是一圈露底的暗槽。这里显式再钉一次，避免依赖上一条的书写顺序。 */
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]).chrome-autohide-top #main,
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]).chrome-autohide-left #main {
+body[data-app-space="browser"].chrome-autohide-top #main,
+body[data-app-space="browser"].chrome-autohide-left #main {
   padding-top: 0 !important;
   padding-left: 0 !important;
 }
@@ -9207,47 +9208,45 @@ body[data-workbench-layout="study-right"] #ai-resize { left: auto; right: calc(-
 body[data-workbench-layout="study-right"] #content { order: 2; }
 body[data-workbench-layout="study-right"] #sidebar-resizer { order: 3; }
 body[data-workbench-layout="study-right"] #sidebar { order: 4; }
-/* 非开发空间（阅读 / 学习 / 浏览器）贴边平铺无暗槽，改用 1px 细分割线划分三栏与头部/状态栏，
-   避免 #content 与 #ai-panel 在同底色主题（如 antigravity / 浅色）下完全融合成一片。 */
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #ai-panel {
+/* 浏览器空间贴边平铺无暗槽，改用 1px 细分割线划分三栏与头部/状态栏，
+   避免 #content 与 #ai-panel 在同底色主题（如 antigravity / 浅色）下完全融合成一片。
+   学习空间与阅读空间沿用开发空间浮岛暗槽与胶囊拖拽把手，不在此列。 */
+body[data-app-space="browser"] #ai-panel {
   border-left: 1px solid var(--ui-line);
   border-right: 0;
 }
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"])[data-workbench-layout="ai-center"] #ai-panel,
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"])[data-workbench-layout="study-right"] #ai-panel {
+body[data-app-space="browser"][data-workbench-layout="ai-center"] #ai-panel,
+body[data-app-space="browser"][data-workbench-layout="study-right"] #ai-panel {
   border-left: 0;
   border-right: 1px solid var(--ui-line);
 }
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]).editor-collapsed #ai-panel {
+body[data-app-space="browser"].editor-collapsed #ai-panel {
   border-left: 0;
   border-right: 0;
 }
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #ai-resize {
+body[data-app-space="browser"] #ai-resize {
   left: -4px;
   right: auto;
   width: 8px;
 }
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"])[data-workbench-layout="ai-center"] #ai-resize,
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"])[data-workbench-layout="study-right"] #ai-resize {
+body[data-app-space="browser"][data-workbench-layout="ai-center"] #ai-resize,
+body[data-app-space="browser"][data-workbench-layout="study-right"] #ai-resize {
   left: auto;
   right: -4px;
   width: 8px;
 }
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #sidebar-resizer {
+body[data-app-space="browser"] #sidebar-resizer {
   width: 1px;
   background: var(--ui-line);
 }
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #sidebar-resizer:hover,
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #sidebar-resizer.dragging {
+body[data-app-space="browser"] #sidebar-resizer:hover,
+body[data-app-space="browser"] #sidebar-resizer.dragging {
   background: var(--ui-line);
 }
-body:is([data-app-space="bookshelf"], [data-app-space="study"]) #tabbar {
+body[data-app-space="browser"] .ai-panel-header {
   border-bottom-color: var(--border-pane);
 }
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) .ai-panel-header {
-  border-bottom-color: var(--border-pane);
-}
-body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #statusbar {
+body[data-app-space="browser"] #statusbar {
   border-top: 1px solid var(--border-pane);
 }
 .ai-head {

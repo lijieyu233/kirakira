@@ -865,11 +865,9 @@ body:is(.style-tactical, .style-arcana, .style-phantom).motion-reduced *::before
    红线：正文（.cm-editor / #viewer / #ai-msgs）零纹理零倾斜，本节不打正文主意。
    ========================================================================== */
 
-/* 5.0 非开发空间一律贴边：#main 的 seam 内边距只服务于开发空间的悬浮岛美学，
-     在外壳自带完整边线的空间里再留 seam 就会变成用户抱怨的"四周空隙"。 */
-body:is(.style-tactical, .style-arcana, .style-phantom)[data-app-space="browser"] #main,
-body:is(.style-tactical, .style-arcana, .style-phantom)[data-app-space="bookshelf"] #main,
-body:is(.style-tactical, .style-arcana, .style-phantom)[data-app-space="study"] #main {
+/* 5.0 浏览器空间一律贴边：#main 的 seam 内边距只服务于开发/学习/阅读空间的悬浮岛美学，
+     在外壳自带完整边线的浏览器空间里再留 seam 就会变成用户抱怨的"四周空隙"。 */
+body:is(.style-tactical, .style-arcana, .style-phantom)[data-app-space="browser"] #main {
   padding: 0;
 }
 

@@ -1950,7 +1950,7 @@ body.theme-light-family .study-note-modal {
   height: 28px;
   min-height: 28px;
   padding: 0 6px 0 10px;
-  background: var(--bg-title);
+  background: color-mix(in srgb, var(--bg) 72%, var(--bg-panel));
   border-bottom: 1px solid var(--border-pane);
   display: flex;
   align-items: center;
@@ -2032,20 +2032,20 @@ body.theme-light-family .study-note-modal {
 
 #study-center-stage > .study-player-bar {
   padding: 4px 10px 6px;
-  background: var(--bg-title);
+  background: var(--bg-panel);
   border-top: 1px solid var(--border-pane);
   flex-shrink: 0;
 }
 
 #study-center-stage > .study-action-strip {
   padding: 4px 10px 6px;
-  background: var(--bg-title);
+  background: var(--bg-panel);
   flex-shrink: 0;
 }
 
 #study-center-stage > .study-quick-note {
   padding: 0 10px 6px;
-  background: var(--bg-title);
+  background: var(--bg-panel);
   flex-shrink: 0;
 }
 

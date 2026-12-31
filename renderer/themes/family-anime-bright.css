@@ -93,13 +93,9 @@ body:is(.style-sora, .style-y2k, .style-washi) :is(.tree-row, .space-sw-item, .c
 }
 
 /* --------------------------------------------------------------------------
-   0.2 外壳：非开发空间一律贴边（#main 零 padding），任何皮肤都不得制造四周空隙
+   0.2 外壳：浏览器空间一律零 padding，学习与阅读空间沿用浮岛布局
    -------------------------------------------------------------------------- */
-body:is(.style-sora, .style-y2k, .style-washi):is(
-  [data-app-space="bookshelf"],
-  [data-app-space="study"],
-  [data-app-space="browser"]
-) #main {
+body:is(.style-sora, .style-y2k, .style-washi)[data-app-space="browser"] #main {
   padding: 0;
 }
 
@@ -301,12 +297,12 @@ body.style-sora.style-level-l3 :is(#sidebar, #ai-panel, #content) {
     transparent 46%
   );
 }
-body.style-sora:is(:not([data-app-space]), [data-app-space="dev"]) #content {
+body.style-sora:is(:not([data-app-space]), [data-app-space="dev"], [data-app-space="study"], [data-app-space="bookshelf"]) #content {
   border-radius: var(--st-radius-lg);
   box-shadow: var(--st-shadow-card);
 }
-body.style-sora:is(:not([data-app-space]), [data-app-space="dev"]) #sidebar,
-body.style-sora:is(:not([data-app-space]), [data-app-space="dev"]) #ai-panel {
+body.style-sora:is(:not([data-app-space]), [data-app-space="dev"], [data-app-space="study"], [data-app-space="bookshelf"]) #sidebar,
+body.style-sora:is(:not([data-app-space]), [data-app-space="dev"], [data-app-space="study"], [data-app-space="bookshelf"]) #ai-panel {
   border-radius: var(--st-radius-lg);
 }
 body.style-sora .tab.active {
@@ -793,7 +789,7 @@ body.style-y2k.style-level-l3 :is(#sidebar, #ai-panel, #content) {
     transparent 42%
   );
 }
-body.style-y2k:is(:not([data-app-space]), [data-app-space="dev"]) #content {
+body.style-y2k:is(:not([data-app-space]), [data-app-space="dev"], [data-app-space="study"], [data-app-space="bookshelf"]) #content {
   border-radius: var(--st-radius-lg);
   box-shadow: var(--st-shadow-card);
 }

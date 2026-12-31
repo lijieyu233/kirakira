@@ -1,7 +1,7 @@
-// tests/theme-space-flush.test.js —— 非开发空间（浏览器 / 阅读 / 学习）整窗贴边的静态契约。
+// tests/theme-space-flush.test.js —— 浏览器空间整窗贴边与开发 / 学习 / 阅读空间浮岛布局的静态契约。
 //
-// 背景：开发空间是「浮岛」布局，#main 上留 4–6px 的 --seam 暗槽、外壳带圆角和描边，
-// 这是刻意设计。但浏览器 / 阅读 / 学习三个空间是整窗即画布，同样的外壳就成了
+// 背景：开发、学习与阅读空间均是「浮岛」布局，#main 上留 4–6px 的 --seam 暗槽、外壳带圆角和描边，
+// 这是刻意设计。仅浏览器空间是整窗即画布，同样的外壳会变成
 // 四周露出的底板缝（截图里表现为内容外面套一圈厚边框）。
 //
 // 这里只做纯文本断言：读 CSS 源码、按选择器切块、校验声明、校验花括号配平。
@@ -14,14 +14,19 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-const SPACES = ['browser', 'bookshelf', 'study'];
+const SPACES = ['browser'];
 const STYLES = 'renderer/styles.css';
 const THEMES = [
   'renderer/themes/family-geometric.css',
   'renderer/themes/family-artistic.css',
   'renderer/themes/family-scifi.css',
 ];
-const ALL_CSS = [STYLES, 'renderer/reader-plus.css', ...THEMES];
+const ALL_THEMES = [
+  ...THEMES,
+  'renderer/themes/family-anime-bright.css',
+  'renderer/themes/family-anime-edge.css',
+];
+const ALL_CSS = [STYLES, 'renderer/reader-plus.css', ...ALL_THEMES];
 
 let passed = 0;
 function test(name, fn) {
@@ -114,7 +119,7 @@ test('1. styles.css 非开发空间 #main padding 归零且带 !important', () =
     '非开发空间的 #main 不应再用 --seam 补 padding：' + seamLeaks.map((b) => b.selector).join(' | ')
   );
 
-  // 三个空间必须都被覆盖到（browser / bookshelf / study），不能漏掉任何一个。
+  // 贴边空间（仅 browser）必须被覆盖到。
   for (const space of SPACES) {
     const hit = zeroRules.some((b) => targetsSpace(b.selector, space));
     assert(hit, `非开发空间 ${space} 缺少 #main { padding: 0 !important } 覆盖`);
@@ -234,16 +239,27 @@ for (const rel of THEMES) {
 // ---------------------------------------------------------------------------
 // 4. 开发空间不受影响
 // ---------------------------------------------------------------------------
-test('8. 三个主题族不为 data-app-space="dev" 写贴边归零规则', () => {
-  for (const rel of THEMES) {
+test('8. 所有主题族与基础样式不为 dev / study / bookshelf 空间写 #main 贴边归零规则', () => {
+  for (const rel of [STYLES, ...ALL_THEMES]) {
     const name = path.basename(rel);
     const blocks = ruleBlocks(read(rel));
-    const devFlush = blocks.filter((b) => {
-      if (!targetsSpace(b.selector, 'dev')) return false;
-      if (!b.selector.includes('#main')) return false;
-      return /^0\s*!important$/.test(decl(b.body, 'padding') || '');
-    });
-    assert.equal(devFlush.length, 0, `${name} 不应给开发空间写 #main 归零规则（会破坏浮岛布局）`);
+    for (const islandSpace of ['dev', 'study', 'bookshelf']) {
+      const flush = blocks.filter((b) => {
+        if (!targetsSpace(b.selector, islandSpace)) return false;
+        if (!b.selector.includes('#main')) return false;
+        const pad = decl(b.body, 'padding');
+        return /^0(?:\s*!important)?$/.test(pad || '');
+      });
+      assert.equal(flush.length, 0, `${name} 不应给 ${islandSpace} 空间写 #main 归零规则（会破坏浮岛布局）`);
+    }
+  }
+  const rpBlocks = ruleBlocks(read('renderer/reader-plus.css'));
+  for (const islandSpace of ['study', 'bookshelf']) {
+    const mainRule = rpBlocks.find((b) =>
+      b.selector === `body[data-app-space="${islandSpace}"] #main` && decl(b.body, 'padding')
+    );
+    assert(mainRule, `reader-plus.css 应定义 ${islandSpace} 空间 #main 的四周浮岛内边距`);
+    assert(/var\(--seam/.test(decl(mainRule.body, 'padding')), `${islandSpace} 空间 #main 应使用 --seam 形成浮岛缝隙`);
   }
 });
 
