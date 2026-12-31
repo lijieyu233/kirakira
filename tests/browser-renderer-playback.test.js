@@ -391,17 +391,25 @@ function extractFunctionSource(src, name) {
     assert.ok(guardBody.includes("!ev.ctrlKey && !ev.altKey && !ev.metaKey && (ev.key === ' ' || ev.key === 'Enter')"), 'keydown 解锁必须仅限无修饰键的 Space/Enter');
     assert.ok(guardBody.includes('window.__kirakiraCleanupAutoPauseGuard'), '解锁时应清理轮询与 MutationObserver');
 
-    // 3) releaseStudyAutoPauseLock 应一并调用 cleanup
+    // 3) releaseStudyAutoPauseLock 应一并调用 cleanup 并递增 studyBiliLockEpoch
     const releaseBody = extractFunctionSource(mainSrc, 'releaseStudyAutoPauseLock');
     assert.ok(releaseBody.includes('__kirakiraCleanupAutoPauseGuard'), 'releaseStudyAutoPauseLock 应调用 cleanup');
+    assert.ok(releaseBody.includes('studyBiliLockEpoch++'), 'releaseStudyAutoPauseLock 应递增 studyBiliLockEpoch');
 
-    // 4) study:bili-dock-mount 透传 opts 且 paused !== false 时重武装防自动播放锁
+    // 3b) 主进程 ensureStudyBiliView 的 before-input-event 解锁条件需过滤修饰键与连发（对齐渲染侧 unlockOnKey）
+    const ensureStudyBody = extractFunctionSource(mainSrc, 'ensureStudyBiliView');
+    const beforeInputIdx = ensureStudyBody.indexOf("wc.on('before-input-event'");
+    assert.ok(beforeInputIdx > 0, '应定位到 ensureStudyBiliView before-input-event');
+    const beforeInputSlice = ensureStudyBody.slice(beforeInputIdx, beforeInputIdx + 400);
+    assert.ok(beforeInputSlice.includes('!input.isAutoRepeat && !input.control && !input.alt && !input.meta'), 'before-input-event 解锁应过滤修饰键与 isAutoRepeat');
+
+    // 4) study:bili-dock-mount 透传 opts 且 paused !== false 时重武装防自动播放锁（await 期间被解锁则不回锁）
     assert.ok(preloadSrc.includes("biliDockMount: (rect, targetUrl, seekSec, opts) => ipcRenderer.invoke('study:bili-dock-mount', rect, targetUrl, seekSec, opts)"), 'preload 应透传 biliDockMount 的 opts');
     assert.ok(studySrc.includes('{ paused: state.paused !== false }'), 'study.js biliDockMount 应传入 paused 意图');
     const mountStart = mainSrc.indexOf("ipcMain.handle('study:bili-dock-mount'");
     const mountEnd = mainSrc.indexOf("ipcMain.handle('study:bili-dock-bounds'", mountStart);
     const mountBody = mainSrc.slice(mountStart, mountEnd);
-    assert.ok(mountBody.includes('shouldRearmAutoPause') && mountBody.includes('installStudyAutoPauseGuard(view, studyBiliInitialSeekSec)'), 'bili-dock-mount 复用已加载视图且 paused!==false 时应重武装防自动播放锁');
+    assert.ok(mountBody.includes('shouldRearmAutoPause && studyBiliLockEpoch === lockEpochAtStart') && mountBody.includes('installStudyAutoPauseGuard(view, studyBiliInitialSeekSec)'), 'bili-dock-mount 复用已加载视图且未被期间解锁打断时应重武装防自动播放锁');
 
     // 5) healCodec 不得无条件传 autoPause: false
     const refreshStart = mainSrc.indexOf("ipcMain.handle('study:bili-dock-refresh'");

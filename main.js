@@ -3470,6 +3470,7 @@ let studyBiliPendingUrl = '';
 let studyBiliNavRevision = 0;
 let studyBiliDockMounted = false;
 let studyBiliAutoPauseLock = false;
+let studyBiliLockEpoch = 0;
 let studyBiliInitialSeekSec = 0;
 let studyBiliMutedByHide = false;
 let studyMiniDockSeq = 0;
@@ -3856,6 +3857,7 @@ function installStudyAutoPauseGuard(view, seekSec = 0) {
 }
 function releaseStudyAutoPauseLock(view) {
   if (!view || view !== studyBiliView) return;
+  studyBiliLockEpoch++;
   studyBiliAutoPauseLock = false;
   studyBiliInitialSeekSec = 0;
   studyBiliMutedByHide = false;
@@ -3887,7 +3889,7 @@ function ensureStudyBiliView() {
   wc.setWindowOpenHandler?.(() => ({ action: 'deny' }));
   wc.on('before-input-event', (ev, input) => {
     if (!isWcAlive(wc)) return;
-    if (studyBiliAutoPauseLock && (input.type === 'mouseDown' || (input.type === 'keyDown' && [' ', 'enter'].includes((input.key || '').toLowerCase())))) {
+    if (studyBiliAutoPauseLock && (input.type === 'mouseDown' || (input.type === 'keyDown' && !input.isAutoRepeat && !input.control && !input.alt && !input.meta && [' ', 'enter'].includes((input.key || '').toLowerCase())))) {
       releaseStudyAutoPauseLock(view);
     }
     const isInPopout = studyPopout.isHostingView(view);
@@ -4141,6 +4143,7 @@ ipcMain.handle('study:bili-dock-mount', async (event, rect, targetUrl, seekSec =
     shouldRearmAutoPause = true;
   }
   const seq = ++studyMiniDockSeq;
+  const lockEpochAtStart = studyBiliLockEpoch;
   const cv = mainWindow.contentView;
   try {
     if (typeof view.webContents.setBackgroundThrottling === 'function') view.webContents.setBackgroundThrottling(false);
@@ -4184,12 +4187,12 @@ ipcMain.handle('study:bili-dock-mount', async (event, rect, targetUrl, seekSec =
     }
     return blockedNow ? { ok: false, blockedBySpace: true } : { ok: false, stale: true };
   }
-  if (shouldRearmAutoPause) {
+  if (shouldRearmAutoPause && studyBiliLockEpoch === lockEpochAtStart) {
     studyBiliAutoPauseLock = true;
     studyBiliInitialSeekSec = Math.max(0, Number(seekSec) || 0);
     try { if (typeof view.webContents.setAudioMuted === 'function') view.webContents.setAudioMuted(true); } catch {}
     installStudyAutoPauseGuard(view, studyBiliInitialSeekSec);
-  } else {
+  } else if (!shouldRearmAutoPause) {
     unmuteStudyViewIfHiddenMuted(view);
   }
   wakeStudyMiniView(view);
