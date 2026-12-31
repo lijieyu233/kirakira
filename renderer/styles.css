@@ -9194,6 +9194,49 @@ body[data-workbench-layout="study-right"] #ai-resize { left: auto; right: calc(-
 body[data-workbench-layout="study-right"] #content { order: 2; }
 body[data-workbench-layout="study-right"] #sidebar-resizer { order: 3; }
 body[data-workbench-layout="study-right"] #sidebar { order: 4; }
+/* 非开发空间（阅读 / 学习 / 浏览器）贴边平铺无暗槽，改用 1px 细分割线划分三栏与头部/状态栏，
+   避免 #content 与 #ai-panel 在同底色主题（如 antigravity / 浅色）下完全融合成一片。 */
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #ai-panel {
+  border-left: 1px solid var(--ui-line);
+  border-right: 0;
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"])[data-workbench-layout="ai-center"] #ai-panel,
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"])[data-workbench-layout="study-right"] #ai-panel {
+  border-left: 0;
+  border-right: 1px solid var(--ui-line);
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]).editor-collapsed #ai-panel {
+  border-left: 0;
+  border-right: 0;
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #ai-resize {
+  left: -4px;
+  right: auto;
+  width: 8px;
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"])[data-workbench-layout="ai-center"] #ai-resize,
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"])[data-workbench-layout="study-right"] #ai-resize {
+  left: auto;
+  right: -4px;
+  width: 8px;
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #sidebar-resizer {
+  width: 1px;
+  background: var(--ui-line);
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #sidebar-resizer:hover,
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #sidebar-resizer.dragging {
+  background: var(--ui-line);
+}
+body:is([data-app-space="bookshelf"], [data-app-space="study"]) #tabbar {
+  border-bottom-color: var(--border-pane);
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) .ai-panel-header {
+  border-bottom-color: var(--border-pane);
+}
+body:is([data-app-space="browser"], [data-app-space="bookshelf"], [data-app-space="study"]) #statusbar {
+  border-top: 1px solid var(--border-pane);
+}
 .ai-head {
   flex-shrink: 0; display: flex; align-items: center;
   height: var(--head-h); box-sizing: border-box;

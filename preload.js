@@ -60,7 +60,7 @@ contextBridge.exposeInMainWorld('myIDE', {
     transcribeTest: (config) => ipcRenderer.invoke('study:transcribe-test', config),
     onTranscribeProgress: (cb) => { const fn = (_e, info) => cb(info); ipcRenderer.on('study:transcribe-progress', fn); return () => ipcRenderer.removeListener('study:transcribe-progress', fn); },
     biliCapture: (targetUrl) => ipcRenderer.invoke('study:bili-capture', targetUrl),
-    biliDockMount: (rect, targetUrl, seekSec) => ipcRenderer.invoke('study:bili-dock-mount', rect, targetUrl, seekSec),
+    biliDockMount: (rect, targetUrl, seekSec, opts) => ipcRenderer.invoke('study:bili-dock-mount', rect, targetUrl, seekSec, opts),
     biliDockBounds: (rect) => ipcRenderer.invoke('study:bili-dock-bounds', rect),
     biliDockRefresh: (opts) => ipcRenderer.invoke('study:bili-dock-refresh', opts),
     biliDockHide: () => ipcRenderer.invoke('study:bili-dock-hide'),

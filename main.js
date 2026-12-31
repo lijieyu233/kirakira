@@ -3758,6 +3758,17 @@ function installStudyAutoPauseGuard(view, seekSec = 0) {
   try {
     const p = wc.executeJavaScript(`((sec) => {
       try {
+        const cleanup = () => {
+          if (window.__kirakiraAutoPauseTimer) {
+            clearInterval(window.__kirakiraAutoPauseTimer);
+            window.__kirakiraAutoPauseTimer = null;
+          }
+          if (window.__kirakiraAutoPauseMo) {
+            try { window.__kirakiraAutoPauseMo.disconnect(); } catch {}
+            window.__kirakiraAutoPauseMo = null;
+          }
+        };
+        window.__kirakiraCleanupAutoPauseGuard = cleanup;
         window.__kirakiraAutoPauseLock = true;
         window.__kirakiraInitialSeekSec = sec;
         window.__kirakiraInitialSeekDone = false;
@@ -3770,28 +3781,74 @@ function installStudyAutoPauseGuard(view, seekSec = 0) {
           }
           try { if (!v.paused) v.pause(); } catch {}
         };
+        const patchCustomMedia = (el) => {
+          if (!el || el.__kkOrigPlay || typeof el.play !== 'function') return;
+          el.__kkOrigPlay = el.play;
+          el.play = function kkGuardedCustomPlay() {
+            if (window.__kirakiraAutoPauseLock) {
+              guardMedia(this);
+              return Promise.resolve();
+            }
+            return el.__kkOrigPlay.apply(this, arguments);
+          };
+        };
+        const sweepMedia = () => {
+          if (!window.__kirakiraAutoPauseLock) {
+            cleanup();
+            return;
+          }
+          document.querySelectorAll('video, audio, bwp-video').forEach((el) => {
+            if (el.tagName === 'BWP-VIDEO') patchCustomMedia(el);
+            guardMedia(el);
+          });
+        };
+        if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype && typeof HTMLMediaElement.prototype.play === 'function' && !window.__kirakiraOrigMediaPlay) {
+          window.__kirakiraOrigMediaPlay = HTMLMediaElement.prototype.play;
+          HTMLMediaElement.prototype.play = function kkGuardedPlay() {
+            if (window.__kirakiraAutoPauseLock) {
+              guardMedia(this);
+              return Promise.resolve();
+            }
+            return window.__kirakiraOrigMediaPlay.apply(this, arguments);
+          };
+        }
         if (!window.__kirakiraAutoPauseBound) {
           window.__kirakiraAutoPauseBound = true;
           const onPlayAttempt = (ev) => {
             if (!window.__kirakiraAutoPauseLock) return;
             const t = ev?.target;
             if (t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO' || t.tagName === 'BWP-VIDEO')) {
+              if (t.tagName === 'BWP-VIDEO') patchCustomMedia(t);
               guardMedia(t);
             } else {
-              document.querySelectorAll('video, audio, bwp-video').forEach(guardMedia);
+              sweepMedia();
             }
           };
-          const unlockOnGesture = (ev) => {
+          const unlockOnPointer = (ev) => {
             if (ev && ev.isTrusted === true) {
               window.__kirakiraAutoPauseLock = false;
+              cleanup();
             }
           };
-          document.addEventListener('play', onPlayAttempt, true);
-          document.addEventListener('playing', onPlayAttempt, true);
-          document.addEventListener('pointerdown', unlockOnGesture, true);
-          document.addEventListener('keydown', unlockOnGesture, true);
+          const unlockOnKey = (ev) => {
+            if (ev && ev.isTrusted === true && !ev.ctrlKey && !ev.altKey && !ev.metaKey && (ev.key === ' ' || ev.key === 'Enter')) {
+              window.__kirakiraAutoPauseLock = false;
+              cleanup();
+            }
+          };
+          for (const evtName of ['play', 'playing', 'loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'timeupdate']) {
+            document.addEventListener(evtName, onPlayAttempt, true);
+          }
+          document.addEventListener('pointerdown', unlockOnPointer, true);
+          document.addEventListener('keydown', unlockOnKey, true);
         }
-        document.querySelectorAll('video, audio, bwp-video').forEach(guardMedia);
+        cleanup();
+        if (typeof MutationObserver === 'function' && document.documentElement) {
+          window.__kirakiraAutoPauseMo = new MutationObserver(() => sweepMedia());
+          window.__kirakiraAutoPauseMo.observe(document.documentElement, { childList: true, subtree: true });
+        }
+        window.__kirakiraAutoPauseTimer = setInterval(sweepMedia, 250);
+        sweepMedia();
       } catch {}
     })(${JSON.stringify(targetSec)})`, false);
     if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -3806,7 +3863,7 @@ function releaseStudyAutoPauseLock(view) {
   if (!isWcAlive(wc)) return;
   try { if (typeof wc.setAudioMuted === 'function') wc.setAudioMuted(false); } catch {}
   try {
-    const p = wc.executeJavaScript('try{window.__kirakiraAutoPauseLock=false;}catch{}', false);
+    const p = wc.executeJavaScript('try{window.__kirakiraAutoPauseLock=false;window.__kirakiraCleanupAutoPauseGuard?.();}catch{}', false);
     if (p && typeof p.catch === 'function') p.catch(() => {});
   } catch {}
 }
@@ -4059,7 +4116,7 @@ function loadStudyBiliUrl(view, targetUrl, seekSec = 0, { autoPause = true } = {
     if (studyBiliPendingUrl === targetUrl) studyBiliPendingUrl = '';
   });
 }
-ipcMain.handle('study:bili-dock-mount', async (event, rect, targetUrl, seekSec = 0) => {
+ipcMain.handle('study:bili-dock-mount', async (event, rect, targetUrl, seekSec = 0, opts = {}) => {
   if (!isMainWinAlive() || event.sender !== mainWindow.webContents) return { ok: false, error: '窗口不可用' };
   if (activeAppSpace === 'bookshelf' || activeAppSpace === 'browser') {
     releaseStudyMiniDock({ mute: true });
@@ -4070,13 +4127,18 @@ ipcMain.handle('study:bili-dock-mount', async (event, rect, targetUrl, seekSec =
   }
   const cleanTarget = typeof targetUrl === 'string' ? targetUrl.trim() : '';
   let view = getAliveStudyBiliView();
+  let shouldRearmAutoPause = false;
   if (cleanTarget && isSafeBiliNavUrl(cleanTarget)) {
     view = ensureStudyBiliView();
     if (!isStudyViewMatchingUrl(view, cleanTarget)) {
       loadStudyBiliUrl(view, cleanTarget, Number(seekSec) || 0, { autoPause: true });
+    } else if (opts?.paused !== false) {
+      shouldRearmAutoPause = true;
     }
   } else if (!view || (!isBiliWebContents(view.webContents) && !isSafeBiliNavUrl(studyBiliPendingUrl))) {
     return { ok: false, errorCode: 'BILI_NOT_OPEN', error: '学习台尚未打开 B 站视频' };
+  } else if (opts?.paused !== false) {
+    shouldRearmAutoPause = true;
   }
   const seq = ++studyMiniDockSeq;
   const cv = mainWindow.contentView;
@@ -4122,7 +4184,14 @@ ipcMain.handle('study:bili-dock-mount', async (event, rect, targetUrl, seekSec =
     }
     return blockedNow ? { ok: false, blockedBySpace: true } : { ok: false, stale: true };
   }
-  unmuteStudyViewIfHiddenMuted(view);
+  if (shouldRearmAutoPause) {
+    studyBiliAutoPauseLock = true;
+    studyBiliInitialSeekSec = Math.max(0, Number(seekSec) || 0);
+    try { if (typeof view.webContents.setAudioMuted === 'function') view.webContents.setAudioMuted(true); } catch {}
+    installStudyAutoPauseGuard(view, studyBiliInitialSeekSec);
+  } else {
+    unmuteStudyViewIfHiddenMuted(view);
+  }
   wakeStudyMiniView(view);
   scheduleStudyMiniWakeCheck(view, seq);
   return { ok: true, url: view.webContents.getURL() || studyBiliPendingUrl, title: view.webContents.getTitle() || '' };
@@ -4161,7 +4230,7 @@ ipcMain.handle('study:bili-dock-refresh', async (event, opts) => {
     const url = targetView.webContents.getURL() || studyBiliPendingUrl || '';
     applyBiliCodecPreference(targetView.webContents, { force: true });
     if (isSafeBiliNavUrl(url)) {
-      loadStudyBiliUrl(targetView, url, resumeSec, { autoPause: false });
+      loadStudyBiliUrl(targetView, url, resumeSec, { autoPause: !(opts.resumePlaying === true && !studyBiliAutoPauseLock) });
       return { ok: true, healed: true };
     }
   }
@@ -4820,6 +4889,7 @@ ipcMain.handle('study:bili-state', async (event, targetUrl, opts) => {
     return { ok: false, errorCode: 'BILI_NOT_OPEN', error: fromBrowser ? '内置浏览器当前未打开 B 站视频页' : '学习台当前未打开 B 站视频' };
   }
   try {
+    // 轮询状态绝不能传 userGesture=true：否则每 1.5s 都会注入 Sticky User Activation，彻底击穿 autoplay-policy
     const info = await wc.executeJavaScript(`(() => {
       const v = document.querySelector(${JSON.stringify(BILI_MEDIA_SELECTOR)});
       const c = document.querySelector('.bpx-player-video-wrap canvas, bwp-video canvas');
@@ -4846,7 +4916,7 @@ ipcMain.handle('study:bili-state', async (event, targetUrl, opts) => {
         readyState,
         codecHint,
       };
-    })()`, true);
+    })()`, false);
     return { ok: true, url: wc.getURL(), title: wc.getTitle() || '', ...info };
   } catch (e) {
     return { ok: false, error: '读取 B 站播放状态失败：' + (e?.message || e) };

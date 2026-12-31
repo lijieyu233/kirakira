@@ -247,4 +247,45 @@ test('8. 三个主题族不为 data-app-space="dev" 写贴边归零规则', () =
   }
 });
 
+// ---------------------------------------------------------------------------
+// 5. 非开发空间贴边模式下仍保留清晰的 1px 栏间与结构分割线
+// ---------------------------------------------------------------------------
+test('9. styles.css 非开发空间具备 1px 栏间分割线与居中拖拽热区', () => {
+  const blocks = ruleBlocks(read(STYLES));
+  const nonDevBlocks = blocks.filter((b) => SPACES.every((s) => targetsSpace(b.selector, s)));
+
+  const aiPanelRule = nonDevBlocks.find((b) =>
+    b.selector.endsWith('#ai-panel') && !b.selector.includes('data-workbench-layout') && !b.selector.includes('editor-collapsed')
+  );
+  assert(aiPanelRule, '非开发空间应有 #ai-panel 内侧分割线规则');
+  assert.equal(decl(aiPanelRule.body, 'border-left'), '1px solid var(--ui-line)');
+
+  const aiCenterRule = nonDevBlocks.find((b) =>
+    b.selector.includes('data-workbench-layout="ai-center"') && b.selector.includes('#ai-panel')
+  );
+  assert(aiCenterRule, '非开发空间 ai-center/study-right 布局应切换 #ai-panel 至右侧分割线');
+  assert.equal(decl(aiCenterRule.body, 'border-right'), '1px solid var(--ui-line)');
+
+  const collapsedRule = nonDevBlocks.find((b) =>
+    b.selector.includes('.editor-collapsed') && b.selector.includes('#ai-panel')
+  );
+  assert(collapsedRule, '非开发空间 editor-collapsed 时应去掉 #ai-panel 多余边框');
+  assert.equal(decl(collapsedRule.body, 'border-left'), '0');
+  assert.equal(decl(collapsedRule.body, 'border-right'), '0');
+
+  const resizerRule = nonDevBlocks.find((b) =>
+    b.selector.endsWith('#sidebar-resizer') && !b.selector.includes(':hover')
+  );
+  assert(resizerRule, '非开发空间应将 #sidebar-resizer 收窄为 1px 细线');
+  assert.equal(decl(resizerRule.body, 'width'), '1px');
+  assert.equal(decl(resizerRule.body, 'background'), 'var(--ui-line)');
+
+  const aiResizeRule = nonDevBlocks.find((b) =>
+    b.selector.endsWith('#ai-resize') && !b.selector.includes('data-workbench-layout')
+  );
+  assert(aiResizeRule, '非开发空间应将 #ai-resize 居中骑跨在 1px 分割线上');
+  assert.equal(decl(aiResizeRule.body, 'left'), '-4px');
+  assert.equal(decl(aiResizeRule.body, 'width'), '8px');
+});
+
 console.log(`\n${passed} 项全部通过`);

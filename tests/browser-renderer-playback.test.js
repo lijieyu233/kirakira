@@ -370,6 +370,47 @@ function extractFunctionSource(src, name) {
       '切标签作用域路径不得顺带暂停媒体');
   });
 
+  await test('B6. study:bili-state 轮询禁传 userGesture=true，自动暂停守卫与重挂/编码自愈契约完整', async () => {
+    const mainSrc = read('main.js');
+    const preloadSrc = read('preload.js');
+    const studySrc = read('renderer/study.js');
+
+    // 1) study:bili-state 轮询必须传 userGesture=false，避免反复注入 Sticky User Activation
+    const biliStateStart = mainSrc.indexOf("ipcMain.handle('study:bili-state'");
+    const biliStateEnd = mainSrc.indexOf("ipcMain.handle('study:bili-seek'", biliStateStart);
+    assert.ok(biliStateStart > 0 && biliStateEnd > biliStateStart, '应定位到 study:bili-state 处理器');
+    const biliStateBody = mainSrc.slice(biliStateStart, biliStateEnd);
+    assert.ok(biliStateBody.includes('})()`, false);'), 'study:bili-state executeJavaScript 必须传 userGesture=false');
+    assert.ok(!biliStateBody.includes('})()`, true);'), 'study:bili-state 不得再传 userGesture=true');
+
+    // 2) installStudyAutoPauseGuard 需劫持 HTMLMediaElement.prototype.play + bwp-video，且 keydown 仅限 Space/Enter 无修饰键解锁
+    const guardBody = extractFunctionSource(mainSrc, 'installStudyAutoPauseGuard');
+    assert.ok(guardBody.includes('HTMLMediaElement.prototype.play'), '应劫持 HTMLMediaElement.prototype.play');
+    assert.ok(guardBody.includes('patchCustomMedia') && guardBody.includes('BWP-VIDEO'), '应拦截自定义 bwp-video.play()');
+    assert.ok(guardBody.includes("['play', 'playing', 'loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'timeupdate']"), '应覆盖全媒体生命周期事件');
+    assert.ok(guardBody.includes("!ev.ctrlKey && !ev.altKey && !ev.metaKey && (ev.key === ' ' || ev.key === 'Enter')"), 'keydown 解锁必须仅限无修饰键的 Space/Enter');
+    assert.ok(guardBody.includes('window.__kirakiraCleanupAutoPauseGuard'), '解锁时应清理轮询与 MutationObserver');
+
+    // 3) releaseStudyAutoPauseLock 应一并调用 cleanup
+    const releaseBody = extractFunctionSource(mainSrc, 'releaseStudyAutoPauseLock');
+    assert.ok(releaseBody.includes('__kirakiraCleanupAutoPauseGuard'), 'releaseStudyAutoPauseLock 应调用 cleanup');
+
+    // 4) study:bili-dock-mount 透传 opts 且 paused !== false 时重武装防自动播放锁
+    assert.ok(preloadSrc.includes("biliDockMount: (rect, targetUrl, seekSec, opts) => ipcRenderer.invoke('study:bili-dock-mount', rect, targetUrl, seekSec, opts)"), 'preload 应透传 biliDockMount 的 opts');
+    assert.ok(studySrc.includes('{ paused: state.paused !== false }'), 'study.js biliDockMount 应传入 paused 意图');
+    const mountStart = mainSrc.indexOf("ipcMain.handle('study:bili-dock-mount'");
+    const mountEnd = mainSrc.indexOf("ipcMain.handle('study:bili-dock-bounds'", mountStart);
+    const mountBody = mainSrc.slice(mountStart, mountEnd);
+    assert.ok(mountBody.includes('shouldRearmAutoPause') && mountBody.includes('installStudyAutoPauseGuard(view, studyBiliInitialSeekSec)'), 'bili-dock-mount 复用已加载视图且 paused!==false 时应重武装防自动播放锁');
+
+    // 5) healCodec 不得无条件传 autoPause: false
+    const refreshStart = mainSrc.indexOf("ipcMain.handle('study:bili-dock-refresh'");
+    const refreshEnd = mainSrc.indexOf("ipcMain.handle('study:bili-dock-hide'", refreshStart);
+    const refreshBody = mainSrc.slice(refreshStart, refreshEnd);
+    assert.ok(!refreshBody.includes('{ autoPause: false }'), 'healCodec 不得无条件关闭 autoPause');
+    assert.ok(refreshBody.includes('autoPause: !(opts.resumePlaying === true && !studyBiliAutoPauseLock)'), 'healCodec 应尊重 resumePlaying 与 autoPauseLock');
+  });
+
   console.log(`\n${passed} passed / 0 failed`);
 })().catch((e) => {
   console.error(e && e.stack || e);

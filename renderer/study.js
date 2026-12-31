@@ -2796,7 +2796,7 @@ const StudyPanel = (() => {
       const rectKey = `${prefix}${targetKey}|${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
       if (!biliDockMounted || targetKey !== lastDockTargetKey) {
         const mountSeq = ++biliDockMountSeq;
-        const res = await window.myIDE?.study?.biliDockMount?.(rect, state.biliUrl || undefined, state.currentTime || 0);
+        const res = await window.myIDE?.study?.biliDockMount?.(rect, state.biliUrl || undefined, state.currentTime || 0, { paused: state.paused !== false });
         // 异步挂载返回后再次核对空间与可见条件，防止期间切到阅读/浏览器空间留下孤立视图
         if (mountSeq !== biliDockMountSeq || !shouldMountMiniDock() || !isStudyHostSpaceAllowed()) {
           if (res?.ok || biliDockMounted) {
@@ -5722,7 +5722,11 @@ const StudyPanel = (() => {
           biliCodecHealedKeys.add(vKey);
           biliBlackAudioSince = Date.now();
           setStatus(res.codecHint || '检测到视频黑屏有声，正在切换 AVC 编码并重绘画面…');
-          void window.myIDE?.study?.biliDockRefresh?.({ healCodec: true, currentTime: state.currentTime || 0 }).catch(() => {});
+          void window.myIDE?.study?.biliDockRefresh?.({
+            healCodec: true,
+            currentTime: state.currentTime || 0,
+            resumePlaying: !state.paused && biliConnState === 'linked',
+          }).catch(() => {});
         } else if (res.codecHint) {
           setStatus(res.codecHint);
         }
