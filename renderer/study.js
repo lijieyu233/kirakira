@@ -475,7 +475,7 @@ const StudyPanel = (() => {
   function biliVideoKey(rawUrl) {
     try {
       const u = new URL(normalizeBiliInput(rawUrl));
-      const m = /^\/(?:video|bangumi\/play)\/(BV[0-9A-Za-z]{8,14}|ep\d+|ss\d+)(?:\/|$)/i.exec(u.pathname);
+      const m = /^\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?(?:video|bangumi\/play)\/(BV[0-9A-Za-z]{8,14}|ep\d+|ss\d+)(?:\/|$)/i.exec(u.pathname);
       if (!m) return '';
       if (/^BV/i.test(m[1])) {
         const p = Number(u.searchParams.get('p') || 1);

@@ -417,6 +417,22 @@ function extractFunctionSource(src, name) {
     const refreshBody = mainSrc.slice(refreshStart, refreshEnd);
     assert.ok(!refreshBody.includes('{ autoPause: false }'), 'healCodec 不得无条件关闭 autoPause');
     assert.ok(refreshBody.includes('autoPause: !(opts.resumePlaying === true && !studyBiliAutoPauseLock)'), 'healCodec 应尊重 resumePlaying 与 autoPauseLock');
+
+    // 6) biliVideoKeyMain / isBiliVideoWebContents / study.js biliVideoKey 兼容地区前缀（/zh-Hans/video/BV...），且 scheduleBiliInitialSeek 复用/清理 did-stop-loading 监听
+    assert.ok(mainSrc.includes('BILI_VIDEO_PATH_RE') && mainSrc.includes('BILI_VIDEO_KEY_RE'), 'main.js 应统一定义含可选地区前缀的 B 站视频正则');
+    const pathReMatch = /const BILI_VIDEO_PATH_RE = (\/[^;]+\/i);/.exec(mainSrc);
+    const keyReMatch = /const BILI_VIDEO_KEY_RE = (\/[^;]+\/i);/.exec(mainSrc);
+    assert.ok(pathReMatch && keyReMatch, '应解析到 BILI_VIDEO_*_RE');
+    const pathRe = eval(pathReMatch[1]);
+    const keyRe = eval(keyReMatch[1]);
+    for (const p of ['/video/BV1uv411q7Mv/', '/zh-Hans/video/BV1uv411q7Mv/', '/zh-Hant/video/BV1uv411q7Mv/', '/en/bangumi/play/ep123456/']) {
+      assert.ok(pathRe.test(p), `BILI_VIDEO_PATH_RE 应匹配 ${p}`);
+      assert.ok(keyRe.exec(p)?.[1], `BILI_VIDEO_KEY_RE 应提取 ${p} 的视频 ID`);
+    }
+    assert.ok(!pathRe.test('/zh-Hans/'), '不应误匹配无视频路径的首页');
+    assert.ok(studySrc.includes('[a-z]{2}(?:-[a-z]{2,4})?'), 'study.js biliVideoKey 应同步兼容地区前缀');
+    const schedBody = extractFunctionSource(mainSrc, 'scheduleBiliInitialSeek');
+    assert.ok(schedBody.includes('studyInitialSeekStopHandlers') && schedBody.includes("removeListener('did-stop-loading'"), 'scheduleBiliInitialSeek 应先摘除旧 did-stop-loading 监听避免上限告警');
   });
 
   console.log(`\n${passed} passed / 0 failed`);

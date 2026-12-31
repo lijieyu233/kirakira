@@ -3475,6 +3475,9 @@ let studyBiliInitialSeekSec = 0;
 let studyBiliMutedByHide = false;
 let studyMiniDockSeq = 0;
 const studyMiniCssKeys = new WeakMap();
+const studyInitialSeekStopHandlers = new WeakMap();
+const BILI_VIDEO_PATH_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?(?:video|bangumi\/play)\//i;
+const BILI_VIDEO_KEY_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?(?:video|bangumi\/play)\/(BV[0-9A-Za-z]{8,14}|ep\d+|ss\d+)(?:\/|$)/i;
 const BILI_MEDIA_SELECTOR = '.bpx-player-video-wrap video, .bpx-player-video-wrap bwp-video, video, bwp-video';
 const STUDY_BILI_MINI_CSS = `
 html, body {
@@ -3687,13 +3690,13 @@ function isBiliVideoWebContents(wc) {
   if (!isBiliWebContents(wc)) return false;
   try {
     const u = new URL(wc.getURL());
-    return /^\/(?:video|bangumi\/play)\//i.test(u.pathname);
+    return BILI_VIDEO_PATH_RE.test(u.pathname);
   } catch { return false; }
 }
 function biliVideoKeyMain(rawUrl) {
   try {
     const u = new URL(String(rawUrl || '').trim());
-    const m = /^\/(?:video|bangumi\/play)\/(BV[0-9A-Za-z]{8,14}|ep\d+|ss\d+)(?:\/|$)/i.exec(u.pathname);
+    const m = BILI_VIDEO_KEY_RE.exec(u.pathname);
     if (!m) return '';
     if (/^BV/i.test(m[1])) {
       const p = Number(u.searchParams.get('p') || 1);
@@ -3746,6 +3749,11 @@ function disposeStudyBiliView() {
     if (isWcAlive(view.webContents)) {
       try { if (typeof view.webContents.setAudioMuted === 'function') view.webContents.setAudioMuted(true); } catch {}
       studyMiniCssKeys.delete(view.webContents);
+      const prevStop = studyInitialSeekStopHandlers.get(view.webContents);
+      if (prevStop) {
+        studyInitialSeekStopHandlers.delete(view.webContents);
+        try { view.webContents.removeListener('did-stop-loading', prevStop); } catch {}
+      }
       view.webContents.close();
     }
   } catch {}
@@ -4816,7 +4824,19 @@ function scheduleBiliInitialSeek(view, targetUrl, seekSec, revision) {
     } catch {}
     if (++tries < 15) setTimeout(attempt, 400);
   };
-  wc.once('did-stop-loading', () => { setTimeout(attempt, 250); });
+  const prevStop = studyInitialSeekStopHandlers.get(wc);
+  if (prevStop) {
+    studyInitialSeekStopHandlers.delete(wc);
+    try { wc.removeListener('did-stop-loading', prevStop); } catch {}
+  }
+  const onStopLoading = () => {
+    if (studyInitialSeekStopHandlers.get(wc) === onStopLoading) {
+      studyInitialSeekStopHandlers.delete(wc);
+    }
+    setTimeout(attempt, 250);
+  };
+  studyInitialSeekStopHandlers.set(wc, onStopLoading);
+  wc.once('did-stop-loading', onStopLoading);
 }
 ipcMain.handle('study:bili-open-background', async (event, url, _tabId, seekSec) => {
   if (event.sender !== mainWindow?.webContents) return { ok: false, error: '窗口不可用' };
