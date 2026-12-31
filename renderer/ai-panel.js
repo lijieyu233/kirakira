@@ -3121,33 +3121,34 @@ const AiPanel = (() => {
     { type: 'function', function: { name: 'run_command', description: '在项目根目录执行一条 shell 命令（如运行脚本/装依赖/git 操作，15 秒超时）。每条命令都会先弹窗让用户确认', parameters: { type: 'object', properties: { command: { type: 'string', description: '要执行的命令' } }, required: ['command'] } } },
   ];
   const WORKBENCH_MODULE_DOMAIN_MAP = {
-    git: 'git',
     database: 'database',
     remote: 'ssh',
     launch: 'launch',
-    'quick-launch': 'launch',
     study: 'study',
     reader: 'reader',
     editor: 'editor',
-    markdown: 'editor',
-    project: 'project',
-    ui: 'project',
-    settings: 'project',
-    ai: 'project',
-    translation: 'project',
   };
-  const WORKBENCH_RO_OVERRIDES = new Set(['project_list', 'project_tree', 'project_directory', 'outline_read', 'outline_section']);
+  const WORKBENCH_RO_OVERRIDES = new Set(['outline_read', 'outline_section']);
   function workbenchToolDomain(name) {
     if (!name) return null;
     if (window.AiBrowserTools?.has?.(name)) return 'browser';
     if (window.AiSshTools?.has?.(name)) return 'ssh';
     if (window.AiLaunchTools?.has?.(name)) return 'launch';
-    if (window.AiProjectTools?.has?.(name)) return String(name).startsWith('outline_') ? 'editor' : 'project';
+    if (window.AiProjectTools?.publicHas ? window.AiProjectTools.publicHas(name) : ['outline_read', 'outline_section'].includes(name)) return 'editor';
     if (window.AiWorkbenchTools?.has?.(name)) {
       const mod = window.AiWorkbenchTools.definitions?.[name]?.module;
-      return WORKBENCH_MODULE_DOMAIN_MAP[mod] || 'project';
+      return WORKBENCH_MODULE_DOMAIN_MAP[mod] || null;
     }
     return null;
+  }
+  function getToolkitMeta() {
+    const order = ['browser', 'database', 'ssh', 'launch', 'study', 'reader', 'editor'];
+    const counts = Object.fromEntries(order.map(id => [id, 0]));
+    for (const tool of TOOLS) {
+      const dom = workbenchToolDomain(tool?.function?.name);
+      if (dom && Object.hasOwn(counts, dom)) counts[dom]++;
+    }
+    return order.map(id => ({ id, toolCount: counts[id], readOnlyOnly: id === 'editor' }));
   }
   function isWorkbenchToolReadOnly(name, call = null) {
     if (WORKBENCH_RO_OVERRIDES.has(name)) return true;
@@ -3155,7 +3156,6 @@ const AiPanel = (() => {
     if (window.AiBrowserTools?.has?.(name)) return !window.AiBrowserTools.mutations?.includes?.(name);
     if (window.AiSshTools?.has?.(name)) return !window.AiSshTools.mutations?.includes?.(name);
     if (window.AiLaunchTools?.has?.(name)) return !window.AiLaunchTools.mutations?.includes?.(name);
-    if (window.AiProjectTools?.has?.(name)) return false;
     if (window.AiWorkbenchTools?.has?.(name)) {
       const eff = window.AiWorkbenchTools.effect?.(call || { name, args: {} });
       return eff == null || eff === 'read';
@@ -3166,7 +3166,8 @@ const AiPanel = (() => {
     const domain = workbenchToolDomain(name);
     if (!domain) return true;
     const raw = cfg?.toolkitPolicy && typeof cfg.toolkitPolicy === 'object' ? cfg.toolkitPolicy : null;
-    const mode = String(raw?.[domain] || 'enabled').trim().toLowerCase();
+    const rawMode = String(raw?.[domain] || 'enabled').trim().toLowerCase();
+    const mode = domain === 'editor' ? (rawMode === 'disabled' ? 'disabled' : 'enabled') : rawMode;
     if (mode === 'disabled') return false;
     if (mode === 'readonly') return isWorkbenchToolReadOnly(name, call);
     return true;
@@ -4080,13 +4081,24 @@ const AiPanel = (() => {
   };
   const firstActivityLine = value => String(value ?? '').slice(0,512).split(/\r?\n/,1)[0].trim();
   function toolPresentation(call) {
-    const name = String(call.name || ''), short = name.split('.').pop();
+    const rawName = String(call.name || '');
+    const mcpStripped = /^mcp(?:__|_)kirakira(?:__|_)(.+)$/i.exec(rawName);
+    const name = mcpStripped ? mcpStripped[1] : rawName;
+    const short = name.split('.').pop();
     let args = call.args;
     if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {description:args}; } }
     args = args && typeof args === 'object' ? args : {};
     const pick = (...keys) => { for (const key of keys) if (typeof args[key] === 'string' && args[key]) return firstActivityLine(args[key]); return ''; };
     let kind = 'tools', label = '工具调用', detail = pick('description','command','path','file_path','query','pattern','program','name','url','objective');
-    if (['read','read_file','ops_read_files'].includes(short)) { kind='read';label='读取';detail=pick('file_path','path') || firstActivityLine(args.files?.map(file=>file.path || file.file_path).filter(Boolean).join(', ')); }
+    const wbLabel = window.AiBrowserTools?.labels?.[short]
+      || window.AiSshTools?.labels?.[short]
+      || window.AiLaunchTools?.labels?.[short]
+      || window.AiProjectTools?.labels?.[short]
+      || window.AiWorkbenchTools?.labels?.[short];
+    if (wbLabel) {
+      kind = 'tools';
+      label = wbLabel;
+    } else if (['read','read_file','ops_read_files'].includes(short)) { kind='read';label='读取';detail=pick('file_path','path') || firstActivityLine(args.files?.map(file=>file.path || file.file_path).filter(Boolean).join(', ')); }
     else if (short === 'read_image') { kind='readImage';label='读取图片';detail=pick('file_path','path'); }
     else if (short === 'generate_image') { kind='readImage';label='生成图片';detail=pick('output_path','prompt'); }
     else if (['grep','search_files'].includes(short)) { kind='search';label='搜索文件内容';detail=pick('pattern','query'); }
@@ -4102,7 +4114,7 @@ const AiPanel = (() => {
     else if (short === 'activate_toolkit') { kind='tools';label='激活工具包';detail=pick('domain'); }
     else if (['todo_write','create_goal','update_goal','get_goal'].includes(short)) { kind='plan';label='计划与待办';detail=pick('goal'); }
     else if (['ask_user', 'ask_question'].includes(short)) { kind='plan';label='向用户提问';detail=pick('question'); }
-    if (kind === 'tools') detail = [name,detail].filter(Boolean).join(' · ');
+    if (kind === 'tools' && !wbLabel) detail = [name,detail].filter(Boolean).join(' · ');
     return {kind,label,detail};
   }
   function activityKey(kind, id) {
@@ -4427,6 +4439,7 @@ const AiPanel = (() => {
     if (!msgs.length && !busy && msgsEl?.querySelector('.ai-welcome')) { msgsEl.querySelector('.ai-welcome').remove(); showWelcome(); }
     if(contextChanged&&other.autoIdeContext!==true){ctxFiles=ctxFiles.filter(f=>!f.auto);followPath=null;renderChips();}
     if(injectionChanged){rulesCache.clear();if(other.injectMyideRules!==true){rulesRequest++;rulesText='';rulesFile='';rulesRoot=null;}}
+    if(toolkitPolicyChanged){void window.myIDE?.ai?.setToolkitPolicy?.(getConfig().toolkitPolicy);}
     if(nativeEngine(other.engine||'standard')||nativeEngine()&&(injectionChanged||toolkitPolicyChanged)||(getConfig().engine==='antigravity'&&agyProxyChanged))refreshDshOptions();return result;
   }
 
@@ -9467,6 +9480,56 @@ const AiPanel = (() => {
       }
     }
     return { run: null, parked: null };
+  }
+  async function handleAcpInvokeTool(req) {
+    if (!req || !req.invokeId) return;
+    let result = { ok: false, text: '未知工作台工具：' + req.name };
+    try {
+      const call = { id: req.callId || req.invokeId, name: req.name, args: req.args || {} };
+      const ctx = req.authContext ? { ...req.authContext } : { requestId: req.requestId || req.invokeId, sessionId: req.sessionId || curSessionId || '', rootId: (window.App && App.root) || '', generation, round: 0 };
+      const checked = await window.myIDE?.ai?.validateTool?.(ctx, call);
+      if (checked && !checked.ok) {
+        result = { ok: false, text: checked.error || '工具校验失败，未执行' };
+        try { await window.myIDE?.ai?.acpToolResult?.(req.invokeId, result); } catch {}
+        return;
+      }
+      const validCall = checked?.call || call;
+      if (!isToolAllowedByToolkitPolicy(validCall.name, getConfig(), validCall)) {
+        result = { ok: false, text: '该工作台扩展工具域已在设置中关闭或设为仅只读，未执行此操作。' };
+        try { await window.myIDE?.ai?.acpToolResult?.(req.invokeId, result); } catch {}
+        return;
+      }
+      if (!isWorkbenchToolReadOnly(validCall.name, validCall) && typeof window.myIDE?.ai?.authorize === 'function') {
+        const auth = await window.myIDE.ai.authorize(ctx, validCall);
+        if (auth?.permissions) receivePermissions(auth.permissions);
+        if (auth && auth.ok === false) {
+          result = { ok: false, text: auth.error || '工作台操作未获授权' };
+          try { await window.myIDE?.ai?.acpToolResult?.(req.invokeId, result); } catch {}
+          return;
+        }
+      }
+      // 审批通过后才通知主进程开始 60s 执行计时，避免人工审阅超时引发副作用错位
+      try { await window.myIDE?.ai?.acpToolExecuting?.(req.invokeId); } catch {}
+      if (window.AiWorkbenchTools?.has?.(validCall.name) && window.myIDE?.ai?.workbench) {
+        const r = await window.myIDE.ai.workbench(ctx, validCall);
+        result = { ok: r?.ok === true, text: JSON.stringify(r) };
+      } else if ((window.AiProjectTools?.publicHas?.(validCall.name) || ['outline_read', 'outline_section'].includes(validCall.name)) && window.myIDE?.ai?.project) {
+        const r = await window.myIDE.ai.project(ctx, validCall);
+        result = { ok: r?.ok === true, text: r?.error ? '错误：' + r.error : JSON.stringify(r) };
+      } else if (window.AiBrowserTools?.has?.(validCall.name) && window.myIDE?.ai?.browser) {
+        const r = await window.myIDE.ai.browser(ctx, validCall);
+        result = { ok: !!r?.ok, text: JSON.stringify(r) };
+      } else if (window.AiSshTools?.has?.(validCall.name) && window.myIDE?.ai?.ssh) {
+        const r = await window.myIDE.ai.ssh(ctx, validCall);
+        result = { ok: !!r?.ok, text: r?.error ? '错误：' + r.error : JSON.stringify(r) };
+      } else if (window.AiLaunchTools?.has?.(validCall.name) && window.myIDE?.ai?.launch) {
+        const r = await window.myIDE.ai.launch(ctx, validCall);
+        result = { ok: !!r?.ok, text: r?.error ? '错误：' + r.error : JSON.stringify(r) };
+      }
+    } catch (err) {
+      result = { ok: false, text: '工作台工具执行异常：' + (err?.message || err) };
+    }
+    try { await window.myIDE?.ai?.acpToolResult?.(req.invokeId, result); } catch {}
   }
   async function handleStandardInvokeTool(req) {
     if (!req || !req.invokeId) return;
@@ -16520,11 +16583,13 @@ const AiPanel = (() => {
     window.myIDE.ai.onDshEvent?.(handleDshEvent);
     window.myIDE.ai.onCodexEvent?.(handleDshEvent);
     window.myIDE.ai.onAntigravityEvent?.(handleAntigravityEvent);
+    void window.myIDE?.ai?.setToolkitPolicy?.(getConfig().toolkitPolicy);
     const offAcpEvent = window.myIDE.ai.onAcpEvent?.(handleAcpEvent);
+    const offAcpTool = window.myIDE.ai.onAcpInvokeTool?.(handleAcpInvokeTool);
     const offDshWatch = window.myIDE.ai.onDshWatch?.(receiveDshWatch);
     const offStdEvent = window.myIDE.ai.standard?.onEvent?.(handleStandardEvent);
     const offStdTool = window.myIDE.ai.standard?.onInvokeTool?.(handleStandardInvokeTool);
-    window.addEventListener('beforeunload',()=>{resetDshWatch();offDshWatch?.();offStdEvent?.();offStdTool?.();offAcpEvent?.();},{once:true});
+    window.addEventListener('beforeunload',()=>{resetDshWatch();offDshWatch?.();offStdEvent?.();offStdTool?.();offAcpEvent?.();offAcpTool?.();},{once:true});
     window.myIDE.ai.onPermissionsChanged(receivePermissions);
     window.myIDE.ai.onStopped(context=>{if(identityMatches(context,currentRun?.stream?.context))stopRun();});
     refreshPermissions().catch(error=>MI.toast(error.message,'err'));
@@ -17008,6 +17073,6 @@ const AiPanel = (() => {
   };
   const __testParked = () => ({ backgroundRuns: backgroundRuns.size, currentRun: currentRun ? currentRun.status : null });
 
-  return {aiAfterResult,aiState,aiInspect,aiControl,dshView,syncSessionSidebar,onProjectsChange:refreshHistInPlace, init, syncVisible, getConfig, setConfig, getAcpState: (engine) => { const st = acpState(engine); return { ok: !!st.ok, state: st.state || 'idle', error: st.error || '', errorCode: st.errorCode || '' }; }, ENGINE_META, getVisibleEngines, setVisibleEngines, renderEngineSwitcher, PROVIDERS, providerOf, normalizeModelList, standardModelList, ask, askWithStudyContext, askWithReaderContext, syncReaderContext, isReaderSyncNeeded, getSessionKey: () => sessKey(), isReaderSelectionLocked: () => !!readerSelectionLock, isDshScopeMismatch: () => dshScopeMismatch(), getContextHistory: () => contextHistory(), followActive, unfollowActive, pathsMoved, loadPerms, savePerms, sessionPerm, fromEditor, loadProjectRules, showCtxBreakdown, runNeedsConfirm, writeNeedsConfirm, dangerousCmd, pathAllowed, permWrite, permRun, syncPermBtn, beforeProjectChange, onEditorProjectChange, onProjectChange, onPageChange, parseAtFileRef, sliceFileLinesWithNumbers, getStandardMode: () => standardMode, setStandardMode: (m) => applyStandardMode(m), __testBeginRun, __testRun, __testFinish, __testInjectDshRun, __testParked };
+  return {getToolkitMeta,aiAfterResult,aiState,aiInspect,aiControl,dshView,syncSessionSidebar,onProjectsChange:refreshHistInPlace, init, syncVisible, getConfig, setConfig, getAcpState: (engine) => { const st = acpState(engine); return { ok: !!st.ok, state: st.state || 'idle', error: st.error || '', errorCode: st.errorCode || '' }; }, ENGINE_META, getVisibleEngines, setVisibleEngines, renderEngineSwitcher, PROVIDERS, providerOf, normalizeModelList, standardModelList, ask, askWithStudyContext, askWithReaderContext, syncReaderContext, isReaderSyncNeeded, getSessionKey: () => sessKey(), isReaderSelectionLocked: () => !!readerSelectionLock, isDshScopeMismatch: () => dshScopeMismatch(), getContextHistory: () => contextHistory(), followActive, unfollowActive, pathsMoved, loadPerms, savePerms, sessionPerm, fromEditor, loadProjectRules, showCtxBreakdown, runNeedsConfirm, writeNeedsConfirm, dangerousCmd, pathAllowed, permWrite, permRun, syncPermBtn, beforeProjectChange, onEditorProjectChange, onProjectChange, onPageChange, parseAtFileRef, sliceFileLinesWithNumbers, getStandardMode: () => standardMode, setStandardMode: (m) => applyStandardMode(m), __testBeginRun, __testRun, __testFinish, __testInjectDshRun, __testParked };
 })();
 window.AiPanel = AiPanel;

@@ -247,6 +247,7 @@ function createService({
   onEvent,
   getPermissionMode,
   getIdleTimeoutMs = () => 30 * 60 * 1000,
+  workbenchMcp = null,
   spawnImpl,
   resolveExecImpl = resolveCliExecutable,
   probeImpl = probeAcpCli,
@@ -347,6 +348,7 @@ function createService({
   function buildCapabilities(initResult = {}) {
     const agentCaps = initResult?.agentCapabilities || {};
     const promptCaps = agentCaps.promptCapabilities || {};
+    const mcpCaps = agentCaps.mcpCapabilities || {};
     return {
       send: true,
       loadSession: agentCaps.loadSession === true,
@@ -356,6 +358,10 @@ function createService({
       image: promptCaps.image === true,
       embeddedContext: promptCaps.embeddedContext === true,
       steering: provider.supportsSteering === true || initResult?._meta?.steering?.supported === true,
+      mcpCapabilities: {
+        http: mcpCaps.http === true,
+        sse: mcpCaps.sse === true,
+      },
     };
   }
 
@@ -486,11 +492,18 @@ function createService({
     const options = Array.isArray(params.options) ? params.options : [];
     // Gate 1 G1-03: strictly allow ONLY allow_once; never auto-map allow_always to "仅允许本次".
     const accept = options.find(o => String(o.kind || '') === 'allow_once');
+    const toolCall = params.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
+    // KiraKira 自有 HTTP MCP 工具在主进程/渲染进程侧统一执行权限与写审批，
+    // 在 CLI 边界直接放行 allow_once，避免 ask 模式下无 command/path 导致的 canAllow: false 死锁或双弹窗。
+    const rawToolLabel = toolCall.title || toolCall.name || toolCall.toolName || '';
+    const sk = sessionKey(active.scope?.workspaceRoot, active.scope?.sessionId);
+    if (accept && workbenchMcp?.hasSession?.(sk) && workbenchMcp?.isKnownKirakiraMcpTool?.(rawToolLabel)) {
+      return Promise.resolve({ outcome: { outcome: 'selected', optionId: accept.optionId } });
+    }
     // Authoritative main-process policy only: auto-approve allow_once when user enabled full-access.
     if (currentPermMode() === 'full-access' && accept) {
       return Promise.resolve({ outcome: { outcome: 'selected', optionId: accept.optionId } });
     }
-    const toolCall = params.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
     const permId = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const entry = {
@@ -643,6 +656,22 @@ function createService({
     }
   }
 
+  async function resolveMcpServers(worker, sk, scope = {}) {
+    if (!workbenchMcp || worker?.capabilities?.mcpCapabilities?.http !== true || !workbenchMcp.hasAnyEnabledDomain()) {
+      return { mcpServers: [], mcpAttached: false, mcpPolicyVersion: workbenchMcp?.policyVersion?.() || 0 };
+    }
+    await workbenchMcp.ensureStarted();
+    const reg = workbenchMcp.registerSession(sk, {
+      engineId: provider.id,
+      pageContext: scope.page || null,
+    });
+    return {
+      mcpServers: [reg.serverConfig],
+      mcpAttached: true,
+      mcpPolicyVersion: reg.policyVersion,
+    };
+  }
+
   async function ensureNativeSession(worker, scope, { forceNew = false, cfg = {} } = {}) {
     await store.load();
     const sk = sessionKey(scope.workspaceRoot, scope.sessionId);
@@ -650,19 +679,41 @@ function createService({
     if (rec?.id && store.isDeleted(rec.id)) rec = null;
 
     if (!forceNew && rec?.id) {
-      if (worker.sessions.has(rec.id)) {
-        return { nativeSessionId: rec.id, options: worker.sessions.get(rec.id).options || [] };
+      const cached = worker.sessions.get(rec.id);
+      if (cached) {
+        const curPolVer = workbenchMcp?.policyVersion?.() || 0;
+        const canAttachMcp = Boolean(workbenchMcp && worker.capabilities?.mcpCapabilities?.http && workbenchMcp.hasAnyEnabledDomain());
+        const needMcpRebind = (!cached.mcpAttached && canAttachMcp) || (cached.mcpAttached && cached.mcpPolicyVersion !== curPolVer);
+        if (!needMcpRebind || !worker.capabilities.loadSession) {
+          workbenchMcp?.updateSessionPage?.(sk, scope.page || null);
+          return { nativeSessionId: rec.id, options: cached.options || [] };
+        }
+        try {
+          const mcpInfo = await resolveMcpServers(worker, sk, scope);
+          const reloaded = await worker.transport.request('session/load', {
+            sessionId: rec.id,
+            cwd: scope.workspaceRoot,
+            mcpServers: mcpInfo.mcpServers,
+          }, { timeoutMs: 20000 });
+          const options = normalizeSessionConfig(reloaded || {});
+          boundedMapSet(worker.sessions, rec.id, { options, createdAt: Date.now(), ...mcpInfo });
+          return { nativeSessionId: rec.id, options };
+        } catch {
+          workbenchMcp?.updateSessionPage?.(sk, scope.page || null);
+          return { nativeSessionId: rec.id, options: cached.options || [] };
+        }
       }
       const skipEmptyCatalogLoad = (rec.catalog === true || isCatalogId(scope.sessionId)) && !rec.hasMessages;
       if (!skipEmptyCatalogLoad && worker.capabilities.loadSession) {
         try {
+          const mcpInfo = await resolveMcpServers(worker, sk, scope);
           const loaded = await worker.transport.request('session/load', {
             sessionId: rec.id,
             cwd: scope.workspaceRoot,
-            mcpServers: [],
+            mcpServers: mcpInfo.mcpServers,
           }, { timeoutMs: 20000 });
           const options = normalizeSessionConfig(loaded || {});
-          boundedMapSet(worker.sessions, rec.id, { options, createdAt: Date.now() });
+          boundedMapSet(worker.sessions, rec.id, { options, createdAt: Date.now(), ...mcpInfo });
           return { nativeSessionId: rec.id, options };
         } catch (err) {
           // Gate 1 G1-08: never silently overwrite history on transient load failure (timeout/network/auth).
@@ -673,9 +724,10 @@ function createService({
       }
     }
 
+    const mcpInfo = await resolveMcpServers(worker, sk, scope);
     const created = await worker.transport.request('session/new', {
       cwd: scope.workspaceRoot,
-      mcpServers: [],
+      mcpServers: mcpInfo.mcpServers,
     }, { timeoutMs: 25000 });
     const nativeId = created?.sessionId;
     if (!nativeId || typeof nativeId !== 'string') {
@@ -704,7 +756,7 @@ function createService({
         } catch {}
       }
     }
-    boundedMapSet(worker.sessions, nativeId, { options, createdAt: Date.now() });
+    boundedMapSet(worker.sessions, nativeId, { options, createdAt: Date.now(), mcpAttached: mcpInfo.mcpAttached, mcpPolicyVersion: mcpInfo.mcpPolicyVersion });
     await store.transaction(next => {
       store.clearDeletedIn(next, nativeId);
       next.sessions[sk] = {
@@ -837,11 +889,13 @@ function createService({
       worker: null,
       nativeSessionId: null,
       messageId: crypto.randomUUID(),
+      abortController: new AbortController(),
       emit,
       aborted: false,
       settled: false,
       cancelSent: false,
     };
+    const sk = sessionKey(scope.workspaceRoot, scope.sessionId);
     activeRuns.set(scope.requestId, run);
     try {
       const worker = await ensureWorker(scope.workspaceRoot, cfg);
@@ -855,6 +909,13 @@ function createService({
       if (run.aborted) {
         return { ok: false, status: 'cancelled', complete: false, cancelled: true, finishReason: 'cancelled', toolCalls: [], nativeSessionId };
       }
+
+      workbenchMcp?.activateRun?.(sk, {
+        requestId: scope.requestId,
+        sessionId: scope.sessionId,
+        authContext: scope.authContext || scope,
+        abortController: run.abortController,
+      });
 
       const summary = promptTextSummary(messages);
       await store.transaction(next => {
@@ -903,6 +964,7 @@ function createService({
       };
     } finally {
       run.settled = true;
+      workbenchMcp?.deactivateRun?.(sk, scope.requestId);
       activeRuns.delete(scope.requestId);
       for (const [permId, entry] of [...pendingPermissions.entries()]) {
         if (entry.scope?.requestId === scope.requestId) {
@@ -918,6 +980,9 @@ function createService({
     const run = activeRuns.get(requestId);
     if (!run || run.settled) return false;
     run.aborted = true;
+    try {
+      if (run.abortController && !run.abortController.signal.aborted) run.abortController.abort();
+    } catch {}
     if (run.cancelSent) return true;
     run.cancelSent = true;
     for (const [permId, entry] of [...pendingPermissions.entries()]) {
@@ -1036,18 +1101,21 @@ function createService({
     }
     const capture = { worker, messages: [] };
     loadingCaptures.set(nativeId, capture);
+    const sk = sessionKey(context.workspaceRoot, context.sessionId);
     let loaded;
+    let mcpInfo = { mcpServers: [], mcpAttached: false, mcpPolicyVersion: 0 };
     try {
+      mcpInfo = await resolveMcpServers(worker, sk, context);
       loaded = await worker.transport.request('session/load', {
         sessionId: nativeId,
         cwd: context.workspaceRoot,
-        mcpServers: [],
+        mcpServers: mcpInfo.mcpServers,
       }, { timeoutMs: 20000 });
     } finally {
       loadingCaptures.delete(nativeId);
     }
     const options = normalizeSessionConfig(loaded || {});
-    boundedMapSet(worker.sessions, nativeId, { options, createdAt: Date.now() });
+    boundedMapSet(worker.sessions, nativeId, { options, createdAt: Date.now(), mcpAttached: mcpInfo.mcpAttached, mcpPolicyVersion: mcpInfo.mcpPolicyVersion });
     await store.transaction(next => {
       const sk = sessionKey(context.workspaceRoot, context.sessionId);
       const prev = next.sessions[sk];

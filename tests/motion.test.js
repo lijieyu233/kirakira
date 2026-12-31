@@ -92,7 +92,6 @@ function createFixture({ saved = {}, reducedMedia = false, withViewTransition = 
     'renderer/plugin-loader.js',
     'renderer/shortcuts.js',
     'renderer/settings.js',
-    'renderer/ai-settings-registry.js',
     'renderer/motion.js',
   ]) {
     w.eval(read(file));
@@ -178,31 +177,6 @@ function createFixture({ saved = {}, reducedMedia = false, withViewTransition = 
       assert(f2.d.body.classList.contains('motion-reduced'));
     } finally {
       f2.close();
-    }
-  });
-
-  await test('SettingKeys 注册 motion.level 并支持校验读写', async () => {
-    const f = createFixture();
-    try {
-      const { w } = f;
-      const keys = w.SettingKeys.list('motion');
-      assert.equal(keys.length, 1);
-      assert.equal(keys[0].key, 'motion.level');
-      const readRes = w.SettingKeys.readValues(['motion.level']);
-      assert.equal(readRes['motion.level'].type, 'string');
-      assert.equal(readRes['motion.level'].value, 'standard');
-
-      const okRes = w.SettingKeys.writeValues({ 'motion.level': 'reduced' });
-      assert.equal(okRes['motion.level'].value, 'reduced');
-      assert.equal(w.Motion.getLevel(), 'reduced');
-
-      assert.throws(
-        () => w.SettingKeys.writeValues({ 'motion.level': 'turbo' }),
-        /只能是/
-      );
-      assert.equal(w.Motion.getLevel(), 'reduced');
-    } finally {
-      f.close();
     }
   });
 

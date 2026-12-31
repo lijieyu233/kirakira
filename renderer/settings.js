@@ -40,7 +40,7 @@ const Settings = (() => {
     { cat: 'ai', sub: 'engines', title: '后台进程空闲自动回收', kw: '空闲 超时 回收 内存 进程 cli idle timeout' },
     { cat: 'ai', title: '访问权限', kw: '权限 permission ask auto full 确认 自动 完全' },
     { cat: 'ai', title: '自动附带当前文件 / 附加项目规范', kw: '上下文 context rules 规范 规则' },
-    { cat: 'ai', sub: 'toolkits', title: '扩展工具', kw: '工具 toolkit 浏览器 git 数据库 ssh 学习 阅读器' },
+    { cat: 'ai', sub: 'toolkits', title: '扩展工具', kw: '工具 toolkit 浏览器 browser 数据库 database 远程 ssh 服务 进程 launch 学习 study 阅读器 reader 编辑器 大纲 editor mcp' },
     { cat: 'ai', sub: 'std-more', title: '更多能力（高级 / MCP / Skills / 记忆）', kw: 'mcp skills 记忆 memory 系统提示词 行内补全 轮次 上下文窗口' },
     { cat: 'dsh', dshSection: 'chat', title: 'DSH 对话与界面', kw: 'dsh 工作步骤 收起 链接 主题 外观 字号 语言 桌面操控' },
     { cat: 'dsh', dshSection: 'models', title: 'DSH 模型与搜索', kw: 'dsh 推理 模型 搜索 抓取 api key 凭据 pi-ai deepseek' },
@@ -2821,23 +2821,34 @@ const Settings = (() => {
       });
     };
 
-    const TOOLKIT_DOMAIN_ITEMS = [
-      { id: 'browser', label: '内置浏览器', desc: '网页读取、B 站字幕、交互控制、截图与标签（9 个工具）' },
-      { id: 'git', label: 'Git 版本控制', desc: '状态/分支/日志/差异查询与暂存提交推拉（2 个工具）' },
-      { id: 'database', label: '数据库工作台', desc: '连接管理、表结构、SQL 执行与导出（4 个工具）' },
-      { id: 'ssh', label: '远程服务器与 SSH', desc: '远程终端命令执行与 SFTP 文件传输（6 个工具）' },
-      { id: 'launch', label: '服务进程管理', desc: '已配置服务启停、就绪检查与日志诊断（6 个工具）' },
-      { id: 'study', label: '学习工作台', desc: '视频进度/字幕检索、截帧、跳转与产物（5 个工具）' },
-      { id: 'reader', label: '阅读器与书架', desc: '书架书签、章节正文、笔记摘录与翻页（6 个工具）' },
-      { id: 'editor', label: '编辑器与大纲', desc: '标签/选区操作、分屏与 Markdown/JSON 大纲（6 个工具）' },
-      { id: 'project', label: '项目与工作台全局', desc: '项目树/打开文件、全局 UI 状态与设置读写（8 个工具）' },
+    const TOOLKIT_META_FALLBACK = [
+      { id: 'browser', label: '内置浏览器', desc: '网页读取、接口抓包、B 站字幕、截图与交互', toolCount: 17, readOnlyOnly: false },
+      { id: 'database', label: '数据库工作台', desc: '连接管理、表结构、SQL 查询与导出', toolCount: 4, readOnlyOnly: false },
+      { id: 'ssh', label: '远程服务器与 SSH', desc: '远程终端、系统概览、运维查询与文件传输', toolCount: 11, readOnlyOnly: false },
+      { id: 'launch', label: '服务进程管理', desc: '已配置服务启停、日志与就绪诊断', toolCount: 6, readOnlyOnly: false },
+      { id: 'study', label: '学习工作台', desc: '视频进度、同步字幕、截帧跳转与学习产物', toolCount: 5, readOnlyOnly: false },
+      { id: 'reader', label: '阅读器与书架', desc: '书架书签、章节检索、摘录笔记与伴读目录', toolCount: 10, readOnlyOnly: false },
+      { id: 'editor', label: '编辑器感知', desc: '当前标签、未保存内容与大纲章节', toolCount: 3, readOnlyOnly: true },
     ];
+    const dynamicTkMeta = window.AiPanel?.getToolkitMeta?.() || [];
+    const TOOLKIT_DOMAIN_ITEMS = TOOLKIT_META_FALLBACK.map(d => {
+      const live = dynamicTkMeta.find(m => m && m.id === d.id);
+      return {
+        ...d,
+        toolCount: Number.isInteger(live?.toolCount) ? live.toolCount : d.toolCount,
+        readOnlyOnly: live?.readOnlyOnly === true || d.readOnlyOnly,
+      };
+    });
     let toolkitPolicy = (() => {
       const raw = cfg.toolkitPolicy && typeof cfg.toolkitPolicy === 'object' ? cfg.toolkitPolicy : {};
       const out = {};
       for (const d of TOOLKIT_DOMAIN_ITEMS) {
         const v = String(raw[d.id] || 'enabled').trim().toLowerCase();
-        out[d.id] = (v === 'disabled' || v === 'readonly') ? v : 'enabled';
+        if (d.readOnlyOnly) {
+          out[d.id] = v === 'disabled' ? 'disabled' : 'enabled';
+        } else {
+          out[d.id] = (v === 'disabled' || v === 'readonly') ? v : 'enabled';
+        }
       }
       return out;
     })();
@@ -2985,7 +2996,7 @@ const Settings = (() => {
       document.getElementById('ai-jump-dsh')?.classList.toggle('hidden', !(v === 'dsh' || v === 'dsh-cli'));
       document.getElementById('ai-cfg-general-group')?.classList.toggle('hidden', v === 'antigravity-desktop');
       document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
-      document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', ['antigravity', 'antigravity-desktop', 'trae-cli', 'workbuddy-cli'].includes(v));
+      document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', ['antigravity', 'antigravity-desktop'].includes(v));
       document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', ['antigravity-desktop', 'trae-cli', 'workbuddy-cli'].includes(v));
       document.getElementById('ai-cfg-perms-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
       syncPermDropdownForEngine(v, permUnifiedSel?.value === permBaselineTier);
@@ -4372,34 +4383,42 @@ const Settings = (() => {
       const meta = document.getElementById('ai-std-toolkits-meta');
       const countEl = document.getElementById('ai-toolkits-count');
       if (!box) return;
-      const enabledCnt = TOOLKIT_DOMAIN_ITEMS.filter(d => toolkitPolicy[d.id] === 'enabled').length;
-      const roCnt = TOOLKIT_DOMAIN_ITEMS.filter(d => toolkitPolicy[d.id] === 'readonly').length;
-      const activeCnt = enabledCnt + roCnt;
+      const fullCnt = TOOLKIT_DOMAIN_ITEMS.filter(d => !d.readOnlyOnly && toolkitPolicy[d.id] === 'enabled').length;
+      const roCnt = TOOLKIT_DOMAIN_ITEMS.filter(d => (d.readOnlyOnly && toolkitPolicy[d.id] !== 'disabled') || (!d.readOnlyOnly && toolkitPolicy[d.id] === 'readonly')).length;
+      const activeCnt = fullCnt + roCnt;
       if (meta) {
-        meta.textContent = `${enabledCnt} 全开 · ${roCnt} 只读 · ${TOOLKIT_DOMAIN_ITEMS.length - activeCnt} 禁用`;
+        meta.textContent = `${fullCnt} 全开 · ${roCnt} 只读 · ${TOOLKIT_DOMAIN_ITEMS.length - activeCnt} 禁用`;
       }
       if (countEl) {
         countEl.textContent = `${activeCnt}/${TOOLKIT_DOMAIN_ITEMS.length}`;
       }
       box.innerHTML = TOOLKIT_DOMAIN_ITEMS.map(d => {
-        const curVal = toolkitPolicy[d.id] || 'enabled';
+        const rawVal = toolkitPolicy[d.id] || 'enabled';
+        const curVal = d.readOnlyOnly ? (rawVal === 'disabled' ? 'disabled' : 'enabled') : rawVal;
+        const badgeText = d.readOnlyOnly ? `${d.toolCount} 项 · 只读` : `${d.toolCount} 项`;
+        const segBtns = d.readOnlyOnly
+          ? `<button type="button" data-tk-val="enabled" class="${curVal === 'enabled' ? 'is-active' : ''}">启用</button>
+            <button type="button" data-tk-val="disabled" class="${curVal === 'disabled' ? 'is-active' : ''}">关闭</button>`
+          : `<button type="button" data-tk-val="enabled" class="${curVal === 'enabled' ? 'is-active' : ''}">启用</button>
+            <button type="button" data-tk-val="readonly" class="${curVal === 'readonly' ? 'is-active' : ''}">仅只读</button>
+            <button type="button" data-tk-val="disabled" class="${curVal === 'disabled' ? 'is-active' : ''}">关闭</button>`;
         return `<div class="ai-std-ext-row${curVal === 'disabled' ? ' is-disabled' : ''}" data-tk-domain="${esc(d.id)}">
           <div class="ai-std-ext-copy">
-            <div class="ai-std-ext-title">${esc(d.label)} <span class="ai-std-ext-tag">${esc(d.id)}</span></div>
+            <div class="ai-std-ext-title">${esc(d.label)} <span class="ai-std-ext-tag">${esc(badgeText)}</span></div>
             <div class="ai-std-ext-sub">${esc(d.desc)}</div>
           </div>
-          <div class="ai-tk-seg" role="group" aria-label="${esc(d.label)}权限">
-            <button type="button" data-tk-val="enabled" class="${curVal === 'enabled' ? 'is-active' : ''}">启用</button>
-            <button type="button" data-tk-val="readonly" class="${curVal === 'readonly' ? 'is-active' : ''}">仅只读</button>
-            <button type="button" data-tk-val="disabled" class="${curVal === 'disabled' ? 'is-active' : ''}">关闭</button>
+          <div class="ai-tk-seg${d.readOnlyOnly ? ' is-binary' : ''}" role="group" aria-label="${esc(d.label)}权限">
+            ${segBtns}
           </div>
         </div>`;
       }).join('');
       box.querySelectorAll('[data-tk-val]').forEach(btn => {
         btn.onclick = () => {
           const dom = btn.closest('[data-tk-domain]')?.dataset.tkDomain;
-          const val = btn.dataset.tkVal;
-          if (!dom || !['enabled', 'readonly', 'disabled'].includes(val)) return;
+          const metaItem = TOOLKIT_DOMAIN_ITEMS.find(item => item.id === dom);
+          const rawVal = btn.dataset.tkVal;
+          if (!dom || !metaItem || !['enabled', 'readonly', 'disabled'].includes(rawVal)) return;
+          const val = metaItem.readOnlyOnly ? (rawVal === 'disabled' ? 'disabled' : 'enabled') : rawVal;
           toolkitPolicy = { ...toolkitPolicy, [dom]: val };
           renderToolkitsList();
           queueInstantSave({ toolkitPolicy: { ...toolkitPolicy } });

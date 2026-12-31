@@ -13654,11 +13654,12 @@ html.software-render body.theme-light-family.chrome-autohide-left #tool-strip {
 .ai-compact-summary-btn:hover { color: var(--text-bright); background: var(--btn-hover); }
 .ai-tk-seg {
   display: inline-flex; align-items: center; border: 1px solid var(--set-line, var(--ui-line));
-  border-radius: 5px; overflow: hidden; flex: none;
+  border-radius: 5px; overflow: hidden; flex: none; width: 156px; min-width: 156px;
 }
 .ai-tk-seg button {
+  flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap;
   border: 0; background: transparent; color: var(--text-dim); font-size: 11px;
-  padding: 3px 8px; cursor: pointer; border-right: 1px solid color-mix(in srgb, var(--set-line, var(--ui-line)) 65%, transparent);
+  padding: 3px 6px; cursor: pointer; border-right: 1px solid color-mix(in srgb, var(--set-line, var(--ui-line)) 65%, transparent);
 }
 .ai-tk-seg button:last-child { border-right: 0; }
 .ai-tk-seg button:hover { background: var(--btn-hover); color: var(--text-bright); }

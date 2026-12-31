@@ -18,7 +18,7 @@ runtimeFiles.push('src/main/search/search-service.js', 'src/main/ai/ai-runs.js',
 runtimeFiles.push('src/main/ai/ai-tool-authority.js', 'src/main/ai/ai-permission-store.js', 'src/main/ai/ai-permission-bridge.js', 'src/main/ai/ai-approval-ui.js', 'src/main/ai/ai-approval-preload.js');
 runtimeFiles.push('src/main/browser/bili-purify.js');
 runtimeFiles.push('src/main/study/study-transcribe.js');
-runtimeFiles.push('src/main/antigravity/antigravity-host-daemon.js', 'src/main/acp/acp-cli-daemon.js', 'src/main/study/study-popout-preload.js');
+runtimeFiles.push('src/main/antigravity/antigravity-host-daemon.js', 'src/main/acp/acp-cli-daemon.js', 'src/main/acp/acp-workbench-mcp.js', 'src/main/study/study-popout-preload.js');
 resources.push('src/main/dsh/dsh-native-plugin.cjs', 'renderer/ai-approval.html', 'renderer/ai-approval.js', 'renderer/ai-approval.css');
 resources.push('src/main/codex/codex-desktop-bridge.cs');
 resources.push(

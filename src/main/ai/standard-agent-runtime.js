@@ -1989,7 +1989,7 @@ function createStandardAgentRuntime(deps = {}) {
   }
 
   async function toolExecuteWorkbench(run, name, args, callId) {
-    const readOnly = isReadOnlyTool(name);
+    const readOnly = isReadOnlyTool(name, args);
     const domain = WORKBENCH_DOMAIN_BY_TOOL.get(name);
     if (domain) {
       const domPolicy = normalizeToolkitPolicy(run.cfg?.toolkitPolicy)[domain] || 'enabled';
@@ -2083,7 +2083,7 @@ function createStandardAgentRuntime(deps = {}) {
     const callId = tc.id || ('call_' + randomUUID().replace(/-/g, '').slice(0, 10));
     const name = String(tc.name || '');
     const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
-    const readOnly = isReadOnlyTool(name);
+    const readOnly = isReadOnlyTool(name, args);
     const startedAt = Date.now();
 
     emit({
@@ -2152,10 +2152,10 @@ function createStandardAgentRuntime(deps = {}) {
         throw Object.assign(new Error('运行已中止'), { name: 'AbortError' });
       }
       const tc = toolCalls[idx];
-      if (isReadOnlyTool(tc.name)) {
+      if (isReadOnlyTool(tc.name, tc.args)) {
         const start = idx;
         const chunk = [];
-        while (idx < toolCalls.length && isReadOnlyTool(toolCalls[idx].name)) {
+        while (idx < toolCalls.length && isReadOnlyTool(toolCalls[idx].name, toolCalls[idx].args)) {
           chunk.push(toolCalls[idx]);
           idx++;
         }

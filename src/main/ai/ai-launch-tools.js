@@ -5,7 +5,7 @@ const fail = (code, message) => Object.assign(Error(message), { code });
 const copy = value => JSON.parse(JSON.stringify(value));
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const publicEntry = entry => Object.fromEntries(['id','name','category','cwd','command','port','openUrl','kind','script','python','readiness'].filter(key => Object.hasOwn(entry,key)).map(key => [key,copy(entry[key])]));
-function createService({ service, notify = () => {}, canOperate = () => true, io = fs, writer = Files.atomicWrite }) {
+function createService({ service, notify = () => {}, canOperate = () => true, io = fs }) {
   function snapshot() {
     const file = path.resolve(service.paths().configFile), source = Files.readSnapshot(file, io, 1024 * 1024);
     if (source.tooLarge) throw fail('LAUNCH_CONFIG_LIMIT', '启动配置超过1MiB，未读取');
@@ -23,9 +23,8 @@ function createService({ service, notify = () => {}, canOperate = () => true, io
     if (byId) return byId;
     const candidates = config.entries.filter(e => e.name === selector);
     if (candidates.length !== 1) {
-      const error = fail(candidates.length ? 'AMBIGUOUS_LAUNCH_ENTRY' : 'LAUNCH_ENTRY_NOT_FOUND',
+      throw fail(candidates.length ? 'AMBIGUOUS_LAUNCH_ENTRY' : 'LAUNCH_ENTRY_NOT_FOUND',
         candidates.length ? '名称重复，请先查看程序列表并使用具体ID：' + candidates.map(e => e.id + '（' + e.cwd + '）').join('、') : '程序不存在，请先查看启动面板列表；名称必须完整匹配');
-      throw error;
     }
     return candidates[0];
   }
@@ -44,17 +43,8 @@ function createService({ service, notify = () => {}, canOperate = () => true, io
     if (!Names.has(call.name)) throw fail('INVALID_TOOL_ARGS','不是启动面板调用');
     const saved = snapshot(), operation = call.name.slice(7), mutation = Names.mutations.includes(call.name);
     const entry = call.args.program ? copy(find(saved.config, call.args.program)) : null;
-    let next = null, target = entry, verifyDirectory = () => {};
-    if (operation === 'add' || operation === 'update') {
-      const fields = Object.fromEntries(Object.entries(call.args).filter(([key]) => key !== 'program'));
-      if (operation === 'update' && !Object.keys(fields).length) throw fail('INVALID_TOOL_ARGS','编辑程序必须提供至少一个修改字段');
-      target = operation === 'add' ? { id: 'ai-' + crypto.randomUUID(), category: '自定义', port: 0, openUrl: '', kind: '', script: '', python: '', ...fields } : { ...entry, ...fields };
-      if (saved.config.entries.some(e => e.id !== target.id && e.name === target.name)) throw fail('DUPLICATE_LAUNCH_NAME','已有同名程序，请使用不同名称或编辑已有程序');
-      if (typeof target.cwd !== 'string' || !path.isAbsolute(target.cwd) || typeof target.command !== 'string' || !target.command.trim()) throw fail('INVALID_TOOL_ARGS','程序必须有绝对工作目录和启动命令');
-      verifyDirectory = directory(target.cwd);
-      next = copy(saved.config);
-      if (operation === 'add') next.entries.push(target); else next.entries[next.entries.findIndex(e => e.id === entry.id)] = target;
-    } else if (operation === 'start' || operation === 'restart') {
+    let verifyDirectory = () => {};
+    if (operation === 'start' || operation === 'restart') {
       if (entry.kind !== 'usb-tunnel') {
         if (!entry.cwd || !path.isAbsolute(entry.cwd)) throw fail('INVALID_LAUNCH_DIRECTORY','程序工作目录无效');
         verifyDirectory = directory(entry.cwd);
@@ -67,17 +57,17 @@ function createService({ service, notify = () => {}, canOperate = () => true, io
       verifyDirectory();
       if (mutation && !canOperate()) throw fail('LAUNCH_SHUTTING_DOWN','KiraKira 正在退出，未执行新的服务进程操作');
     };
-    const effect = mutation ? { application: true, kind: ['add','update'].includes(operation) ? 'write' : 'run',
-      operation, label: Names.labels[call.name], target: saved.file, entryId: target.id,
-      binding: digest({ operation, entry: target, version: saved.source.version }),
-      before: entry && publicEntry(entry), after: publicEntry(target),
-      command: target.kind==='usb-tunnel' ? (target.python||'python')+' '+target.script+' '+operation : ['start','restart'].includes(operation) ? target.command || '' : '' } : null;
-    return { application: true, real: saved.file, directories: [], verify, effect, data: { saved, operation, entry, target, next } };
+    const effect = mutation ? { application: true, kind: 'run',
+      operation, label: Names.labels[call.name], target: saved.file, entryId: targetId(entry),
+      binding: digest({ operation, entry, version: saved.source.version }),
+      before: entry && publicEntry(entry), after: publicEntry(entry),
+      command: entry.kind==='usb-tunnel' ? (entry.python||'python')+' '+entry.script+' '+operation : ['start','restart'].includes(operation) ? entry.command || '' : '' } : null;
+    return { application: true, real: saved.file, directories: [], verify, effect, data: { saved, operation, entry, target: entry } };
   }
+  const targetId = entry => entry.id;
   async function execute(proof, verify, approve) {
-    const { saved, operation, target, next } = proof.data;
+    const { saved, operation, target } = proof.data;
     verify();
-    if (operation === 'open') return { ok: true, openLaunch: true, text: '启动面板已打开' };
     if (operation === 'list') {
       const states = await service.statusOf(saved.config.entries); verify();
       return { ok: true, programs: saved.config.entries.map((entry,index) => ({ ...publicEntry(entry), status: states[index] })), keepOnExit: saved.config.keepOnExit === true };
@@ -93,17 +83,8 @@ function createService({ service, notify = () => {}, canOperate = () => true, io
     }
     const assert = () => { verify(); approve({ target: proof.real, binding: proof.effect.binding }); };
     assert();
-    if (next) {
-      io.mkdirSync(path.dirname(saved.file), {recursive:true});
-      const bytes = Buffer.from(JSON.stringify(next,null,2)+'\n');
-      if (bytes.length > 1024*1024) throw fail('LAUNCH_CONFIG_LIMIT','新增配置超过1MiB，未保存');
-      writer(saved.file, bytes, {expectedVersion:saved.source.version, requireVersion:true, beforePublish:assert});
-      try{notify({id:target.id, configChanged:true});}catch{}
-      return { ok:true, committed:true, program:publicEntry(target), text:operation === 'add' ? '程序已添加；尚未启动。' : '程序配置已保存；未自动重启。' };
-    }
     let issued=0;
     const result = await service[operation + 'Entry'](copy(target),stage=>{try{assert();}catch(error){error.committed=issued>0;throw error;}if(stage!=='record')issued++;});
-    // 副作用已受理后不能因为状态查询失败把它报成“未执行”，更不能让模型重复启动。
     let status = null, statusError = '';
     try { status = (await service.statusOf([target]))[0]; } catch(error) { statusError=error.message; }
     try{notify({id:target.id, configChanged:false});}catch{}

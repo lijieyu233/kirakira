@@ -266,32 +266,6 @@ const Motion = (() => {
     list.classList.add('mi-cat-swap');
   }
 
-  // ---------- 3. 注册 SettingKeys（AI 工作台可读写） ----------
-  function registerSettingKeys() {
-    if (typeof SettingKeys === 'undefined' || !SettingKeys || typeof SettingKeys.register !== 'function') return;
-    SettingKeys.register({
-      module: 'motion',
-      group: '动效',
-      read: () => ({ level: getLevel() }),
-      write: (v) => {
-        if (v && v.level !== undefined) {
-          if (!LEVELS.includes(v.level)) return false;
-          setLevel(v.level, true);
-        }
-        return true;
-      },
-      keys: {
-        'motion.level': {
-          type: 'string',
-          enum: LEVELS,
-          label: '操作动效等级',
-          description: 'standard（标准）/ reduced（精简）/ off（关闭）',
-          param: 'level',
-        },
-      },
-    });
-  }
-
   // ---------- 4. 主题切换 View Transition 圆形揭幕 ----------
   // 内置浏览器显示网页时由 Electron 原生 WebContentsView 合成在宿主 HTML 之上；
   // 若对根文档跑 startViewTransition，截图层与原生视图交错会导致网页闪烁，此时直切主题。
@@ -554,7 +528,6 @@ const Motion = (() => {
 
   function init() {
     syncBodyClasses();
-    registerSettingKeys();
     wrapThemeSet();
     bindGlobalObservers();
     scheduleToolIndicator();
@@ -588,7 +561,6 @@ const Motion = (() => {
     syncToolIndicator,
     syncSettingsNavIndicator,
     injectMotionSettings,
-    registerSettingKeys,
     wrapThemeSet,
   };
 })();

@@ -1,4 +1,3 @@
-
 const fs=require('fs'),path=require('path'),os=require('os'),assert=require('assert/strict');
 const {createRegistry}=require('../src/main/ai/ai-runs'),{createService}=require('../src/main/ai/ai-tool-execution'),{createAuthority}=require('../src/main/ai/ai-tool-authority');
 const Launch=require('../src/main/ai/ai-launch-tools'),Names=require('../renderer/ai-launch-tools'),Contract=require('../src/main/ai/ai-tool-contract');
@@ -28,13 +27,18 @@ function fixture(policy={}){
 }
 const test=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
 (async()=>{
- await test('八个模型工具与主进程契约同源，未知字段和非法端口/目录均拒绝',()=>{
-  assert.equal(Names.tools.length,8);for(const t of Names.tools)assert(Contract.isApplication(t.function.name));
+ await test('五个核心启动工具与主进程契约同源，已删工具与未知字段均拒绝',()=>{
+  assert.equal(Names.tools.length,5);
+  assert.deepEqual(Names.tools.map(t=>t.function.name).sort(),['launch_list','launch_logs','launch_restart','launch_start','launch_stop']);
+  for(const t of Names.tools)assert(Contract.isApplication(t.function.name));
+  for(const deleted of ['launch_open','launch_add','launch_update']){
+   assert.equal(Names.has(deleted),false,deleted);
+   assert.throws(()=>Contract.validate(call(deleted,{})),e=>e.code==='INVALID_TOOL_ARGS');
+  }
   for(const args of [{program:'one',pid:999},{program:'one',lines:0},{program:'one',lines:201},{program:'one',lines:'10'}])assert.throws(()=>Contract.validate(call('launch_logs',args)));
-  for(const args of [{name:'a',cwd:'.',command:'node a'},{name:'a',cwd:temp,command:''},{name:'a',cwd:temp,command:'node a',port:65536},{name:'a',cwd:temp,command:'node a',openUrl:'file:///secret'}])assert.throws(()=>Contract.validate(call('launch_add',args)));
  });
- await test('未打开项目仍可打开面板/列出真实状态/读取指定行数日志，文件工具仍拒绝',async()=>{
-  const f=fixture();assert((await f.execute(call('launch_open'))).openLaunch);
+ await test('未打开项目仍可列出真实状态/读取指定行数日志，文件工具仍拒绝',async()=>{
+  const f=fixture();
   const list=await f.execute(call('launch_list'));assert.equal(list.programs.length,2);assert.equal(list.programs[0].status.processAlive,false);assert(list.keepOnExit);
   const logs=await f.execute(call('launch_logs',{program:'one',lines:2}));assert.deepEqual(logs.lines,['中文 READY','最后一行']);assert.equal(f.prompts.length,0);
   assert.throws(()=>f.tools.prepare(1,f.context,call('read_file',{path:'launch.json'})),e=>e.code==='INVALID_AI_ROOT');
@@ -52,23 +56,9 @@ const test=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
   assert.throws(()=>f.tools.prepare(1,f.context,call('launch_stop',{program:'测试'})),e=>e.code==='LAUNCH_ENTRY_NOT_FOUND');
   const c=call('launch_start',{program:'two'});await f.authorize(c);assert((await f.execute(c)).ok);assert.equal(f.actions[0][1].id,'two');
  });
- await test('新增程序保留后台保留/其他程序/扩展配置，生成唯一ID且不自动启动',async()=>{
-  const f=fixture(),c=call('launch_add',{name:'新增服务',cwd:f.dir,command:'node new.js',category:'业务终端',port:5306});
-  await f.authorize(c);const r=await f.execute(c);assert(r.ok&&r.committed);assert(r.program.id.startsWith('ai-'));
-  const cfg=f.config();assert.equal(cfg.entries.length,3);assert.deepEqual(cfg.entries.slice(0,2),f.base.entries);assert(cfg.keepOnExit);assert.equal(cfg.custom,f.base.custom);assert.equal(f.actions.length,0);
-  assert.equal(f.notifications[0].configChanged,true);
- });
- await test('编辑只改提供字段，保留就绪规则/API来源，重复添加名称拒绝',async()=>{
-  const f=fixture(),c=call('launch_update',{program:'one',port:5310});await f.authorize(c);assert((await f.execute(c)).ok);
-  assert.deepEqual(f.config().entries[0],{...f.base.entries[0],port:5310});assert.equal(f.actions.length,0);
-  assert.throws(()=>f.tools.prepare(1,f.context,call('launch_add',{name:'测试程序',cwd:f.dir,command:'node x'})),e=>e.code==='DUPLICATE_LAUNCH_NAME');
-  assert.throws(()=>f.tools.prepare(1,f.context,call('launch_update',{program:'one'})),e=>e.code==='INVALID_TOOL_ARGS');
- });
- await test('批准期间配置变化拒绝旧启动和旧编辑，已有字节原样保留',async()=>{
-  for(const name of ['launch_start','launch_update']){
-   const f=fixture(),c=call(name,{program:'one',...(name==='launch_update'?{port:5400}:{})});await f.authorize(c);
-   fs.appendFileSync(f.file,'\n');const before=fs.readFileSync(f.file);const r=await f.execute(c);assert.equal(r.errorCode,'LAUNCH_CONFIG_CHANGED');assert.deepEqual(fs.readFileSync(f.file),before);assert.equal(f.actions.length,0);
-  }
+ await test('批准期间配置变化拒绝旧启动，已有字节原样保留',async()=>{
+  const f=fixture(),c=call('launch_start',{program:'one'});await f.authorize(c);
+  fs.appendFileSync(f.file,'\n');const before=fs.readFileSync(f.file);const r=await f.execute(c);assert.equal(r.errorCode,'LAUNCH_CONFIG_CHANGED');assert.deepEqual(fs.readFileSync(f.file),before);assert.equal(f.actions.length,0);
  });
  await test('取消确认及批准后停止任务均不执行，其他宿主不能借批准',async()=>{
   const f=fixture(),wait=deferred(),c=call('launch_stop',{program:'one'});f.confirm=()=>wait.promise;const pending=f.authorize(c);await tick();f.authority.revoke(1);
@@ -80,11 +70,9 @@ const test=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
   const pending=f.execute(c);await tick();f.registry.finish(1,f.context,'cancelled');wait.resolve();const r=await pending;assert.equal(r.errorCode,'CANCELLED_AI_REQUEST');assert.equal(f.actions.length,0);
  });
  await test('全局禁止优先，项目授权和文件白名单不能越权操作机器级程序',async()=>{
-  for(const name of ['launch_start','launch_add']){
-   const f=fixture({run:'deny',write:'deny',rememberedRun:true,rememberedWrite:true,sessionRun:true,sessionWrite:true,allowPaths:['**'],commands:['node']});
-   const c=call(name,name==='launch_start'?{program:'one'}:{name:'新程序',cwd:f.dir,command:'node x'});await assert.rejects(f.authorize(c),e=>e.code==='AI_PERMISSION_DENIED');assert.equal(f.prompts.length,0);
-  }
-  const f=fixture({rememberedRun:true,sessionRun:true,commands:['node']});await f.authorize(call('launch_start',{program:'one'}));assert.equal(f.prompts.length,1);
+  const f=fixture({run:'deny',write:'deny',rememberedRun:true,rememberedWrite:true,sessionRun:true,sessionWrite:true,allowPaths:['**'],commands:['node']});
+  await assert.rejects(f.authorize(call('launch_start',{program:'one'})),e=>e.code==='AI_PERMISSION_DENIED');assert.equal(f.prompts.length,0);
+  const g=fixture({rememberedRun:true,sessionRun:true,commands:['node']});await g.authorize(call('launch_start',{program:'one'}));assert.equal(g.prompts.length,1);
  });
  await test('自动档正常操作可执行，危险启动命令和黑名单仍逐次确认',async()=>{
   const f=fixture({run:'auto'});await f.authorize(call('launch_start',{program:'one'}));assert.equal(f.prompts.length,0);
@@ -94,11 +82,11 @@ const test=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
  await test('确认后撤权、目录替换或程序退出期间均拒绝旧操作',async()=>{
   const f=fixture(),c=call('launch_start',{program:'one'});await f.authorize(c);f.policy={revision:1,run:'deny'};assert.equal((await f.execute(c)).errorCode,'AI_POLICY_CHANGED');
   const replaced=fixture(),folder=path.join(replaced.dir,'工作目录');fs.mkdirSync(folder);const cfg=replaced.config();cfg.entries[0].cwd=folder;fs.writeFileSync(replaced.file,JSON.stringify(cfg));const moved=call('launch_start',{program:'one'});await replaced.authorize(moved);fs.renameSync(folder,folder+'-旧');fs.mkdirSync(folder);assert.equal((await replaced.execute(moved)).errorCode,'LAUNCH_DIRECTORY_CHANGED');
-  const g=fixture(),d=call('launch_update',{program:'one',port:5500});await g.authorize(d);g.closing=true;assert.equal((await g.execute(d)).errorCode,'LAUNCH_SHUTTING_DOWN');
+  const g=fixture(),d=call('launch_start',{program:'one'});await g.authorize(d);g.closing=true;assert.equal((await g.execute(d)).errorCode,'LAUNCH_SHUTTING_DOWN');
  });
  await test('配置损坏不当作空配置，不覆盖原文件',()=>{
   const f=fixture();fs.writeFileSync(f.file,'invalid config');const before=fs.readFileSync(f.file);
-  assert.throws(()=>f.tools.prepare(1,f.context,call('launch_add',{name:'新程序',cwd:f.dir,command:'node x'})),e=>e.code==='INVALID_LAUNCH_CONFIG');assert.deepEqual(fs.readFileSync(f.file),before);
+  assert.throws(()=>f.tools.prepare(1,f.context,call('launch_start',{program:'one'})),e=>e.code==='INVALID_LAUNCH_CONFIG');assert.deepEqual(fs.readFileSync(f.file),before);
  });
  await test('操作失败反馈原错误；状态查询失败不抹掉已经受理的操作',async()=>{
   const f=fixture(),c=call('launch_restart',{program:'one'});f.result={ok:false,error:'停止身份未确认'};await f.authorize(c);const r=await f.execute(c);assert(!r.ok);assert.equal(r.text,'停止身份未确认');

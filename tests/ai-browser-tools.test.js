@@ -18,13 +18,19 @@ function fixture(initial=true,timeoutMs=5000){
 }
 const test=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
 (async()=>{
-  await test('44个模型工具同源，拒绝脚本、本地地址、凭据、未知字段和超限文本',()=>{
-    assert.equal(Names.tools.length,44);for(const t of Names.tools)assert(Contract.isApplication(t.function.name));
+  await test('17个浏览器核心模型工具同源，拒绝已下线工具、脚本、本地地址、凭据与未知字段',()=>{
+    const expected=['browser_capture','browser_click','browser_console','browser_extract','browser_fill','browser_find','browser_hover','browser_network','browser_open','browser_press','browser_read','browser_scroll','browser_select','browser_state','browser_subtitles','browser_tabs','browser_wait'];
+    assert.equal(Names.tools.length,17);
+    assert.deepEqual(Names.tools.map(t=>t.function.name).sort(),expected);
+    for(const t of Names.tools)assert(Contract.isApplication(t.function.name));
+    for(const deleted of ['browser_back','browser_forward','browser_reload','browser_stop','browser_favorite_add','browser_favorite_remove','browser_color_scheme','browser_fullscreen','browser_open_external','browser_selection','browser_tab_open','browser_upload','browser_download']){
+      assert.equal(Names.has(deleted),false,deleted);
+      assert.throws(()=>Contract.validate(call(deleted,{})),e=>e.code==='INVALID_TOOL_ARGS');
+    }
     for(const url of ['file:///x','javascript:alert(1)','https://user:secret@example.test','example.test','https://example.test/a\nb',''])assert.throws(()=>Contract.validate(call('browser_open',{url})));
     for(const args of [{url:'https://example.test',script:'alert(1)'},{url:'https://example.test',selector:'input'}])assert.throws(()=>Contract.validate(call('browser_open',args)));
     assert.throws(()=>Contract.validate(call('browser_scroll',{direction:'left'})));
     assert.throws(()=>Contract.validate(call('browser_fill',{snapshot:'s',element:'e1',text:'x'.repeat(8193)})));
-    assert.throws(()=>Contract.validate(call('browser_favorite_add',{url:'https://example.test',title:'标题',folder:'x'.repeat(31)})));
   });
   await test('无项目读取真实状态、可见正文与目标，不泄露输入值或隐藏正文',async()=>{
     const f=fixture(),s=await f.execute(call('browser_state')),r=await f.read();assert(s.ok&&r.ok);assert.equal(s.url,'https://example.test/');assert(r.text.includes('中文正文'));assert(r.elements.some(e=>e.label==='搜索'&&e.fillable));
@@ -55,12 +61,9 @@ const test=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
     assert.throws(()=>f.tools.prepare(1,f.context,call('browser_fill',{snapshot:r.snapshot,element:r.elements.find(e=>e.tag==='button').id,text:'密码'})),e=>e.code==='BROWSER_FIELD_UNAVAILABLE');
   });
   await test('拒绝、撤销权限与取消运行均不执行浏览器副作用',async()=>{
-    const f=fixture();f.answer={approved:false,scope:'once'};await assert.rejects(f.approve(call('browser_reload')),e=>e.code==='AI_PERMISSION_DENIED');f.answer={approved:true,scope:'once'};const c=call('browser_reload');await f.approve(c);f.policy={revision:1,run:'deny'};assert.equal((await f.execute(c)).errorCode,'AI_POLICY_CHANGED');
+    const f=fixture();f.answer={approved:false,scope:'once'};await assert.rejects(f.approve(call('browser_open',{url:'https://example.test/blocked'})),e=>e.code==='AI_PERMISSION_DENIED');
+    f.answer={approved:true,scope:'once'};const c=call('browser_open',{url:'https://example.test/revoked'});await f.approve(c);f.policy={revision:1,run:'deny'};assert.equal((await f.execute(c)).errorCode,'AI_POLICY_CHANGED');
     const g=fixture(),d=call('browser_open',{url:'https://example.test/next'});await g.approve(d);g.registry.finish(1,g.context,'cancelled');await assert.rejects(g.execute(d));assert.equal(g.actions.length,0);
-  });
-  await test('自动执行策略适用，收藏独立更新且不导航，前进后退停止可调用',async()=>{
-    const f=fixture();f.policy={revision:0,run:'auto'};const r=await f.perform(call('browser_favorite_add',{url:'https://example.test/fav',title:'收藏',folder:'文档'}));assert(r.ok&&r.committed);assert.equal(f.wc.url,'https://example.test/');assert.equal(f.prompts.length,0);assert.equal(f.actions.at(-1).operation,'favorite_add');
-    assert((await f.perform(call('browser_favorite_remove',{url:'https://example.test/fav'}))).ok);assert((await f.perform(call('browser_back'))).ok);assert((await f.perform(call('browser_forward'))).ok);assert((await f.perform(call('browser_stop'))).ok);
   });
   await test('正文与元素返回有界，加载期间不生成可用元素快照',async()=>{
     const f=fixture();f.w.document.body.innerHTML='<p>'+('中'.repeat(30000))+'</p>'+('<button>按键</button>'.repeat(120));const r=await f.read();assert(r.truncated);assert.equal(r.text.length,20000);assert.equal(r.elements.length,100);f.wc.loading=true;assert.throws(()=>f.tools.prepare(1,f.context,call('browser_read')),e=>e.code==='BROWSER_LOADING');

@@ -640,33 +640,33 @@ async function test(name, fn) {
     // ── 7. ai-tool-router: 模式过滤、只读判定、工具包按需激活与 MCP 挂载 ──
     await test('ai-tool-router 模式过滤(ask/plan/agent)、isReadOnlyTool、toolkit 激活与 MCP 挂载', async () => {
       assert.equal(ToolRouter.CORE_TOOLS.length, 17);
-      assert.equal(Object.keys(ToolRouter.TOOLKIT_CATALOG).length, 9);
+      assert.equal(Object.keys(ToolRouter.TOOLKIT_CATALOG).length, 7);
 
       // ask 模式仅只读核心工具
-      const askNames = ToolRouter.getToolsForSession({ mode: 'ask', activeToolkits: ['git'] }).map(t => t.function.name);
+      const askNames = ToolRouter.getToolsForSession({ mode: 'ask', activeToolkits: ['ssh'] }).map(t => t.function.name);
       assert.deepEqual(askNames.sort(), ['glob_files', 'list_files', 'read_file', 'read_image', 'search_files', 'web_fetch', 'web_search']);
       assert(askNames.every(n => ToolRouter.isReadOnlyTool(n)));
 
       // plan 模式：只读核心 + todo_write/ask_user/spawn_subagent/activate_toolkit + 只读工作台查询（绝不含写工具）
-      const planNames = ToolRouter.getToolsForSession({ mode: 'plan', activeToolkits: ['git', 'database'] }).map(t => t.function.name);
+      const planNames = ToolRouter.getToolsForSession({ mode: 'plan', activeToolkits: ['editor', 'database'] }).map(t => t.function.name);
       assert(planNames.includes('read_file'));
       assert(planNames.includes('todo_write'));
       assert(planNames.includes('ask_user'));
       assert(planNames.includes('spawn_subagent'));
-      assert(planNames.includes('ui_state'));
-      assert(planNames.includes('git_state'));
+      assert(planNames.includes('editor_state'));
+      assert(planNames.includes('outline_read'));
       assert(planNames.includes('database_state'));
+      assert(planNames.includes('database_query'));
       assert(!planNames.includes('write_file'));
       assert(!planNames.includes('generate_image'));
       assert(!planNames.includes('replace_edit'));
       assert(!planNames.includes('run_command'));
-      assert(!planNames.includes('git_control'));
-      assert(!planNames.includes('database_query'));
+      assert(!planNames.includes('database_connect'));
 
       // agent 模式：全部核心 + 激活的 toolkit + 已连接 MCP 工具
       const agentTools = ToolRouter.getToolsForSession({
         mode: 'agent',
-        activeToolkits: ['git', 'study'],
+        activeToolkits: ['ssh', 'study'],
         mcpTools: [
           { serverId: 'github', name: 'create_issue', description: '创建 Issue', inputSchema: { type: 'object', properties: { title: { type: 'string' } } } },
         ],
@@ -675,20 +675,24 @@ async function test(name, fn) {
       assert(agentNames.includes('write_file'));
       assert(agentNames.includes('generate_image'));
       assert(agentNames.includes('activate_toolkit'));
-      assert(agentNames.includes('git_state'));
-      assert(agentNames.includes('git_control'));
+      assert(agentNames.includes('ssh_sessions'));
+      assert(agentNames.includes('remote_op'));
       assert(agentNames.includes('study_transcript'));
       assert(!agentNames.includes('browser_open')); // 未激活域不注入
       assert(agentNames.includes('mcp__github__create_issue'));
 
-      // isReadOnlyTool 判定
+      // isReadOnlyTool 判定（含参数级 database_query / database_job）
       assert.equal(ToolRouter.isReadOnlyTool('read_file'), true);
       assert.equal(ToolRouter.isReadOnlyTool('read_command_output'), true);
       assert.equal(ToolRouter.isReadOnlyTool('activate_toolkit'), true);
-      assert.equal(ToolRouter.isReadOnlyTool('git_state'), true);
+      assert.equal(ToolRouter.isReadOnlyTool('editor_state'), true);
+      assert.equal(ToolRouter.isReadOnlyTool('database_query', { sql: 'SELECT 1', write: false }), true);
+      assert.equal(ToolRouter.isReadOnlyTool('database_query', { sql: 'DELETE FROM t', write: true }), false);
+      assert.equal(ToolRouter.isReadOnlyTool('database_job', { job: 'j1', operation: 'read' }), true);
+      assert.equal(ToolRouter.isReadOnlyTool('database_job', { job: 'j1', operation: 'export' }), false);
       assert.equal(ToolRouter.isReadOnlyTool('write_file'), false);
       assert.equal(ToolRouter.isReadOnlyTool('run_command'), false);
-      assert.equal(ToolRouter.isReadOnlyTool('git_control'), false);
+      assert.equal(ToolRouter.isReadOnlyTool('remote_op'), false);
 
       // buildToolkitSummaryPrompt
       const summaryPrompt = ToolRouter.buildToolkitSummaryPrompt([{ id: 'github', toolCount: 5, description: 'GitHub 仓库协作' }]);
@@ -1031,38 +1035,39 @@ async function test(name, fn) {
       }
     });
 
-    // ── 14. 9 域策略、52 项契约一致性、MCP toolName 归一化、plan submit_plan、预剪裁与桥接防连续 user ──
-    await test('toolkitPolicy 9 域策略过滤、MCP toolName 归一、plan submit_plan、预剪裁与压缩桥接', async () => {
-      assert.equal(ToolRouter.TOOLKIT_DOMAINS.length, 9);
-      const policy = ToolRouter.normalizeToolkitPolicy({ browser: 'disabled', git: 'readonly', project: 'enabled' });
+    // ── 14. 7 域策略、56 项契约一致性、MCP toolName 归一化、plan submit_plan、预剪裁与桥接防连续 user ──
+    await test('toolkitPolicy 7 域策略过滤、MCP toolName 归一、plan submit_plan、预剪裁与压缩桥接', async () => {
+      assert.equal(ToolRouter.TOOLKIT_DOMAINS.length, 7);
+      const policy = ToolRouter.normalizeToolkitPolicy({ browser: 'disabled', ssh: 'readonly', editor: 'readonly' });
       assert.equal(policy.browser, 'disabled');
-      assert.equal(policy.git, 'readonly');
+      assert.equal(policy.ssh, 'readonly');
+      assert.equal(policy.editor, 'enabled'); // 纯只读域归一化为 enabled
 
       const summary = ToolRouter.buildToolkitSummaryPrompt([], policy);
       assert.equal(summary.includes('- browser（'), false);
-      assert.ok(summary.includes('- git（') && summary.includes('（仅只读）'));
+      assert.ok(summary.includes('- ssh（') && summary.includes('（仅只读）'));
 
-      const gitReadOnlyTools = ToolRouter.getToolsForSession({
+      const sshReadOnlyTools = ToolRouter.getToolsForSession({
         mode: 'agent',
-        activeToolkits: ['browser', 'git'],
+        activeToolkits: ['browser', 'ssh'],
         toolkitPolicy: policy,
         mcpTools: [
           { serverId: 'gh', toolName: 'list_prs', description: 'List PRs', inputSchema: { type: 'object', properties: {} } },
           { serverId: 'gh', name: 'mcp__gh__get_pr', description: 'Get PR', inputSchema: { type: 'object', properties: {} } },
         ],
       }).map(t => t.function.name);
-      assert.equal(gitReadOnlyTools.includes('browser_open'), false);
-      assert.ok(gitReadOnlyTools.includes('git_state'));
-      assert.equal(gitReadOnlyTools.includes('git_control'), false);
-      assert.ok(gitReadOnlyTools.includes('mcp__gh__list_prs'));
-      assert.ok(gitReadOnlyTools.includes('mcp__gh__get_pr'));
-      assert.equal(gitReadOnlyTools.includes('submit_plan'), false);
+      assert.equal(sshReadOnlyTools.includes('browser_open'), false);
+      assert.ok(sshReadOnlyTools.includes('ssh_sessions'));
+      assert.equal(sshReadOnlyTools.includes('remote_op'), false);
+      assert.ok(sshReadOnlyTools.includes('mcp__gh__list_prs'));
+      assert.ok(sshReadOnlyTools.includes('mcp__gh__get_pr'));
+      assert.equal(sshReadOnlyTools.includes('submit_plan'), false);
 
       const planTools = ToolRouter.getToolsForSession({ mode: 'plan' }).map(t => t.function.name);
       assert.ok(planTools.includes('submit_plan'));
       assert.equal(ToolRouter.isReadOnlyTool('submit_plan'), true);
 
-      // 52 个工作台工具 Schema 字段与渲染端契约逐一核对
+      // 56 个工作台工具 Schema 字段与渲染端契约逐一核对
       const fsRead = name => fs.readFileSync(path.join(__dirname, '../renderer', name), 'utf8');
       const rendererCode = [
         'ai-workbench-tools.js',
@@ -1071,11 +1076,14 @@ async function test(name, fn) {
         'ai-ssh-tools.js',
         'ai-launch-tools.js',
       ].map(fsRead).join('\n');
+      let total = 0;
       for (const meta of Object.values(ToolRouter.TOOLKIT_CATALOG)) {
+        total += meta.tools.length;
         for (const t of meta.tools) {
           assert.ok(rendererCode.includes(t.function.name), `缺少渲染端定义: ${t.function.name}`);
         }
       }
+      assert.equal(total, 56);
 
       // 预剪裁超长旧工具输出 + 压缩后防连续 user 消息
       const bloated = [

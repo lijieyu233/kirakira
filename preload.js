@@ -392,6 +392,14 @@ contextBridge.exposeInMainWorld('myIDE', {
       ipcRenderer.on('ai:acp-event', listener);
       return () => ipcRenderer.removeListener('ai:acp-event', listener);
     },
+    onAcpInvokeTool: callback => {
+      const listener = (_event, value) => callback(value);
+      ipcRenderer.on('ai:acp:invokeTool', listener);
+      return () => ipcRenderer.removeListener('ai:acp:invokeTool', listener);
+    },
+    acpToolExecuting: invokeId => ipcRenderer.invoke('ai:acp:toolExecuting', invokeId),
+    acpToolResult: (invokeId, result) => ipcRenderer.invoke('ai:acp:toolResult', invokeId, result),
+    setToolkitPolicy: policy => ipcRenderer.invoke('ai:toolkit-policy', policy),
     codexToolResult:(context,id,result)=>ipcRenderer.invoke('ai:codex-tool-result',context,id,result),
     codexPermissionResult:(context,id,optionId)=>ipcRenderer.invoke('ai:codex-permission-result',context,id,optionId),
     codexQuestionResult:(context,id,answers)=>ipcRenderer.invoke('ai:codex-question-result',context,id,answers),
@@ -450,12 +458,9 @@ contextBridge.exposeInMainWorld('myIDE', {
     setCliIdleTimeout: (minutes) => ipcRenderer.invoke('ai:cli-idle-timeout', minutes),
     ssh: (context,call) => ipcRenderer.invoke('ai:ssh',context,call),
     browser: (context,call) => ipcRenderer.invoke('ai:browser',context,call),
-    workbenchAiPending:(context,call)=>ipcRenderer.invoke('ai:workbench-ai-pending',context,call),
     workbenchDatabase:(context,call,connection)=>ipcRenderer.invoke('ai:workbench-database',context,call,connection),
-    workbenchGitFiles:(context,call)=>ipcRenderer.invoke('ai:workbench-git-files',context,call),
     workbenchVerify:(context,call)=>ipcRenderer.invoke('ai:workbench-verify',context,call),
     workbench: (context,call)=>ipcRenderer.invoke('ai:workbench',context,call),
-    workbenchSelection:()=>ipcRenderer.invoke('ai:workbench-selection'),
     project: (context,call) => ipcRenderer.invoke('ai:project',context,call),
     launch: (context, call) => ipcRenderer.invoke('ai:launch',context,call),
     validateTool: (context, call) => ipcRenderer.invoke('ai:validateTool', context, call),

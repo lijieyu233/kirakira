@@ -44,18 +44,13 @@ function item(url){const value=new EventEmitter();Object.assign(value,{url,recei
   const result=await Upload.select({}, {snapshot:'s',element:'e'},source,options);assert.equal(result.status,'selected');assert.equal(action.op,'upload');assert.equal(Buffer.from(action.args.base64,'base64').toString(),'actual upload');assert(!JSON.stringify(action).includes(root));
   action=null;await assert.rejects(Upload.select({}, {},source,{...options,verify:()=>{throw Error('撤权')}}));assert.equal(action,null);
  });
- await test('真实权限账本拒绝上传和下载，确认期间换文件拦截，重复调用仅下载一次',async()=>{
-  const Contract=require('../src/main/ai/ai-tool-contract'),Adapter=require('../src/main/ai/ai-browser-tools'),Execution=require('../src/main/ai/ai-tool-execution'),Authority=require('../src/main/ai/ai-tool-authority'),{createRegistry}=require('../src/main/ai/ai-runs');
-  const f=fixture(),root=path.join(temp,'authority-project');fs.mkdirSync(root);const file=path.join(root,'file.txt');fs.writeFileSync(file,'original');let count=0,answer=false,before=null;f.wc.downloadURL=()=>count++;
-  Object.assign(f.wc,{id:1,getURL:()=> 'https://site.test/',getTitle:()=>'',isLoading:()=>false,isDestroyed:()=>false,navigationHistory:{canGoBack:()=>false,canGoForward:()=>false}});
-  const context={rootId:root,sessionId:'s',requestId:'r',generation:1,round:0},registry=createRegistry();registry.begin(1,context);const adapter=Adapter.createService({getView:()=>({webContents:f.wc}),interactions:f.service,panel:async()=>({ok:true})}),tools=Execution.createService(registry,{application:(call,ctx)=>adapter.prepare(call,ctx)});tools.bind(1,context);
-  const authority=Authority.createAuthority({tools,readPolicy:()=>({revision:0,run:'auto'}),confirm:async()=>{await before?.();return {approved:answer,scope:'once'};},remember(){throw Error('no')}});let id=0;const call=(name,args)=>Contract.validate({id:'transfer-'+(++id),name,args});const run=c=>tools.once(1,context,c,'application',({proof,verify})=>adapter.execute(proof,verify,actual=>authority.assert(1,context,c,actual)));
-  const rejected=call('browser_download',{url:'https://site.test/rejected'});await assert.rejects(authority.authorize(1,context,rejected));assert((await run(rejected)).errorCode);assert.equal(count,0);
-  answer=true;const good=call('browser_download',{url:'https://site.test/good'});await authority.authorize(1,context,good);const first=await run(good);assert(first.ok);assert.deepEqual(await run(good),first);assert.equal(count,1);
-  // 上传源检查先于元素派发，坏快照也不能让模型读项目外路径。
-  assert.throws(()=>adapter.prepare(call('browser_upload',{snapshot:'unknown',element:'e1',path:'../outside.txt'}),context));
+ await test('上传和下载 AI 胶水工具已从契约下线，底层 browser-upload 仍独立校源',async()=>{
+  const Contract=require('../src/main/ai/ai-tool-contract');
+  for(const deleted of ['browser_download','browser_upload','browser_dialogs','browser_dialog_action','browser_downloads','browser_download_control']){
+   assert.throws(()=>Contract.validate({id:'t-'+deleted,name:deleted,args:{}}),e=>e.code==='INVALID_TOOL_ARGS',deleted);
+  }
+  const root=path.join(temp,'authority-project');fs.mkdirSync(root);const file=path.join(root,'file.txt');fs.writeFileSync(file,'original');
   const source=require('../src/main/browser/browser-upload').prepare(root,'file.txt');fs.writeFileSync(file,'later edit');assert.throws(()=>source.verify(),e=>e.code==='AI_SCOPE_CHANGED');
-  f.wc.emit('destroyed');
  });
  await test('真实 Electron 销毁时 wc.debugger getter 抛 Object has been destroyed 不会导致未捕获异常',()=>{
   const session=new EventEmitter(),wc=new EventEmitter(),debug=new EventEmitter();

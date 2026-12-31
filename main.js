@@ -1138,6 +1138,91 @@ const acpSharedHosts = Object.fromEntries(acpProviders.ACP_CLI_ENGINES.map(engin
     stateDirectory: () => path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'MyIDE', 'acp-cli', engineId),
   }),
 ]));
+const { normalizeToolkitPolicy } = require('./src/main/ai/ai-tool-router');
+let latestToolkitPolicy = null;
+function currentToolkitPolicy() {
+  if (latestToolkitPolicy && typeof latestToolkitPolicy === 'object') {
+    return normalizeToolkitPolicy(latestToolkitPolicy);
+  }
+  try {
+    const mirror = typeof readMirror === 'function' ? readMirror() : null;
+    const raw = mirror?.['myide-ai-cfg'];
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return normalizeToolkitPolicy(parsed?.toolkitPolicy);
+  } catch {
+    return normalizeToolkitPolicy({});
+  }
+}
+const acpToolPending = new Map();
+let acpWriteQueue = Promise.resolve();
+function dispatchAcpRendererTool({ engineId, sessionId, requestId, callId, name, args, isWrite, authContext, signal }) {
+  const runOnce = () => {
+    if (!isMainWinAlive()) {
+      return Promise.resolve({ ok: false, text: '主窗口不可用，无法执行工作台扩展工具' });
+    }
+    if (signal?.aborted) {
+      return Promise.resolve({ ok: false, text: '工作台工具调用已中止' });
+    }
+    const invokeId = 'acptool_' + require('crypto').randomUUID().replace(/-/g, '').slice(0, 12);
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const startExecTimer = () => {
+        if (settled || timer) return;
+        timer = setTimeout(() => finish({ ok: false, text: `工作台工具 ${name} 响应超时（60秒）` }), 60000);
+        if (typeof timer.unref === 'function') timer.unref();
+      };
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        acpToolPending.delete(invokeId);
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (signal) {
+          try { signal.removeEventListener('abort', onAbort); } catch {}
+        }
+        resolve(value);
+      };
+      const onAbort = () => {
+        try {
+          if (authContext && isMainWinAlive()) {
+            const owner = aiOwners.owner(mainWindow.webContents.id, authContext);
+            if (owner) aiPermissionsBridge.cancel(owner);
+          }
+        } catch {}
+        finish({ ok: false, text: '工作台工具调用已中止' });
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      acpToolPending.set(invokeId, { finish, startExecTimer });
+      // 只读工具立即开始 60s 执行计时；写工具等待渲染进程通知审批完成（toolExecuting）再计时，避免人工审阅超时后误执行副作用
+      if (!isWrite) startExecTimer();
+      try {
+        mainWindow.webContents.send('ai:acp:invokeTool', {
+          invokeId,
+          engineId,
+          sessionId,
+          requestId,
+          callId,
+          name,
+          args,
+          isWrite: Boolean(isWrite),
+          authContext,
+        });
+      } catch (err) {
+        finish({ ok: false, text: `转发工作台工具 ${name} 失败: ${err.message}` });
+      }
+    });
+  };
+  if (isWrite) {
+    const queued = acpWriteQueue.then(runOnce, runOnce);
+    acpWriteQueue = queued.then(() => {}, () => {});
+    return queued;
+  }
+  return runOnce();
+}
+const acpWorkbenchMcp = require('./src/main/acp/acp-workbench-mcp').createAcpWorkbenchMcp({
+  getToolkitPolicy: currentToolkitPolicy,
+  dispatchTool: dispatchAcpRendererTool,
+});
 const acpServices = Object.fromEntries(acpProviders.ACP_CLI_ENGINES.map(engineId => [
   engineId,
   require('./src/main/acp/acp-cli-service').createService({
@@ -1151,6 +1236,7 @@ const acpServices = Object.fromEntries(acpProviders.ACP_CLI_ENGINES.map(engineId
     sharedHost: () => cliAcpLifecycle() ? acpSharedHosts[engineId] : null,
     getPermissionMode: () => aiPermissionsBridge.acpPermission(engineId),
     getIdleTimeoutMs: () => currentCliIdleMs(),
+    workbenchMcp: acpWorkbenchMcp,
     onEvent: event => {
       try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ai:acp-event', event); } catch {}
     },
@@ -3198,19 +3284,45 @@ const aiWorkbenchTools=require('./src/main/ai/ai-workbench-tools').createService
   if(result?.__workbenchError)throw Object.assign(Error(result.error),{code:result.errorCode});return result;
 }});
 const aiDatabaseJobs=require('./src/main/db/ai-query-jobs').createService(require('./src/main/db/db-service'));
-ipcMain.handle('ai:workbench-ai-pending',(event,context,input)=>{try{const owner=aiSender(event,context),call=AiToolContract.validate(input);if(call.name!=='ai_session_state')throw Error('不是会话状态读取');aiTools.prepare(owner,context,call).item.proof.verify();return {ok:true,pending:aiPermissionsBridge.pending(owner,context.rootId)};}catch(e){return {ok:false,error:e.message,errorCode:e.code};}});
+ipcMain.handle('ai:toolkit-policy', (event, policy) => {
+  try {
+    aiSender(event);
+    latestToolkitPolicy = normalizeToolkitPolicy(policy);
+    acpWorkbenchMcp.bumpPolicyVersion();
+    return { ok: true, policy: latestToolkitPolicy, policyVersion: acpWorkbenchMcp.policyVersion() };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error), errorCode: error?.code };
+  }
+});
+ipcMain.handle('ai:acp:toolExecuting', (event, invokeId) => {
+  try {
+    aiSender(event);
+    const pending = acpToolPending.get(String(invokeId || ''));
+    if (pending) pending.startExecTimer();
+    return { ok: Boolean(pending) };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
+});
+ipcMain.handle('ai:acp:toolResult', (event, invokeId, result) => {
+  try {
+    aiSender(event);
+    const pending = acpToolPending.get(String(invokeId || ''));
+    if (pending) {
+      pending.finish(result && typeof result === 'object' ? result : { ok: false, text: '无效工具回包' });
+      return { ok: true };
+    }
+    return { ok: false };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
+});
 ipcMain.handle('ai:workbench-database',async(event,context,input,connection)=>{try{const owner=aiSender(event,context),call=AiToolContract.validate(input);if(!['database_state','database_query','database_job'].includes(call.name))throw Error('不是数据库任务操作');return await aiTools.once(owner,context,call,'database-job',async({proof,verify})=>{const check=()=>{verify();if(proof.effect)aiPermissionsBridge.authority.assert(owner,context,call,{target:proof.real,binding:proof.effect.binding});};check();return aiDatabaseJobs.operate(context,call,connection,check);});}catch(e){return {ok:false,error:e.message,errorCode:e.code};}});
-ipcMain.handle('ai:workbench-git-files',async(event,context,input)=>{try{const owner=aiSender(event,context),call=AiToolContract.validate(input);if(call.name!=='git_control'||!['stage','unstage'].includes(call.args.operation))throw Error('不是文件暂存操作');return await aiTools.once(owner,context,call,'git-files',async({proof,verify})=>{const check=()=>{verify();aiPermissionsBridge.authority.assert(owner,context,call,{target:proof.real,binding:proof.effect.binding});};check();if(!call.args.files?.length)throw Error('需要明确的文件列表');const files=call.args.files.map(p=>AiToolContract.relativePath(p,false));const repo=await G.findRoot(context.rootId);if(!repo)throw Error('未找到Git仓库');check();const r=await serializeGitIPC(repo,async()=>{check();if(call.args.operation==='stage')return nativeGit.run(['--literal-pathspecs','add','--',...files],{cwd:context.rootId});const head=await nativeGit.run(['rev-parse','--verify','HEAD'],{cwd:context.rootId});check();return nativeGit.run(head.ok?['--literal-pathspecs','reset','HEAD','--',...files]:['--literal-pathspecs','rm','--cached','--',...files],{cwd:context.rootId});});return {ok:r.ok,committed:r.ok,error:r.error||undefined};});}catch(error){return {ok:false,error:error.message,errorCode:error.code};}});
 ipcMain.handle('ai:workbench-verify',(event,context,input)=>{try{const owner=aiSender(event,context),call=AiToolContract.validate(input);if(!require('./renderer/ai-workbench-tools').has(call.name))throw Error('未知工作台调用');const {item}=aiTools.prepare(owner,context,call);item.proof.verify();if(item.proof.effect)aiPermissionsBridge.authority.assert(owner,context,call,{target:item.proof.real,binding:item.proof.effect.binding});return {ok:true};}catch(error){return {ok:false,error:error.message,errorCode:error.code};}});
 ipcMain.handle('ai:workbench',async(event,context,input)=>{
   try{const owner=aiSender(event,context),call=AiToolContract.validate(input);if(!require('./renderer/ai-workbench-tools').has(call.name))throw Error('未知工作台操作');
     return await aiTools.once(owner,context,call,'application',({proof,verify})=>aiWorkbenchTools.execute(proof,verify,actual=>aiPermissionsBridge.authority.assert(owner,context,call,actual)));
   }catch(error){return {ok:false,error:error.message,errorCode:error.code,committed:!!error.committed};}
-});
-ipcMain.handle('ai:workbench-selection',async event=>{
-  if(!isMainWinAlive()||event.sender!==mainWindow.webContents||!bwView||!isWcAlive(bwView.webContents)) return {ok:false,error:'内置网页未打开'};
-  try{return {ok:true,source:'browser',url:bwView.webContents.getURL(),text:await bwView.webContents.executeJavaScript('String(window.getSelection()||"").slice(0,30000)')};}
-  catch(error){return {ok:false,error:String(error?.message||error)};}
 });
 ipcMain.handle('ai:project',async(e,context,input)=>{
   try{const owner=aiSender(e,context),call=AiToolContract.validate(input);if(!require('./renderer/ai-project-tools').has(call.name))throw Error('不是项目或大纲工具');
@@ -5551,7 +5663,10 @@ ipcMain.handle('ai:chat', async (e, cfg, messages, tools, context) => {
     if (antigravityScope) {
       record.antigravityScope = { ...antigravityScope, ...context };
     } else if (acpScope) {
-      record.acpScope = { ...acpScope, ...context, engine: cfg.engine };
+      record.acpScope = { ...acpScope, ...context, engine: cfg.engine, authContext: context };
+      aiTools.bind(owner, context);
+      if (start.previous && start.previous.context.requestId !== context.requestId) aiPermissionsBridge.cancel(owner);
+      aiPermissionsBridge.newSession(owner, context);
     } else {
       aiTools.bind(owner, context);
       if (start.previous && start.previous.context.requestId !== context.requestId) aiPermissionsBridge.cancel(owner);
@@ -6240,6 +6355,11 @@ app.on('before-quit', () => {
   try { mirrorWriter.flushSyncPending(); } catch {}
   try { aiHistoryWriter.flushSyncPending(); } catch {}
   try { usageLogger.flushSync(); } catch {}
+  for (const entry of acpToolPending.values()) {
+    try { entry.finish({ ok: false, text: '应用正在退出' }); } catch {}
+  }
+  acpToolPending.clear();
+  void acpWorkbenchMcp.dispose().catch(() => {});
   void disposeStandardRuntime().catch(() => {});
 });
 
@@ -7658,5 +7778,5 @@ app.whenReady().then(async () => {
 });
 
 const launchExit = require('./src/main/launch/launch-exit').createExitCoordinator({ app, service: launchService, dialog,
-  getWindow: () => mainWindow, beforeQuit: () => Promise.all([DSH.dispose(),DSH_CLI.dispose(),CODEX.dispose(),CODEX_CLI.dispose(),ANTIGRAVITY.dispose(),...Object.values(acpServices).map(s=>s.dispose()),antigravityBridge.dispose?.(),shieldDecrypt.dispose()]), report: result => LOG('退出未确认: ' + JSON.stringify(result)) });
+  getWindow: () => mainWindow, beforeQuit: () => Promise.all([DSH.dispose(),DSH_CLI.dispose(),CODEX.dispose(),CODEX_CLI.dispose(),ANTIGRAVITY.dispose(),...Object.values(acpServices).map(s=>s.dispose()),acpWorkbenchMcp.dispose(),antigravityBridge.dispose?.(),shieldDecrypt.dispose()]), report: result => LOG('退出未确认: ' + JSON.stringify(result)) });
 process.on('uncaughtException', (e) => { if (e && e.code === 'EPIPE') return; LOG('MAIN CRASH: ' + (e && e.stack || e)); if (SMOKE) app.exit(1); });

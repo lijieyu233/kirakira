@@ -20,9 +20,9 @@ window.AiWorkbench=(()=>{
   async function guard(call,context){
     const definition=AiWorkbenchTools.definitions[call.name];if(!definition)fail('INVALID_TOOL_ARGS','未知操作');
     if(key(root())!==key(context.rootId))fail('PROJECT_CHANGED','当前项目与请求所属项目不同，请返回原项目');
-    const projectModule=module=>['project','editor','markdown','git'].includes(module);
-    if(['reader','bookshelf'].includes(page().id)&&(definition.project||projectModule(definition.module)||(call.name==='workbench_state'&&projectModule(call.args.module))))fail('PROJECT_PAGE_REQUIRED','阅读页不附带后台项目，请返回项目标签再操作');
-    if(definition.project&&!context.rootId&&!(call.name==='project_control'&&call.args.operation==='open'))fail('PROJECT_REQUIRED','请先打开项目');
+    const projectModule=module=>module==='editor';
+    if(['reader','bookshelf'].includes(page().id)&&(definition.project||projectModule(definition.module)))fail('PROJECT_PAGE_REQUIRED','阅读页不附带后台项目，请返回项目标签再操作');
+    if(definition.project&&!context.rootId)fail('PROJECT_REQUIRED','请先打开项目');
     if(definition.kind&&AiWorkbenchTools.effect(call)){
       const snapshot=snapshots.get(call.args.snapshot);
       if(!snapshot||snapshot.module!==definition.module||key(snapshot.root)!==key(root())||snapshot.expires<Date.now())fail('SNAPSHOT_EXPIRED','操作快照无效，请重新读取模块状态');
@@ -49,32 +49,4 @@ window.AiWorkbench=(()=>{
   async function cancelJob(id,module){const j=job(id,module);if(j.state!=='running')return {ok:true,job:publicJob(j)};await j.cancel?.(j);j.state='cancelled';return {ok:true,job:publicJob(j)};}
   const jobList=module=>[...jobs.values()].filter(j=>j.module===module).map(publicJob);
   return {stateHash:fingerprint,register,observe,dispatch,guard,checkpoint,state,fail,clone,key,root,page,startJob,job,publicJob,cancelJob,jobList};
-})();
-
-(()=>{
-  const W=AiWorkbench,F=W.fail,selection=()=>{
-    const tab=window.Viewer?.activeTab,cm=Viewer?.cm;
-    if(cm?.view?.hasFocus){const s=cm.view.state.selection.main;return {source:'editor',tab:String(tab.id),path:tab.path,from:s.from,to:s.to,text:cm.view.state.sliceDoc(s.from,s.to).slice(0,30000)};}
-    const a=document.activeElement;if(a?.matches('input[type=password],[data-secret]'))return {source:'secret',text:''};
-    if(a?.matches('textarea,input')&&a.selectionEnd>a.selectionStart)return {source:a.closest('#remote-panel')?'terminal':'input',text:a.value.slice(a.selectionStart,a.selectionEnd).slice(0,30000)};
-    return {source:document.getSelection()?.anchorNode?.parentElement?.closest('.xterm')?'terminal':'page',text:String(document.getSelection()||'').slice(0,30000)};
-  };
-  let dialogNodes=new Map();
-  function dialogs(){
-    const nodes=window.Modal?.stack?.filter(n=>n.isConnected)||[];dialogNodes=new Map();
-    return nodes.map((node,index)=>{
-      const id='dialog-'+index,buttons=[...node.querySelectorAll('button,.m-cancel,.m-ok,.x')].filter(b=>!b.hidden&&!b.disabled&&!b.closest('.hidden'));
-      return {id,title:(node.querySelector('.m-head')?.textContent||node.getAttribute('aria-label')||'弹窗').trim().slice(0,300),buttons:buttons.map((b,i)=>{const id='dialog-'+index+'-button-'+i;dialogNodes.set(id,b);return {id,text:(b.textContent||b.title||b.getAttribute('aria-label')||'').trim().slice(0,200)};})};
-    });
-  }
-  const uiState=()=>({page:W.page(),project:W.root(),tool:App.getTool(),activeTab:Viewer.activeTab?{id:String(Viewer.activeTab.id),path:Viewer.activeTab.path,revision:Viewer.activeTab.editRevision}:null,dialogs:dialogs(),panels:['sidebar','ai-panel'].map(id=>({id,visible:!document.getElementById(id)?.classList.contains('hidden')}))});
-  W.register('ui',{state:uiState,async operate(call){
-    if(call.name==='workbench_state')return W.observe(call.args.module);
-    if(call.name==='ui_state')return W.observe('ui',{...uiState(),focus:{tag:document.activeElement?.tagName,id:document.activeElement?.id||''},availableActions:Object.keys(AiWorkbenchTools.definitions)});
-    if(call.name==='ui_dialogs')return W.observe('ui',{dialogs:dialogs()});
-    if(call.name==='ui_selection'){if(App.getTool()==='browser')return window.myIDE.ai.workbenchSelection();return {ok:true,...selection()};}
-    if(call.args.operation==='cancel'){if(!Modal.stack.length)F('DIALOG_NOT_FOUND','没有弹窗');Modal.hide();return {ok:true,dialogs:dialogs()};}
-    const button=dialogNodes.get(call.args.button);if(!button?.isConnected||!Modal.stack.at(-1)?.contains(button))F('DIALOG_CHANGED','按钮不属于当前顶层弹窗');
-    if(button.closest('.ai-approval-panel,.ai-perm-confirm')||/允许|权限|授权/.test(Modal.stack.at(-1)?.querySelector('.m-head')?.textContent||'')||/允许|授权/.test(button.textContent||''))F('INVALID_AI_APPROVAL','不能由AI批准自身权限');button.click();return {ok:true,dispatched:true,dialogs:dialogs()};
-  }});
 })();

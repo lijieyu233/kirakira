@@ -158,7 +158,7 @@ const CORE_TOOLS = Object.freeze([
     },
   }, ['role', 'task']),
 
-  fnTool('activate_toolkit', '按需激活 KiraKira 扩展工作台工具包或 MCP 服务域（如 browser、git、database、ssh、launch、study、reader、editor、project、mcp:<server>）。', {
+  fnTool('activate_toolkit', '按需激活 KiraKira 扩展工作台工具包或 MCP 服务域（如 browser、database、ssh、launch、study、reader、editor、mcp:<server>）。', {
     domain: { type: 'string', description: '要激活的工具域名称' },
   }, ['domain']),
 ]);
@@ -189,7 +189,7 @@ const PLAN_EXTRA_CORE_NAMES = new Set([
   'todo_write', 'ask_user', 'spawn_subagent', 'activate_toolkit',
 ]);
 
-// ── 按需扩展工作台工具包目录（9 大域） ──────────────────────────────────
+// ── 按需扩展工作台工具包目录（7 大域 / 56 个精选工具） ──────────────────
 const TOOLKIT_CATALOG = Object.freeze({
   browser: {
     domain: 'browser',
@@ -290,35 +290,11 @@ const TOOLKIT_CATALOG = Object.freeze({
     ],
   },
 
-  git: {
-    domain: 'git',
-    label: 'Git 版本控制',
-    description: '查询 Git 仓库状态、分支、日志、差异与冲突，执行暂存、提交、推拉与分支切换。',
-    readOnlyTools: ['git_state'],
-    tools: [
-      fnTool('git_state', '读取当前仓库状态、分支、历史、差异或冲突（只读）。', {
-        query: { type: 'string', enum: ['status', 'branches', 'log', 'diff', 'conflicts'] },
-        path: { type: 'string' },
-        ref: { type: 'string' },
-        oid: { type: 'string' },
-        limit: { type: 'integer', minimum: 1, maximum: 200 },
-      }),
-      fnTool('git_control', '对当前仓库执行暂存、取消暂存、提交、推拉、切分支或解冲突。', {
-        operation: { type: 'string', enum: ['stage', 'unstage', 'commit', 'push', 'pull', 'branch_create', 'checkout', 'resolve', 'continue', 'abort'] },
-        snapshot: { type: 'string' },
-        files: { type: 'array', items: { type: 'string' } },
-        message: { type: 'string' },
-        ref: { type: 'string' },
-        remote: { type: 'string' },
-      }, ['operation', 'snapshot']),
-    ],
-  },
-
   database: {
     domain: 'database',
     label: '数据库工作台',
     description: '管理 SQLite/MySQL/PostgreSQL 数据库连接、查看表结构并执行受控 SQL 查询。',
-    readOnlyTools: ['database_state'],
+    readOnlyTools: ['database_state', 'database_query', 'database_job'],
     tools: [
       fnTool('database_state', '读取脱敏数据库连接配置、状态、表与字段结构及查询任务。', {
         connection: { type: 'string' },
@@ -538,67 +514,38 @@ const TOOLKIT_CATALOG = Object.freeze({
 
   editor: {
     domain: 'editor',
-    label: '编辑器与大纲',
-    description: '读取编辑区标签与选区状态、控制分屏与保存、读写 Markdown/JSON 大纲与预览模式。',
-    readOnlyTools: ['editor_state', 'outline_read', 'outline_section', 'markdown_state'],
+    label: '编辑器感知',
+    description: '只读查看编辑区当前标签、未保存缓冲区、选区与 Markdown/JSON 大纲章节。',
+    readOnlyOnly: true,
+    readOnlyTools: ['editor_state', 'outline_read', 'outline_section'],
     tools: [
       fnTool('editor_state', '读取编辑器标签、未保存缓冲区、选区与文档版本。', {
         tab: { type: 'string' },
         offset: { type: 'integer', minimum: 0 },
         limit: { type: 'integer', minimum: 1, maximum: 30000 },
       }),
-      fnTool('editor_control', '激活/关闭标签、定位行列、保存、撤销重做或分屏。', {
-        operation: { type: 'string', enum: ['activate', 'close', 'select', 'replace_selection', 'goto', 'save', 'save_all', 'undo', 'redo', 'split_horizontal', 'split_vertical', 'unsplit'] },
-        tab: { type: 'string' },
-        line: { type: 'integer', minimum: 1 },
-        column: { type: 'integer', minimum: 1 },
-        text: { type: 'string' },
-        snapshot: { type: 'string' },
-      }, ['operation', 'snapshot']),
       fnTool('outline_read', '读取当前 Markdown 或 JSON 文件的大纲结构与快照。', {}),
       fnTool('outline_section', '按 outline_read 快照读取指定章节正文。', {
         snapshot: { type: 'string' },
         heading: { type: 'string' },
       }, ['snapshot', 'heading']),
-      fnTool('markdown_state', '读取当前 Markdown 预览模式与排版样式。', {}),
-      fnTool('markdown_control', '切换 Markdown 视图模式、跳转章节或调整排版样式。', {
-        operation: { type: 'string', enum: ['mode', 'refresh', 'heading', 'style', 'browser', 'external'] },
-        mode: { type: 'string', enum: ['live', 'source', 'split', 'preview'] },
-        heading: { type: 'string' },
-        snapshot: { type: 'string' },
-      }, ['operation', 'snapshot']),
-    ],
-  },
-
-  project: {
-    domain: 'project',
-    label: '项目与工作台全局',
-    description: '查看项目列表与文件树、在编辑区打开或定位文件、查询工作台界面状态与设置键。',
-    readOnlyTools: ['project_list', 'project_tree', 'ui_state', 'workbench_state', 'settings_keys', 'settings_values'],
-    tools: [
-      fnTool('project_list', '列出已保存项目与当前活动项目。', {}),
-      fnTool('project_tree', '列出当前项目指定目录的直接子项。', {
-        path: { type: 'string' },
-      }),
-      fnTool('project_open_file', '在编辑区打开项目内指定文件。', {
-        path: { type: 'string' },
-      }, ['path']),
-      fnTool('project_reveal', '在项目文件树中定位并选中指定文件或目录。', {
-        path: { type: 'string' },
-      }, ['path']),
-      fnTool('ui_state', '读取当前页面、项目、标签、面板与弹窗的全局状态快照。', {}),
-      fnTool('workbench_state', '读取指定工作台模块的实际状态与快照。', {
-        module: { type: 'string', enum: ['ui', 'project', 'editor', 'markdown', 'translation', 'launch', 'remote', 'quick-launch', 'git', 'database', 'settings', 'ai', 'reader', 'study'] },
-      }, ['module']),
-      fnTool('settings_keys', '列出可查询/配置的设置键元数据。', {
-        module: { type: 'string' },
-      }),
-      fnTool('settings_values', '按设置键读取配置值（敏感键只返回是否已配置）。', {
-        keys: { type: 'array', items: { type: 'string' } },
-      }, ['keys']),
     ],
   },
 });
+
+// 参数级读写判定（单一真源）：database_query 仅在 write !== true 时只读；database_job 仅在 operation === 'read' 时只读。
+const PARAM_RW_TOOLS = Object.freeze({
+  database_query: args => args?.write !== true,
+  database_job: args => args?.operation === 'read',
+});
+
+// 统一工具名 -> 功能域映射
+const WORKBENCH_DOMAIN_BY_TOOL = new Map();
+for (const tk of Object.values(TOOLKIT_CATALOG)) {
+  for (const tool of tk.tools) {
+    WORKBENCH_DOMAIN_BY_TOOL.set(tool.function.name, tk.domain);
+  }
+}
 
 // 统一只读工具集合（可安全并发执行、且可用于 plan 模式）
 const READ_ONLY_TOOL_NAMES = new Set([
@@ -607,27 +554,10 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'activate_toolkit',
   'spawn_subagent',
   'submit_plan',
-  // 兼容完整浏览器/项目/工作台只读工具名
-  'browser_selection',
-  'browser_frames',
-  'browser_frame_read',
-  'browser_dialogs',
-  'browser_downloads',
-  'ui_selection',
-  'ui_dialogs',
-  'translation_state',
-  'quick_launch_state',
-  'ai_session_state',
 ]);
 for (const tk of Object.values(TOOLKIT_CATALOG)) {
   for (const name of (tk.readOnlyTools || [])) READ_ONLY_TOOL_NAMES.add(name);
 }
-
-// Plan 模式默认附带的轻量只读工作台状态工具
-const PLAN_WORKBENCH_READ_TOOLS = [
-  TOOLKIT_CATALOG.project.tools.find(t => t.function.name === 'ui_state'),
-  TOOLKIT_CATALOG.project.tools.find(t => t.function.name === 'workbench_state'),
-].filter(Boolean);
 
 function sanitizeIdentifier(value) {
   return String(value || '')
@@ -683,8 +613,17 @@ function getToolkit(domain) {
   return Object.hasOwn(TOOLKIT_CATALOG, key) ? TOOLKIT_CATALOG[key] : null;
 }
 
-function isReadOnlyTool(name) {
-  return READ_ONLY_TOOL_NAMES.has(String(name || '').trim());
+function isReadOnlyTool(name, args = null) {
+  const key = String(name || '').trim();
+  if (Object.hasOwn(PARAM_RW_TOOLS, key)) {
+    if (args && typeof args === 'object') return PARAM_RW_TOOLS[key](args);
+    return true;
+  }
+  return READ_ONLY_TOOL_NAMES.has(key);
+}
+
+function getWorkbenchToolDomain(name) {
+  return WORKBENCH_DOMAIN_BY_TOOL.get(String(name || '').trim()) || null;
 }
 
 const TOOLKIT_DOMAINS = Object.freeze(
@@ -692,17 +631,27 @@ const TOOLKIT_DOMAINS = Object.freeze(
     id: tk.domain,
     label: tk.label,
     description: tk.description,
+    readOnlyOnly: tk.readOnlyOnly === true,
     toolCount: Array.isArray(tk.tools) ? tk.tools.length : 0,
     readOnlyCount: Array.isArray(tk.readOnlyTools) ? tk.readOnlyTools.length : 0,
   }))
 );
 
+function getToolkitCatalogMeta() {
+  return TOOLKIT_DOMAINS;
+}
+
 function normalizeToolkitPolicy(raw) {
   const out = {};
   const src = raw && typeof raw === 'object' ? raw : {};
-  for (const domain of Object.keys(TOOLKIT_CATALOG)) {
+  for (const [domain, tk] of Object.entries(TOOLKIT_CATALOG)) {
     const val = String(src[domain] || 'enabled').trim().toLowerCase();
-    out[domain] = (val === 'disabled' || val === 'readonly') ? val : 'enabled';
+    if (tk.readOnlyOnly) {
+      // 纯只读域（editor）旧值 readonly 自动归一为 enabled，避免二态按钮空选
+      out[domain] = val === 'disabled' ? 'disabled' : 'enabled';
+    } else {
+      out[domain] = (val === 'disabled' || val === 'readonly') ? val : 'enabled';
+    }
   }
   return out;
 }
@@ -739,9 +688,6 @@ function getToolsForSession({ mode = 'agent', activeToolkits = [], mcpTools = []
       }
     }
     push(PLAN_SUBMIT_TOOL);
-    if (policy.project !== 'disabled') {
-      for (const tool of PLAN_WORKBENCH_READ_TOOLS) push(tool);
-    }
     for (const domain of active) {
       if (policy[domain] === 'disabled') continue;
       const tk = getToolkit(domain);
@@ -830,9 +776,12 @@ module.exports = {
   PLAN_SUBMIT_TOOL,
   TOOLKIT_CATALOG,
   TOOLKIT_DOMAINS,
+  PARAM_RW_TOOLS,
   normalizeToolkitPolicy,
   getToolsForSession,
   isReadOnlyTool,
+  getWorkbenchToolDomain,
+  getToolkitCatalogMeta,
   buildToolkitSummaryPrompt,
   normalizeMcpTool,
   parseMcpToolName,
