@@ -46,8 +46,8 @@
   };
 
   const descriptions = {
-    browser_state: '查看MyIDE内置浏览器的真实地址、标题、加载状态、导航能力和收藏。wait_ms最多2000毫秒，等待当前加载结束后再返回。',
-    browser_open: '在MyIDE内置浏览器打开完整HTTP/HTTPS地址，并显示浏览器页面。仅报告导航已发起；随后查看状态与读取网页核对。',
+    browser_state: '查看KiraKira内置浏览器的真实地址、标题、加载状态、导航能力和收藏。wait_ms最多2000毫秒，等待当前加载结束后再返回。',
+    browser_open: '在KiraKira内置浏览器打开完整HTTP/HTTPS地址，并显示浏览器页面。仅报告导航已发起；随后查看状态与读取网页核对。',
     browser_read: '按需读取当前（或 tab_id 指定的已加载）网页的可见正文和可操作元素，返回snapshot及element ID（优先排列视口内元素）。每次最多20000字符、100个元素；hasMore=true时传同一snapshot和nextCursor续读。',
     browser_extract: '结构化提取当前（或 tab_id 指定的已加载）网页数据，支持 markdown、tables、links、images 与 viewport。支持 snapshot+cursor 分页续读。',
     browser_find: '按关键词、控件角色或是否仅当前视口，在当前网页精准检索可操作元素（最多200个），返回 snapshot 与 element ID。只读。',

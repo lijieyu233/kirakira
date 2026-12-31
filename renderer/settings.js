@@ -2996,7 +2996,7 @@ const Settings = (() => {
       document.getElementById('ai-jump-dsh')?.classList.toggle('hidden', !(v === 'dsh' || v === 'dsh-cli'));
       document.getElementById('ai-cfg-general-group')?.classList.toggle('hidden', v === 'antigravity-desktop');
       document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
-      document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', ['antigravity', 'antigravity-desktop'].includes(v));
+      document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', ['antigravity', 'antigravity-desktop', 'trae-cli'].includes(v));
       document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', ['antigravity-desktop', 'trae-cli', 'workbuddy-cli'].includes(v));
       document.getElementById('ai-cfg-perms-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
       syncPermDropdownForEngine(v, permUnifiedSel?.value === permBaselineTier);

@@ -132,6 +132,9 @@ module.exports = Object.freeze({
   requiresLocalSessionCheckBeforeLoad: false,
   exitNeedsKill: true,
   supportsSteering: true,
+  // Gate 2 real probe (v0.226.0, originator=traex-acp): advertises mcpCapabilities.http=true
+  // but ignores session/new.mcpServers (session.mcp_server_count=0, 0 HTTP requests).
+  supportsHttpMcp: false,
   executableNames,
   defaultPaths,
   buildSpawnArgs,

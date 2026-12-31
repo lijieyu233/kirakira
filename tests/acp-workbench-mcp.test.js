@@ -303,7 +303,7 @@ test('acp-cli-service 集成：mcpCapabilities 透出、session/new 注入与 ki
 
   try {
     const svc = createService({
-      engineId: 'trae-cli',
+      engineId: 'workbuddy-cli',
       dataDir: tmpDir,
       workbenchMcp: mcp,
       resolveExecImpl: async () => ({ command: process.execPath, baseArgs: [], resolvedPath: process.execPath }),
@@ -338,7 +338,7 @@ test('acp-cli-service 集成：mcpCapabilities 透出、session/new 注入与 ki
     // 不支持 HTTP MCP 时降级为空数组
     const observedNoMcp = [];
     const svc2 = createService({
-      engineId: 'trae-cli',
+      engineId: 'workbuddy-cli',
       dataDir: path.join(tmpDir, 'nomcp'),
       workbenchMcp: mcp,
       resolveExecImpl: async () => ({ command: process.execPath, baseArgs: [], resolvedPath: process.execPath }),
@@ -562,7 +562,7 @@ test('G1-W01 与 G1-W03：伪造 execute/shell 载荷不被自动放行、Run �
 
   try {
     const svc = createService({
-      engineId: 'trae-cli',
+      engineId: 'workbuddy-cli',
       dataDir: tmpDir,
       workbenchMcp: mcp,
       resolveExecImpl: async () => ({ command: process.execPath, baseArgs: [], resolvedPath: process.execPath }),
@@ -597,8 +597,15 @@ test('G1-W01 与 G1-W03：伪造 execute/shell 载荷不被自动放行、Run �
               savedServerConfig = msg.params.mcpServers[0];
               proc.stdout.write(JSON.stringify({
                 jsonrpc: '2.0', id: msg.id,
-                result: { sessionId: 'native-g1w', configOptions: [] },
+                result: { sessionId: 'native-g1w', configOptions: [{ id: 'model', category: 'model', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] }] },
               }) + '\n');
+            } else if (msg.method === 'session/set_config_option') {
+              proc.stdout.write(JSON.stringify({
+                jsonrpc: '2.0', id: msg.id,
+                result: { configOptions: [{ id: 'model', category: 'model', currentValue: msg.params.value, options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] }] },
+              }) + '\n');
+            } else if (msg.method === 'session/load') {
+              throw new Error('setConfig 后不应多余触发 session/load 重绑');
             } else if (msg.method === 'session/prompt') {
               const cases = [
                 { id: 101, toolCall: { title: 'mcp__kirakira__browser_state', kind: 'execute', rawInput: {} } },
@@ -656,6 +663,16 @@ test('G1-W01 与 G1-W03：伪造 execute/shell 载荷不被自动放行、Run �
     assert.equal(outcomeMap[103].optionId, 'deny_1');
     assert.deepEqual(outcomeMap[104], { outcome: 'selected', optionId: 'allow_1' });
 
+    // Gate 2 P1：setConfig() 更新模型后保留 mcpAttached / mcpPolicyVersion，下次发言不触发多余 session/load
+    await svc.setConfig({}, { requestId: 'r-g1w-cfg', sessionId: 's-g1w', workspaceRoot: tmpDir, projectId: tmpDir, page: { projectContext: true } }, { model: 'm2' });
+    await svc.chat({}, [{ role: 'user', content: 'after-cfg' }], [], {
+      requestId: 'r-g1w-2',
+      sessionId: 's-g1w',
+      workspaceRoot: tmpDir,
+      projectId: tmpDir,
+      page: { projectContext: true },
+    }, () => {});
+
     // 删除前旧令牌有效 (200)
     assert.ok(savedServerConfig);
     const beforeDel = await httpPost(savedServerConfig.url, {
@@ -691,4 +708,81 @@ test('G1-W04 契约守卫：ai:abort 先置 cancelled 且渲染进程检查 acpT
   const panelSrc = fs.readFileSync(path.join(__dirname, '../renderer/ai-panel.js'), 'utf8');
   assert.ok(panelSrc.includes('const execAck = await window.myIDE?.ai?.acpToolExecuting?.(req.invokeId);'));
   assert.ok(panelSrc.includes('if (execAck && execAck.ok === false)'));
+});
+
+test('Gate 2 路径 B 与 P2：trae-cli 降级关闭 MCP 注入、设置页隐藏开关、描述不含旧名 MyIDE', async () => {
+  const trae = require('../src/main/acp/providers/trae-cli');
+  const wb = require('../src/main/acp/providers/workbuddy-cli');
+  assert.equal(trae.supportsHttpMcp, false);
+  assert.equal(wb.supportsHttpMcp, true);
+
+  const settingsSrc = fs.readFileSync(path.join(__dirname, '../renderer/settings.js'), 'utf8');
+  assert.ok(settingsSrc.includes("['antigravity', 'antigravity-desktop', 'trae-cli'].includes(v)"));
+
+  for (const rel of ['ai-browser-tools.js', 'ai-ssh-tools.js', 'ai-launch-tools.js', 'ai-project-tools.js', 'ai-workbench-tools.js']) {
+    const src = fs.readFileSync(path.join(__dirname, '../renderer', rel), 'utf8');
+    assert.ok(!/MyIDE/.test(src), `${rel} 不应残留旧产品名 MyIDE`);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'myide-acp-trae-nomcp-'));
+  const mcp = createAcpWorkbenchMcp({
+    getToolkitPolicy: () => ({ browser: 'enabled' }),
+    dispatchTool: async () => ({ ok: true, text: 'ok' }),
+  });
+  let receivedMcpServers = null;
+  try {
+    const svc = createService({
+      engineId: 'trae-cli',
+      dataDir: tmpDir,
+      workbenchMcp: mcp,
+      resolveExecImpl: async () => ({ command: process.execPath, baseArgs: [], resolvedPath: process.execPath }),
+      spawnImpl: () => {
+        const { EventEmitter } = require('node:events');
+        const { PassThrough } = require('node:stream');
+        const proc = new EventEmitter();
+        proc.pid = 77777;
+        proc.exitCode = null;
+        proc.killed = false;
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => { proc.killed = true; proc.exitCode = 0; proc.emit('exit', 0, null); };
+        let buf = '';
+        proc.stdin.on('data', chunk => {
+          buf += chunk.toString('utf8');
+          let nl;
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            if (msg.method === 'initialize') {
+              proc.stdout.write(JSON.stringify({
+                jsonrpc: '2.0', id: msg.id,
+                result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false } }, agentInfo: { name: 'traex-acp', version: '0.226.0' } },
+              }) + '\n');
+            } else if (msg.method === 'session/new') {
+              receivedMcpServers = msg.params.mcpServers;
+              proc.stdout.write(JSON.stringify({
+                jsonrpc: '2.0', id: msg.id,
+                result: { sessionId: 'trae-s1', configOptions: [] },
+              }) + '\n');
+            } else if (msg.method === 'session/prompt') {
+              proc.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\n');
+            }
+          }
+        });
+        return proc;
+      },
+    });
+    await svc.chat({}, [{ role: 'user', content: 'hi' }], [], {
+      requestId: 'r-trae-1', sessionId: 's-trae-1', workspaceRoot: tmpDir, projectId: tmpDir, page: { projectContext: true },
+    }, () => {});
+    assert.deepEqual(receivedMcpServers, []);
+    assert.equal(mcp._internal.sessions.size, 0);
+    await svc.dispose();
+  } finally {
+    await mcp.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

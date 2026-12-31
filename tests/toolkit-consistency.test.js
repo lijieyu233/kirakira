@@ -72,7 +72,7 @@ test('settings.js 7 域元数据与 editor 二态对齐', () => {
   }
   assert.doesNotMatch(src, /\{\s*id:\s*'git'\s*,/);
   assert.doesNotMatch(src, /\{\s*id:\s*'project'\s*,/);
-  assert.match(src, /ai-cfg-toolkits-wrap[\s\S]{0,120}\['antigravity',\s*'antigravity-desktop'\]\.includes\(v\)/);
+  assert.match(src, /ai-cfg-toolkits-wrap[\s\S]{0,120}\['antigravity',\s*'antigravity-desktop',\s*'trae-cli'\]\.includes\(v\)/);
   assert.match(src, /id:\s*'editor'[\s\S]{0,80}readOnlyOnly:\s*true/);
 });
 

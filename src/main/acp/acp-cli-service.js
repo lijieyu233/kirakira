@@ -666,7 +666,7 @@ function createService({
   }
 
   async function resolveMcpServers(worker, sk, scope = {}) {
-    if (!workbenchMcp || worker?.capabilities?.mcpCapabilities?.http !== true || !workbenchMcp.hasAnyEnabledDomain()) {
+    if (provider.supportsHttpMcp === false || !workbenchMcp || worker?.capabilities?.mcpCapabilities?.http !== true || !workbenchMcp.hasAnyEnabledDomain()) {
       return { mcpServers: [], mcpAttached: false, mcpPolicyVersion: workbenchMcp?.policyVersion?.() || 0 };
     }
     await workbenchMcp.ensureStarted();
@@ -691,7 +691,7 @@ function createService({
       const cached = worker.sessions.get(rec.id);
       if (cached) {
         const curPolVer = workbenchMcp?.policyVersion?.() || 0;
-        const canAttachMcp = Boolean(workbenchMcp && worker.capabilities?.mcpCapabilities?.http && workbenchMcp.hasAnyEnabledDomain());
+        const canAttachMcp = Boolean(provider.supportsHttpMcp !== false && workbenchMcp && worker.capabilities?.mcpCapabilities?.http && workbenchMcp.hasAnyEnabledDomain());
         const needMcpRebind = (!cached.mcpAttached && canAttachMcp) || (cached.mcpAttached && cached.mcpPolicyVersion !== curPolVer);
         if (!needMcpRebind || !worker.capabilities.loadSession) {
           workbenchMcp?.updateSessionPage?.(sk, scope.page || null);
@@ -876,7 +876,12 @@ function createService({
       const updated = await applyOneOption(worker, nativeSessionId, opt, v);
       if (updated) nextOptions = updated;
     }
-    boundedMapSet(worker.sessions, nativeSessionId, { options: nextOptions, createdAt: Date.now() });
+    const prevSession = worker.sessions.get(nativeSessionId);
+    boundedMapSet(worker.sessions, nativeSessionId, {
+      ...(prevSession || {}),
+      options: nextOptions,
+      createdAt: Date.now(),
+    });
     return formatStatusBase({
       ok: true,
       state: 'ready',

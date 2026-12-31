@@ -150,6 +150,8 @@ module.exports = Object.freeze({
   // Phase 0 real finding: CodeBuddy does not exit on stdin EOF.
   exitNeedsKill: true,
   supportsSteering: false,
+  // Gate 2 real probe (v2.192.0): completes initialize -> notifications/initialized -> tools/list (56 tools).
+  supportsHttpMcp: true,
   allowedSites: ALLOWED_SITES,
   normalizeSite,
   executableNames,
