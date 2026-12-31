@@ -227,13 +227,18 @@ body[data-app-space="browser"].chrome-autohide-left #main {
   padding-top: 0 !important;
   padding-left: 0 !important;
 }
-body[data-app-space="bookshelf"] #tabbar,
-body[data-app-space="bookshelf"] .editor-pane-head,
+body[data-app-space="bookshelf"]:not(.sidebar-collapsed) #tabbar,
+body[data-app-space="bookshelf"].sidebar-collapsed #tabbar #tab-scroll,
+body[data-app-space="bookshelf"]:not(.sidebar-collapsed) .editor-pane-head,
+body[data-app-space="bookshelf"].sidebar-collapsed .editor-pane-head .editor-pane-tabs,
 body[data-app-space="bookshelf"] #ai-panel .ai-head,
-body[data-app-space="bookshelf"] #bookshelf-main .shelf-header,
+body[data-app-space="bookshelf"]:not(.sidebar-collapsed) #bookshelf-main .shelf-header,
+body[data-app-space="bookshelf"].sidebar-collapsed #bookshelf-main .shelf-header .shelf-heading,
 body[data-app-space="bookshelf"] .rs-book-rail-head,
-body[data-app-space="study"] #tabbar,
-body[data-app-space="study"] .editor-pane-head,
+body[data-app-space="study"]:not(.sidebar-collapsed) #tabbar,
+body[data-app-space="study"].sidebar-collapsed #tabbar #tab-scroll,
+body[data-app-space="study"]:not(.sidebar-collapsed) .editor-pane-head,
+body[data-app-space="study"].sidebar-collapsed .editor-pane-head .editor-pane-tabs,
 body[data-app-space="study"] #ai-panel .ai-head,
 body[data-app-space="study"] #study-dir-card,
 body[data-app-space="browser"] #browser-panel .browser-toolbar,
@@ -290,6 +295,27 @@ body[data-app-space="browser"] #bw-immersive {
 .space-ai-toggle-btn.active {
   color: var(--accent) !important;
   background: color-mix(in srgb, var(--accent) 14%, transparent) !important;
+}
+:is(.shelf-ai-toggle, .rs-ai-toggle-btn, .space-ai-toggle-btn, .bw-ai-toggle) .ai-toggle-arrow {
+  width: 11px;
+  height: 11px;
+  margin-left: 1px;
+  opacity: .74;
+  transform: rotate(180deg);
+  transition: transform .16s ease, opacity .14s ease;
+  flex-shrink: 0;
+}
+:is(.shelf-ai-toggle, .rs-ai-toggle-btn, .space-ai-toggle-btn, .bw-ai-toggle):hover .ai-toggle-arrow {
+  opacity: 1;
+}
+:is(.shelf-ai-toggle, .rs-ai-toggle-btn, .space-ai-toggle-btn, .bw-ai-toggle).active .ai-toggle-arrow {
+  transform: rotate(0deg);
+}
+body:is([data-workbench-layout="ai-center"], [data-workbench-layout="study-right"]) :is(.shelf-ai-toggle, .rs-ai-toggle-btn, .space-ai-toggle-btn, .bw-ai-toggle) .ai-toggle-arrow {
+  transform: rotate(0deg);
+}
+body:is([data-workbench-layout="ai-center"], [data-workbench-layout="study-right"]) :is(.shelf-ai-toggle, .rs-ai-toggle-btn, .space-ai-toggle-btn, .bw-ai-toggle).active .ai-toggle-arrow {
+  transform: rotate(180deg);
 }
 .tb-btn {
   background: var(--btn-bg); color: var(--text);

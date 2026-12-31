@@ -1076,7 +1076,7 @@ body[data-app-space="study"].sidebar-collapsed .study-rail-expand{
   height: 24px;
   padding: 0;
   border-radius: 6px;
-  z-index: 30;
+  z-index: 45;
   border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   background: var(--bg-title);
   color: var(--text);
@@ -1090,6 +1090,7 @@ body[data-app-space="bookshelf"].sidebar-collapsed .rs-rail-expand{
   height: 24px;
   padding: 0;
   border-radius: 6px;
+  z-index: 45;
   border: 1px solid transparent;
   background: transparent;
   box-shadow: none;
@@ -1769,7 +1770,7 @@ body[data-app-space="bookshelf"] #bookshelf-main .shelf-continue{
   position: absolute;
   top: 13px;
   left: 12px;
-  z-index: 30;
+  z-index: 45;
   width: 28px;
   height: 28px;
   border-radius: 7px;

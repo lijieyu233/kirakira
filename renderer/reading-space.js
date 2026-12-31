@@ -328,8 +328,8 @@ window.ReadingSpace = (() => {
     aBtn.className = 'rs-workbench-pill rs-ai-toggle-btn' + (aiOn ? ' active' : '');
     aBtn.dataset.rsAiToggle = '1';
     aBtn.setAttribute('aria-expanded', String(aiOn));
-    aBtn.title = '展开/收起 AI 伴读栏 (Alt+1)';
-    aBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.4 4.1L13.5 7.5l-4.1 1.4L8 13l-1.4-4.1L2.5 7.5l4.1-1.4z"/></svg><span>AI 伴读</span>';
+    aBtn.title = (aiOn ? '收起' : '展开') + ' AI 伴读栏 (Alt+1)';
+    aBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.4 4.1L13.5 7.5l-4.1 1.4L8 13l-1.4-4.1L2.5 7.5l4.1-1.4z"/></svg><span>AI 伴读</span><svg class="ic ai-toggle-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5"/></svg>';
     aBtn.onclick = (e) => { e.stopPropagation(); window.App?.toggleAi?.(); };
     aiToggleBtn = aBtn;
 
@@ -440,6 +440,7 @@ window.ReadingSpace = (() => {
     if (aiToggleBtn) {
       aiToggleBtn.classList.toggle('active', on);
       aiToggleBtn.setAttribute('aria-expanded', String(on));
+      aiToggleBtn.title = (on ? '收起' : '展开') + ' AI 伴读栏 (Alt+1)';
     }
     if (on && isActive()) {
       mountAiQuickBar();

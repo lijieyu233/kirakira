@@ -839,7 +839,7 @@ const App = (() => {
   function toggleSidebar(force) {
     const manual = typeof force !== 'boolean';
     const collapsed = manual ? !sideCollapsed && !document.body.classList.contains('sidebar-collapsed') : force;
-    if (manual && !collapsed) sideCollapsed = false;
+    if (!collapsed) sideCollapsed = false;
     document.body.classList.toggle('sidebar-collapsed', collapsed);
     renderToolStrip();
   }
@@ -3439,19 +3439,23 @@ const App = (() => {
 
   function syncFramelessChrome() {
     const aiVisible = isAiVisible();
+    const aiTitle = (aiVisible ? '收起' : '展开') + ' AI 助手 (Alt+1)';
     const bwBtn = document.getElementById('bw-ai-toggle');
     if (bwBtn) {
       bwBtn.classList.toggle('active', aiVisible);
       bwBtn.setAttribute('aria-pressed', String(aiVisible));
+      bwBtn.title = aiTitle;
     }
     const shelfBtn = document.querySelector('[data-shelf-ai-toggle]');
     if (shelfBtn) {
       shelfBtn.classList.toggle('active', aiVisible);
       shelfBtn.setAttribute('aria-pressed', String(aiVisible));
+      shelfBtn.title = aiTitle;
     }
     document.querySelectorAll('[data-space-ai-toggle]').forEach((btn) => {
       btn.classList.toggle('active', aiVisible);
       btn.setAttribute('aria-pressed', String(aiVisible));
+      btn.title = aiTitle;
     });
 
     if (!winBtnsEl) winBtnsEl = document.querySelector('#toolbar .win-btns, .win-btns');

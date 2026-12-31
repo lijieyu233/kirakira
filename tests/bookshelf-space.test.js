@@ -317,6 +317,9 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
     const shelfAiBtn = d.querySelector('[data-shelf-ai-toggle]');
     const shelfAddBtn = d.querySelector('.shelf-actions [data-shelf-add]');
     assert(shelfAiBtn, '书架右上角提供轻量化 AI 开关');
+    assert(shelfAiBtn.querySelector('.ai-toggle-arrow'), '书架 AI 开关带方向箭头 .ai-toggle-arrow');
+    assert.equal(shelfAiBtn.title, '展开 AI 助手 (Alt+1)', 'AI 关闭时提示为展开');
+    assert(d.querySelector('#bw-ai-toggle .ai-toggle-arrow'), '浏览器 AI 开关带方向箭头 .ai-toggle-arrow');
     assert.equal(shelfAiBtn.classList.contains('shelf-button') && shelfAiBtn.classList.contains('shelf-ghost'), true, 'AI 开关继承 shelf-button 幽灵按钮样式');
     assert(shelfAddBtn, '书架右上角提供刷新按钮');
     assert.equal(shelfAddBtn.classList.contains('shelf-ghost') && !shelfAddBtn.classList.contains('shelf-soft-accent'), true, '刷新按钮使用幽灵态，避免与 AI 激活态形成双高亮框');
@@ -324,7 +327,17 @@ test('独立书架空间：与学习空间同源切换、多书库独立隔离�
 
     w.App.setAiOpen(true);
     await tick(10);
+    assert.equal(shelfAiBtn.title, '收起 AI 助手 (Alt+1)', 'AI 展开时提示为收起');
     assert.equal(winBtns.parentElement?.closest('#ai-panel') !== null, true, 'AI 展开时窗口三键自动吸附在 #ai-panel 顶栏最右');
+
+    // 程序化收起/展开侧栏：toggleSidebar(false) 必须清理 sideCollapsed
+    w.App.toggleSidebar(true);
+    await tick(10);
+    assert.equal(d.body.classList.contains('sidebar-collapsed'), true, 'toggleSidebar(true) 收起侧栏');
+    w.App.toggleSidebar(false);
+    await tick(10);
+    assert.equal(d.body.classList.contains('sidebar-collapsed'), false, 'toggleSidebar(false) 展开侧栏');
+    assert.equal(w.App.isSidePanelVisible('bookshelf'), true, 'toggleSidebar(false) 同步恢复书架侧栏可见性');
 
     d.getElementById('tool-study').click();
     await tick(30);

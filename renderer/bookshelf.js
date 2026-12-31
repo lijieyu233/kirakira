@@ -2536,12 +2536,12 @@ window.Bookshelf = (() => {
     aiBtn.type = 'button';
     aiBtn.className = 'shelf-button shelf-ghost shelf-ai-toggle';
     aiBtn.dataset.shelfAiToggle = '1';
-    aiBtn.title = '展开/收起 AI 助手 (Alt+1)';
-    aiBtn.setAttribute('aria-label', 'AI 助手');
     const aiVisible = !!window.App?.isAiVisible?.();
+    aiBtn.title = (aiVisible ? '收起' : '展开') + ' AI 助手 (Alt+1)';
+    aiBtn.setAttribute('aria-label', 'AI 助手');
     aiBtn.setAttribute('aria-pressed', String(aiVisible));
     aiBtn.classList.toggle('active', aiVisible);
-    aiBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 1.8l1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9L2.4 5.8l2.9-1.1z"/><path d="M11.9 9l.65 1.75L14.3 11.4l-1.75.65L11.9 13.8l-.65-1.75L9.5 11.4l1.75-.65z"/></svg><span>AI 助手</span>';
+    aiBtn.innerHTML = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.4 1.8l1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9L2.4 5.8l2.9-1.1z"/><path d="M11.9 9l.65 1.75L14.3 11.4l-1.75.65L11.9 13.8l-.65-1.75L9.5 11.4l1.75-.65z"/></svg><span>AI 助手</span><svg class="ic ai-toggle-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5"/></svg>';
     aiBtn.onclick = () => window.App?.toggleAi?.();
     actions.append(aiBtn);
 

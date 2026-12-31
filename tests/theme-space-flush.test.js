@@ -317,6 +317,7 @@ test('10. 折叠侧栏展开按钮声明 no-drag 且书架顶栏预留左内边�
   const floatingExpandRule = rpBlocks.find((b) => b.selector === '.rs-floating-expand');
   assert(floatingExpandRule, 'reader-plus.css 应定义 .rs-floating-expand');
   assert.equal(decl(floatingExpandRule.body, '-webkit-app-region'), 'no-drag');
+  assert(Number(decl(floatingExpandRule.body, 'z-index') || 0) >= 45, '.rs-floating-expand z-index 应 >= 45（压过 #bookshelf-main z-index:41）');
 
   const shelfPadRule = rpBlocks.find((b) =>
     b.selector.includes('[data-app-space="bookshelf"].sidebar-collapsed') && b.selector.includes('.shelf-header')
@@ -324,6 +325,19 @@ test('10. 折叠侧栏展开按钮声明 no-drag 且书架顶栏预留左内边�
   assert(shelfPadRule, 'reader-plus.css 应在书架侧栏折叠时给 .shelf-header 留出左内边距');
   const padLeft = parseFloat(decl(shelfPadRule.body, 'padding-left') || '0');
   assert(padLeft >= 48, `.shelf-header 折叠侧栏 padding-left 应 >= 48px，实际 ${padLeft}px`);
+
+  const dragBlock = styleBlocks.find((b) => decl(b.body, '-webkit-app-region') === 'drag' && b.selector.includes('#bookshelf-main .shelf-header'));
+  assert(dragBlock, 'styles.css 应定义非开发空间拖拽区规则');
+  assert(
+    dragBlock.selector.includes(':not(.sidebar-collapsed) #bookshelf-main .shelf-header')
+      && dragBlock.selector.includes('.sidebar-collapsed #bookshelf-main .shelf-header .shelf-heading'),
+    '折叠侧栏时 .shelf-header 拖拽区必须收窄至 .shelf-heading，避免压住左侧展开按钮'
+  );
+  assert(
+    dragBlock.selector.includes(':not(.sidebar-collapsed) #tabbar')
+      && dragBlock.selector.includes('.sidebar-collapsed #tabbar #tab-scroll'),
+    '折叠侧栏时 #tabbar 拖拽区必须收窄至 #tab-scroll，避免压住左侧展开按钮'
+  );
 
   const noDragBlock = styleBlocks.find((b) =>
     decl(b.body, '-webkit-app-region') === 'no-drag' && b.selector.includes('#bookshelf-main .shelf-header .shelf-actions')
