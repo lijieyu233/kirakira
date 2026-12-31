@@ -789,8 +789,12 @@ async function runTest(name, fn, options) {
     biliDockCalls.length = 0;
     d.getElementById('study-more-btn').click();
     await tick(10);
-    const refreshItem = [...d.querySelectorAll('#ctx-menu .ctx-item')].find((el) => el.textContent.includes('刷新小窗画面'));
-    assert(refreshItem, '操作条 ⋯ 菜单 B 站分支提供「刷新小窗画面」');
+    const moreMenu = d.getElementById('ctx-menu');
+    assert(moreMenu.classList.contains('study-ctx-menu'), '学习空间菜单启用 .study-ctx-menu 样式');
+    const moreLabels = [...moreMenu.querySelectorAll('.ctx-item')].map((el) => el.textContent);
+    const refreshItem = [...moreMenu.querySelectorAll('.ctx-item')].find((el) => el.textContent.includes('刷新画面'));
+    assert(refreshItem, '操作条 ⋯ 菜单 B 站分支提供「刷新画面」');
+    assert(!moreLabels.some((t) => t.includes('收起小窗画面') || t.includes('打开元数据目录') || t.includes('同步当前 B 站页')), '已精简重复与调试项');
     refreshItem.click();
     await tick(20);
     assert(biliDockCalls.some((c) => c.op === 'refresh'));
@@ -806,12 +810,15 @@ async function runTest(name, fn, options) {
     await tick(30);
     assert.equal(w.StudyPanel.getState().biliDockMounted, false, '#ctx-menu 重叠时自动让位隐藏小窗');
 
-    // 快捷键不劫持输入框
+    // 快捷键不劫持独立速记弹窗输入框
+    w.StudyPanel.openQuickNoteModal();
     const qInput = d.getElementById('study-quick-note');
+    assert(qInput, '速记弹窗包含 #study-quick-note 输入框');
     qInput.focus();
     biliSeeks.length = 0;
     qInput.dispatchEvent(new w.KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
-    assert.equal(biliSeeks.length, 0, '速记输入框内按空格不触发播放快捷键');
+    assert.equal(biliSeeks.length, 0, '速记弹窗输入框内按空格不触发播放快捷键');
+    w.StudyPanel.closeQuickNoteModal();
   });
 
   await runTest('7. 字幕滚动暂停/回跳胶囊、XSS 安全高亮、快速大纲与 study:fs-changed 隐藏缓存热刷新', async ({ w, d, files, openedFiles, cacheStore, getScopeInfo, triggerStudyFsChanged, normKey }) => {
@@ -981,10 +988,14 @@ async function runTest(name, fn, options) {
     assert(!centerStage.classList.contains('hidden'));
     assert(centerSlot.contains(d.getElementById('study-video')), '本地视频无损迁入中栏舞台');
 
-    // Esc 在焦点位于笔记/非视频区时不误退出（含中栏内的 #study-quick-note 直派发）；焦点在视频区时退出
+    // Esc 在独立速记弹窗打开时仅关闭弹窗，不误退出中栏；焦点在视频区时退出
+    w.StudyPanel.openQuickNoteModal();
     const quickNote = d.getElementById('study-quick-note');
+    assert(d.getElementById('study-note-modal') && quickNote, '速记以独立弹窗 #study-note-modal 打开');
     quickNote.focus();
     quickNote.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(d.getElementById('study-note-modal'), null, '按 Esc 关闭速记弹窗');
+    assert.equal(w.StudyPanel.getState().centerStageMode, true, 'Esc 关闭速记弹窗不得误退出中栏');
     d.getElementById('panel-study').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert.equal(w.StudyPanel.getState().centerStageMode, true);
     centerStage.focus();
@@ -1559,11 +1570,26 @@ async function runTest(name, fn, options) {
           '{"version":2,"videos":[{"id":"v2"}]}'
         );
 
-        // 4) ⋯ 更多菜单包含「打开元数据目录 (.myide/study)」
+        // 4) ⋯ 与 AI 产出菜单已精简美化：移除内部调试项与 Whisper 冗余项，统一使用图标与勾选槽
         d.getElementById('study-more-btn').click();
         await tick(10);
-        const openMetaItem = [...d.querySelectorAll('#ctx-menu .ctx-item')].find((el) => el.textContent.includes('打开元数据目录 (.myide/study)'));
-        assert(openMetaItem, '更多菜单包含「打开元数据目录 (.myide/study)」');
+        const moreMenu = d.getElementById('ctx-menu');
+        assert(moreMenu.classList.contains('study-ctx-menu'), '⋯ 菜单启用 .study-ctx-menu');
+        const moreItems = [...moreMenu.querySelectorAll('.ctx-item')];
+        assert(moreItems.every((el) => el.querySelector('.ctx-item-ic')), '⋯ 菜单所有条目均带统一图标/勾选槽');
+        assert(!moreItems.some((el) => el.textContent.includes('打开元数据目录')), '⋯ 菜单已移除内部调试项');
+        assert(moreItems.some((el) => el.textContent.includes('学习左 · 文件中 · AI 右')), '⋯ 菜单保留三栏布局');
+        assert(moreItems.some((el) => el.classList.contains('is-checked')), '三栏布局当前项使用 .is-checked 勾选态');
+
+        d.getElementById('study-ai-more').click();
+        await tick(10);
+        const aiItems = [...d.getElementById('ctx-menu').querySelectorAll('.ctx-item')];
+        assert.equal(aiItems.filter((el) => el.textContent.includes('Whisper')).length, 0, 'AI 产出菜单已移除 Whisper 冗余项');
+        assert(aiItems.every((el) => el.querySelector('.ctx-item-ic')), 'AI 产出菜单所有条目均带图标');
+        assert(aiItems.some((el) => el.textContent === '生成章节大纲'), 'AI 产出菜单文案简洁无括号噪音');
+        assert(aiItems.some((el) => el.textContent === '生成学习笔记'), 'AI 产出菜单保留生成学习笔记');
+        assert(aiItems.some((el) => el.textContent === '管理提示词…'), 'AI 产出菜单保留管理提示词');
+        w.resetCtxMenu();
       } finally {
         fs.rmSync(tmpBase, { recursive: true, force: true });
       }
@@ -1586,7 +1612,12 @@ async function runTest(name, fn, options) {
       assert(centerStage.contains(playerBar), '本地视频进入中栏后播控栏迁入 #study-center-stage');
       assert.equal(playerBar.previousElementSibling, centerSlot, '播控栏紧贴在 #study-center-slot 正下方');
       assert(centerStage.contains(d.querySelector('.study-action-strip')), 'AI 伴学操作条随视频迁入 #study-center-stage');
-      assert(centerStage.contains(d.getElementById('study-quick-note-row')), '速记框随视频迁入 #study-center-stage');
+      assert.equal(d.getElementById('study-quick-note-row'), null, '内联速记条已彻底移除');
+      d.getElementById('study-quick-toggle').click();
+      await tick(10);
+      assert(d.getElementById('study-note-modal'), '点击速记按钮打开独立弹窗 #study-note-modal');
+      w.StudyPanel.closeQuickNoteModal();
+      assert.equal(d.getElementById('study-note-modal'), null, '关闭速记弹窗后清理 DOM');
       assert(d.querySelector('.study-stage').classList.contains('is-center-docked'), '中栏播放时左侧 .study-stage 收起避免双处残留');
       assert.equal(d.getElementById('study-video').controls, false, '中栏统一使用下方 KiraKira 播控栏，避免双进度条');
 

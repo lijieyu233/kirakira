@@ -124,6 +124,18 @@ const StudyPanel = (() => {
     export: '<path d="M8 1.8v7.6M5.2 6.6 8 9.4l2.8-2.8"/><path d="M2.4 10.6v2.2a1 1 0 0 0 1 1h9.2a1 1 0 0 0 1-1v-2.2"/>',
     trash: '<path d="M2.6 4.6h10.8M5.6 4.6V2.8h4.8v1.8M4 4.6l.6 8.6h6.8l.6-8.6"/>',
     refresh: '<path d="M13 8a5 5 0 1 1-1.3-3.4"/><path d="M13 2.8v2.6h-2.6"/>',
+    subtitle: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M4.5 9.8h4M10 9.8h1.5M4.5 7.1h2.2M8.2 7.1h3.3"/>',
+    mic: '<rect x="6" y="2.2" width="4" height="6.8" rx="2"/><path d="M3.6 7.8a4.4 4.4 0 0 0 8.8 0M8 12.2v1.8M5.8 14h4.4"/>',
+    upload: '<path d="M8 10.6V3M5.2 5.8 8 3l2.8 2.8"/><path d="M2.4 10.6v2.2a1 1 0 0 0 1 1h9.2a1 1 0 0 0 1-1v-2.2"/>',
+    external: '<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5"/><path d="M12.5 9v4a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h4"/>',
+    pip: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><rect x="7.8" y="7.4" width="4.6" height="3.6" rx=".7"/>',
+    outline: '<path d="M3.2 4h9.6M3.2 8h6.8M3.2 12h8.2"/>',
+    note: '<path d="M3.4 2.4h6.4l2.8 2.8v8.4H3.4z"/><path d="M5.4 7.8h5.2M5.4 10.6h3.6"/>',
+    demo: '<rect x="2.2" y="3" width="11.6" height="10" rx="1.6"/><path d="M6.6 5.9l3.6 2.1-3.6 2.1z"/>',
+    quiz: '<circle cx="8" cy="8" r="5.6"/><path d="M6.4 6.4a1.7 1.7 0 1 1 2.7 1.4c-.6.4-1.1.7-1.1 1.5M8 11.4v.1"/>',
+    spark: '<path d="M8 2.2l1.2 3.4L12.6 6.8 9.2 8 8 11.4 6.8 8 3.4 6.8l3.4-1.2z"/>',
+    sliders: '<path d="M2.5 4.8h6M11 4.8h2.5M2.5 11.2h2.5M7.5 11.2h6"/><circle cx="9.8" cy="4.8" r="1.3"/><circle cx="6.2" cy="11.2" r="1.3"/>',
+    check: '<path d="M3.4 8.4l3 3 6.2-6.6"/>',
   };
 
   function studyCtxIcon(name) {
@@ -291,6 +303,8 @@ const StudyPanel = (() => {
   let moreBtn = null;
   let quickNoteTsEl = null;
   let quickNoteInputEl = null;
+  let quickToggleBtnEl = null;
+  let quickNoteModalBox = null;
   let withFrameBtn = null;
   let subSectionEl = null;
   let subVideosCountEl = null;
@@ -300,7 +314,6 @@ const StudyPanel = (() => {
   let studyStageEl = null;
   let popoutBarEl = null;
   let actionStripEl = null;
-  let quickNoteRowEl = null;
   let playlistAddBtn = null;
   let playlistNewFolderBtn = null;
   let playlistAddBarEl = null;
@@ -3109,9 +3122,6 @@ const StudyPanel = (() => {
       if (actionStripEl && actionStripEl.parentElement !== centerStageEl) {
         centerStageEl.appendChild(actionStripEl);
       }
-      if (quickNoteRowEl && quickNoteRowEl.parentElement !== centerStageEl) {
-        centerStageEl.appendChild(quickNoteRowEl);
-      }
       centerStageEl.classList.add('has-player-bar');
       if (studyStageEl) {
         studyStageEl.classList.add('is-center-docked');
@@ -3124,9 +3134,6 @@ const StudyPanel = (() => {
       if (studyStageEl) {
         if (actionStripEl && actionStripEl.parentElement !== studyStageEl) {
           studyStageEl.appendChild(actionStripEl);
-        }
-        if (quickNoteRowEl && quickNoteRowEl.parentElement !== studyStageEl) {
-          studyStageEl.appendChild(quickNoteRowEl);
         }
         studyStageEl.classList.remove('is-center-docked');
         studyStageEl.classList.toggle('is-popout-docked', !!popoutMode);
@@ -7719,12 +7726,131 @@ const StudyPanel = (() => {
     return { ok: !!sent };
   }
 
+  function closeQuickNoteModal() {
+    if (quickNoteModalBox && quickNoteModalBox.isConnected) {
+      const stack = window.Modal?.stack;
+      if (Array.isArray(stack) && stack.at(-1) === quickNoteModalBox) {
+        window.Modal.hide();
+      } else {
+        if (Array.isArray(stack)) {
+          const stackIdx = stack.indexOf(quickNoteModalBox);
+          if (stackIdx >= 0) stack.splice(stackIdx, 1);
+          if (!stack.length) document.getElementById('modal-mask')?.classList.add('hidden');
+        }
+        quickNoteModalBox.remove();
+        quickNoteModalBox.onModalHide?.();
+      }
+      return { ok: true, open: false };
+    }
+    quickNoteModalBox = null;
+    quickNoteInputEl = null;
+    quickNoteTsEl = null;
+    if (quickToggleBtnEl) {
+      quickToggleBtnEl.classList.remove('active');
+      quickToggleBtnEl.setAttribute('aria-expanded', 'false');
+    }
+    return { ok: true, open: false };
+  }
+
+  function openQuickNoteModal() {
+    if (typeof document === 'undefined' || !window.Modal?.show) {
+      return { ok: false, error: '弹窗不可用' };
+    }
+    if (quickNoteModalBox && quickNoteModalBox.isConnected) {
+      if (quickNoteTsEl) quickNoteTsEl.textContent = formatTime(state.currentTime);
+      try { quickNoteInputEl?.focus?.(); } catch {}
+      return { ok: true, open: true };
+    }
+    const secLabel = formatTime(state.currentTime);
+    const noteTarget = toRelPath(resolveTargetNotePath()) || 'notes.md';
+    const box = document.createElement('div');
+    box.id = 'study-note-modal';
+    box.className = 'm-box study-add-modal study-note-modal';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', '时间戳速记');
+    box.innerHTML = `
+      <div class="study-add-modal-head">
+        <div class="study-note-modal-title">
+          <h3>时间戳速记</h3>
+          <span class="study-note-ts" id="study-note-ts" title="当前时间戳">${secLabel}</span>
+        </div>
+        <button type="button" class="study-ic-btn" id="study-note-close" title="关闭 (Esc)" aria-label="关闭">${SVG.clear}</button>
+      </div>
+      <div class="study-add-modal-body">
+        <textarea class="study-note-textarea" id="study-quick-note" rows="3" spellcheck="false" placeholder="记录此刻要点（Enter 写入，Shift+Enter 换行）…" aria-label="时间戳速记"></textarea>
+        <div class="study-note-modal-foot">
+          <span class="study-note-target"></span>
+          <div class="study-note-modal-acts">
+            <button type="button" class="study-mini-btn" id="study-note-cancel">取消</button>
+            <button type="button" class="study-mini-btn accent" id="study-quick-submit">写入笔记</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const targetSpan = box.querySelector('.study-note-target');
+    if (targetSpan) {
+      targetSpan.textContent = `写入 ${noteTarget}`;
+      targetSpan.title = noteTarget;
+    }
+    quickNoteModalBox = box;
+    box.onModalHide = () => {
+      if (quickNoteModalBox === box) {
+        quickNoteModalBox = null;
+        quickNoteInputEl = null;
+        quickNoteTsEl = null;
+      }
+      if (quickToggleBtnEl) {
+        quickToggleBtnEl.classList.remove('active');
+        quickToggleBtnEl.setAttribute('aria-expanded', 'false');
+      }
+      scheduleDockSync();
+    };
+    window.Modal.show(box);
+    quickNoteTsEl = box.querySelector('#study-note-ts');
+    quickNoteInputEl = box.querySelector('#study-quick-note');
+    const closeBtn = box.querySelector('#study-note-close');
+    const cancelBtn = box.querySelector('#study-note-cancel');
+    const submitBtn = box.querySelector('#study-quick-submit');
+    if (quickToggleBtnEl) {
+      quickToggleBtnEl.classList.add('active');
+      quickToggleBtnEl.setAttribute('aria-expanded', 'true');
+    }
+    const submit = async () => {
+      const val = quickNoteInputEl?.value ?? '';
+      const res = await addQuickNote(val, { inputEl: quickNoteInputEl });
+      if (res?.ok) closeQuickNoteModal();
+      else quickNoteInputEl?.focus?.();
+    };
+    if (closeBtn) closeBtn.onclick = () => closeQuickNoteModal();
+    if (cancelBtn) cancelBtn.onclick = () => closeQuickNoteModal();
+    if (submitBtn) submitBtn.onclick = () => { void submit(); };
+    if (quickNoteInputEl) {
+      quickNoteInputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          void submit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeQuickNoteModal();
+        }
+      });
+    }
+    scheduleDockSync();
+    try { quickNoteInputEl?.focus?.(); } catch {}
+    return { ok: true, open: true };
+  }
+
   function showCtxMenuAt(anchorBtn, items) {
-    const menu = window.App?.resetCtxMenu?.() || document.getElementById('ctx-menu');
+    const menu = window.App?.resetCtxMenu?.('study-ctx-menu') || document.getElementById('ctx-menu');
     if (!menu) return;
     if (!window.App?.resetCtxMenu) {
-      menu.className = '';
+      menu.className = 'study-ctx-menu';
       menu.replaceChildren();
+    } else {
+      menu.classList.add('study-ctx-menu');
     }
     menu.setAttribute('role', 'menu');
     for (const it of items) {
@@ -7736,22 +7862,26 @@ const StudyPanel = (() => {
       }
       if (it.header) {
         const h = document.createElement('div');
-        h.className = 'ctx-header';
-        h.style.cssText = 'padding:4px 10px;font-size:11px;opacity:.6;pointer-events:none;';
+        h.className = 'study-ctx-header';
         h.textContent = it.header;
         menu.appendChild(h);
         continue;
       }
+      const hasCheck = it.checked !== undefined;
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = (it.icon ? 'ctx-item with-icon' : 'ctx-item') + (it.danger ? ' danger' : '');
-      b.setAttribute('role', 'menuitem');
-      if (it.icon) {
-        b.innerHTML = studyCtxIcon(it.icon) + '<span class="ctx-label"></span>';
-        b.querySelector('.ctx-label').textContent = it.label;
-      } else {
-        b.textContent = it.label;
-      }
+      b.className = 'ctx-item with-icon'
+        + (it.checked ? ' is-checked' : '')
+        + (it.danger ? ' danger' : '');
+      b.setAttribute('role', hasCheck ? 'menuitemradio' : 'menuitem');
+      if (hasCheck) b.setAttribute('aria-checked', String(!!it.checked));
+      const iconHtml = hasCheck
+        ? `<span class="ctx-item-ic is-check-slot">${it.checked
+          ? '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + STUDY_CTX_ICONS.check + '</svg>'
+          : ''}</span>`
+        : studyCtxIcon(it.icon);
+      b.innerHTML = iconHtml + '<span class="ctx-label"></span>';
+      b.querySelector('.ctx-label').textContent = it.label;
       if (it.disabled) b.disabled = true;
       b.onclick = (e) => {
         e.stopPropagation();
@@ -7762,7 +7892,7 @@ const StudyPanel = (() => {
     }
     menu.classList.remove('hidden');
     const r = anchorBtn.getBoundingClientRect();
-    const mw = menu.offsetWidth || 210;
+    const mw = menu.offsetWidth || 200;
     const mh = menu.offsetHeight || 220;
     menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - mw - 8)) + 'px';
     const topSpace = window.innerHeight - r.bottom - 8;
@@ -7772,27 +7902,25 @@ const StudyPanel = (() => {
   }
 
   function openMoreAiMenu(anchorBtn) {
-    const noteLabel = toRelPath(resolveTargetNotePath()) || 'notes.md';
     const items = [
-      { label: '总结章节大纲（自动刷新）', act: () => askAi('outline') },
-      { label: `一键总结写入 ${noteLabel}`, act: () => askAi('summary') },
-      { label: '生成知识架构图 (.drawio)', act: () => askAi('drawio') },
-      { label: '生成交互式演示 (.html)', act: () => askAi('html') },
-      { label: '出自测思考题', act: () => askAi('quiz') },
-      { sep: true },
-      { label: '让 AI 调本地 Whisper 转写字幕', act: () => askAi('whisper') },
+      { icon: 'outline', label: '生成章节大纲', act: () => askAi('outline') },
+      { icon: 'note', label: '生成学习笔记', act: () => askAi('summary') },
+      { icon: 'diagram', label: '生成架构图', act: () => askAi('drawio') },
+      { icon: 'demo', label: '生成交互演示', act: () => askAi('html') },
+      { icon: 'quiz', label: '生成自测题', act: () => askAi('quiz') },
     ];
     const customList = window.StudyPrompts?.listCustomPrompts?.() || [];
     if (customList.length) {
       items.push({ sep: true });
       for (const item of customList) {
-        items.push({ label: item.label, act: () => askAi(item.id) });
+        items.push({ icon: 'spark', label: item.label, act: () => askAi(item.id) });
       }
     }
     items.push(
       { sep: true },
       {
-        label: '配置提示词…',
+        icon: 'sliders',
+        label: '管理提示词…',
         act: () => window.StudyPrompts?.openPromptManagerModal?.({
           onChanged: () => setStatus('已更新学习台 AI 提示词配置'),
         }),
@@ -7805,60 +7933,39 @@ const StudyPanel = (() => {
     const items = [];
     if (state.mode === 'bilibili') {
       items.push(
-        { label: subFetching ? '提取 B 站字幕中…' : '提取 B 站字幕', disabled: subFetching, act: () => fetchBilibiliSubtitles() },
-        { label: subTranscribing ? '取消语音转写' : '语音转写字幕', act: () => (subTranscribing ? cancelTranscribe() : transcribeSubtitles()) },
-        { label: '同步当前 B 站页', act: () => syncFromBilibili() },
-        { label: '刷新小窗画面', act: () => refreshMiniDockView() },
-        { label: isBrowserMainActive() ? '缩回小窗播放' : '打开原网页', act: () => (isBrowserMainActive() ? dockBackToCorner() : openBuiltinBrowser()) },
-        { label: state.biliDock === 'mini' ? '收起小窗画面' : '显示小窗画面', act: () => setBiliDock(state.biliDock === 'mini' ? 'hidden' : 'mini') }
+        { icon: 'subtitle', label: subFetching ? '提取 B 站字幕中…' : '提取 B 站字幕', disabled: subFetching, act: () => fetchBilibiliSubtitles() },
+        { icon: 'mic', label: subTranscribing ? '取消语音转写' : '语音转写字幕', act: () => (subTranscribing ? cancelTranscribe() : transcribeSubtitles()) },
+        { icon: 'upload', label: '导入外部字幕…', act: () => importSubtitleFile() },
+        { sep: true },
+        { icon: 'refresh', label: '刷新画面', act: () => refreshMiniDockView() },
+        { icon: 'external', label: isBrowserMainActive() ? '缩回小窗播放' : '打开原网页', act: () => (isBrowserMainActive() ? dockBackToCorner() : openBuiltinBrowser()) }
       );
       if (state.biliLanguages.length > 1) {
-        items.push({ sep: true }, { header: '切换字幕语言' });
+        items.push({ sep: true }, { header: '字幕语言' });
         for (const lang of state.biliLanguages) {
-          const mark = lang.id === state.biliLanguage ? '✓ ' : '';
           items.push({
-            label: `${mark}${lang.name || lang.id}`,
+            checked: lang.id === state.biliLanguage,
+            label: lang.name || lang.id,
             act: () => fetchBilibiliSubtitles(state.biliUrl, lang.id),
           });
         }
       }
-      items.push({ sep: true });
     } else {
       items.push(
-        { label: '导入字幕 (.srt / .vtt / JSON)…', act: () => importSubtitleFile() },
-        { label: subTranscribing ? '取消语音转写' : '语音转写字幕', disabled: !subTranscribing && !state.sourcePath, act: () => (subTranscribing ? cancelTranscribe() : transcribeSubtitles()) },
-        { label: '多选本地视频…', act: () => importLocalVideo() },
-        { label: '画中画 (PiP)', disabled: !state.sourcePath, act: () => togglePip() },
-        { label: localCollapsed ? '展开视频画面' : '收起视频画面', disabled: !state.sourcePath, act: () => setLocalCollapsed(!localCollapsed) },
-        { label: 'AI 调本地 Whisper 转写', disabled: !state.sourcePath, act: () => askAi('whisper') },
-        { sep: true }
+        { icon: 'upload', label: '导入字幕…', act: () => importSubtitleFile() },
+        { icon: 'mic', label: subTranscribing ? '取消语音转写' : '语音转写字幕', disabled: !subTranscribing && !state.sourcePath, act: () => (subTranscribing ? cancelTranscribe() : transcribeSubtitles()) },
+        { sep: true },
+        { icon: 'pip', label: '画中画', disabled: !state.sourcePath, act: () => togglePip() }
       );
     }
-    if (state.mode === 'bilibili') {
-      items.push({ label: '导入外部字幕…', act: () => importSubtitleFile() });
-      items.push({ sep: true });
-    }
-    items.push({
-      label: '打开元数据目录 (.myide/study)',
-      act: async () => {
-        await ensureCacheScope(projectRoot());
-        const dir = cacheScopeInfo.scopeDir;
-        if (!dir || !window.myIDE?.shell?.showInFolder) {
-          setStatus('当前环境不支持打开元数据目录');
-          return;
-        }
-        try { await window.myIDE?.fs?.mkdir?.(dir); } catch {}
-        window.myIDE.shell.showInFolder(dir);
-        setStatus('已打开元数据目录');
-      },
-    });
     items.push({ sep: true });
 
     const curLayout = window.App?.getWorkbenchLayout?.() || document.body.dataset.workbenchLayout || 'default';
     items.push({ header: '三栏布局' });
     for (const item of WORKBENCH_LAYOUT_META) {
       items.push({
-        label: `${curLayout === item.id ? '✓ ' : ''}${item.label}`,
+        checked: curLayout === item.id,
+        label: item.label,
         act: () => {
           window.App?.setWorkbenchLayout?.(item.id);
           scheduleDockSync();
@@ -8280,15 +8387,9 @@ const StudyPanel = (() => {
           </div>
           <div class="study-assets-group">
             <button type="button" class="study-ic-btn study-frame-toggle active" id="study-with-frame" aria-pressed="true" aria-label="提问附带当前画面" title="提问附带当前画面（已开启，点击关闭）">${SVG.camera}</button>
-            <button type="button" class="study-ic-btn" id="study-quick-toggle" aria-expanded="false" title="展开 / 收起时间戳速记框" aria-label="时间戳速记">${SVG.edit}</button>
+            <button type="button" class="study-ic-btn" id="study-quick-toggle" aria-expanded="false" title="记一条时间戳笔记" aria-label="时间戳速记">${SVG.edit}</button>
             <button type="button" class="study-ic-btn" id="study-more-btn" title="更多操作" aria-label="更多操作" aria-expanded="false">${SVG.more}</button>
           </div>
-        </div>
-
-        <div class="study-quick-note is-collapsed" id="study-quick-note-row">
-          <span class="study-note-ts" id="study-note-ts" title="当前时间戳">00:00</span>
-          <input type="text" class="study-quick-input" id="study-quick-note" spellcheck="false" autocomplete="off" placeholder="记一条笔记，Enter 写入…" aria-label="时间戳速记">
-          <button type="button" class="study-ic-btn" id="study-quick-submit" title="写入速记 (Enter)" aria-label="写入速记">${SVG.enter}</button>
         </div>
       </div>
 
@@ -8373,7 +8474,6 @@ const StudyPanel = (() => {
     studyStageEl = rootEl.querySelector('.study-stage');
     popoutBarEl = rootEl.querySelector('#study-popout-bar');
     actionStripEl = rootEl.querySelector('.study-action-strip');
-    quickNoteRowEl = rootEl.querySelector('#study-quick-note-row');
     const popToMini = rootEl.querySelector('#study-popout-to-mini');
     const popToCenter = rootEl.querySelector('#study-popout-to-center');
     if (popToMini) popToMini.onclick = () => { void setPopoutMode(false, { reason: 'dock' }); };
@@ -8432,18 +8532,10 @@ const StudyPanel = (() => {
     volWrapEl = rootEl.querySelector('#study-vol-wrap');
     volumeEl = rootEl.querySelector('#study-volume');
     moreBtn = rootEl.querySelector('#study-more-btn');
-    quickNoteTsEl = rootEl.querySelector('#study-note-ts');
-    quickNoteInputEl = rootEl.querySelector('#study-quick-note');
-    const quickNoteRow = rootEl.querySelector('#study-quick-note-row');
-    const quickToggleBtn = rootEl.querySelector('#study-quick-toggle');
-    if (quickToggleBtn && quickNoteRow) {
-      quickToggleBtn.onclick = () => {
-        const willOpen = quickNoteRow.classList.contains('is-collapsed');
-        quickNoteRow.classList.toggle('is-collapsed', !willOpen);
-        quickToggleBtn.classList.toggle('active', willOpen);
-        quickToggleBtn.setAttribute('aria-expanded', String(willOpen));
-        if (willOpen) quickNoteInputEl?.focus();
-        scheduleDockSync();
+    quickToggleBtnEl = rootEl.querySelector('#study-quick-toggle');
+    if (quickToggleBtnEl) {
+      quickToggleBtnEl.onclick = () => {
+        openQuickNoteModal();
       };
     }
     withFrameBtn = rootEl.querySelector('#study-with-frame');
@@ -8595,16 +8687,7 @@ const StudyPanel = (() => {
       void seek(Number(timelineEl.value) || 0);
     });
 
-    // 第 2 段速记与 AI
-    quickNoteInputEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
-        e.preventDefault();
-        void addQuickNote(quickNoteInputEl.value, { inputEl: quickNoteInputEl });
-      }
-    });
-    rootEl.querySelector('#study-quick-submit').onclick = () => {
-      void addQuickNote(quickNoteInputEl.value, { inputEl: quickNoteInputEl });
-    };
+    // 第 2 段 AI 操作
     rootEl.querySelector('#study-ask-seg').onclick = () => { void askAi('explain'); };
     rootEl.querySelector('#study-ai-more').onclick = (e) => {
       e.stopPropagation();
@@ -9146,6 +9229,8 @@ const StudyPanel = (() => {
     toggleAddBar,
     openAddVideoModal,
     closeAddVideoModal,
+    openQuickNoteModal,
+    closeQuickNoteModal,
     createVideoFolder,
     renameVideoFolder,
     deleteVideoFolder,
