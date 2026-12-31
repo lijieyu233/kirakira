@@ -3495,7 +3495,7 @@ html, body {
 .bpx-player-auxiliary-area, .bpx-player-mini-warp, .fixed-sidenav-storage,
 .login-tip, .bpx-player-toast-wrap { display: none !important; }
 .bili-mini-mask { display: none !important; }
-html.kirakira-show-bili-login .bili-mini-mask {
+html.kirakira-show-bili-login .bili-mini-mask:not(:empty):not([hidden]):not([style*="display: none"]):not([style*="display:none"]) {
   display: flex !important;
   position: fixed !important;
   inset: 0 !important;
@@ -3816,7 +3816,7 @@ function installStudyAutoPauseGuard(view, seekSec = 0) {
               const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : target;
               try { v.currentTime = Math.max(0, Math.min(dur, target)); } catch {}
               window.__kirakiraInitialSeekDone = true;
-            } else if (target === 0 && Number.isFinite(v.currentTime) && v.currentTime > 0.4) {
+            } else if (!window.__kirakiraInitialSeekDone && target === 0 && Number.isFinite(v.currentTime) && v.currentTime > 0.4) {
               try { v.currentTime = 0; } catch {}
               window.__kirakiraInitialSeekDone = true;
             }
@@ -4935,14 +4935,41 @@ async function controlBiliPlayer(event, { seconds, delta, pause, rate, volume, m
           }
           if (isCurrentlyPaused() && hasLoginMask()) {
             loginBlocked = true;
-            try { document.documentElement.classList.add('kirakira-show-bili-login'); } catch {}
+            try {
+              document.documentElement.classList.add('kirakira-show-bili-login');
+              if (window.__kirakiraLoginMaskMo) {
+                try { window.__kirakiraLoginMaskMo.disconnect(); } catch {}
+              }
+              const syncLoginCls = () => {
+                const m = findLoginMask();
+                const gone = !m || m.childElementCount === 0 || m.hidden || /display\s*:\s*none/i.test(m.getAttribute('style') || '');
+                if (gone) {
+                  document.documentElement.classList.remove('kirakira-show-bili-login');
+                  if (window.__kirakiraLoginMaskMo) {
+                    try { window.__kirakiraLoginMaskMo.disconnect(); } catch {}
+                    window.__kirakiraLoginMaskMo = null;
+                  }
+                }
+              };
+              if (typeof MutationObserver === 'function') {
+                window.__kirakiraLoginMaskMo = new MutationObserver(syncLoginCls);
+                window.__kirakiraLoginMaskMo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'class'] });
+              }
+              syncLoginCls();
+            } catch {}
           }
         }
         if (isCurrentlyPaused() && !loginBlocked) {
           playBlocked = true;
         }
         if (!isCurrentlyPaused()) {
-          try { document.documentElement.classList.remove('kirakira-show-bili-login'); } catch {}
+          try {
+            document.documentElement.classList.remove('kirakira-show-bili-login');
+            if (window.__kirakiraLoginMaskMo) {
+              try { window.__kirakiraLoginMaskMo.disconnect(); } catch {}
+              window.__kirakiraLoginMaskMo = null;
+            }
+          } catch {}
         }
       }
       const nextCur = Number.isFinite(v.currentTime) ? v.currentTime : (seekTarget !== null ? Math.max(0, seekTarget) : curRaw);
