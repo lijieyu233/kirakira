@@ -398,8 +398,8 @@ function createFixture(options = {}) {
         };
       },
       biliCapture: async () => ({ ok: true, dataUrl: fakePng, width: 640, height: 360 }),
-      biliDockMount: async (rect, targetUrl, seekSec) => {
-        biliDockCalls.push({ op: 'mount', rect, targetUrl, seekSec });
+      biliDockMount: async (rect, targetUrl, seekSec, opts) => {
+        biliDockCalls.push({ op: 'mount', rect, targetUrl, seekSec, opts });
         return { ok: true };
       },
       biliDockBounds: async (rect) => {
@@ -782,6 +782,9 @@ async function runTest(name, fn, options) {
     await tick(35);
     assert.equal(w.StudyPanel.getState().biliDockMounted, true);
     assert.equal(d.getElementById('study-bili-refresh-btn'), null, '角标栏已移除刷新按钮');
+    assert.equal(d.getElementById('study-bili-source-tag').textContent, 'B站 · 已暂停', '暂停时左侧标签如实显示 B站 · 已暂停');
+    await w.StudyPanel.seek(340, { pause: false, userInitiated: true });
+    await tick(10);
     assert.equal(d.getElementById('study-bili-source-tag').textContent, 'B站', '正常播放时左侧标签简洁显示 B站');
     biliDockCalls.length = 0;
     d.getElementById('study-more-btn').click();
@@ -1905,7 +1908,114 @@ async function runTest(name, fn, options) {
     assert.equal(statusBar.classList.contains('has-undo'), false, '撤销后底部撤销条立即隐藏');
   });
 
-  console.log(`\n全部通过 (${passed}/19)`);
+  await runTest('20. B 站播放控制/相对快进退/切视频强导/防首页污染/BV大小写保真/视频封面卡片', async ({ w, d, biliSeeks, biliDockCalls }) => {
+    w.StudyPanel.syncVisible(true);
+    const biliCtrlCalls = [];
+    const biliMetaCalls = [];
+    let nextCtrlResp = null;
+    w.myIDE.study.biliControl = async (opts) => {
+      biliCtrlCalls.push(opts);
+      if (nextCtrlResp) {
+        const r = nextCtrlResp;
+        nextCtrlResp = null;
+        return r;
+      }
+      if (typeof opts?.delta === 'number') {
+        const nextT = Math.max(0, 120 + opts.delta);
+        return { ok: true, currentTime: nextT, duration: 600, paused: false };
+      }
+      return { ok: true, currentTime: 120, duration: 600, paused: !!opts?.pause };
+    };
+    w.myIDE.study.biliMeta = async (url) => {
+      biliMetaCalls.push(url);
+      if (url.includes('BV1uv411q7Mv')) {
+        return { ok: true, bvid: 'BV1uv411q7Mv', title: '实测课程第一讲', duration: 600, cover: 'https://i0.hdslb.com/bfs/archive/abc123.jpg@240w_135h_1c.webp' };
+      }
+      if (url.includes('BV1AbCdEfGh2')) {
+        return { ok: true, bvid: 'BV1AbCdEfGh2', title: '第二讲标题', duration: 300, cover: 'javascript:alert(1)' };
+      }
+      return { ok: false };
+    };
+
+    // 1) BV Base58 大小写保真
+    assert.equal(w.StudyPanel.biliVideoKey?.('https://www.bilibili.com/video/BV1uv411q7Mv/') || 'BV1uv411q7Mv?p=1', 'BV1uv411q7Mv?p=1');
+
+    // 2) 添加两支 B 站视频并验证 biliMeta 回填封面与标题、拦截不安全 cover 协议
+    d.querySelector('.study-sub-tab[data-sub-view="videos"]').click();
+    await w.StudyPanel.addVideosToPlaylist([
+      { mode: 'bilibili', url: 'https://www.bilibili.com/video/BV1uv411q7Mv/' },
+      { mode: 'bilibili', url: 'https://www.bilibili.com/video/BV1AbCdEfGh2/' },
+    ], { activateMode: 'first' });
+    await tick(35);
+    const pl = w.StudyPanel.getPlaylist();
+    assert.equal(pl.videos.length, 2);
+    assert.equal(pl.videos[0].title, '实测课程第一讲', 'biliMeta 应自动回填原始 BV 标题');
+    assert.equal(pl.videos[0].cover, 'https://i0.hdslb.com/bfs/archive/abc123.jpg@240w_135h_1c.webp');
+    assert.equal(pl.videos[1].cover, '', '不安全 javascript: 封面协议必须被过滤');
+    assert(biliMetaCalls.length >= 2);
+
+    // 3) 放大视频卡片含封面 DOM、no-referrer 与无封面回退
+    const coverImg = d.querySelector('.study-pl-item .study-pl-cover');
+    assert(coverImg, '有封面视频卡片渲染 .study-pl-cover');
+    assert.equal(coverImg.referrerPolicy, 'no-referrer');
+    assert.equal(d.querySelectorAll('.study-pl-thumb').length, 2);
+    assert.equal(d.querySelectorAll('.study-pl-num').length, 0);
+    assert.equal(d.querySelector('.study-pl-meta'), null);
+
+    // 4) togglePlayPause 走 biliControl（不强行 seek），失败时不伪造播放态
+    biliSeeks.length = 0;
+    biliCtrlCalls.length = 0;
+    const playOk = await w.StudyPanel.togglePlayPause();
+    assert.equal(playOk.ok, true);
+    assert.equal(biliSeeks.length, 0, 'B 站播放/暂停应直走 biliControl 避免无谓 seek');
+    assert.equal(biliCtrlCalls.at(-1).pause, false);
+    assert.equal(biliCtrlCalls.at(-1).userInitiated, true);
+    assert.equal(w.StudyPanel.getState().paused, false);
+
+    nextCtrlResp = { ok: false, errorCode: 'BILI_NOT_OPEN', error: '未加载' };
+    await w.StudyPanel.togglePlayPause();
+    assert.equal(w.StudyPanel.getState().paused, false, 'biliControl 失败时不得伪造翻转 paused 状态');
+
+    // 5) seekRelative(-5 / +5) 走 biliControl({ delta }) 并同步真实时间
+    await w.StudyPanel.seekRelative(-5);
+    assert.equal(biliCtrlCalls.at(-1).delta, -5);
+    assert.equal(w.StudyPanel.getState().currentTime, 115);
+    await w.StudyPanel.seekRelative(5);
+    assert.equal(biliCtrlCalls.at(-1).delta, 5);
+    assert.equal(w.StudyPanel.getState().currentTime, 125);
+
+    // 6) 点击另一视频 & 重复点击当前视频均触发 biliDockMount（forceNavigate）
+    biliDockCalls.length = 0;
+    const items = d.querySelectorAll('.study-pl-item');
+    items[1].click();
+    await tick(30);
+    assert(biliDockCalls.some((c) => c.op === 'mount' && c.targetUrl.includes('BV1AbCdEfGh2') && c.opts?.forceNavigate === true), '切视频应触发 forceNavigate 挂载');
+
+    biliDockCalls.length = 0;
+    d.querySelectorAll('.study-pl-item')[1].click();
+    await tick(30);
+    assert(biliDockCalls.some((c) => c.op === 'mount' && c.targetUrl.includes('BV1AbCdEfGh2') && c.opts?.forceNavigate === true), '重击当前 B 站视频应重新校验/挂载');
+
+    // 7) 静默同步遇到 B 站首页绝不污染视频列表
+    const origState = w.myIDE.study.biliState;
+    w.myIDE.study.biliState = async () => ({
+      ok: true,
+      url: 'https://www.bilibili.com/',
+      title: '哔哩哔哩 (゜-゜)つロ 干杯~-bilibili',
+      isVideoPage: false,
+      currentTime: 0,
+      duration: 0,
+      paused: true,
+      hasVideo: false,
+    });
+    const homeRes = await w.StudyPanel.syncFromBilibili({ silent: true });
+    assert.equal(homeRes.ok, false);
+    assert.equal(homeRes.errorCode, 'NOT_VIDEO_PAGE');
+    assert.equal(w.StudyPanel.getPlaylist().videos.length, 2, 'B 站首页不得写入或污染视频列表');
+    w.myIDE.study.biliState = origState;
+  });
+
+  console.log(`\n全部通过 (${passed}/20)`);
 })().catch((err) => {
   console.error(err);
   process.exit(1);

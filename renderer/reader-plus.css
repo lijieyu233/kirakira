@@ -1070,14 +1070,16 @@ body[data-app-space="study"] #main{
 }
 body[data-app-space="study"].sidebar-collapsed .study-rail-expand{
   display: inline-flex !important;
-  top: 3px;
+  top: 2px;
   left: 8px;
   width: 24px;
   height: 24px;
   padding: 0;
   border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
+  z-index: 30;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: var(--bg-title);
+  color: var(--text);
   box-shadow: none;
 }
 body[data-app-space="bookshelf"].sidebar-collapsed .rs-rail-expand{
@@ -1103,6 +1105,12 @@ body[data-app-space="bookshelf"][data-reading-view="shelf"].sidebar-collapsed .r
 }
 body[data-app-space="study"].sidebar-collapsed #tabbar{
   padding-left: 42px;
+}
+body[data-app-space="study"].sidebar-collapsed #study-center-bar{
+  padding-left: 40px;
+}
+body[data-app-space="study"].sidebar-collapsed.study-center-open #tabbar{
+  padding-left: 0;
 }
 body[data-app-space="bookshelf"].sidebar-collapsed #tabbar,
 body[data-app-space="bookshelf"].sidebar-collapsed #editor-panes > .editor-pane:first-child > .editor-pane-head{

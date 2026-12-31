@@ -354,9 +354,12 @@ function extractFunctionSource(src, name) {
     assert.ok(/if \(typeof pause === 'boolean'\) state\.paused = pause;/.test(body),
       'seek 必须如实执行调用方传入的 pause（显式用户指令），不得改写为暂停');
 
-    // 唯一允许的主动起播入口
-    assert.ok(/return seek\(state\.currentTime, \{ pause: !state\.paused, userInitiated: true \}\);/.test(src),
-      '播放按钮/Space 快捷键是唯一主动起播入口，应显式传 userInitiated: true');
+    // 唯一允许的主动起播入口（直走 biliControl，不强制无谓 seek；回退 biliSeek 同样显式传 userInitiated=true）
+    const toggleBody = extractFunctionSource(src, 'togglePlayPause');
+    assert.ok(/biliControl\(\{[\s\S]*pause:\s*nextPaused,[\s\S]*userInitiated:\s*true/.test(toggleBody),
+      '播放按钮/Space 快捷键应直走 biliControl 并显式标记 userInitiated: true');
+    assert.ok(/biliSeek\(state\.currentTime,\s*nextPaused,\s*undefined,\s*state\.biliUrl \|\| undefined,\s*true\)/.test(toggleBody),
+      'biliSeek 回退分支同样应显式传 userInitiated: true');
     assert.ok(!/seek\(state\.currentTime, \{ pause: !state\.paused \}\)/.test(src),
       '不得存在未标记 userInitiated 的 seek 起播调用');
   });
@@ -405,7 +408,7 @@ function extractFunctionSource(src, name) {
 
     // 4) study:bili-dock-mount 透传 opts 且 paused !== false 时重武装防自动播放锁（await 期间被解锁则不回锁）
     assert.ok(preloadSrc.includes("biliDockMount: (rect, targetUrl, seekSec, opts) => ipcRenderer.invoke('study:bili-dock-mount', rect, targetUrl, seekSec, opts)"), 'preload 应透传 biliDockMount 的 opts');
-    assert.ok(studySrc.includes('{ paused: state.paused !== false }'), 'study.js biliDockMount 应传入 paused 意图');
+    assert.ok(/biliDockMount\?\.\([\s\S]{0,220}paused:\s*state\.paused !== false/.test(studySrc), 'study.js biliDockMount 应传入 paused 意图');
     const mountStart = mainSrc.indexOf("ipcMain.handle('study:bili-dock-mount'");
     const mountEnd = mainSrc.indexOf("ipcMain.handle('study:bili-dock-bounds'", mountStart);
     const mountBody = mainSrc.slice(mountStart, mountEnd);
@@ -433,6 +436,17 @@ function extractFunctionSource(src, name) {
     assert.ok(studySrc.includes('[a-z]{2}(?:-[a-z]{2,4})?'), 'study.js biliVideoKey 应同步兼容地区前缀');
     const schedBody = extractFunctionSource(mainSrc, 'scheduleBiliInitialSeek');
     assert.ok(schedBody.includes('studyInitialSeekStopHandlers') && schedBody.includes("removeListener('did-stop-loading'"), 'scheduleBiliInitialSeek 应先摘除旧 did-stop-loading 监听避免上限告警');
+
+    // 7) 播放控制/切视频/BV 大小写保真/元数据封面 IPC/侧栏收起标题栏避让静态契约
+    const readerCss = read('renderer/reader-plus.css');
+    const keyMainBody = extractFunctionSource(mainSrc, 'biliVideoKeyMain');
+    assert.ok(keyMainBody.includes("'BV' + m[1].slice(2)") && !keyMainBody.includes('m[1].toUpperCase()'), 'biliVideoKeyMain 应保留 Base58 BV 大小写');
+    const ctrlBody = extractFunctionSource(mainSrc, 'controlBiliPlayer');
+    assert.ok(ctrlBody.includes('deltaSec') && ctrlBody.includes('.bpx-player-ctrl-play') && ctrlBody.includes('pApi.play()') && ctrlBody.includes('await Promise.resolve(v.play?.())'), 'controlBiliPlayer 应支持 delta、window.player 与 .bpx-player-ctrl-play 兜底');
+    assert.ok(ctrlBody.includes("loadStudyBiliUrl(view, String(targetUrl).trim(), target ?? 0, { autoPause: false })"), '用户点播时若视图失配应自动重导航目标视频');
+    assert.ok(mainSrc.includes("ipcMain.handle('study:bili-meta'") && preloadSrc.includes("biliMeta: (url) => ipcRenderer.invoke('study:bili-meta', url)"), '应暴露 study:bili-meta 封面元数据接口');
+    assert.ok(mainSrc.includes('normalizeBiliCoverUrl') && mainSrc.includes('studyBiliPendingRevision'), '应包含封面 URL 安全归一与 pendingRevision 防串扰');
+    assert.ok(readerCss.includes('body[data-app-space="study"].sidebar-collapsed #study-center-bar') && readerCss.includes('padding-left: 40px'), '侧栏收起时中栏标题栏应左留白避让展开按钮');
   });
 
   console.log(`\n${passed} passed / 0 failed`);

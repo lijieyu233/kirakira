@@ -198,6 +198,8 @@ const StudyPanel = (() => {
   let dockSyncRaf = null;
   let dockSyncInFlight = false;
   let dockSyncDirty = false;
+  let dockForceNavigateNext = false;
+  const biliMetaFetching = new Set();
   let lastDockRectKey = '';
   let lastDockTargetKey = '';
   let dockObserversAttached = false;
@@ -491,12 +493,39 @@ const StudyPanel = (() => {
       if (!m) return '';
       if (/^BV/i.test(m[1])) {
         const p = Number(u.searchParams.get('p') || 1);
-        return `${m[1].toUpperCase()}?p=${Number.isFinite(p) && p > 0 ? p : 1}`;
+        return `${'BV' + m[1].slice(2)}?p=${Number.isFinite(p) && p > 0 ? p : 1}`;
       }
       return m[1].toLowerCase();
     } catch {
       return '';
     }
+  }
+
+  function normalizeCoverUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) {
+      return s.length <= 80000 ? s : '';
+    }
+    try {
+      const u = new URL(s.startsWith('//') ? 'https:' + s : s);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+      if (u.username || u.password || u.port) return '';
+      if (u.hostname !== 'hdslb.com' && !u.hostname.endsWith('.hdslb.com')) return '';
+      u.protocol = 'https:';
+      return u.href;
+    } catch {
+      return '';
+    }
+  }
+
+  function isRawBiliTitle(title, url) {
+    const t = String(title || '').trim();
+    if (!t) return true;
+    if (/^https?:\/\//i.test(t)) return true;
+    if (/^BV[0-9A-Za-z]{8,14}(?:\?p=\d+)?$/i.test(t)) return true;
+    const key = biliVideoKey(url);
+    return !!(key && t.toLowerCase() === key.toLowerCase());
   }
 
   function sanitizeCourseSlug(raw) {
@@ -523,7 +552,8 @@ const StudyPanel = (() => {
     if (mode === 'bilibili') {
       const raw = String(v.url || v.biliUrl || '').trim();
       if (!raw) return '';
-      return 'bili:' + (biliVideoKey(raw) || raw).toLowerCase();
+      const k = biliVideoKey(raw);
+      return 'bili:' + (k || raw.toLowerCase());
     }
     const rawPath = String(v.path || v.sourcePath || '').trim();
     if (!rawPath) return '';
@@ -631,6 +661,7 @@ const StudyPanel = (() => {
       biliLanguages: normalizeLanguages(item.biliLanguages),
       legacyCourseDir: normalizeRelDir(item.legacyCourseDir || item.courseDir || ''),
       folderId: String(item.folderId || '').trim().toLowerCase(),
+      cover: normalizeCoverUrl(item.cover),
     };
   }
 
@@ -640,6 +671,8 @@ const StudyPanel = (() => {
     const fallbackTitle = isBili
       ? (biliVideoKey(state.biliUrl) || state.biliUrl)
       : (fileStem(state.sourcePath) || '本地视频');
+    const activeEntry = playlist.activeId ? playlist.videos.find((v) => v.id === playlist.activeId) : null;
+    const curCover = activeEntry?.cover || '';
     return {
       title: state.title || fallbackTitle,
       mode: isBili ? 'bilibili' : 'local',
@@ -648,6 +681,7 @@ const StudyPanel = (() => {
       lastTime: Math.max(0, Math.round(state.currentTime || 0)),
       cueCount: state.cues.length,
       outlineCount: state.outline.length,
+      ...(curCover ? { cover: curCover } : {}),
     };
   }
 
@@ -1134,11 +1168,13 @@ const StudyPanel = (() => {
         biliLanguage: state.biliLanguage || '',
         biliLanguages: state.biliLanguages.map((l) => ({ ...l })),
         legacyCourseDir: '',
+        cover: normalizeCoverUrl(cur.cover),
       };
       playlist.videos.push(entry);
     } else {
       if (state.title) entry.title = state.title;
       if (cur.mode === 'bilibili' && cur.url) entry.url = cur.url;
+      if (cur.cover && !entry.cover) entry.cover = normalizeCoverUrl(cur.cover);
       if (state.duration > 0) entry.duration = Math.round(state.duration);
       entry.lastTime = Math.max(0, Math.round(state.currentTime || 0));
       entry.cueCount = state.cues.length;
@@ -1351,8 +1387,8 @@ const StudyPanel = (() => {
           }
           const curFolderJson = JSON.stringify(playlist.folders.map((f) => [f.id, f.name, !!f.collapsed]));
           const nextFolderJson = JSON.stringify(nextFolders.map((f) => [f.id, f.name, !!f.collapsed]));
-          const curJson = JSON.stringify(playlist.videos.map((v) => [v.id, v.title, v.mode, v.url || v.path, v.folderId || '']));
-          const nextJson = JSON.stringify(normalized.map((v) => [v.id, v.title, v.mode, v.url || v.path, v.folderId || '']));
+          const curJson = JSON.stringify(playlist.videos.map((v) => [v.id, v.title, v.mode, v.url || v.path, v.folderId || '', v.cover || '']));
+          const nextJson = JSON.stringify(normalized.map((v) => [v.id, v.title, v.mode, v.url || v.path, v.folderId || '', v.cover || '']));
           if (nextJson !== curJson || nextFolderJson !== curFolderJson) {
             playlist.folders = nextFolders;
             playlist.videos = normalized;
@@ -1983,7 +2019,62 @@ const StudyPanel = (() => {
     void stopBiliPlaybackNow();
   }
 
-  async function activateVideoDescriptor(video, { seekTo = undefined, pause = true, deferBiliLoad = false, userInitiated = false } = {}) {
+  function hydrateMissingBiliMeta(videos = playlist.videos) {
+    if (typeof window.myIDE?.study?.biliMeta !== 'function') return;
+    const targets = (Array.isArray(videos) ? videos : []).filter((v) => {
+      if (!v || v.mode !== 'bilibili' || !v.url) return false;
+      const key = biliVideoKey(v.url);
+      if (!key || !/^BV/i.test(key)) return false;
+      if (biliMetaFetching.has(key)) return false;
+      return !v.cover || isRawBiliTitle(v.title, v.url);
+    });
+    if (!targets.length) return;
+    const scopeAtStart = activePersistenceScope();
+    const batch = targets.slice(0, 6);
+    let idx = 0;
+    let dirty = false;
+    const isScopeAlive = () => !scopeSwitching && normPath(activePersistenceScope()) === normPath(scopeAtStart);
+    const worker = async () => {
+      while (idx < batch.length) {
+        const entry = batch[idx++];
+        const key = biliVideoKey(entry.url);
+        if (!key || biliMetaFetching.has(key)) continue;
+        biliMetaFetching.add(key);
+        try {
+          const res = await window.myIDE.study.biliMeta(entry.url);
+          if (!isScopeAlive()) return;
+          if (!res?.ok) continue;
+          const live = playlist.videos.find((v) => v.id === entry.id || videoMatchKey(v) === videoMatchKey(entry));
+          if (!live) continue;
+          const cover = normalizeCoverUrl(res.cover);
+          if (cover && live.cover !== cover) { live.cover = cover; dirty = true; }
+          const cleanT = String(res.title || '').replace(/_哔哩哔哩_bilibili$/i, '').trim();
+          if (cleanT && isRawBiliTitle(live.title, live.url)) {
+            live.title = cleanT;
+            if (activeVideoId() === live.id) state.title = cleanT;
+            dirty = true;
+          }
+          if (Number.isFinite(res.duration) && res.duration > 0 && !live.duration) {
+            live.duration = Math.round(res.duration);
+            if (activeVideoId() === live.id && !state.duration) state.duration = live.duration;
+            dirty = true;
+          }
+        } catch {} finally {
+          biliMetaFetching.delete(key);
+        }
+      }
+    };
+    const concurrency = Math.min(3, batch.length);
+    void Promise.all(Array.from({ length: concurrency }, () => worker())).then(async () => {
+      if (!dirty || !isScopeAlive()) return;
+      await persistPlaylistCache(scopeAtStart);
+      syncUi();
+      if (state.subView === 'videos') renderSubList();
+      notify();
+    });
+  }
+
+  async function activateVideoDescriptor(video, { seekTo = undefined, pause = true, deferBiliLoad = false, userInitiated = false, forceReload = false } = {}) {
     if (!video) return { ok: false, error: '无效的视频描述' };
     const revAtStart = ++stateRevision;
     const seq = ++projectLoadSeq;
@@ -2091,18 +2182,21 @@ const StudyPanel = (() => {
       clearLocalVideoElement();
     }
 
+    let biliNeedsDockLoad = false;
     if (state.mode === 'bilibili' && state.biliUrl) {
+      lastDockTargetKey = '';
       const targetKey = biliVideoKey(state.biliUrl);
       let live = null;
-      if (window.myIDE?.study?.biliState) {
+      if (!forceReload && window.myIDE?.study?.biliState) {
         live = await window.myIDE.study.biliState(state.biliUrl).catch(() => null);
         if (seq !== projectLoadSeq || revAtStart !== stateRevision) return { ok: false, stale: true };
       }
 
       const liveKey = live?.ok ? biliVideoKey(live.url) : '';
-      if (live?.ok && (!targetKey || liveKey === targetKey)) {
+      if (!forceReload && live?.ok && (!targetKey || liveKey === targetKey)) {
         biliConnState = live.loading ? 'idle' : (live.paused ? 'paused' : 'linked');
         if (Number.isFinite(live.duration) && live.duration > 0) state.duration = live.duration;
+        if (live.cover && inPlaylist && !inPlaylist.cover) inPlaylist.cover = normalizeCoverUrl(live.cover);
         if (window.myIDE?.study?.biliSeek && (state.currentTime > 0 || hasExplicitSeek || typeof pause === 'boolean')) {
           // 非用户主动触发时绝不传 pause:false —— 主进程 controlBiliPlayer 收到 pause:false
           // 会 releaseStudyAutoPauseLock 并真的起播，那正是「恢复会话自动响」的根因。
@@ -2110,6 +2204,10 @@ const StudyPanel = (() => {
           await window.myIDE.study.biliSeek(state.currentTime, seekPause, undefined, state.biliUrl).catch(() => {});
           if (seq !== projectLoadSeq || revAtStart !== stateRevision) return { ok: false, stale: true };
         }
+      } else if (shouldMountMiniDock({ ignoreSlotHidden: true })) {
+        // 小窗/中栏可见时由 syncDockNow({ forceNavigate: true }) 单一权威口完成挂载与导航，避免双导航竞态
+        biliConnState = 'idle';
+        biliNeedsDockLoad = true;
       } else if (!deferBiliLoad || (userInitiated === true && pause === false)) {
         biliConnState = 'idle';
         if (window.myIDE?.study?.biliOpenBackground) {
@@ -2136,6 +2234,7 @@ const StudyPanel = (() => {
     highlightActiveCue({ forceScroll: true });
     syncBiliPolling({ skipImmediate: true });
     if (popoutMode) void setPopoutMode(true);
+    else if (biliNeedsDockLoad) void syncDockNow({ forceNavigate: true });
     else scheduleDockSync();
     await persistPlaylistCache(scopeAtStart);
     notify();
@@ -2289,6 +2388,7 @@ const StudyPanel = (() => {
     if (nextRoot) {
       void ensureFileDirLoaded(nextRoot);
     }
+    hydrateMissingBiliMeta(playlist.videos);
     const activeEntry = activePlaylistVideo();
     if (activeEntry) {
       // 从缓存/项目恢复学习台一律以暂停态进入：上次退出残留的播放态不得在打开时自动续播。
@@ -2480,7 +2580,8 @@ const StudyPanel = (() => {
       const key = videoMatchKey(normalized);
       const existing = key ? playlist.videos.find((v) => videoMatchKey(v) === key) : null;
       if (existing) {
-        if (raw.title && !existing.title) existing.title = normalized.title;
+        if (raw.title && (!existing.title || isRawBiliTitle(existing.title, existing.url))) existing.title = normalized.title;
+        if (normalized.cover && !existing.cover) existing.cover = normalized.cover;
         if (normalized.duration > 0 && !existing.duration) existing.duration = normalized.duration;
         if (validTargetFolder && !existing.folderId) existing.folderId = validTargetFolder;
         touched.push(existing);
@@ -2502,6 +2603,7 @@ const StudyPanel = (() => {
     }
 
     await persistPlaylistCache();
+    if (added.length) hydrateMissingBiliMeta(added);
 
     let targetToActivate = null;
     if (activateMode === 'first') {
@@ -2538,7 +2640,7 @@ const StudyPanel = (() => {
     };
   }
 
-  async function switchVideo(videoId, { seekTo = undefined, pause = undefined, skipPersist = false } = {}) {
+  async function switchVideo(videoId, { seekTo = undefined, pause = undefined, skipPersist = false, forceReload = false } = {}) {
     const targetId = String(videoId || '').trim().toLowerCase();
     if (!targetId) return { ok: false, error: '无效的视频编号' };
 
@@ -2550,7 +2652,7 @@ const StudyPanel = (() => {
     const inPlaylist = playlist.videos.find((v) => v.id.toLowerCase() === targetId);
     if (inPlaylist) {
       playlist.activeId = inPlaylist.id;
-      const res = await activateVideoDescriptor(inPlaylist, { seekTo, pause: pause !== undefined ? pause : true });
+      const res = await activateVideoDescriptor(inPlaylist, { seekTo, pause: pause !== undefined ? pause : true, forceReload });
       if (res.ok) setStatus(`已切播 ${inPlaylist.id.toUpperCase()} · ${inPlaylist.title}`);
       return res;
     }
@@ -2560,7 +2662,7 @@ const StudyPanel = (() => {
     const bound = pool.find((v) => v.id.toLowerCase() === targetId);
     if (bound) {
       boundNoteActiveId = bound.id;
-      const res = await activateVideoDescriptor(bound, { seekTo, pause: pause !== undefined ? pause : true });
+      const res = await activateVideoDescriptor(bound, { seekTo, pause: pause !== undefined ? pause : true, forceReload });
       if (res.ok) setStatus(`已切换至 ${bound.id.toUpperCase()} · ${bound.title}`);
       return res;
     }
@@ -3081,7 +3183,7 @@ const StudyPanel = (() => {
     return false;
   }
 
-  function shouldMountMiniDock() {
+  function shouldMountMiniDock({ ignoreSlotHidden = false } = {}) {
     if (popoutMode) return false;
     if (!isStudyHostSpaceAllowed()) return false;
     if (state.mode !== 'bilibili') return false;
@@ -3095,7 +3197,7 @@ const StudyPanel = (() => {
     if (!visible) return false;
     if (state.biliDock !== 'mini') return false;
     if (hasBlockingOverlay({ targetSlot: biliMiniSlotEl })) return false;
-    return !!(rootEl && rootEl.isConnected && biliMiniSlotEl && !biliMiniSlotEl.classList.contains('hidden'));
+    return !!(rootEl && rootEl.isConnected && biliMiniSlotEl && (ignoreSlotHidden || !biliMiniSlotEl.classList.contains('hidden')));
   }
 
   async function hideDockNow({ force = false } = {}) {
@@ -3121,12 +3223,15 @@ const StudyPanel = (() => {
     try { await window.myIDE?.study?.biliDockHide?.(); } catch {}
   }
 
-  async function syncDockNow() {
+  async function syncDockNow({ forceNavigate = false } = {}) {
     if (dockSyncInFlight) {
       dockSyncDirty = true;
+      if (forceNavigate) dockForceNavigateNext = true;
       return;
     }
     dockSyncInFlight = true;
+    const doForceNavigate = !!forceNavigate || dockForceNavigateNext;
+    dockForceNavigateNext = false;
     try {
       if (!shouldMountMiniDock()) {
         dockRectRetryCount = 0;
@@ -3141,6 +3246,7 @@ const StudyPanel = (() => {
         if (dockRectRetryCount < 2) {
           dockRectRetryCount++;
           dockSyncDirty = true;
+          if (doForceNavigate) dockForceNavigateNext = true;
         }
         return;
       }
@@ -3148,9 +3254,12 @@ const StudyPanel = (() => {
       const prefix = centerStageMode ? 'center:' : 'mini:';
       const targetKey = biliVideoKey(state.biliUrl) || state.biliUrl || '';
       const rectKey = `${prefix}${targetKey}|${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
-      if (!biliDockMounted || targetKey !== lastDockTargetKey) {
+      if (!biliDockMounted || targetKey !== lastDockTargetKey || doForceNavigate) {
         const mountSeq = ++biliDockMountSeq;
-        const res = await window.myIDE?.study?.biliDockMount?.(rect, state.biliUrl || undefined, state.currentTime || 0, { paused: state.paused !== false });
+        const res = await window.myIDE?.study?.biliDockMount?.(rect, state.biliUrl || undefined, state.currentTime || 0, {
+          paused: state.paused !== false,
+          ...(doForceNavigate ? { forceNavigate: true } : {}),
+        });
         // 异步挂载返回后再次核对空间与可见条件，防止期间切到阅读/浏览器空间留下孤立视图
         if (mountSeq !== biliDockMountSeq || !shouldMountMiniDock() || !isStudyHostSpaceAllowed()) {
           if (res?.ok || biliDockMounted) {
@@ -4888,9 +4997,41 @@ const StudyPanel = (() => {
       if (outCnt > 0) tooltipParts.push(`${outCnt} 章`);
       row.title = tooltipParts.join(' · ');
 
-      const ic = document.createElement('span');
-      ic.className = 'study-pl-ic';
-      ic.innerHTML = isAct ? SVG.play : SVG.video;
+      const thumb = document.createElement('div');
+      const safeCover = normalizeCoverUrl(v.cover);
+      thumb.className = 'study-pl-thumb' + (safeCover ? ' has-cover' : '');
+      const fallback = document.createElement('span');
+      fallback.className = 'study-pl-thumb-fallback';
+      fallback.innerHTML = SVG.video;
+      thumb.appendChild(fallback);
+      if (safeCover) {
+        const img = document.createElement('img');
+        img.className = 'study-pl-cover';
+        img.alt = '';
+        img.loading = 'lazy';
+        img.referrerPolicy = 'no-referrer';
+        img.src = safeCover;
+        img.onerror = () => {
+          img.remove();
+          thumb.classList.remove('has-cover');
+        };
+        thumb.appendChild(img);
+      }
+      if (isAct) {
+        const badge = document.createElement('span');
+        badge.className = 'study-pl-play-badge';
+        badge.innerHTML = SVG.play;
+        thumb.appendChild(badge);
+      }
+      if (durSec > 0 && curSec > 0 && curSec < durSec) {
+        const pct = Math.max(2, Math.min(100, Math.round((curSec / durSec) * 100)));
+        const bar = document.createElement('div');
+        bar.className = 'study-pl-progress';
+        const fill = document.createElement('span');
+        fill.style.width = `${pct}%`;
+        bar.appendChild(fill);
+        thumb.appendChild(bar);
+      }
 
       const main = document.createElement('div');
       main.className = 'study-pl-main';
@@ -4934,18 +5075,16 @@ const StudyPanel = (() => {
         main.appendChild(title);
       }
 
-      const right = document.createElement('div');
-      right.className = 'study-pl-right';
+      const foot = document.createElement('div');
+      foot.className = 'study-pl-foot';
 
       const timeLabel = durSec > 0
         ? (curSec > 0 && curSec < durSec ? `${formatTime(curSec)} / ${formatTime(durSec)}` : formatTime(durSec))
         : (curSec > 0 ? formatTime(curSec) : '');
-      if (timeLabel) {
-        const timeEl = document.createElement('span');
-        timeEl.className = 'study-pl-time';
-        timeEl.textContent = timeLabel;
-        right.appendChild(timeEl);
-      }
+      const timeEl = document.createElement('span');
+      timeEl.className = 'study-pl-time';
+      timeEl.textContent = timeLabel;
+      foot.appendChild(timeEl);
 
       const acts = document.createElement('div');
       acts.className = 'study-pl-acts';
@@ -4993,24 +5132,17 @@ const StudyPanel = (() => {
         void removeVideo(v.id);
       };
       acts.appendChild(delBtn);
-      right.appendChild(acts);
+      foot.appendChild(acts);
+      main.appendChild(foot);
 
-      row.append(ic, main, right);
-
-      if (durSec > 0 && curSec > 0 && curSec < durSec) {
-        const pct = Math.max(2, Math.min(100, Math.round((curSec / durSec) * 100)));
-        const bar = document.createElement('div');
-        bar.className = 'study-pl-progress';
-        const fill = document.createElement('span');
-        fill.style.width = `${pct}%`;
-        bar.appendChild(fill);
-        row.appendChild(bar);
-      }
+      row.append(thumb, main);
 
       row.onclick = () => {
         if (editingVideoId === v.id) return;
         if (activeVideoId() !== v.id) {
           void switchVideo(v.id);
+        } else if (v.mode === 'bilibili') {
+          void switchVideo(v.id, { forceReload: true });
         }
       };
       row.onkeydown = (e) => {
@@ -5018,6 +5150,7 @@ const StudyPanel = (() => {
         if (e.key === 'Enter' && !e.isComposing) {
           e.preventDefault();
           if (activeVideoId() !== v.id) void switchVideo(v.id);
+          else if (v.mode === 'bilibili') void switchVideo(v.id, { forceReload: true });
         }
       };
       row.oncontextmenu = (e) => {
@@ -6284,13 +6417,24 @@ const StudyPanel = (() => {
 
     const oldKey = biliVideoKey(state.biliUrl);
     const newKey = biliVideoKey(res.url);
+    if (!newKey) {
+      biliConnState = 'no-video';
+      if (!silent) {
+        const msg = '当前页面不是具体的 B 站视频页，请先打开视频后再同步';
+        setStatus(msg);
+        MI.toast?.(msg, 'err');
+      }
+      syncUi();
+      return { ok: false, errorCode: 'NOT_VIDEO_PAGE', error: '当前页面不是具体的 B 站视频页' };
+    }
     const cleanTitle = (res.title || '').replace(/_哔哩哔哩_bilibili$/i, '').trim();
+    const safeCover = normalizeCoverUrl(res.cover);
 
     if (!silent) {
       // 从内置浏览器主动同步 B 站视频到学习台时，顺手暂停原浏览器标签页播放避免双声音
       try { await window.myIDE?.browser?.pauseMedia?.({ pauseAllAudible: true }); } catch {}
       // 主动同步当前 B 站页：若尚未在清单则加入清单并激活
-      const existing = playlist.videos.find((v) => v.mode === 'bilibili' && videoMatchKey(v) === ('bili:' + (newKey || res.url).toLowerCase()));
+      const existing = playlist.videos.find((v) => v.mode === 'bilibili' && videoMatchKey(v) === ('bili:' + newKey));
       if (!existing || playlist.activeId !== existing.id || state.mode !== 'bilibili') {
         await addVideosToPlaylist([{
           mode: 'bilibili',
@@ -6298,6 +6442,7 @@ const StudyPanel = (() => {
           title: cleanTitle || newKey || res.url,
           duration: res.duration || 0,
           lastTime: res.currentTime || 0,
+          ...(safeCover ? { cover: safeCover } : {}),
         }], { activateMode: 'first', folderId });
       }
     }
@@ -6373,6 +6518,11 @@ const StudyPanel = (() => {
     const metaChanged = state.title !== prevTitle || Math.abs((state.duration || 0) - (prevDur || 0)) > 0.5;
 
     const vid = syncActiveIntoPlaylist({ touch: !silent || switchedVideo || metaChanged });
+    let coverChanged = false;
+    if (vid && safeCover && (!vid.cover || switchedVideo || vid.cover !== safeCover)) {
+      vid.cover = safeCover;
+      coverChanged = true;
+    }
     if (switchedVideo && vid) {
       const tr = await readVideoTranscript(vid, seqAtStart, scopeAtStart);
       if (isStaleScope()) return { ok: false, stale: true };
@@ -6383,14 +6533,14 @@ const StudyPanel = (() => {
       state.outline = out.found ? out.sections : [];
       state.outlineSource = out.source || '';
       renderSubList();
-    } else if (metaChanged && state.subView === 'videos') {
+    } else if ((metaChanged || coverChanged) && state.subView === 'videos') {
       renderSubList();
     }
 
     if (isStaleScope()) return { ok: false, stale: true };
     syncUi();
     saveLocalMeta(scopeAtStart);
-    if (!silent || switchedVideo || metaChanged) await persistPlaylistCache(scopeAtStart);
+    if (!silent || switchedVideo || metaChanged || coverChanged) await persistPlaylistCache(scopeAtStart);
     if (popoutMode && switchedVideo && state.title) {
       try { void window.myIDE?.study?.popoutSync?.({ source: 'main', title: state.title, biliUrl: state.biliUrl }); } catch {}
     }
@@ -6802,12 +6952,10 @@ const StudyPanel = (() => {
 
   /* ---------- 播放控制与跨视频跳播 ---------- */
   async function seek(seconds, { pause, userInitiated = false } = {}) {
+    const prevPaused = state.paused;
+    const prevTime = state.currentTime;
     const target = Math.max(0, Number(seconds) || 0);
     state.currentTime = state.duration > 0 ? Math.min(state.duration, target) : target;
-    // seek() 是用户的显式指令口（进度条拖动、字幕/大纲点击、跨视频跳播、快捷键）：
-    // 调用方传 pause:false 本身就是「用户要播」的意图，这里如实执行。
-    // 防自动起播的收敛点在下方的 activateVideoDescriptor（恢复/联动/切空间路径），
-    // 若在此处也强行把 pause:false 改写成暂停，用户主动点播放反而永远播不了。
     if (typeof pause === 'boolean') state.paused = pause;
 
     if (state.mode === 'local' && videoEl && state.sourcePath) {
@@ -6827,10 +6975,26 @@ const StudyPanel = (() => {
       } catch {}
     } else if (state.mode === 'bilibili' && window.myIDE?.study?.biliSeek) {
       if (pause === false && !biliDockMounted && shouldMountMiniDock()) {
-        // 用户在开发/学习空间点播恢复播放且小窗尚未挂载时，先立刻挂载画面，杜绝“先出声无画面”
-        await syncDockNow();
+        await syncDockNow({ forceNavigate: false });
       }
-      await window.myIDE.study.biliSeek(state.currentTime, typeof pause === 'boolean' ? pause : undefined, undefined, state.biliUrl || undefined);
+      const res = await window.myIDE.study.biliSeek(
+        state.currentTime,
+        typeof pause === 'boolean' ? pause : undefined,
+        undefined,
+        state.biliUrl || undefined,
+        userInitiated === true
+      );
+      if (res && res.ok) {
+        if (Number.isFinite(res.currentTime)) state.currentTime = res.currentTime;
+        if (Number.isFinite(res.duration) && res.duration > 0) state.duration = res.duration;
+        if (typeof res.paused === 'boolean') state.paused = res.paused;
+        biliConnState = res.loading ? 'idle' : (state.paused ? 'paused' : 'linked');
+      } else if (res && !res.ok) {
+        if (pause === false) state.paused = prevPaused;
+        state.currentTime = prevTime;
+        if (res.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
+        setStatus(res.error || 'B 站跳转失败');
+      }
     }
 
     const vid = activePlaylistVideo();
@@ -6842,8 +7006,35 @@ const StudyPanel = (() => {
     return { ok: true, currentTime: state.currentTime, timeLabel: formatTime(state.currentTime) };
   }
 
-  function seekRelative(deltaSec) {
-    return seek(Math.max(0, (state.currentTime || 0) + (Number(deltaSec) || 0)));
+  async function seekRelative(deltaSec) {
+    const delta = Number(deltaSec) || 0;
+    if (state.mode === 'bilibili' && typeof window.myIDE?.study?.biliControl === 'function') {
+      const res = await window.myIDE.study.biliControl({
+        delta,
+        targetUrl: state.biliUrl || undefined,
+      });
+      if (res?.ok) {
+        if (Number.isFinite(res.currentTime)) state.currentTime = res.currentTime;
+        if (Number.isFinite(res.duration) && res.duration > 0) state.duration = res.duration;
+        if (typeof res.paused === 'boolean') state.paused = res.paused;
+        biliConnState = res.loading ? 'idle' : (state.paused ? 'paused' : 'linked');
+        const vid = activePlaylistVideo();
+        if (vid) vid.lastTime = Math.round(state.currentTime);
+        syncUi();
+        if (autoFollow) highlightActiveCue({ forceScroll: true });
+        saveLocalMeta();
+        notify();
+        return { ok: true, currentTime: state.currentTime, timeLabel: formatTime(state.currentTime) };
+      }
+      if (res && !res.ok) {
+        if (res.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
+        setStatus(res.error || 'B 站跳转失败');
+        syncUi();
+        notify();
+        return res;
+      }
+    }
+    return seek(Math.max(0, (state.currentTime || 0) + delta));
   }
 
   async function setPlaybackRate(nextRate) {
@@ -6875,7 +7066,7 @@ const StudyPanel = (() => {
     return { ok: true, speed: state.speed };
   }
 
-  function togglePlayPause() {
+  async function togglePlayPause() {
     if (state.mode === 'local' && videoEl && state.sourcePath) {
       if (popoutMode) {
         state.paused = !state.paused;
@@ -6892,13 +7083,38 @@ const StudyPanel = (() => {
       }
       syncUi();
       notify();
-      return Promise.resolve({ ok: true, paused: state.paused });
+      return { ok: true, paused: state.paused };
     }
     if (state.mode === 'bilibili') {
-      // 播放按钮 / Space 快捷键是唯一的用户主动起播入口，显式标记 userInitiated
-      return seek(state.currentTime, { pause: !state.paused, userInitiated: true });
+      const nextPaused = !state.paused;
+      if (nextPaused === false && !biliDockMounted && shouldMountMiniDock()) {
+        await syncDockNow({ forceNavigate: false });
+      }
+      let res = null;
+      if (typeof window.myIDE?.study?.biliControl === 'function') {
+        res = await window.myIDE.study.biliControl({
+          pause: nextPaused,
+          targetUrl: state.biliUrl || undefined,
+          userInitiated: true,
+        });
+      } else if (typeof window.myIDE?.study?.biliSeek === 'function') {
+        res = await window.myIDE.study.biliSeek(state.currentTime, nextPaused, undefined, state.biliUrl || undefined, true);
+      }
+      if (res?.ok) {
+        state.paused = typeof res.paused === 'boolean' ? res.paused : nextPaused;
+        if (Number.isFinite(res.currentTime)) state.currentTime = res.currentTime;
+        if (Number.isFinite(res.duration) && res.duration > 0) state.duration = res.duration;
+        biliConnState = res.loading ? 'idle' : (state.paused ? 'paused' : 'linked');
+      } else {
+        if (res?.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
+        setStatus(res?.error || '当前视频页面无法播放');
+      }
+      syncUi();
+      saveLocalMeta();
+      notify();
+      return res || { ok: false, error: '当前视频页面无法播放' };
     }
-    return Promise.resolve({ ok: false, error: '当前没有可播放的视频' });
+    return { ok: false, error: '当前没有可播放的视频' };
   }
 
   async function pauseIfNotPopout() {
@@ -8615,6 +8831,30 @@ const StudyPanel = (() => {
         void persistPlaylistCache();
       }
       syncUi();
+    });
+    videoEl.addEventListener('loadeddata', () => {
+      if (suppressingVideoEvents || state.mode !== 'local' || !state.sourcePath) return;
+      const vid = activePlaylistVideo();
+      if (!vid || vid.cover) return;
+      try {
+        const vw = videoEl.videoWidth || 0;
+        const vh = videoEl.videoHeight || 0;
+        if (vw > 0 && vh > 0 && typeof document.createElement === 'function') {
+          const canvas = document.createElement('canvas');
+          canvas.width = 160;
+          canvas.height = 90;
+          const ctx = canvas.getContext?.('2d');
+          if (ctx) {
+            ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+            const dataUrl = normalizeCoverUrl(canvas.toDataURL('image/jpeg', 0.72));
+            if (dataUrl) {
+              vid.cover = dataUrl;
+              void persistPlaylistCache();
+              if (state.subView === 'videos') renderSubList();
+            }
+          }
+        }
+      } catch {}
     });
     videoEl.addEventListener('timeupdate', () => {
       if (suppressingVideoEvents || state.mode !== 'local' || !state.sourcePath) return;
