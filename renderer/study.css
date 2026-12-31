@@ -597,12 +597,126 @@
   opacity: .42;
 }
 
+/* B 站封面懒加载占位层（小窗与中栏共享） */
+.study-bili-poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 18%, var(--bg-title)) 0%, var(--bg-title) 65%);
+  color: var(--on-accent);
+  cursor: pointer;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+  z-index: 2;
+}
+
+.study-bili-poster.hidden {
+  display: none;
+}
+
+.study-bili-poster:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.study-bili-poster-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform .2s ease;
+}
+
+.study-bili-poster-img.hidden {
+  display: none;
+}
+
+.study-bili-poster:hover .study-bili-poster-img {
+  transform: scale(1.03);
+}
+
+.study-bili-poster-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at center, rgba(0, 0, 0, 0.28) 0%, rgba(0, 0, 0, 0.62) 100%);
+  pointer-events: none;
+}
+
+.study-bili-poster-center {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.study-bili-poster-play {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.56);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+  color: var(--on-accent);
+  transition: transform .16s ease, background-color .16s ease, border-color .16s ease;
+}
+
+#study-center-slot .study-bili-poster-play {
+  width: 58px;
+  height: 58px;
+}
+
+.study-bili-poster-play svg.ic {
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+}
+
+#study-center-slot .study-bili-poster-play svg.ic {
+  width: 26px;
+  height: 26px;
+}
+
+.study-bili-poster:hover .study-bili-poster-play {
+  transform: scale(1.08);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.study-bili-poster-label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  color: var(--on-accent);
+}
+
 /* 细进度条 + 1 行紧凑播控 */
 .study-player-bar {
   display: flex;
   flex-direction: column;
   gap: 2px;
   container-type: inline-size;
+}
+
+.study-player-bar.hidden,
+#study-center-stage > .study-player-bar.hidden {
+  display: none;
 }
 
 .study-timeline {

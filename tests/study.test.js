@@ -772,25 +772,25 @@ async function runTest(name, fn, options) {
     assert.equal(w.StudyPanel.getState().biliLanguage, 'en');
     assert.equal(w.StudyPanel.getState().totalCues, 2);
 
-    // 倍速切换 + 跳播同步
+    // 方案 A：B 站模式下隐藏自研控制条，setPlaybackRate 不再遥控 B 站，仅保留单向时间戳跳转
+    assert(d.getElementById('study-player-bar').classList.contains('hidden'), 'B 站模式下隐藏 #study-player-bar');
+    assert(d.querySelector('.study-action-strip .study-assets-group #study-more-btn'), '#study-more-btn 位于 .study-action-strip > .study-assets-group');
+    biliRates.length = 0;
     await w.StudyPanel.setPlaybackRate(1.25);
-    assert.equal(biliRates.at(-1), 1.25);
+    assert.equal(biliRates.length, 0, 'B 站模式不再遥控倍速');
     await w.StudyPanel.seek(340, { pause: true });
     assert.equal(biliSeeks.at(-1).sec, 340);
 
-    // 小窗停靠与「⋯」菜单中的刷新画面（已从角标栏移出）
+    // 小窗停靠与「⋯」菜单中的刷新画面（已从角标栏移出、迁至操作条）
     await tick(35);
     assert.equal(w.StudyPanel.getState().biliDockMounted, true);
     assert.equal(d.getElementById('study-bili-refresh-btn'), null, '角标栏已移除刷新按钮');
     assert.equal(d.getElementById('study-bili-source-tag').textContent, 'B站 · 已暂停', '暂停时左侧标签如实显示 B站 · 已暂停');
-    await w.StudyPanel.seek(340, { pause: false, userInitiated: true });
-    await tick(10);
-    assert.equal(d.getElementById('study-bili-source-tag').textContent, 'B站', '正常播放时左侧标签简洁显示 B站');
     biliDockCalls.length = 0;
     d.getElementById('study-more-btn').click();
     await tick(10);
     const refreshItem = [...d.querySelectorAll('#ctx-menu .ctx-item')].find((el) => el.textContent.includes('刷新小窗画面'));
-    assert(refreshItem, '底部 ⋯ 菜单 B 站分支提供「刷新小窗画面」');
+    assert(refreshItem, '操作条 ⋯ 菜单 B 站分支提供「刷新小窗画面」');
     refreshItem.click();
     await tick(20);
     assert(biliDockCalls.some((c) => c.op === 'refresh'));
@@ -1431,8 +1431,8 @@ async function runTest(name, fn, options) {
       assert(!mainSrc.includes('studyMiniView'), 'main.js 已将 studyMiniView 统一收口为 studyBiliView');
       assert(mainSrc.includes('bpx_player_profile') && mainSrc.includes('codecHint'), 'main.js 含编码偏好与黑屏检测提示');
       assert(/bwp-video\s+canvas/.test(mainSrc) && /\.bpx-player-video-wrap\s+canvas/.test(mainSrc), 'STUDY_BILI_MINI_CSS 覆盖 bwp-video 与 canvas');
-      const zMatches = mainSrc.match(/z-index\s*:\s*2147483640/g) || [];
-      assert.equal(zMatches.length, 1, 'STUDY_BILI_MINI_CSS 仅容器使用最高 z-index，避免多层同级遮黑');
+      const zMatches = mainSrc.match(/z-index\s*:\s*9000\s*!important/g) || [];
+      assert.equal(zMatches.length, 1, 'STUDY_BILI_MINI_CSS 仅容器使用 z-index: 9000，低于 .bili-mini-mask(10010) 且避免多层同级遮黑');
       assert(/\.study-bili-mini-slot\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9[^}]*flex-shrink:\s*0/s.test(cssSrc), 'study.css 保证小窗槽位固定 16:9 不塌陷');
       assert(/biliState:\s*\(targetUrl,\s*opts\)/.test(preloadSrc), 'preload.js 支持 biliState(targetUrl, opts)');
     }
@@ -1646,25 +1646,39 @@ async function runTest(name, fn, options) {
   {
     let bgLoaded = false;
     await runTest(
-      '17. 禁止无交互自动播放：非学习空间不后台加载 B 站、离开学习空间暂停非浮窗、主进程 autoplay 策略与双保险锁',
-      async ({ w, biliDockCalls, biliOpenBgCalls, biliSeeks }) => {
-        // 1) 初始化处于不可见（开发空间）且已缓存上次 B 站视频清单时：绝不后台调用 biliOpenBackground
+      '17. 方案 A 懒加载封面防偷播：启动恢复零后台加载、点击封面才挂载、离开空间暂停非浮窗、主进程去黑魔法',
+      async ({ w, d, biliDockCalls, biliOpenBgCalls, biliSeeks }) => {
+        // 1) 初始化处于不可见（开发空间）且已缓存上次 B 站视频清单时：零后台加载、零挂载、零轮询
         assert.equal(biliOpenBgCalls.length, 0, '非学习空间启动时禁止后台加载 B 站视频');
+        assert.equal(biliDockCalls.filter((c) => c.op === 'mount').length, 0, '启动恢复时禁止提前挂载 B 站视图');
         assert.equal(w.StudyPanel.getState().mode, 'bilibili');
+        assert.equal(w.StudyPanel.getState().biliActivated, false);
+        assert.equal(w.StudyPanel.getState().biliPolling, false);
         assert.equal(w.StudyPanel.getState().currentTime, 245);
         assert.equal(w.StudyPanel.getState().paused, true);
 
-        // 2) 进入学习空间后才按需挂载 dock 并透传上次断点 seekSec，仍保持暂停状态
+        // 2) 进入学习空间后仍停留在封面懒加载占位态（未点击不挂载不偷播）
         biliDockCalls.length = 0;
         w.StudyPanel.syncVisible(true);
         await tick(25);
-        const mountCall = biliDockCalls.find((c) => c.op === 'mount');
-        assert(mountCall, '进入学习空间后触发 biliDockMount');
-        assert.equal(mountCall.seekSec, 245, '挂载时透传上次断点进度用于暂停定位');
+        assert.equal(biliDockCalls.filter((c) => c.op === 'mount').length, 0, '进入学习空间未点击封面前不得挂载 B 站视图');
+        assert.equal(biliOpenBgCalls.length, 0, '进入学习空间未点击封面前不得后台加载 B 站视频');
+        assert.equal(w.StudyPanel.getState().biliPolling, false, '封面占位态零轮询');
+        const miniPoster = d.getElementById('study-bili-mini-poster');
+        assert(miniPoster && !miniPoster.classList.contains('hidden'), '未激活态显示 .study-bili-poster 封面占位');
+        assert(miniPoster.textContent.includes('04:05'), '封面按钮展示续播时间点 04:05');
+        assert.equal(d.getElementById('study-bili-source-tag').textContent, 'B站 · 待播放');
 
-        // 3) 正在播放时调用 pauseIfNotPopout()：非浮窗立即暂停，浮窗模式保护不暂停
-        await w.StudyPanel.seek(250, { pause: false });
-        assert.equal(w.StudyPanel.getState().paused, false);
+        // 3) 显式点击封面占位按钮后才挂载 dock 并透传上次断点 seekSec
+        miniPoster.click();
+        await tick(30);
+        assert.equal(w.StudyPanel.getState().biliActivated, true);
+        const mountCall = biliDockCalls.find((c) => c.op === 'mount');
+        assert(mountCall, '点击封面后触发 biliDockMount');
+        assert.equal(mountCall.seekSec, 245, '挂载时透传上次断点进度用于原生 ?t= 定位');
+        assert.equal(miniPoster.classList.contains('hidden'), true, '激活后隐藏封面占位');
+
+        // 4) pauseIfNotPopout()：非浮窗立即暂停，浮窗模式保护不暂停
         biliSeeks.length = 0;
         const pRes1 = await w.StudyPanel.pauseIfNotPopout();
         assert.equal(pRes1.paused, true);
@@ -1672,18 +1686,18 @@ async function runTest(name, fn, options) {
         assert.equal(w.StudyPanel.getState().paused, true);
 
         await w.StudyPanel.setPopoutMode(true);
-        await w.StudyPanel.seek(260, { pause: false });
         biliSeeks.length = 0;
         const pRes2 = await w.StudyPanel.pauseIfNotPopout();
         assert.equal(pRes2.preserved, 'popout', '独立浮窗播放受保护不被暂停');
         assert.equal(biliSeeks.length, 0);
 
-        // 4) 静态契约：全局 autoplay-policy + 双保险自动暂停守卫
+        // 5) 静态契约：全局 autoplay-policy + 彻底移除反制守卫 + z-index: 9000 + isLoading() 早退
         const mainSrc = readRoot('main.js');
         assert(mainSrc.includes("app.commandLine.appendSwitch('autoplay-policy', 'document-user-activation-required')"), 'main.js 配置全局禁止无交互自动播放');
-        assert(mainSrc.includes('function installStudyAutoPauseGuard('), 'main.js 实现页面级防自动播放守卫');
-        assert(mainSrc.includes('function releaseStudyAutoPauseLock('), 'main.js 实现真实交互解锁辅助函数');
-        assert(/studyBiliAutoPauseLock\s*=\s*true/.test(mainSrc), 'loadStudyBiliUrl 默认开启防自动播放锁（seekSec===0 同样拦截）');
+        assert(!mainSrc.includes('function installStudyAutoPauseGuard('), 'main.js 已移除 installStudyAutoPauseGuard');
+        assert(!mainSrc.includes('function releaseStudyAutoPauseLock('), 'main.js 已移除 releaseStudyAutoPauseLock');
+        assert(mainSrc.includes('z-index: 9000 !important;'), 'STUDY_BILI_MINI_CSS 播放器 z-index 降至 9000');
+        assert(mainSrc.includes('wc.isLoading()') && mainSrc.includes('loading: true'), 'study:bili-state 在 loading 期间早退');
       },
       {
         biliStateOverride: async () => (bgLoaded
@@ -1720,7 +1734,7 @@ async function runTest(name, fn, options) {
       title: '项目A专属视频',
       duration: 180,
       lastTime: 25,
-    }], { activateMode: 'first' });
+    }], { activateMode: 'first', activateBili: true });
     assert.equal(w.StudyPanel.getPlaylist().videos.length, 1);
 
     // 模拟 B 站后台轮询慢返回：切换目录期间仍在途
@@ -1968,29 +1982,20 @@ async function runTest(name, fn, options) {
     assert.equal(d.querySelectorAll('.study-pl-num').length, 0);
     assert.equal(d.querySelector('.study-pl-meta'), null);
 
-    // 4) togglePlayPause 走 biliControl（不强行 seek），失败时不伪造播放态
+    // 4) 方案 A：B 站模式下隐藏自研控制条，togglePlayPause / seekRelative / setPlaybackRate / toggleMute 零遥控调用
+    assert.equal(d.getElementById('study-player-bar').classList.contains('hidden'), true, 'B 站模式下 #study-player-bar 隐藏');
     biliSeeks.length = 0;
     biliCtrlCalls.length = 0;
-    const playOk = await w.StudyPanel.togglePlayPause();
-    assert.equal(playOk.ok, true);
-    assert.equal(biliSeeks.length, 0, 'B 站播放/暂停应直走 biliControl 避免无谓 seek');
-    assert.equal(biliCtrlCalls.at(-1).pause, false);
-    assert.equal(biliCtrlCalls.at(-1).userInitiated, true);
-    assert.equal(w.StudyPanel.getState().paused, false);
-
-    nextCtrlResp = { ok: false, errorCode: 'BILI_NOT_OPEN', error: '未加载' };
     await w.StudyPanel.togglePlayPause();
-    assert.equal(w.StudyPanel.getState().paused, false, 'biliControl 失败时不得伪造翻转 paused 状态');
-
-    // 5) seekRelative(-5 / +5) 走 biliControl({ delta }) 并同步真实时间
     await w.StudyPanel.seekRelative(-5);
-    assert.equal(biliCtrlCalls.at(-1).delta, -5);
-    assert.equal(w.StudyPanel.getState().currentTime, 115);
     await w.StudyPanel.seekRelative(5);
-    assert.equal(biliCtrlCalls.at(-1).delta, 5);
-    assert.equal(w.StudyPanel.getState().currentTime, 125);
+    await w.StudyPanel.setPlaybackRate(1.5);
+    w.StudyPanel.toggleMute();
+    w.StudyPanel.setVolume(0.5);
+    assert.equal(biliCtrlCalls.length, 0, 'B 站模式下所有外挂播控/快进退/音量动作零 biliControl 调用');
+    assert.equal(biliSeeks.length, 0, 'B 站模式下外挂播控零 biliSeek 调用');
 
-    // 6) 点击另一视频 & 重复点击当前视频均触发 biliDockMount（forceNavigate）
+    // 5) 点击另一视频 & 重复点击当前视频均触发 biliDockMount（forceNavigate）
     biliDockCalls.length = 0;
     const items = d.querySelectorAll('.study-pl-item');
     items[1].click();
@@ -2002,8 +2007,25 @@ async function runTest(name, fn, options) {
     await tick(30);
     assert(biliDockCalls.some((c) => c.op === 'mount' && c.targetUrl.includes('BV1AbCdEfGh2') && c.opts?.forceNavigate === true), '重击当前 B 站视频应重新校验/挂载');
 
-    // 7) 静默同步遇到 B 站首页绝不污染视频列表
+    // 6) loading: true 绝不冲掉已恢复的进度和标题
     const origState = w.myIDE.study.biliState;
+    const savedTitle = w.StudyPanel.getState().title;
+    w.myIDE.study.biliState = async () => ({
+      ok: true,
+      url: 'https://www.bilibili.com/video/BV1AbCdEfGh2/',
+      title: '',
+      currentTime: 0,
+      duration: 0,
+      paused: true,
+      hasVideo: false,
+      loading: true,
+    });
+    const loadingRes = await w.StudyPanel.syncFromBilibili({ silent: true });
+    assert.equal(loadingRes.ok, true);
+    assert.equal(loadingRes.loading, true);
+    assert.equal(w.StudyPanel.getState().title, savedTitle, 'loading:true 不得冲掉既有标题');
+
+    // 7) 静默同步遇到 B 站首页绝不污染视频列表
     w.myIDE.study.biliState = async () => ({
       ok: true,
       url: 'https://www.bilibili.com/',

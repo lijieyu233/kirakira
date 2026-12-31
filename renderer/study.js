@@ -183,6 +183,7 @@ const StudyPanel = (() => {
   let transcribeProgress = null;
   let lastSubError = null;
   let biliConnState = 'idle'; // 'idle' | 'linked' | 'paused' | 'no-video' | 'error'
+  let biliActivated = false;
 
   let biliDockMounted = false;
   let biliDockMountSeq = 0;
@@ -199,6 +200,7 @@ const StudyPanel = (() => {
   let dockSyncInFlight = false;
   let dockSyncDirty = false;
   let dockForceNavigateNext = false;
+  let dockExplicitSeekNext = false;
   const biliMetaFetching = new Set();
   let lastDockRectKey = '';
   let lastDockTargetKey = '';
@@ -264,6 +266,8 @@ const StudyPanel = (() => {
   let localDockToggleBtn = null;
   let biliCardEl = null;
   let biliMiniSlotEl = null;
+  let biliMiniPosterEl = null;
+  let centerPosterEl = null;
   let biliMiniHintEl = null;
   let biliConnDotEl = null;
   let biliSourceTagEl = null;
@@ -989,35 +993,12 @@ const StudyPanel = (() => {
     } catch {}
   }
 
-  function sendBiliAudioNow(vol, muted) {
-    if (state.mode !== 'bilibili' || !state.biliUrl) return;
-    if (typeof window.myIDE?.study?.biliControl === 'function') {
-      void window.myIDE.study.biliControl({
-        volume: vol,
-        muted: !!muted,
-        targetUrl: state.biliUrl,
-      }).catch(() => {});
-    }
+  function sendBiliAudioNow() {
+    // 方案 A：B 站音量与静音完全由原生播放器控制，不再下发遥控指令
   }
 
-  function pushBiliAudio({ immediate = false } = {}) {
-    if (state.mode !== 'bilibili' || !state.biliUrl) return;
-    const payload = { volume: state.volume, muted: !!state.muted };
-    if (immediate) {
-      clearTimeout(biliAudioTimer);
-      biliAudioTimer = null;
-      biliAudioPending = null;
-      sendBiliAudioNow(payload.volume, payload.muted);
-      return;
-    }
-    biliAudioPending = payload;
-    if (biliAudioTimer) return;
-    biliAudioTimer = setTimeout(() => {
-      biliAudioTimer = null;
-      const next = biliAudioPending;
-      biliAudioPending = null;
-      if (next) sendBiliAudioNow(next.volume, next.muted);
-    }, 50);
+  function pushBiliAudio() {
+    // 方案 A：B 站音量与静音完全由原生播放器控制
   }
 
   function localScopeStorageKey(root = projectRoot()) {
@@ -2011,6 +1992,7 @@ const StudyPanel = (() => {
     state.frameCount = 0;
     lastSubError = null;
     biliConnState = 'idle';
+    biliActivated = false;
     autoFollow = true;
     lastActiveCueIdx = -1;
     lastActiveOutlineIdx = -1;
@@ -2074,13 +2056,14 @@ const StudyPanel = (() => {
     });
   }
 
-  async function activateVideoDescriptor(video, { seekTo = undefined, pause = true, deferBiliLoad = false, userInitiated = false, forceReload = false } = {}) {
+  async function activateVideoDescriptor(video, { seekTo = undefined, pause = true, userInitiated = false, forceReload = false, activateBili = false, explicitSeek = false } = {}) {
     if (!video) return { ok: false, error: '无效的视频描述' };
     const revAtStart = ++stateRevision;
     const seq = ++projectLoadSeq;
     const scopeAtStart = projectRoot();
 
     const prevMode = state.mode;
+    const prevKey = biliVideoKey(state.biliUrl);
     const hadBiliBefore = prevMode === 'bilibili' || !!state.biliUrl || biliDockMounted;
     const nextMode = video.mode === 'bilibili' ? 'bilibili' : 'local';
     if (video.folderId) {
@@ -2088,6 +2071,7 @@ const StudyPanel = (() => {
       if (parentFolder && parentFolder.collapsed) parentFolder.collapsed = false;
     }
     if (nextMode === 'local' && hadBiliBefore) {
+      biliActivated = false;
       void stopBiliPlaybackNow();
     }
     if (centerStageMode && state.mode === 'local' && nextMode === 'bilibili' && videoEl) {
@@ -2183,42 +2167,38 @@ const StudyPanel = (() => {
     }
 
     let biliNeedsDockLoad = false;
+    let biliNeedsExplicitSeek = false;
     if (state.mode === 'bilibili' && state.biliUrl) {
       lastDockTargetKey = '';
       const targetKey = biliVideoKey(state.biliUrl);
-      let live = null;
-      if (!forceReload && window.myIDE?.study?.biliState) {
-        live = await window.myIDE.study.biliState(state.biliUrl).catch(() => null);
-        if (seq !== projectLoadSeq || revAtStart !== stateRevision) return { ok: false, stale: true };
+      const shouldActivateBili = activateBili === true
+        || (userInitiated === true && (forceReload || !biliActivated || hasExplicitSeek || explicitSeek || (prevKey && targetKey !== prevKey)));
+      if (shouldActivateBili) {
+        biliActivated = true;
+      } else if (!userInitiated && !activateBili) {
+        // 非用户显式激活（启动恢复 / 切项目 / 移除后顺延）一律停留在封面懒加载态，绝不偷加载网页
+        biliActivated = false;
       }
 
-      const liveKey = live?.ok ? biliVideoKey(live.url) : '';
-      if (!forceReload && live?.ok && (!targetKey || liveKey === targetKey)) {
-        biliConnState = live.loading ? 'idle' : (live.paused ? 'paused' : 'linked');
-        if (Number.isFinite(live.duration) && live.duration > 0) state.duration = live.duration;
-        if (live.cover && inPlaylist && !inPlaylist.cover) inPlaylist.cover = normalizeCoverUrl(live.cover);
-        if (window.myIDE?.study?.biliSeek && (state.currentTime > 0 || hasExplicitSeek || typeof pause === 'boolean')) {
-          // 非用户主动触发时绝不传 pause:false —— 主进程 controlBiliPlayer 收到 pause:false
-          // 会 releaseStudyAutoPauseLock 并真的起播，那正是「恢复会话自动响」的根因。
-          const seekPause = (userInitiated === true && pause === false) ? false : true;
-          await window.myIDE.study.biliSeek(state.currentTime, seekPause, undefined, state.biliUrl).catch(() => {});
-          if (seq !== projectLoadSeq || revAtStart !== stateRevision) return { ok: false, stale: true };
-        }
-      } else if (shouldMountMiniDock({ ignoreSlotHidden: true })) {
-        // 小窗/中栏可见时由 syncDockNow({ forceNavigate: true }) 单一权威口完成挂载与导航，避免双导航竞态
+      if (!biliActivated) {
         biliConnState = 'idle';
-        biliNeedsDockLoad = true;
-      } else if (!deferBiliLoad || (userInitiated === true && pause === false)) {
+        if (biliDockMounted) void hideDockNow({ force: true });
+      } else if (popoutMode) {
         biliConnState = 'idle';
-        if (window.myIDE?.study?.biliOpenBackground) {
-          // autoPause 默认 true：后台加载只定位画面不自动起播；仅用户主动播放才放行。
-          await window.myIDE.study.biliOpenBackground(state.biliUrl, undefined, state.currentTime).catch(() => {});
-          if (seq !== projectLoadSeq || revAtStart !== stateRevision) return { ok: false, stale: true };
-        }
+        biliNeedsExplicitSeek = !!(explicitSeek || hasExplicitSeek);
       } else {
-        biliConnState = 'paused';
+        const sameActivatedVideo = !forceReload && !!(prevKey && targetKey && prevKey === targetKey);
+        if (sameActivatedVideo && biliDockMounted && window.myIDE?.study?.biliSeek && hasExplicitSeek) {
+          await window.myIDE.study.biliSeek(state.currentTime, undefined, undefined, state.biliUrl, false).catch(() => {});
+          if (seq !== projectLoadSeq || revAtStart !== stateRevision) return { ok: false, stale: true };
+        } else {
+          biliConnState = 'idle';
+          biliNeedsDockLoad = true;
+          biliNeedsExplicitSeek = !!(explicitSeek || hasExplicitSeek);
+        }
       }
     } else {
+      biliActivated = false;
       biliConnState = 'idle';
     }
 
@@ -2233,8 +2213,8 @@ const StudyPanel = (() => {
     renderSubList();
     highlightActiveCue({ forceScroll: true });
     syncBiliPolling({ skipImmediate: true });
-    if (popoutMode) void setPopoutMode(true);
-    else if (biliNeedsDockLoad) void syncDockNow({ forceNavigate: true });
+    if (popoutMode && (state.mode !== 'bilibili' || biliActivated)) void setPopoutMode(true);
+    else if (biliNeedsDockLoad) void syncDockNow({ forceNavigate: true, explicitSeek: biliNeedsExplicitSeek });
     else scheduleDockSync();
     await persistPlaylistCache(scopeAtStart);
     notify();
@@ -2259,6 +2239,7 @@ const StudyPanel = (() => {
     }
 
     loadedScopeRoot = nextRoot;
+    biliActivated = false;
     playlist.activeId = '';
     playlist.folders = [];
     playlist.videos = [];
@@ -2437,6 +2418,7 @@ const StudyPanel = (() => {
         lastHandledStudySig = '';
         applyBoundNoteState('', [], '');
         lastBoundVideos = [];
+        biliActivated = false;
         playlist.activeId = '';
         playlist.videos = [];
         resetCurrentPlayerState({ clearPlaylistSelection: true });
@@ -2557,7 +2539,7 @@ const StudyPanel = (() => {
   }
 
   /* ---------- 专题视频清单增删改查 ---------- */
-  async function addVideosToPlaylist(rawItems, { activateMode = 'auto', folderId = '' } = {}) {
+  async function addVideosToPlaylist(rawItems, { activateMode = 'auto', folderId = '', activateBili = false } = {}) {
     const list = Array.isArray(rawItems) ? rawItems : [rawItems];
     if (!list.length) return { ok: false, added: 0, videos: [] };
 
@@ -2617,7 +2599,7 @@ const StudyPanel = (() => {
     }
 
     if (targetToActivate) {
-      await activateVideoDescriptor(targetToActivate, { pause: true });
+      await activateVideoDescriptor(targetToActivate, { pause: true, activateBili: activateBili === true });
     } else {
       syncUi();
       renderSubList();
@@ -2640,7 +2622,7 @@ const StudyPanel = (() => {
     };
   }
 
-  async function switchVideo(videoId, { seekTo = undefined, pause = undefined, skipPersist = false, forceReload = false } = {}) {
+  async function switchVideo(videoId, { seekTo = undefined, pause = undefined, skipPersist = false, forceReload = false, userInitiated = false, explicitSeek = false } = {}) {
     const targetId = String(videoId || '').trim().toLowerCase();
     if (!targetId) return { ok: false, error: '无效的视频编号' };
 
@@ -2652,7 +2634,7 @@ const StudyPanel = (() => {
     const inPlaylist = playlist.videos.find((v) => v.id.toLowerCase() === targetId);
     if (inPlaylist) {
       playlist.activeId = inPlaylist.id;
-      const res = await activateVideoDescriptor(inPlaylist, { seekTo, pause: pause !== undefined ? pause : true, forceReload });
+      const res = await activateVideoDescriptor(inPlaylist, { seekTo, pause: pause !== undefined ? pause : true, forceReload, userInitiated, explicitSeek });
       if (res.ok) setStatus(`已切播 ${inPlaylist.id.toUpperCase()} · ${inPlaylist.title}`);
       return res;
     }
@@ -2662,7 +2644,7 @@ const StudyPanel = (() => {
     const bound = pool.find((v) => v.id.toLowerCase() === targetId);
     if (bound) {
       boundNoteActiveId = bound.id;
-      const res = await activateVideoDescriptor(bound, { seekTo, pause: pause !== undefined ? pause : true, forceReload });
+      const res = await activateVideoDescriptor(bound, { seekTo, pause: pause !== undefined ? pause : true, forceReload, userInitiated, explicitSeek });
       if (res.ok) setStatus(`已切换至 ${bound.id.toUpperCase()} · ${bound.title}`);
       return res;
     }
@@ -2722,6 +2704,8 @@ const StudyPanel = (() => {
     };
 
     if (wasActive) {
+      biliActivated = false;
+      void stopBiliPlaybackNow();
       const nextItem = playlist.videos[idx] || playlist.videos[idx - 1] || null;
       if (nextItem) {
         playlist.activeId = nextItem.id;
@@ -3187,6 +3171,7 @@ const StudyPanel = (() => {
     if (popoutMode) return false;
     if (!isStudyHostSpaceAllowed()) return false;
     if (state.mode !== 'bilibili') return false;
+    if (!biliActivated) return false;
     const hasBiliTarget = !!(state.biliUrl || biliConnState === 'linked' || biliConnState === 'paused' || biliConnState === 'no-video');
     if (!hasBiliTarget) return false;
     if (centerStageMode) {
@@ -3214,6 +3199,7 @@ const StudyPanel = (() => {
     lastDockRectKey = '';
     lastDockTargetKey = '';
     biliDockMounted = false;
+    biliActivated = false;
     biliConnState = 'idle';
     if (window.myIDE?.study?.biliStop) {
       try { await window.myIDE.study.biliStop(); } catch {}
@@ -3223,15 +3209,34 @@ const StudyPanel = (() => {
     try { await window.myIDE?.study?.biliDockHide?.(); } catch {}
   }
 
-  async function syncDockNow({ forceNavigate = false } = {}) {
+  async function activateBiliPlayback({ explicitSeek = false } = {}) {
+    if (state.mode !== 'bilibili' || !state.biliUrl) return { ok: false, error: '当前没有可播放的 B 站视频' };
+    biliActivated = true;
+    biliConnState = 'idle';
+    syncUi();
+    syncBiliPolling({ skipImmediate: true });
+    if (popoutMode) {
+      const r = await setPopoutMode(true);
+      notify();
+      return r;
+    }
+    await syncDockNow({ forceNavigate: true, explicitSeek });
+    notify();
+    return { ok: true, biliActivated: true, biliDockMounted };
+  }
+
+  async function syncDockNow({ forceNavigate = false, explicitSeek = false } = {}) {
     if (dockSyncInFlight) {
       dockSyncDirty = true;
       if (forceNavigate) dockForceNavigateNext = true;
+      if (explicitSeek) dockExplicitSeekNext = true;
       return;
     }
     dockSyncInFlight = true;
     const doForceNavigate = !!forceNavigate || dockForceNavigateNext;
+    const doExplicitSeek = !!explicitSeek || dockExplicitSeekNext;
     dockForceNavigateNext = false;
+    dockExplicitSeekNext = false;
     try {
       if (!shouldMountMiniDock()) {
         dockRectRetryCount = 0;
@@ -3247,6 +3252,7 @@ const StudyPanel = (() => {
           dockRectRetryCount++;
           dockSyncDirty = true;
           if (doForceNavigate) dockForceNavigateNext = true;
+          if (doExplicitSeek) dockExplicitSeekNext = true;
         }
         return;
       }
@@ -3256,10 +3262,11 @@ const StudyPanel = (() => {
       const rectKey = `${prefix}${targetKey}|${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
       if (!biliDockMounted || targetKey !== lastDockTargetKey || doForceNavigate) {
         const mountSeq = ++biliDockMountSeq;
-        const res = await window.myIDE?.study?.biliDockMount?.(rect, state.biliUrl || undefined, state.currentTime || 0, {
-          paused: state.paused !== false,
+        const mountOpts = {
           ...(doForceNavigate ? { forceNavigate: true } : {}),
-        });
+          ...(doExplicitSeek ? { explicitSeek: true } : {}),
+        };
+        const res = await window.myIDE?.study?.biliDockMount?.(rect, state.biliUrl || undefined, state.currentTime || 0, mountOpts);
         // 异步挂载返回后再次核对空间与可见条件，防止期间切到阅读/浏览器空间留下孤立视图
         if (mountSeq !== biliDockMountSeq || !shouldMountMiniDock() || !isStudyHostSpaceAllowed()) {
           if (res?.ok || biliDockMounted) {
@@ -3334,6 +3341,9 @@ const StudyPanel = (() => {
       if (state.mode === 'bilibili' && isBrowserMainActive()) {
         if (window.App?.backToEditor) window.App.backToEditor();
       }
+      if (state.mode === 'bilibili') {
+        biliActivated = true;
+      }
       if (state.mode === 'bilibili' && state.biliDock === 'hidden') {
         state.biliDock = 'mini';
         try { localStorage.setItem(DOCK_LS_KEY, 'mini'); } catch {}
@@ -3402,6 +3412,9 @@ const StudyPanel = (() => {
       }
       if (state.mode === 'bilibili' && isBrowserMainActive()) {
         if (window.App?.backToEditor) window.App.backToEditor();
+      }
+      if (state.mode === 'bilibili') {
+        biliActivated = true;
       }
 
       const initialLocalPaused = state.mode === 'local'
@@ -3767,6 +3780,48 @@ const StudyPanel = (() => {
     syncFollowPill();
   }
 
+  function syncBiliPosterEl(posterEl, shouldShow, coverUrl, resumeSec) {
+    if (!posterEl) return;
+    posterEl.classList.toggle('hidden', !shouldShow);
+    if (!shouldShow) return;
+    const img = posterEl.querySelector('.study-bili-poster-img');
+    if (img) {
+      if (coverUrl) {
+        if (img.dataset.src !== coverUrl) {
+          img.dataset.src = coverUrl;
+          img.src = coverUrl;
+        }
+        img.classList.remove('hidden');
+      } else {
+        if (img.dataset.src) {
+          img.dataset.src = '';
+          img.removeAttribute('src');
+        }
+        img.classList.add('hidden');
+      }
+    }
+    const labelEl = posterEl.querySelector('.study-bili-poster-label');
+    if (labelEl) {
+      const sec = Math.max(0, Math.floor(Number(resumeSec) || 0));
+      labelEl.textContent = sec >= 1 ? `从 ${formatTime(sec)} 继续播放` : '点击播放';
+    }
+    posterEl.setAttribute('aria-label', secLabelForPoster(resumeSec));
+  }
+
+  function secLabelForPoster(resumeSec) {
+    const sec = Math.max(0, Math.floor(Number(resumeSec) || 0));
+    const title = state.title || 'B 站视频';
+    return sec >= 1 ? `从 ${formatTime(sec)} 继续播放 ${title}` : `播放 ${title}`;
+  }
+
+  function syncBiliPosters(showBili) {
+    const needPoster = !!(showBili && !biliActivated && !popoutMode);
+    const activeVid = playlist.videos.find((v) => v.id === playlist.activeId) || null;
+    const coverUrl = needPoster ? normalizeCoverUrl(activeVid?.cover || '') : '';
+    syncBiliPosterEl(biliMiniPosterEl, needPoster && state.biliDock === 'mini' && !centerStageMode, coverUrl, state.currentTime);
+    syncBiliPosterEl(centerPosterEl, needPoster && centerStageMode, coverUrl, state.currentTime);
+  }
+
   /* ---------- UI 同步与三段式渲染 ---------- */
   function syncUi() {
     if (!rootEl || typeof document === 'undefined' || !rootEl.isConnected) return;
@@ -3791,31 +3846,36 @@ const StudyPanel = (() => {
     }
     if (biliCardEl) biliCardEl.classList.toggle('hidden', !showBili);
     if (videoCornerEl) videoCornerEl.classList.toggle('hidden', !showLocal);
+    if (playerBarEl) playerBarEl.classList.toggle('hidden', !hasVid || state.mode === 'bilibili');
     syncPlayerBarPlacement();
 
     if (biliMiniSlotEl) {
       const showSlot = showBili && state.biliDock === 'mini' && !centerStageMode && !popoutMode;
       biliMiniSlotEl.classList.toggle('hidden', !showSlot);
     }
+    syncBiliPosters(showBili);
     if (biliMiniHintEl) {
-      biliMiniHintEl.classList.toggle('hidden', biliDockMounted && !popoutMode);
+      biliMiniHintEl.classList.toggle('hidden', !biliActivated || (biliDockMounted && !popoutMode));
     }
 
     const biliCollapsed = !popoutMode && !centerStageMode && state.biliDock === 'hidden';
     if (biliConnDotEl) {
       const dotState = biliConnState === 'error'
         ? 'error'
-        : (state.biliUrl ? biliConnState : 'idle');
+        : ((state.biliUrl && biliActivated) ? biliConnState : 'idle');
       biliConnDotEl.dataset.state = dotState;
       biliConnDotEl.title = biliConnState === 'error'
         ? 'B 站播放器连接异常'
-        : (state.biliUrl ? `进度 ${formatTime(state.currentTime)} / ${formatTime(state.duration)}` : '尚未连接 B 站视频');
+        : (!biliActivated && state.biliUrl
+          ? '点击封面开始播放'
+          : (state.biliUrl ? `进度 ${formatTime(state.currentTime)} / ${formatTime(state.duration)}` : '尚未连接 B 站视频'));
     }
     if (biliSourceTagEl) {
       let tagText = 'B站';
       if (biliConnState === 'error') tagText = 'B站 · 连接异常';
       else if (biliCollapsed) tagText = 'B站 · 已收起';
       else if (!state.biliUrl) tagText = 'B站 · 待连接';
+      else if (!biliActivated) tagText = 'B站 · 待播放';
       else if (biliConnState === 'no-video') tagText = 'B站 · 待打开视频页';
       else if (biliConnState === 'paused') tagText = 'B站 · 已暂停';
       biliSourceTagEl.textContent = tagText;
@@ -5140,17 +5200,17 @@ const StudyPanel = (() => {
       row.onclick = () => {
         if (editingVideoId === v.id) return;
         if (activeVideoId() !== v.id) {
-          void switchVideo(v.id);
+          void switchVideo(v.id, { userInitiated: true });
         } else if (v.mode === 'bilibili') {
-          void switchVideo(v.id, { forceReload: true });
+          void switchVideo(v.id, { forceReload: true, userInitiated: true });
         }
       };
       row.onkeydown = (e) => {
         if (editingVideoId === v.id) return;
         if (e.key === 'Enter' && !e.isComposing) {
           e.preventDefault();
-          if (activeVideoId() !== v.id) void switchVideo(v.id);
-          else if (v.mode === 'bilibili') void switchVideo(v.id, { forceReload: true });
+          if (activeVideoId() !== v.id) void switchVideo(v.id, { userInitiated: true });
+          else if (v.mode === 'bilibili') void switchVideo(v.id, { forceReload: true, userInitiated: true });
         }
       };
       row.oncontextmenu = (e) => {
@@ -6414,6 +6474,11 @@ const StudyPanel = (() => {
       scheduleDockSync();
       return res || { ok: false, error: '未检测到 B 站视频' };
     }
+    if (res.loading === true) {
+      biliConnState = 'idle';
+      syncUi();
+      return { ok: true, loading: true };
+    }
 
     const oldKey = biliVideoKey(state.biliUrl);
     const newKey = biliVideoKey(res.url);
@@ -6443,8 +6508,9 @@ const StudyPanel = (() => {
           duration: res.duration || 0,
           lastTime: res.currentTime || 0,
           ...(safeCover ? { cover: safeCover } : {}),
-        }], { activateMode: 'first', folderId });
+        }], { activateMode: 'first', folderId, activateBili: true });
       }
+      biliActivated = true;
     }
 
     const switchedVideo = !!(oldKey && newKey && oldKey !== newKey);
@@ -6464,27 +6530,7 @@ const StudyPanel = (() => {
       if (Number.isFinite(res.playbackRate) && res.playbackRate > 0) {
         state.speed = Math.round(res.playbackRate * 100) / 100;
       }
-      const curBiliAudioKey = newKey || state.biliUrl || 'default';
-      if (biliAudioAppliedKey !== curBiliAudioKey) {
-        // B 站视频首次就绪：把本地持久化的音量与静音偏好同步应用到播放器
-        biliAudioAppliedKey = curBiliAudioKey;
-        pushBiliAudio({ immediate: true });
-      } else if (Date.now() - lastLocalAudioEditAt > 1500) {
-        let audioSynced = false;
-        if (Number.isFinite(res.volume)) {
-          const rv = Math.round(Math.max(0, Math.min(1, Number(res.volume))) * 100) / 100;
-          if (Math.abs(rv - state.volume) >= 0.01) {
-            state.volume = rv;
-            if (rv > 0) lastNonZeroVolume = rv;
-            audioSynced = true;
-          }
-        }
-        if (typeof res.muted === 'boolean' && res.muted !== state.muted) {
-          state.muted = res.muted;
-          audioSynced = true;
-        }
-        if (audioSynced) saveAudioPrefs();
-      }
+      // 方案 A：B 站音量/静音以原生播放器为准，不再反向覆盖 B 站音量
     }
     biliConnState = res.hasVideo === false ? 'no-video' : (state.paused ? 'paused' : 'linked');
     const isBlackWithAudio = res.hasVideo !== false
@@ -6863,7 +6909,7 @@ const StudyPanel = (() => {
       mode: 'bilibili',
       url: fullUrl,
       title: biliVideoKey(fullUrl) || fullUrl,
-    }], { activateMode: 'first', folderId });
+    }], { activateMode: 'first', folderId, activateBili: !inBrowser });
     if (inBrowser) {
       openBuiltinBrowser(fullUrl);
     }
@@ -6951,14 +6997,13 @@ const StudyPanel = (() => {
   }
 
   /* ---------- 播放控制与跨视频跳播 ---------- */
-  async function seek(seconds, { pause, userInitiated = false } = {}) {
-    const prevPaused = state.paused;
+  async function seek(seconds, { pause } = {}) {
     const prevTime = state.currentTime;
     const target = Math.max(0, Number(seconds) || 0);
     state.currentTime = state.duration > 0 ? Math.min(state.duration, target) : target;
-    if (typeof pause === 'boolean') state.paused = pause;
 
     if (state.mode === 'local' && videoEl && state.sourcePath) {
+      if (typeof pause === 'boolean') state.paused = pause;
       try {
         videoEl.currentTime = state.currentTime;
         if (popoutMode) {
@@ -6973,27 +7018,29 @@ const StudyPanel = (() => {
           else if (pause === false) void videoEl.play?.();
         }
       } catch {}
-    } else if (state.mode === 'bilibili' && window.myIDE?.study?.biliSeek) {
-      if (pause === false && !biliDockMounted && shouldMountMiniDock()) {
-        await syncDockNow({ forceNavigate: false });
-      }
-      const res = await window.myIDE.study.biliSeek(
-        state.currentTime,
-        typeof pause === 'boolean' ? pause : undefined,
-        undefined,
-        state.biliUrl || undefined,
-        userInitiated === true
-      );
-      if (res && res.ok) {
-        if (Number.isFinite(res.currentTime)) state.currentTime = res.currentTime;
-        if (Number.isFinite(res.duration) && res.duration > 0) state.duration = res.duration;
-        if (typeof res.paused === 'boolean') state.paused = res.paused;
-        biliConnState = res.loading ? 'idle' : (state.paused ? 'paused' : 'linked');
-      } else if (res && !res.ok) {
-        if (pause === false) state.paused = prevPaused;
-        state.currentTime = prevTime;
-        if (res.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
-        setStatus(res.error || 'B 站跳转失败');
+    } else if (state.mode === 'bilibili') {
+      if (!biliActivated && state.biliUrl) {
+        // 未激活封面态下点击字幕/大纲/笔记时间戳：直接带 ?t=<sec> + 单次兜底定位激活 B 站视图
+        await activateBiliPlayback({ explicitSeek: true });
+      } else if (window.myIDE?.study?.biliSeek) {
+        // 已激活 B 站视图下仅做单向时间戳跳转，不强行传 pause:false 干扰原生播控
+        const res = await window.myIDE.study.biliSeek(
+          state.currentTime,
+          pause === true ? true : undefined,
+          undefined,
+          state.biliUrl || undefined,
+          false
+        );
+        if (res && res.ok) {
+          if (Number.isFinite(res.currentTime)) state.currentTime = res.currentTime;
+          if (Number.isFinite(res.duration) && res.duration > 0) state.duration = res.duration;
+          if (typeof res.paused === 'boolean') state.paused = res.paused;
+          biliConnState = res.loading ? 'idle' : (state.paused ? 'paused' : 'linked');
+        } else if (res && !res.ok) {
+          state.currentTime = prevTime;
+          if (res.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
+          setStatus(res.error || 'B 站跳转失败');
+        }
       }
     }
 
@@ -7007,35 +7054,10 @@ const StudyPanel = (() => {
   }
 
   async function seekRelative(deltaSec) {
-    const delta = Number(deltaSec) || 0;
-    if (state.mode === 'bilibili' && typeof window.myIDE?.study?.biliControl === 'function') {
-      const res = await window.myIDE.study.biliControl({
-        delta,
-        targetUrl: state.biliUrl || undefined,
-      });
-      if (res?.ok) {
-        if (Number.isFinite(res.currentTime)) state.currentTime = res.currentTime;
-        if (Number.isFinite(res.duration) && res.duration > 0) state.duration = res.duration;
-        if (typeof res.paused === 'boolean') state.paused = res.paused;
-        biliConnState = res.loading ? 'idle' : (state.paused ? 'paused' : 'linked');
-        const vid = activePlaylistVideo();
-        if (vid) vid.lastTime = Math.round(state.currentTime);
-        syncUi();
-        if (autoFollow) highlightActiveCue({ forceScroll: true });
-        saveLocalMeta();
-        notify();
-        return { ok: true, currentTime: state.currentTime, timeLabel: formatTime(state.currentTime) };
-      }
-      if (res && !res.ok) {
-        if (res.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
-        const errMsg = res.error || 'B 站跳转失败';
-        setStatus(errMsg);
-        MI.toast?.(errMsg, 'err');
-        syncUi();
-        notify();
-        return res;
-      }
+    if (state.mode !== 'local') {
+      return { ok: true, nativePlayer: true };
     }
+    const delta = Number(deltaSec) || 0;
     return seek(Math.max(0, (state.currentTime || 0) + delta));
   }
 
@@ -7047,25 +7069,13 @@ const StudyPanel = (() => {
       if (popoutMode) {
         try { void window.myIDE?.study?.popoutSync?.({ source: 'main', playbackRate: rate }); } catch {}
       }
-    } else if (state.mode === 'bilibili') {
-      let res = null;
-      if (window.myIDE?.study?.biliRate) {
-        res = await window.myIDE.study.biliRate(rate, state.biliUrl || undefined);
-      } else if (window.myIDE?.study?.biliSeek) {
-        res = await window.myIDE.study.biliSeek(state.currentTime, undefined, rate, state.biliUrl || undefined);
-      }
-      if (res && !res.ok) {
-        setStatus(res.error || '同步 B 站倍速失败');
-        syncUi();
-        return res;
-      }
-      if (res && Number.isFinite(res.playbackRate)) state.speed = res.playbackRate;
+      syncUi();
+      saveLocalMeta();
+      setStatus(`播放倍速：${formatSpeed(state.speed)}`);
+      notify();
+      return { ok: true, speed: state.speed };
     }
-    syncUi();
-    saveLocalMeta();
-    setStatus(`播放倍速：${formatSpeed(state.speed)}`);
-    notify();
-    return { ok: true, speed: state.speed };
+    return { ok: true, nativePlayer: true, speed: state.speed };
   }
 
   async function togglePlayPause() {
@@ -7088,35 +7098,10 @@ const StudyPanel = (() => {
       return { ok: true, paused: state.paused };
     }
     if (state.mode === 'bilibili') {
-      const nextPaused = !state.paused;
-      if (nextPaused === false && !biliDockMounted && shouldMountMiniDock()) {
-        await syncDockNow({ forceNavigate: false });
+      if (!biliActivated && state.biliUrl) {
+        return activateBiliPlayback();
       }
-      let res = null;
-      if (typeof window.myIDE?.study?.biliControl === 'function') {
-        res = await window.myIDE.study.biliControl({
-          pause: nextPaused,
-          targetUrl: state.biliUrl || undefined,
-          userInitiated: true,
-        });
-      } else if (typeof window.myIDE?.study?.biliSeek === 'function') {
-        res = await window.myIDE.study.biliSeek(state.currentTime, nextPaused, undefined, state.biliUrl || undefined, true);
-      }
-      if (res?.ok) {
-        state.paused = typeof res.paused === 'boolean' ? res.paused : nextPaused;
-        if (Number.isFinite(res.currentTime)) state.currentTime = res.currentTime;
-        if (Number.isFinite(res.duration) && res.duration > 0) state.duration = res.duration;
-        biliConnState = res.loading ? 'idle' : (state.paused ? 'paused' : 'linked');
-      } else {
-        if (res?.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
-        const errMsg = res?.error || '当前视频页面无法播放';
-        setStatus(errMsg);
-        MI.toast?.(errMsg, 'err');
-      }
-      syncUi();
-      saveLocalMeta();
-      notify();
-      return res || { ok: false, error: '当前视频页面无法播放' };
+      return { ok: true, nativePlayer: true };
     }
     return { ok: false, error: '当前没有可播放的视频' };
   }
@@ -7156,9 +7141,6 @@ const StudyPanel = (() => {
     }
     lastLocalAudioEditAt = Date.now();
     applyAudioToVideo();
-    if (state.mode === 'bilibili') {
-      pushBiliAudio({ immediate: true });
-    }
     if (popoutMode) {
       try { void window.myIDE?.study?.popoutSync?.({ source: 'main', muted: state.muted, volume: state.volume }); } catch {}
     }
@@ -7167,7 +7149,7 @@ const StudyPanel = (() => {
     return { ok: true, muted: state.muted, volume: state.volume };
   }
 
-  function setVolume(val, { immediate = false } = {}) {
+  function setVolume(val) {
     const v = Math.max(0, Math.min(1, Number(val)));
     if (!Number.isFinite(v)) return { ok: false };
     state.volume = Math.round(v * 100) / 100;
@@ -7179,9 +7161,6 @@ const StudyPanel = (() => {
     }
     lastLocalAudioEditAt = Date.now();
     applyAudioToVideo();
-    if (state.mode === 'bilibili') {
-      pushBiliAudio({ immediate });
-    }
     if (popoutMode) {
       try { void window.myIDE?.study?.popoutSync?.({ source: 'main', muted: state.muted, volume: state.volume }); } catch {}
     }
@@ -7242,7 +7221,7 @@ const StudyPanel = (() => {
       const curKey = videoMatchKey(buildCurrentVideoDescriptor());
       const targetKey = videoMatchKey(targetVideo);
       if (activeVideoId().toLowerCase() !== targetVideo.id.toLowerCase() || curKey !== targetKey) {
-        const switched = await switchVideo(targetVideo.id, { seekTo: parsed.seconds, pause: undefined });
+        const switched = await switchVideo(targetVideo.id, { seekTo: parsed.seconds, pause: undefined, userInitiated: true, explicitSeek: true });
         if (switched?.ok) {
           setStatus(`已切换至 ${targetVideo.id.toUpperCase()} 并跳播至 ${formatTime(parsed.seconds)}`);
         }
@@ -7253,7 +7232,7 @@ const StudyPanel = (() => {
         await tryRefreshActiveNoteBinding();
       }
       if (playlist.videos.length) {
-        return switchVideo(playlist.videos[0].id, { seekTo: parsed.seconds, pause: undefined });
+        return switchVideo(playlist.videos[0].id, { seekTo: parsed.seconds, pause: undefined, userInitiated: true, explicitSeek: true });
       }
       if (!hasCurrentVideo()) {
         const msg = '当前学习台尚未加载视频';
@@ -7930,7 +7909,16 @@ const StudyPanel = (() => {
             <button type="button" class="study-ic-btn" id="study-center-exit-btn" title="缩回小窗 (Esc)" aria-label="缩回小窗">${SVG.shrink}</button>
           </div>
         </div>
-        <div class="study-center-slot" id="study-center-slot" tabindex="-1"></div>
+        <div class="study-center-slot" id="study-center-slot" tabindex="-1">
+          <button type="button" class="study-bili-poster hidden" id="study-center-poster" aria-label="点击播放 B 站视频">
+            <img class="study-bili-poster-img hidden" alt="" referrerpolicy="no-referrer">
+            <span class="study-bili-poster-scrim" aria-hidden="true"></span>
+            <span class="study-bili-poster-center">
+              <span class="study-bili-poster-play" aria-hidden="true">${SVG.play}</span>
+              <span class="study-bili-poster-label">点击播放</span>
+            </span>
+          </button>
+        </div>
       `;
       if (tabbarEl && tabbarEl.parentElement === contentEl) {
         contentEl.insertBefore(centerStageEl, tabbarEl);
@@ -7957,6 +7945,22 @@ const StudyPanel = (() => {
     centerPopoutBtn = centerStageEl.querySelector('#study-center-popout-btn');
     centerExitBtn = centerStageEl.querySelector('#study-center-exit-btn');
     centerSlotEl = centerStageEl.querySelector('#study-center-slot');
+    centerPosterEl = centerStageEl.querySelector('#study-center-poster');
+    if (centerPosterEl && centerPosterEl.dataset.bound !== '1') {
+      centerPosterEl.dataset.bound = '1';
+      centerPosterEl.onclick = (e) => {
+        e.stopPropagation();
+        void activateBiliPlayback();
+      };
+      const pImg = centerPosterEl.querySelector('.study-bili-poster-img');
+      if (pImg) {
+        pImg.onerror = () => {
+          pImg.classList.add('hidden');
+          pImg.dataset.src = '';
+          pImg.removeAttribute('src');
+        };
+      }
+    }
 
     if (centerHeightPx > 0) {
       applyCenterHeight(centerHeightPx, { persist: false });
@@ -7983,19 +7987,19 @@ const StudyPanel = (() => {
           e.preventDefault();
           e.stopPropagation();
           void setCenterStageMode(false);
-        } else if (e.key === ' ' || e.code === 'Space') {
+        } else if (state.mode === 'local' && (e.key === ' ' || e.code === 'Space')) {
           e.preventDefault();
           e.stopPropagation();
           void togglePlayPause();
-        } else if (e.key === 'ArrowLeft') {
+        } else if (state.mode === 'local' && e.key === 'ArrowLeft') {
           e.preventDefault();
           e.stopPropagation();
           void seekRelative(-5);
-        } else if (e.key === 'ArrowRight') {
+        } else if (state.mode === 'local' && e.key === 'ArrowRight') {
           e.preventDefault();
           e.stopPropagation();
           void seekRelative(5);
-        } else if (e.key === 'm' || e.key === 'M') {
+        } else if (state.mode === 'local' && (e.key === 'm' || e.key === 'M')) {
           e.preventDefault();
           e.stopPropagation();
           toggleMute();
@@ -8235,7 +8239,15 @@ const StudyPanel = (() => {
                 </div>
               </div>
               <div class="study-bili-mini-slot hidden" id="study-bili-mini-slot">
-                <div class="study-bili-mini-hint" id="study-bili-mini-hint">
+                <button type="button" class="study-bili-poster hidden" id="study-bili-mini-poster" aria-label="点击播放 B 站视频">
+                  <img class="study-bili-poster-img hidden" alt="" referrerpolicy="no-referrer">
+                  <span class="study-bili-poster-scrim" aria-hidden="true"></span>
+                  <span class="study-bili-poster-center">
+                    <span class="study-bili-poster-play" aria-hidden="true">${SVG.play}</span>
+                    <span class="study-bili-poster-label">点击播放</span>
+                  </span>
+                </button>
+                <div class="study-bili-mini-hint hidden" id="study-bili-mini-hint">
                   ${SVG.pipDock}
                   <span>B 站视频可停靠在此小窗，双击或按 F 中栏放大</span>
                 </div>
@@ -8259,7 +8271,6 @@ const StudyPanel = (() => {
                 </div>
                 <button type="button" class="study-speed-btn" id="study-speed" title="切换倍速">1.0x</button>
                 <button type="button" class="study-ic-btn" id="study-snap" title="截帧插入当前笔记" aria-label="截帧" hidden>${SVG.camera}</button>
-                <button type="button" class="study-ic-btn" id="study-more-btn" title="截帧 / 导入字幕 / 打开原网页 / 三栏布局" aria-label="更多操作" aria-expanded="false">${SVG.more}</button>
               </div>
             </div>
           </div>
@@ -8273,6 +8284,7 @@ const StudyPanel = (() => {
           <div class="study-assets-group">
             <button type="button" class="study-ic-btn study-frame-toggle active" id="study-with-frame" aria-pressed="true" aria-label="提问附带当前画面" title="提问附带当前画面（已开启，点击关闭）">${SVG.camera}</button>
             <button type="button" class="study-ic-btn" id="study-quick-toggle" aria-expanded="false" title="展开 / 收起时间戳速记框" aria-label="时间戳速记">${SVG.edit}</button>
+            <button type="button" class="study-ic-btn" id="study-more-btn" title="更多操作" aria-label="更多操作" aria-expanded="false">${SVG.more}</button>
           </div>
         </div>
 
@@ -8392,6 +8404,21 @@ const StudyPanel = (() => {
     localDockToggleBtn = rootEl.querySelector('#study-local-dock-toggle');
     biliCardEl = rootEl.querySelector('#study-bili-card');
     biliMiniSlotEl = rootEl.querySelector('#study-bili-mini-slot');
+    biliMiniPosterEl = rootEl.querySelector('#study-bili-mini-poster');
+    if (biliMiniPosterEl) {
+      biliMiniPosterEl.onclick = (e) => {
+        e.stopPropagation();
+        void activateBiliPlayback();
+      };
+      const mpImg = biliMiniPosterEl.querySelector('.study-bili-poster-img');
+      if (mpImg) {
+        mpImg.onerror = () => {
+          mpImg.classList.add('hidden');
+          mpImg.dataset.src = '';
+          mpImg.removeAttribute('src');
+        };
+      }
+    }
     biliMiniHintEl = rootEl.querySelector('#study-bili-mini-hint');
     biliConnDotEl = rootEl.querySelector('#study-bili-dot');
     biliSourceTagEl = rootEl.querySelector('#study-bili-source-tag');
@@ -8799,19 +8826,19 @@ const StudyPanel = (() => {
         return;
       }
       if (isTextEditingTarget(e.target)) return;
-      if (e.key === ' ' || e.code === 'Space') {
+      if (state.mode === 'local' && (e.key === ' ' || e.code === 'Space')) {
         e.preventDefault();
         void togglePlayPause();
-      } else if (e.key === 'ArrowLeft') {
+      } else if (state.mode === 'local' && e.key === 'ArrowLeft') {
         e.preventDefault();
         void seekRelative(-5);
-      } else if (e.key === 'ArrowRight') {
+      } else if (state.mode === 'local' && e.key === 'ArrowRight') {
         e.preventDefault();
         void seekRelative(5);
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         void toggleCenterStageMode();
-      } else if (e.key === 'm' || e.key === 'M') {
+      } else if (state.mode === 'local' && (e.key === 'm' || e.key === 'M')) {
         e.preventDefault();
         toggleMute();
       } else if ((e.key === 'p' || e.key === 'P') && state.mode === 'local') {
@@ -8907,14 +8934,14 @@ const StudyPanel = (() => {
     if (scopeSwitching || !isStudyHostSpaceAllowed() || (scopeInitialized && normPath(projectRoot()) !== normPath(loadedScopeRoot))) {
       return;
     }
-    if ((visible || centerStageMode || popoutMode) && state.mode === 'bilibili') {
+    if ((visible || centerStageMode || popoutMode) && state.mode === 'bilibili' && (biliActivated || popoutMode)) {
       if (!skipImmediate) void syncFromBilibili({ silent: true });
       biliPollTimer = setInterval(() => {
         if (document.visibilityState === 'hidden') return;
         if (scopeSwitching || !isStudyHostSpaceAllowed() || (scopeInitialized && normPath(projectRoot()) !== normPath(loadedScopeRoot))) {
           return;
         }
-        if ((visible || centerStageMode || popoutMode) && state.mode === 'bilibili') {
+        if ((visible || centerStageMode || popoutMode) && state.mode === 'bilibili' && (biliActivated || popoutMode)) {
           void syncFromBilibili({ silent: true });
         }
       }, 1500);
@@ -8965,6 +8992,7 @@ const StudyPanel = (() => {
       biliLanguage: state.biliLanguage,
       biliLanguages: state.biliLanguages,
       biliDock: state.biliDock,
+      biliActivated,
       biliDockMounted,
       centerStageMode,
       centerHeightPx,

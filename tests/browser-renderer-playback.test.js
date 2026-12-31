@@ -328,40 +328,41 @@ function extractFunctionSource(src, name) {
       'videoEl.play() 必须同时校验 userInitiated 与 pause === false');
   });
 
-  await test('B3. deferBiliLoad / biliOpenBackground 路径不得绕过 autoPause', async () => {
+  await test('B3. 方案 A：恢复/未激活态零后台加载，绝不调用 biliOpenBackground', async () => {
     const src = read('renderer/study.js');
     const body = extractFunctionSource(src, 'activateVideoDescriptor');
 
-    assert.ok(!/else if \(!deferBiliLoad \|\| pause === false\)/.test(body),
-      '不得保留「pause === false 就跳过 deferBiliLoad」的旧分支（那会绕过自动暂停锁）');
-    assert.ok(/else if \(!deferBiliLoad \|\| \(userInitiated === true && pause === false\)\)/.test(body),
-      'biliOpenBackground 分支只允许 userInitiated===true 且 pause===false 时才绕过 defer');
-
-    // 主进程 controlBiliPlayer 收到 pause:false 会 releaseStudyAutoPauseLock 真正起播
-    assert.ok(!/const seekPause = typeof pause === 'boolean' \? pause : undefined;/.test(body),
-      '不得把 pause 原样透传给 biliSeek：自动恢复场景会因此起播');
-    assert.ok(/const seekPause = \(userInitiated === true && pause === false\) \? false : true;/.test(body),
-      'biliSeek 的 pause 参数必须经 userInitiated 收敛');
+    assert.ok(body.includes('if (!biliActivated)'), 'activateVideoDescriptor 必须拦截未激活 B 站态');
+    assert.ok(!body.includes('biliOpenBackground'), 'activateVideoDescriptor 不得再后台调用 biliOpenBackground');
+    const mountFn = extractFunctionSource(src, 'shouldMountMiniDock');
+    assert.ok(mountFn.includes('if (!biliActivated) return false;'), 'shouldMountMiniDock 在未激活态必须返回 false');
+    const pollFn = extractFunctionSource(src, 'syncBiliPolling');
+    assert.ok(pollFn.includes('(biliActivated || popoutMode)'), '未激活封面态不得开启 biliPollTimer 轮询');
   });
 
-  await test('B4. seek() 保留用户显式播放语义，播放按钮/快捷键显式标记 userInitiated', async () => {
+  await test('B4. 方案 A：B 站模式切断外挂遥控（播放/快进退/倍速/音量），仅保留单向时间戳跳转', async () => {
     const src = read('renderer/study.js');
-    const body = extractFunctionSource(src, 'seek');
-    assert.ok(body.includes('function seek(seconds, { pause, userInitiated = false } = {})'),
-      'seek 应接受 userInitiated 意图标记');
-    // seek() 是用户显式指令口（拖进度条 / 点字幕 / 跳播 / 快捷键），pause:false 必须如实执行，
-    // 否则用户主动点播放反而永远播不了。防自动起播的收敛点在 activateVideoDescriptor。
-    assert.ok(/if \(typeof pause === 'boolean'\) state\.paused = pause;/.test(body),
-      'seek 必须如实执行调用方传入的 pause（显式用户指令），不得改写为暂停');
-
-    // 唯一允许的主动起播入口（直走 biliControl，不强制无谓 seek；回退 biliSeek 同样显式传 userInitiated=true）
     const toggleBody = extractFunctionSource(src, 'togglePlayPause');
-    assert.ok(/biliControl\(\{[\s\S]*pause:\s*nextPaused,[\s\S]*userInitiated:\s*true/.test(toggleBody),
-      '播放按钮/Space 快捷键应直走 biliControl 并显式标记 userInitiated: true');
-    assert.ok(/biliSeek\(state\.currentTime,\s*nextPaused,\s*undefined,\s*state\.biliUrl \|\| undefined,\s*true\)/.test(toggleBody),
-      'biliSeek 回退分支同样应显式传 userInitiated: true');
-    assert.ok(!/seek\(state\.currentTime, \{ pause: !state\.paused \}\)/.test(src),
-      '不得存在未标记 userInitiated 的 seek 起播调用');
+    assert.ok(!toggleBody.includes('biliControl') && !toggleBody.includes('biliSeek'),
+      'B 站模式下 togglePlayPause 不得再遥控 B 站播放器');
+    assert.ok(toggleBody.includes('activateBiliPlayback'), '未激活态调用 togglePlayPause 仅展开原生播放器');
+
+    const relBody = extractFunctionSource(src, 'seekRelative');
+    assert.ok(!relBody.includes('biliControl') && !relBody.includes('biliSeek'),
+      'B 站模式下 seekRelative 不得再遥控 B 站播放器');
+
+    const rateBody = extractFunctionSource(src, 'setPlaybackRate');
+    assert.ok(!rateBody.includes('biliRate') && !rateBody.includes('biliSeek'),
+      'B 站模式下 setPlaybackRate 不得再遥控 B 站播放器');
+
+    const audioBody = extractFunctionSource(src, 'sendBiliAudioNow');
+    assert.ok(!audioBody.includes('biliControl'), 'sendBiliAudioNow 不得再向 B 站下发音量遥控');
+
+    const seekBody = extractFunctionSource(src, 'seek');
+    assert.ok(seekBody.includes('activateBiliPlayback({ explicitSeek: true })'),
+      '未激活态点击字幕/大纲时间戳应带 explicitSeek 激活加载');
+    assert.ok(seekBody.includes('pause === true ? true : undefined'),
+      '已激活 B 站态单向 seek 不得传 pause:false 干扰原生播控');
   });
 
   await test('B5. 仍保留后台播放产品语义：切标签/切空间不新增自动暂停', async () => {
@@ -373,55 +374,79 @@ function extractFunctionSource(src, name) {
       '切标签作用域路径不得顺带暂停媒体');
   });
 
-  await test('B6. study:bili-state 轮询禁传 userGesture=true，自动暂停守卫与重挂/编码自愈契约完整', async () => {
+  await test('B6. 方案 A 主进程契约：剥离黑魔法、z-index: 9000、isLoading() 零 JS、原生 ?t= 与 popout 按需建视图', async () => {
     const mainSrc = read('main.js');
     const preloadSrc = read('preload.js');
     const studySrc = read('renderer/study.js');
 
-    // 1) study:bili-state 轮询必须传 userGesture=false，避免反复注入 Sticky User Activation
+    // 1) study:bili-state 在 loading 期间早退（零 executeJavaScript），常规轮询传 userGesture=false
     const biliStateStart = mainSrc.indexOf("ipcMain.handle('study:bili-state'");
     const biliStateEnd = mainSrc.indexOf("ipcMain.handle('study:bili-seek'", biliStateStart);
     assert.ok(biliStateStart > 0 && biliStateEnd > biliStateStart, '应定位到 study:bili-state 处理器');
     const biliStateBody = mainSrc.slice(biliStateStart, biliStateEnd);
+    assert.ok(biliStateBody.includes('wc.isLoading()') && biliStateBody.includes('loading: true'), 'study:bili-state 在 loading 期间必须提前返回');
     assert.ok(biliStateBody.includes('})()`, false);'), 'study:bili-state executeJavaScript 必须传 userGesture=false');
     assert.ok(!biliStateBody.includes('})()`, true);'), 'study:bili-state 不得再传 userGesture=true');
 
-    // 2) installStudyAutoPauseGuard 需劫持 HTMLMediaElement.prototype.play + bwp-video，且 keydown 仅限 Space/Enter 无修饰键解锁
-    const guardBody = extractFunctionSource(mainSrc, 'installStudyAutoPauseGuard');
-    assert.ok(guardBody.includes('HTMLMediaElement.prototype.play'), '应劫持 HTMLMediaElement.prototype.play');
-    assert.ok(guardBody.includes('patchCustomMedia') && guardBody.includes('BWP-VIDEO'), '应拦截自定义 bwp-video.play()');
-    assert.ok(guardBody.includes("['play', 'playing', 'loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'timeupdate']"), '应覆盖全媒体生命周期事件');
-    assert.ok(guardBody.includes("!ev.ctrlKey && !ev.altKey && !ev.metaKey && (ev.key === ' ' || ev.key === 'Enter')"), 'keydown 解锁必须仅限无修饰键的 Space/Enter');
-    assert.ok(guardBody.includes('window.__kirakiraCleanupAutoPauseGuard'), '解锁时应清理轮询与 MutationObserver');
+    // 1b) wakeStudyMiniView 在 loading 期间不得堆叠 executeJavaScript
+    const wakeBody = extractFunctionSource(mainSrc, 'wakeStudyMiniView');
+    assert.ok(wakeBody.includes("typeof wc.isLoading === 'function' && wc.isLoading()) return;"),
+      'wakeStudyMiniView 在 wc.isLoading() 时必须跳过 executeJavaScript');
 
-    // 3) releaseStudyAutoPauseLock 应一并调用 cleanup 并递增 studyBiliLockEpoch
-    const releaseBody = extractFunctionSource(mainSrc, 'releaseStudyAutoPauseLock');
-    assert.ok(releaseBody.includes('__kirakiraCleanupAutoPauseGuard'), 'releaseStudyAutoPauseLock 应调用 cleanup');
-    assert.ok(releaseBody.includes('studyBiliLockEpoch++'), 'releaseStudyAutoPauseLock 应递增 studyBiliLockEpoch');
-
-    // 3b) 主进程 ensureStudyBiliView 的 before-input-event 解锁条件需过滤修饰键与连发（对齐渲染侧 unlockOnKey）
+    // 2) 彻底移除旧自动暂停/monkey-patch/登录遮罩隐藏黑魔法
+    for (const removed of [
+      'installStudyAutoPauseGuard',
+      'releaseStudyAutoPauseLock',
+      'scheduleBiliInitialSeek',
+      'studyBiliAutoPauseLock',
+      'studyBiliLockEpoch',
+      'studyInitialSeekStopHandlers',
+      'HTMLMediaElement.prototype.play',
+      'kirakira-show-bili-login',
+      '.bili-mini-mask { display: none',
+    ]) {
+      assert.ok(!mainSrc.includes(removed), `main.js 不得再包含旧反制代码: ${removed}`);
+    }
     const ensureStudyBody = extractFunctionSource(mainSrc, 'ensureStudyBiliView');
-    const beforeInputIdx = ensureStudyBody.indexOf("wc.on('before-input-event'");
-    assert.ok(beforeInputIdx > 0, '应定位到 ensureStudyBiliView before-input-event');
-    const beforeInputSlice = ensureStudyBody.slice(beforeInputIdx, beforeInputIdx + 400);
-    assert.ok(beforeInputSlice.includes('!input.isAutoRepeat && !input.control && !input.alt && !input.meta'), 'before-input-event 解锁应过滤修饰键与 isAutoRepeat');
+    assert.ok(!ensureStudyBody.includes("wc.on('media-started-playing'"),
+      'ensureStudyBiliView 不得再绑定 media-started-playing 抢停守卫');
 
-    // 4) study:bili-dock-mount 透传 opts 且 paused !== false 时重武装防自动播放锁（await 期间被解锁则不回锁）
-    assert.ok(preloadSrc.includes("biliDockMount: (rect, targetUrl, seekSec, opts) => ipcRenderer.invoke('study:bili-dock-mount', rect, targetUrl, seekSec, opts)"), 'preload 应透传 biliDockMount 的 opts');
-    assert.ok(/biliDockMount\?\.\([\s\S]{0,220}paused:\s*state\.paused !== false/.test(studySrc), 'study.js biliDockMount 应传入 paused 意图');
-    const mountStart = mainSrc.indexOf("ipcMain.handle('study:bili-dock-mount'");
-    const mountEnd = mainSrc.indexOf("ipcMain.handle('study:bili-dock-bounds'", mountStart);
-    const mountBody = mainSrc.slice(mountStart, mountEnd);
-    assert.ok(mountBody.includes('shouldRearmAutoPause && studyBiliLockEpoch === lockEpochAtStart') && mountBody.includes('installStudyAutoPauseGuard(view, studyBiliInitialSeekSec)'), 'bili-dock-mount 复用已加载视图且未被期间解锁打断时应重武装防自动播放锁');
+    // 3) STUDY_BILI_MINI_CSS z-index 降至 9000（低于 .bili-mini-mask 10010）并屏蔽非登录浮条
+    const cssStart = mainSrc.indexOf('const STUDY_BILI_MINI_CSS = `');
+    const cssEnd = mainSrc.indexOf('`;', cssStart);
+    const miniCss = mainSrc.slice(cssStart, cssEnd);
+    assert.ok(miniCss.includes('z-index: 9000 !important;'), '#bilibili-player z-index 必须降至 9000');
+    assert.ok(!miniCss.includes('bili-mini-mask'), '不得用 CSS 隐藏 .bili-mini-mask');
+    assert.ok(miniCss.includes('.unlogin-popover') && miniCss.includes('.vip-login-tip'), '应继续隐藏非登录推广浮条');
 
-    // 5) healCodec 不得无条件传 autoPause: false
-    const refreshStart = mainSrc.indexOf("ipcMain.handle('study:bili-dock-refresh'");
-    const refreshEnd = mainSrc.indexOf("ipcMain.handle('study:bili-dock-hide'", refreshStart);
-    const refreshBody = mainSrc.slice(refreshStart, refreshEnd);
-    assert.ok(!refreshBody.includes('{ autoPause: false }'), 'healCodec 不得无条件关闭 autoPause');
-    assert.ok(refreshBody.includes('autoPause: !(opts.resumePlaying === true && !studyBiliAutoPauseLock)'), 'healCodec 应尊重 resumePlaying 与 autoPauseLock');
+    // 4) loadStudyBiliUrl 用原生 ?t= 续播且不污染 biliVideoKeyMain，支持显式一次性 seek 兜底
+    const loadBody = extractFunctionSource(mainSrc, 'loadStudyBiliUrl');
+    assert.ok(loadBody.includes('buildBiliSeekUrl(targetUrl, normalizedSeek)'), 'loadStudyBiliUrl 应构造带 ?t= 的 navUrl');
+    assert.ok(loadBody.includes('studyBiliPendingUrl = targetUrl;'), 'studyBiliPendingUrl 应保留原始不带 t 的 URL');
+    assert.ok(loadBody.includes('explicitSeek === true && normalizedSeek >= 1') && loadBody.includes("wc.once('did-finish-load'"),
+      '显式 #study-seek= 激活应提供单次 did-finish-load 兜底定位');
 
-    // 6) biliVideoKeyMain / isBiliVideoWebContents / study.js biliVideoKey 兼容地区前缀（/zh-Hans/video/BV...），且 scheduleBiliInitialSeek 复用/清理 did-stop-loading 监听
+    // 5) study:popout-open 在无视图或 URL 失配时按需建视图并加载
+    const popStart = mainSrc.indexOf("ipcMain.handle('study:popout-open'");
+    const popEnd = mainSrc.indexOf("ipcMain.handle('study:popout-close'", popStart);
+    const popBody = mainSrc.slice(popStart, popEnd);
+    assert.ok(popBody.includes('ensureStudyBiliView()') && popBody.includes('loadStudyBiliUrl('),
+      'study:popout-open 在未激活封面态点击浮窗时应按需创建并加载 B 站视图');
+    assert.ok(popBody.includes("activeAppSpace === 'bookshelf' || activeAppSpace === 'browser'"),
+      'study:popout-open 仍须遵守空间拦截门禁');
+
+    // 6) unmuteStudyViewIfHiddenMuted 仅在 studyBiliMutedByHide 为真时解除静音
+    const unmuteBody = extractFunctionSource(mainSrc, 'unmuteStudyViewIfHiddenMuted');
+    assert.ok(unmuteBody.includes('if (!studyBiliMutedByHide) return;'), '仅解除因隐藏而设置的静音');
+
+    // 7) 保留 controlBiliPlayer 简洁单向语义（无登录遮罩探测/模拟点击/250ms 延迟）
+    const ctrlBody = extractFunctionSource(mainSrc, 'controlBiliPlayer');
+    assert.ok(!ctrlBody.includes('tryCloseLoginMask') && !ctrlBody.includes('BILI_LOGIN_REQUIRED') && !ctrlBody.includes('bpx-player-ctrl-play'),
+      'controlBiliPlayer 不得再做登录遮罩探测或模拟点击播放按钮');
+    assert.ok(ctrlBody.includes('deltaSec') && ctrlBody.includes('JSON.stringify(mutedArg)})`, false);'),
+      'controlBiliPlayer 应保持单向 userGesture=false');
+
+    // 8) biliVideoKeyMain / isBiliVideoWebContents / study.js biliVideoKey 兼容地区前缀且保留 Base58 BV 大小写
     assert.ok(mainSrc.includes('BILI_VIDEO_PATH_RE') && mainSrc.includes('BILI_VIDEO_KEY_RE'), 'main.js 应统一定义含可选地区前缀的 B 站视频正则');
     const pathReMatch = /const BILI_VIDEO_PATH_RE = (\/[^;]+\/i);/.exec(mainSrc);
     const keyReMatch = /const BILI_VIDEO_KEY_RE = (\/[^;]+\/i);/.exec(mainSrc);
@@ -434,23 +459,18 @@ function extractFunctionSource(src, name) {
     }
     assert.ok(!pathRe.test('/zh-Hans/'), '不应误匹配无视频路径的首页');
     assert.ok(studySrc.includes('[a-z]{2}(?:-[a-z]{2,4})?'), 'study.js biliVideoKey 应同步兼容地区前缀');
-    const schedBody = extractFunctionSource(mainSrc, 'scheduleBiliInitialSeek');
-    assert.ok(schedBody.includes('studyInitialSeekStopHandlers') && schedBody.includes("removeListener('did-stop-loading'"), 'scheduleBiliInitialSeek 应先摘除旧 did-stop-loading 监听避免上限告警');
-    assert.ok(schedBody.includes('shouldPause') && schedBody.includes('if (pauseAfterSeek) v.pause();'), 'scheduleBiliInitialSeek 仅应在自动暂停锁开启时才暂停，不得误停用户已起播的视频');
 
-    // 7) 播放控制/切视频/BV 大小写保真/元数据封面 IPC/侧栏收起标题栏避让静态契约
-    const readerCss = read('renderer/reader-plus.css');
     const keyMainBody = extractFunctionSource(mainSrc, 'biliVideoKeyMain');
     assert.ok(keyMainBody.includes("'BV' + m[1].slice(2)") && !keyMainBody.includes('m[1].toUpperCase()'), 'biliVideoKeyMain 应保留 Base58 BV 大小写');
-    const ctrlBody = extractFunctionSource(mainSrc, 'controlBiliPlayer');
-    assert.ok(ctrlBody.includes('deltaSec') && ctrlBody.includes('isCurrentlyPaused') && ctrlBody.includes('BILI_LOGIN_REQUIRED') && ctrlBody.includes('tryCloseLoginMask') && ctrlBody.includes('.bpx-player-ctrl-play') && ctrlBody.includes('pApi.play()') && ctrlBody.includes('await Promise.resolve(v.play?.())'), 'controlBiliPlayer 应支持 delta、isCurrentlyPaused、登录遮罩关闭/透出与 250ms 复检');
-    assert.ok(mainSrc.includes('kirakira-show-bili-login .bili-mini-mask:not(:empty):not([hidden])') && mainSrc.includes('__kirakiraLoginMaskMo') && mainSrc.includes("wc.on('media-started-playing'"), 'main.js 应支持安全透出/自动撤销 B 站登录遮罩并通过 media-started-playing 拦截片头偷跑');
-    assert.ok(mainSrc.includes('!window.__kirakiraInitialSeekDone && target === 0'), 'guardMedia target===0 分支应受 __kirakiraInitialSeekDone 约束避免锁期间反复拖回 0');
-    assert.ok(ctrlBody.includes('pauseArg === false && userInitiated !== false && targetUrl && isSafeBiliNavUrl(targetUrl)'), 'controlBiliPlayer 仅在用户主动起播且视图失配时才自动重导航');
-    assert.ok(ctrlBody.includes("loadStudyBiliUrl(view, String(targetUrl).trim(), target ?? 0, { autoPause: false })"), '用户点播时若视图失配应自动重导航目标视频');
+
+    // 9) study:bili-meta 封面元数据接口 + 侧栏收起避让 + study:bili-state loading 不覆盖进度
+    const readerCss = read('renderer/reader-plus.css');
     assert.ok(mainSrc.includes("ipcMain.handle('study:bili-meta'") && mainSrc.includes('MAX_META_BYTES') && preloadSrc.includes("biliMeta: (url) => ipcRenderer.invoke('study:bili-meta', url)"), '应暴露带域名与响应体上限校验的 study:bili-meta 封面元数据接口');
     assert.ok(mainSrc.includes('normalizeBiliCoverUrl') && mainSrc.includes('studyBiliPendingRevision'), '应包含封面 URL 安全归一与 pendingRevision 防串扰');
     assert.ok(readerCss.includes('body[data-app-space="study"].sidebar-collapsed #study-center-bar') && readerCss.includes('padding-left: 40px'), '侧栏收起时中栏标题栏应左留白避让展开按钮');
+    assert.ok(studySrc.includes('if (res.loading === true)'), 'syncFromBilibili 遇到 loading:true 必须提前返回防止覆盖进度');
+    assert.ok(studySrc.includes('#study-more-btn') && studySrc.indexOf('id="study-more-btn"') > studySrc.indexOf('class="study-assets-group"'),
+      '#study-more-btn 必须迁入 .study-action-strip > .study-assets-group');
   });
 
   console.log(`\n${passed} passed / 0 failed`);

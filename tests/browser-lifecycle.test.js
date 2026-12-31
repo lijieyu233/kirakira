@@ -973,42 +973,43 @@ async function test(name, fn) {
     assert(muteBtn && volSlider && videoEl, '存在 #study-mute、#study-volume 与 #study-video');
     assert.equal(muteBtn.classList.contains('study-local-only'), false, '#study-mute 不再带 study-local-only 类');
 
-    // 1) B 站模式下 #study-mute 与 #study-volume 均可见且可调控音量与静音
+    // 1) 方案 A：B 站模式下隐藏自研 #study-player-bar，#study-mute / #study-volume 不再向 B 站下发 biliControl 遥控
     await w.StudyPanel.openBilibiliUrl('https://www.bilibili.com/video/BV1GJ411x7h7');
     await tick(30);
-    assert.equal(muteBtn.classList.contains('hidden'), false, 'B 站模式下 #study-mute 必须可见');
-    assert.equal(volSlider.classList.contains('hidden'), false, 'B 站模式下 #study-volume 必须可见');
+    const playerBar = d.getElementById('study-player-bar');
+    assert(playerBar && playerBar.classList.contains('hidden'), 'B 站模式下 #study-player-bar 必须隐藏（走原生播放器）');
 
     biliCtrlCalls.length = 0;
     volSlider.value = '65';
     volSlider.dispatchEvent(new w.Event('input', { bubbles: true }));
     await tick(80);
-    assert.equal(w.StudyPanel.getState().volume, 0.65, '拖动滑块更新 state.volume 为 0.65');
+    assert.equal(w.StudyPanel.getState().volume, 0.65, '拖动滑块更新本地偏好 state.volume 为 0.65');
     assert.equal(w.StudyPanel.getState().muted, false, '非零音量自动取消静音');
-    assert(biliCtrlCalls.some((c) => Math.abs(c.volume - 0.65) < 0.001 && c.muted === false), 'B 站模式通过 biliControl 下发 volume=0.65');
+    assert.equal(biliCtrlCalls.length, 0, 'B 站模式禁止通过 biliControl 下发音量遥控');
     assert.equal(volSlider.style.getPropertyValue('--vol-pct'), '65%', '滑块 CSS 变量 --vol-pct 同步为 65%');
 
     // 验证持久化到 localStorage
     const saved1 = JSON.parse(w.localStorage.getItem('myide-study-audio:v1') || '{}');
     assert.equal(saved1.volume, 0.65, 'localStorage 持久化 volume=0.65');
 
-    // 点击静音与恢复
+    // 点击静音与恢复：仅更新本地状态，零 B 站遥控
     biliCtrlCalls.length = 0;
     muteBtn.click();
     assert.equal(w.StudyPanel.getState().muted, true, '点击 #study-mute 进入静音');
     assert.equal(volSlider.value, '0', '静音时滑块显示 0');
-    assert(biliCtrlCalls.some((c) => c.muted === true), 'B 站模式点击静音立即下发 muted:true');
+    assert.equal(biliCtrlCalls.length, 0, 'B 站模式点击静音零 biliControl 调用');
 
     biliCtrlCalls.length = 0;
     muteBtn.click();
     assert.equal(w.StudyPanel.getState().muted, false, '再次点击 #study-mute 取消静音');
     assert.equal(w.StudyPanel.getState().volume, 0.65, '取消静音恢复静音前音量 0.65');
-    assert(biliCtrlCalls.some((c) => c.muted === false && Math.abs(c.volume - 0.65) < 0.001), '取消静音恢复下发 B 站音量');
+    assert.equal(biliCtrlCalls.length, 0, 'B 站模式取消静音零 biliControl 调用');
 
-    // 2) 本地视频模式下同步控制 videoEl.volume / videoEl.muted
+    // 2) 本地视频模式下 #study-player-bar 可见并同步控制 videoEl.volume / videoEl.muted
     await w.StudyPanel.addVideosToPlaylist([{ mode: 'local', sourcePath: 'D:/study-root/demo.mp4', title: 'demo.mp4' }], { activateMode: 'first' });
     await tick(20);
     assert.equal(w.StudyPanel.getState().mode, 'local', '已切换到本地视频模式');
+    assert.equal(playerBar.classList.contains('hidden'), false, '本地模式下 #study-player-bar 可见');
     assert.equal(muteBtn.classList.contains('hidden'), false, '本地模式下 #study-mute 可见');
     volSlider.value = '40';
     volSlider.dispatchEvent(new w.Event('change', { bubbles: true }));
