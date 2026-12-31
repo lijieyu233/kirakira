@@ -403,8 +403,8 @@ window.ReadingSpace = (() => {
         g0.head.insertBefore(prefixWrap, g0.strip);
       }
       const targetGroup = chromePane || (paneLayout.orientation === 'vertical' ? paneLayout.groups[0] : paneLayout.groups[paneLayout.groups.length - 1]);
-      if (group && targetGroup && group === targetGroup && tabActions) {
-        injectReadingPills(tabActions);
+      if (targetGroup?.actions && (!group || group === targetGroup || !targetGroup.actions.querySelector('.rs-ai-toggle-btn'))) {
+        injectReadingPills(targetGroup.actions);
       }
     } else if (mainTabActions) {
       injectReadingPills(mainTabActions);
@@ -2442,6 +2442,7 @@ window.ReadingSpace = (() => {
     syncViewModeAttr();
     window.App?.renderToolStrip?.();
     await focusBookTabAndJump(target, opts);
+    window.Viewer?.refreshHeaderActions?.();
     syncUi();
     return { ok: true, tab: target };
   }
@@ -3417,6 +3418,7 @@ window.ReadingSpace = (() => {
       syncViewModeAttr();
       window.App?.renderToolStrip?.();
       await focusBookTabAndJump(existingBook, opts);
+      window.Viewer?.refreshHeaderActions?.();
       syncUi();
       return { ok: true, tab: existingBook };
     }
