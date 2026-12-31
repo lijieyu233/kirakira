@@ -76,6 +76,7 @@ const StudyPanel = (() => {
     subtitle: IC('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.5 9.8h4M10 9.8h1.5M4.5 7.2h2.2M8.2 7.2h3.3"/>'),
     video: IC('<rect x="2" y="3.2" width="12" height="9.6" rx="1.5"/><path d="M6.6 5.9l3.8 2.1-3.8 2.1z"/>'),
     folder: IC('<path d="M2 4.2h4l1.2 1.4h6.8v6.2a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>'),
+    folderOpen: IC('<path d="M2 5a1 1 0 0 1 1-1h3.2l1.2 1.4H13a1 1 0 0 1 1 1v.9H3.7L2 12.1z"/><path d="M2 12.1l1.5-4.4H14l-1.2 4.3a1 1 0 0 1-1 .7H3a1 1 0 0 1-1-.6z"/>'),
     pipDock: IC('<rect x="2" y="3" width="12" height="10" rx="1.4"/><rect x="3.5" y="4.5" width="4.8" height="3.4" rx=".6"/>'),
     dockHide: IC('<rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M5.5 8h5"/>'),
     chevronUp: IC('<path d="M4.2 9.8 8 6l3.8 3.8"/>'),
@@ -133,7 +134,8 @@ const StudyPanel = (() => {
 
   const playlist = {
     activeId: '',
-    videos: [], // [{ id, mode, title, url?, path?, duration, lastTime, addedAt, cueCount, outlineCount, subtitleSource, biliLanguage, biliLanguages, legacyCourseDir }]
+    folders: [], // [{ id, name, collapsed, createdAt }]
+    videos: [], // [{ id, mode, title, url?, path?, duration, lastTime, addedAt, cueCount, outlineCount, subtitleSource, biliLanguage, biliLanguages, legacyCourseDir, folderId }]
   };
 
   const state = {
@@ -211,7 +213,10 @@ const StudyPanel = (() => {
   let programmaticDir = 0;
 
   let addBarOpen = false;
+  let addModalBox = null;
+  let addFolderSelectEl = null;
   let editingVideoId = '';
+  let editingFolderId = '';
   let lastRemovedUndo = null;
   let undoTimer = null;
 
@@ -286,7 +291,12 @@ const StudyPanel = (() => {
   let subCuesCountEl = null;
   let subOutlineCountEl = null;
   let subFilesCountEl = null;
+  let studyStageEl = null;
+  let popoutBarEl = null;
+  let actionStripEl = null;
+  let quickNoteRowEl = null;
   let playlistAddBtn = null;
+  let playlistNewFolderBtn = null;
   let playlistAddBarEl = null;
   let addInputEl = null;
   let addGoBtn = null;
@@ -334,10 +344,12 @@ const StudyPanel = (() => {
   let biliLangSelectEl = null;
   let subListEl = null;
   let followPillEl = null;
+  let statusBarEl = null;
   let statusEl = null;
   let undoBtnEl = null;
   let centerStageEl = null;
   let centerTitleEl = null;
+  let centerMiniBtn = null;
   let centerPopoutBtn = null;
   let centerExitBtn = null;
   let centerSlotEl = null;
@@ -539,6 +551,37 @@ const StudyPanel = (() => {
     return id ? playlist.videos.find((v) => v.id === id) || null : null;
   }
 
+  function nextFolderId(folders) {
+    let maxNum = 0;
+    for (const f of folders || []) {
+      const m = /^f(\d+)$/i.exec(String(f?.id || '').trim());
+      if (m) maxNum = Math.max(maxNum, Number(m[1]));
+    }
+    return `f${maxNum + 1}`;
+  }
+
+  function normalizeFolderEntry(item, usedIds = new Set()) {
+    if (!item || typeof item !== 'object') return null;
+    const name = String(item.name || '').trim();
+    if (!name) return null;
+    let id = String(item.id || '').trim().toLowerCase();
+    if (!id || usedIds.has(id)) {
+      let maxNum = 0;
+      for (const uid of usedIds) {
+        const m = /^f(\d+)$/i.exec(uid);
+        if (m) maxNum = Math.max(maxNum, Number(m[1]));
+      }
+      id = `f${maxNum + 1}`;
+    }
+    usedIds.add(id);
+    return {
+      id,
+      name,
+      collapsed: !!item.collapsed,
+      createdAt: item.createdAt || new Date().toISOString(),
+    };
+  }
+
   function nextVideoId(videos) {
     let maxNum = 0;
     for (const v of videos) {
@@ -587,6 +630,7 @@ const StudyPanel = (() => {
       biliLanguage: String(item.biliLanguage || ''),
       biliLanguages: normalizeLanguages(item.biliLanguages),
       legacyCourseDir: normalizeRelDir(item.legacyCourseDir || item.courseDir || ''),
+      folderId: String(item.folderId || '').trim().toLowerCase(),
     };
   }
 
@@ -840,6 +884,9 @@ const StudyPanel = (() => {
     if (!keepUndo && undoBtnEl && !lastRemovedUndo) {
       undoBtnEl.classList.add('hidden');
     }
+    if (statusBarEl) {
+      statusBarEl.classList.toggle('has-undo', Boolean(lastRemovedUndo || keepUndo));
+    }
   }
 
   function clearUndoState() {
@@ -847,6 +894,7 @@ const StudyPanel = (() => {
     undoTimer = null;
     lastRemovedUndo = null;
     if (undoBtnEl) undoBtnEl.classList.add('hidden');
+    if (statusBarEl) statusBarEl.classList.remove('has-undo');
   }
 
   function notify() {
@@ -960,6 +1008,7 @@ const StudyPanel = (() => {
     try {
       localStorage.setItem(localScopeStorageKey(targetScope), JSON.stringify({
         activeId: playlist.activeId,
+        folders: playlist.folders,
         videos: playlist.videos,
         speed: state.speed,
         withFrame: state.withFrame,
@@ -1113,6 +1162,7 @@ const StudyPanel = (() => {
       activeId: playlist.activeId || '',
       speed: state.speed,
       withFrame: !!state.withFrame,
+      folders: playlist.folders,
       videos: playlist.videos,
       updatedAt: new Date().toISOString(),
     }, null, 2);
@@ -1289,11 +1339,18 @@ const StudyPanel = (() => {
       try {
         const parsed = JSON.parse(plRes.content);
         if (Array.isArray(parsed?.videos)) {
+          const usedFolderIds = new Set();
+          const nextFolders = Array.isArray(parsed?.folders)
+            ? parsed.folders.map((f) => normalizeFolderEntry(f, usedFolderIds)).filter(Boolean)
+            : playlist.folders;
           const usedIds = new Set();
           const normalized = parsed.videos.map((v) => normalizePlaylistEntry(v, usedIds)).filter(Boolean);
-          const curJson = JSON.stringify(playlist.videos.map((v) => [v.id, v.title, v.mode, v.url || v.path]));
-          const nextJson = JSON.stringify(normalized.map((v) => [v.id, v.title, v.mode, v.url || v.path]));
-          if (nextJson !== curJson) {
+          const curFolderJson = JSON.stringify(playlist.folders.map((f) => [f.id, f.name, !!f.collapsed]));
+          const nextFolderJson = JSON.stringify(nextFolders.map((f) => [f.id, f.name, !!f.collapsed]));
+          const curJson = JSON.stringify(playlist.videos.map((v) => [v.id, v.title, v.mode, v.url || v.path, v.folderId || '']));
+          const nextJson = JSON.stringify(normalized.map((v) => [v.id, v.title, v.mode, v.url || v.path, v.folderId || '']));
+          if (nextJson !== curJson || nextFolderJson !== curFolderJson) {
+            playlist.folders = nextFolders;
             playlist.videos = normalized;
             if (parsed.activeId && normalized.some((v) => v.id === parsed.activeId)) {
               playlist.activeId = parsed.activeId;
@@ -1931,6 +1988,10 @@ const StudyPanel = (() => {
     const prevMode = state.mode;
     const hadBiliBefore = prevMode === 'bilibili' || !!state.biliUrl || biliDockMounted;
     const nextMode = video.mode === 'bilibili' ? 'bilibili' : 'local';
+    if (video.folderId) {
+      const parentFolder = playlist.folders.find((f) => f.id === video.folderId);
+      if (parentFolder && parentFolder.collapsed) parentFolder.collapsed = false;
+    }
     if (nextMode === 'local' && hadBiliBefore) {
       void stopBiliPlaybackNow();
     }
@@ -2096,6 +2157,7 @@ const StudyPanel = (() => {
 
     loadedScopeRoot = nextRoot;
     playlist.activeId = '';
+    playlist.folders = [];
     playlist.videos = [];
     if (scopeChanged && !skipPrevFlush) {
       activeFileLoadSeq++;
@@ -2107,7 +2169,8 @@ const StudyPanel = (() => {
     }
     state.filter = '';
     editingVideoId = '';
-    addBarOpen = false;
+    editingFolderId = '';
+    if (addBarOpen) closeAddVideoModal();
 
     await ensureCacheScope(nextRoot);
     if (seq !== projectLoadSeq || revAtStart !== stateRevision) return;
@@ -2119,8 +2182,16 @@ const StudyPanel = (() => {
       try {
         const parsed = JSON.parse(plRes.content);
         if (Array.isArray(parsed?.videos)) {
+          const usedFolderIds = new Set();
+          playlist.folders = Array.isArray(parsed?.folders)
+            ? parsed.folders.map((f) => normalizeFolderEntry(f, usedFolderIds)).filter(Boolean)
+            : [];
+          const folderSet = new Set(playlist.folders.map((f) => f.id));
           const usedIds = new Set();
-          playlist.videos = parsed.videos.map((v) => normalizePlaylistEntry(v, usedIds)).filter(Boolean);
+          playlist.videos = parsed.videos.map((v) => normalizePlaylistEntry(v, usedIds)).filter(Boolean).map((v) => ({
+            ...v,
+            folderId: v.folderId && folderSet.has(v.folderId) ? v.folderId : '',
+          }));
           playlist.activeId = parsed.activeId && playlist.videos.some((v) => v.id === parsed.activeId)
             ? parsed.activeId
             : (playlist.videos[0]?.id || '');
@@ -2137,8 +2208,16 @@ const StudyPanel = (() => {
         if (rawLs) {
           const saved = JSON.parse(rawLs);
           if (Array.isArray(saved?.videos)) {
+            const usedFolderIds = new Set();
+            playlist.folders = Array.isArray(saved?.folders)
+              ? saved.folders.map((f) => normalizeFolderEntry(f, usedFolderIds)).filter(Boolean)
+              : [];
+            const folderSet = new Set(playlist.folders.map((f) => f.id));
             const usedIds = new Set();
-            playlist.videos = saved.videos.map((v) => normalizePlaylistEntry(v, usedIds)).filter(Boolean);
+            playlist.videos = saved.videos.map((v) => normalizePlaylistEntry(v, usedIds)).filter(Boolean).map((v) => ({
+              ...v,
+              folderId: v.folderId && folderSet.has(v.folderId) ? v.folderId : '',
+            }));
             playlist.activeId = saved.activeId && playlist.videos.some((v) => v.id === saved.activeId)
               ? saved.activeId
               : (playlist.videos[0]?.id || '');
@@ -2374,13 +2453,17 @@ const StudyPanel = (() => {
   }
 
   /* ---------- 专题视频清单增删改查 ---------- */
-  async function addVideosToPlaylist(rawItems, { activateMode = 'auto' } = {}) {
+  async function addVideosToPlaylist(rawItems, { activateMode = 'auto', folderId = '' } = {}) {
     const list = Array.isArray(rawItems) ? rawItems : [rawItems];
     if (!list.length) return { ok: false, added: 0, videos: [] };
 
     const hadActive = hasCurrentVideo();
     syncActiveIntoPlaylist({ touch: false });
 
+    const validTargetFolder = folderId && playlist.folders.some((f) => f.id === String(folderId).trim().toLowerCase())
+      ? String(folderId).trim().toLowerCase()
+      : '';
+    const folderIds = new Set(playlist.folders.map((f) => f.id));
     const usedIds = new Set(playlist.videos.map((v) => v.id));
     const added = [];
     const touched = [];
@@ -2388,11 +2471,14 @@ const StudyPanel = (() => {
     for (const raw of list) {
       const normalized = normalizePlaylistEntry(raw, usedIds);
       if (!normalized) continue;
+      if (validTargetFolder) normalized.folderId = validTargetFolder;
+      else if (normalized.folderId && !folderIds.has(normalized.folderId)) normalized.folderId = '';
       const key = videoMatchKey(normalized);
       const existing = key ? playlist.videos.find((v) => videoMatchKey(v) === key) : null;
       if (existing) {
         if (raw.title && !existing.title) existing.title = normalized.title;
         if (normalized.duration > 0 && !existing.duration) existing.duration = normalized.duration;
+        if (validTargetFolder && !existing.folderId) existing.folderId = validTargetFolder;
         touched.push(existing);
       } else {
         usedIds.add(normalized.id);
@@ -2400,6 +2486,11 @@ const StudyPanel = (() => {
         added.push(normalized);
         touched.push(normalized);
       }
+    }
+
+    if (validTargetFolder) {
+      const folder = playlist.folders.find((f) => f.id === validTargetFolder);
+      if (folder && folder.collapsed) folder.collapsed = false;
     }
 
     if (!touched.length) {
@@ -2586,18 +2677,229 @@ const StudyPanel = (() => {
     return { ok: true, id: rec.video.id };
   }
 
+  async function createVideoFolder(rawName) {
+    let name = typeof rawName === 'string' ? rawName.trim() : '';
+    if (rawName === undefined) {
+      const prompted = await window.Modal?.prompt?.('新建视频文件夹', '用于分组管理学习清单中的视频', '', { placeholder: '输入文件夹名称' });
+      if (prompted == null) return { ok: false, cancelled: true };
+      name = String(prompted).trim();
+    }
+    if (!name) return { ok: false, error: '文件夹名称不能为空' };
+    const folder = {
+      id: nextFolderId(playlist.folders),
+      name,
+      collapsed: false,
+      createdAt: new Date().toISOString(),
+    };
+    playlist.folders.push(folder);
+    await persistPlaylistCache();
+    if (state.subView !== 'videos') setSubView('videos');
+    else { syncUi(); renderSubList(); }
+    notify();
+    return { ok: true, folder: { ...folder } };
+  }
+
+  async function renameVideoFolder(folderId, nextName) {
+    const targetId = String(folderId || '').trim().toLowerCase();
+    const clean = String(nextName || '').trim();
+    editingFolderId = '';
+    const folder = playlist.folders.find((f) => f.id === targetId);
+    if (!folder) {
+      renderSubList();
+      return { ok: false, error: '未找到文件夹' };
+    }
+    if (!clean) {
+      renderSubList();
+      return { ok: false, error: '名称不能为空' };
+    }
+    folder.name = clean;
+    await persistPlaylistCache();
+    syncUi();
+    renderSubList();
+    notify();
+    return { ok: true, folder: { ...folder } };
+  }
+
+  async function deleteVideoFolder(folderId, { skipConfirm = false } = {}) {
+    const targetId = String(folderId || '').trim().toLowerCase();
+    const idx = playlist.folders.findIndex((f) => f.id === targetId);
+    if (idx < 0) return { ok: false, error: '未找到文件夹' };
+    const folder = playlist.folders[idx];
+    const memberCount = playlist.videos.filter((v) => v.folderId === targetId).length;
+    if (!skipConfirm && typeof window.Modal?.confirm === 'function') {
+      const msg = memberCount > 0
+        ? `删除文件夹「${folder.name}」？其中的 ${memberCount} 个视频会移回根目录，不会被删除。`
+        : `删除空文件夹「${folder.name}」？`;
+      const ok = await window.Modal.confirm('删除视频文件夹', msg, '删除');
+      if (!ok) return { ok: false, cancelled: true };
+    }
+    playlist.folders.splice(idx, 1);
+    for (const v of playlist.videos) {
+      if (v.folderId === targetId) v.folderId = '';
+    }
+    await persistPlaylistCache();
+    syncUi();
+    renderSubList();
+    notify();
+    return { ok: true, removedId: targetId, movedToRoot: memberCount };
+  }
+
+  async function moveVideoToFolder(videoId, folderId = '') {
+    const vId = String(videoId || '').trim().toLowerCase();
+    const fId = String(folderId || '').trim().toLowerCase();
+    const video = playlist.videos.find((v) => v.id === vId);
+    if (!video) return { ok: false, error: '未找到视频' };
+    const targetFolder = fId ? playlist.folders.find((f) => f.id === fId) : null;
+    if (fId && !targetFolder) return { ok: false, error: '未找到目标文件夹' };
+    const nextFolderId = targetFolder ? targetFolder.id : '';
+    if (video.folderId === nextFolderId) return { ok: true, video: { ...video } };
+    video.folderId = nextFolderId;
+    if (targetFolder && targetFolder.collapsed) targetFolder.collapsed = false;
+    await persistPlaylistCache();
+    syncUi();
+    renderSubList();
+    notify();
+    return { ok: true, video: { ...video }, folderId: nextFolderId };
+  }
+
+  async function toggleVideoFolder(folderId, forceCollapsed) {
+    const targetId = String(folderId || '').trim().toLowerCase();
+    const folder = playlist.folders.find((f) => f.id === targetId);
+    if (!folder) return { ok: false };
+    folder.collapsed = typeof forceCollapsed === 'boolean' ? forceCollapsed : !folder.collapsed;
+    await persistPlaylistCache();
+    renderSubList();
+    notify();
+    return { ok: true, collapsed: folder.collapsed };
+  }
+
+  function closeAddVideoModal() {
+    if (addModalBox && addModalBox.isConnected) {
+      if (Array.isArray(window.Modal?.stack) && window.Modal.stack.at(-1) === addModalBox) {
+        window.Modal.hide();
+      } else {
+        addModalBox.remove();
+        addModalBox.onModalHide?.();
+      }
+      return { ok: true, addBarOpen: false };
+    }
+    addBarOpen = false;
+    addModalBox = null;
+    addInputEl = null;
+    addFolderSelectEl = null;
+    addGoBtn = null;
+    addLocalBtn = null;
+    addBiliSyncBtn = null;
+    syncUi();
+    return { ok: true, addBarOpen: false };
+  }
+
+  function openAddVideoModal({ folderId = '' } = {}) {
+    if (typeof document === 'undefined' || !window.Modal?.show) return { ok: false, error: '弹窗不可用' };
+    if (addModalBox && addModalBox.isConnected) {
+      if (addFolderSelectEl) addFolderSelectEl.value = folderId && playlist.folders.some((f) => f.id === folderId) ? folderId : '';
+      try { addInputEl?.focus?.(); addInputEl?.select?.(); } catch {}
+      return { ok: true, addBarOpen: true };
+    }
+    const targetFolder = folderId && playlist.folders.some((f) => f.id === folderId) ? folderId : '';
+    const box = document.createElement('div');
+    box.id = 'study-add-modal';
+    box.className = 'm-box study-add-modal';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', '添加视频');
+    box.innerHTML = `
+      <div class="study-add-modal-head">
+        <h3>添加视频</h3>
+        <button type="button" class="study-ic-btn" id="study-add-close" title="关闭 (Esc)" aria-label="关闭">${SVG.clear}</button>
+      </div>
+      <div class="study-add-modal-body">
+        <div class="study-add-input-row">
+          <input type="text" class="study-url-input" id="study-add-input" spellcheck="false" autocomplete="off" placeholder="粘贴 B 站链接 / BV 号，或输关键词找视频…" aria-label="添加视频链接、关键词或本地路径">
+          <button type="button" class="study-mini-btn accent" id="study-add-go" title="添加或搜索 (Enter)">添加</button>
+        </div>
+        <div class="study-add-folder-row">
+          <label for="study-add-folder">保存到文件夹</label>
+          <select id="study-add-folder" class="study-select" aria-label="保存到文件夹"></select>
+        </div>
+        <div class="study-add-acts">
+          <button type="button" class="study-mini-btn" id="study-add-local">${SVG.folder}<span>本地视频</span></button>
+          <button type="button" class="study-mini-btn" id="study-add-browse" title="打开浏览器去 B 站搜索并挑选视频">${SVG.search}<span>去 B 站找</span></button>
+          <button type="button" class="study-mini-btn" id="study-add-bili-sync">${SVG.sync}<span>同步 B 站</span></button>
+        </div>
+      </div>
+    `;
+    const folderSelInit = box.querySelector('#study-add-folder');
+    if (folderSelInit) {
+      const rootOpt = document.createElement('option');
+      rootOpt.value = '';
+      rootOpt.textContent = '根目录';
+      folderSelInit.appendChild(rootOpt);
+      for (const f of playlist.folders) {
+        const opt = document.createElement('option');
+        opt.value = f.id;
+        opt.textContent = f.name;
+        if (f.id === targetFolder) opt.selected = true;
+        folderSelInit.appendChild(opt);
+      }
+    }
+    addModalBox = box;
+    addBarOpen = true;
+    box.onModalHide = () => {
+      if (addModalBox === box) {
+        addModalBox = null;
+        addInputEl = null;
+        addFolderSelectEl = null;
+        addGoBtn = null;
+        addLocalBtn = null;
+        addBiliSyncBtn = null;
+      }
+      addBarOpen = false;
+      syncUi();
+      scheduleDockSync();
+    };
+    window.Modal.show(box);
+    addInputEl = box.querySelector('#study-add-input');
+    addFolderSelectEl = box.querySelector('#study-add-folder');
+    addGoBtn = box.querySelector('#study-add-go');
+    addLocalBtn = box.querySelector('#study-add-local');
+    addBiliSyncBtn = box.querySelector('#study-add-bili-sync');
+    const closeBtn = box.querySelector('#study-add-close');
+    const browseBtn = box.querySelector('#study-add-browse');
+    const selectedFolderId = () => String(addFolderSelectEl?.value || '').trim().toLowerCase();
+
+    if (closeBtn) closeBtn.onclick = () => { closeAddVideoModal(); };
+    const submitAddInput = () => {
+      const val = addInputEl?.value || '';
+      const fId = selectedFolderId();
+      void openVideoInput(val, { folderId: fId });
+    };
+    if (addGoBtn) addGoBtn.onclick = submitAddInput;
+    if (addInputEl) {
+      addInputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          submitAddInput();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeAddVideoModal();
+        }
+      });
+    }
+    if (addLocalBtn) addLocalBtn.onclick = () => { const fId = selectedFolderId(); closeAddVideoModal(); void importLocalVideo(undefined, { folderId: fId }); };
+    if (browseBtn) browseBtn.onclick = () => { const kw = addInputEl?.value || ''; closeAddVideoModal(); void browseBilibiliToPick(kw); };
+    if (addBiliSyncBtn) addBiliSyncBtn.onclick = () => { const fId = selectedFolderId(); closeAddVideoModal(); void syncFromBilibili({ folderId: fId }); };
+    syncUi();
+    scheduleDockSync();
+    try { addInputEl?.focus?.(); addInputEl?.select?.(); } catch {}
+    return { ok: true, addBarOpen: true };
+  }
+
   function toggleAddBar(force) {
     const next = typeof force === 'boolean' ? force : !addBarOpen;
-    addBarOpen = next;
-    if (addBarOpen && state.subView !== 'videos') {
-      setSubView('videos');
-    } else {
-      syncUi();
-    }
-    if (addBarOpen) {
-      try { addInputEl?.focus?.(); addInputEl?.select?.(); } catch {}
-    }
-    return { ok: true, addBarOpen };
+    if (next) return openAddVideoModal();
+    return closeAddVideoModal();
   }
 
   /* ---------- 小窗停靠（Mini-Dock）、中栏分屏与独立置顶副屏 ---------- */
@@ -2674,6 +2976,7 @@ const StudyPanel = (() => {
 
   function isFocusInVideoArea(target = typeof document !== 'undefined' ? document.activeElement : null) {
     if (!target || typeof target !== 'object') return false;
+    if (isTextEditingTarget(target)) return false;
     if (centerStageEl && centerStageEl.contains(target)) return true;
     if (playerBarEl && playerBarEl.contains(target)) return true;
     if (videoEl && (target === videoEl || videoEl.contains?.(target))) return true;
@@ -2689,12 +2992,35 @@ const StudyPanel = (() => {
       if (playerBarEl.parentElement !== centerStageEl) {
         centerStageEl.appendChild(playerBarEl);
       }
+      if (actionStripEl && actionStripEl.parentElement !== centerStageEl) {
+        centerStageEl.appendChild(actionStripEl);
+      }
+      if (quickNoteRowEl && quickNoteRowEl.parentElement !== centerStageEl) {
+        centerStageEl.appendChild(quickNoteRowEl);
+      }
       centerStageEl.classList.add('has-player-bar');
-    } else if (mediaCardEl) {
-      if (playerBarEl.parentElement !== mediaCardEl) {
+      if (studyStageEl) {
+        studyStageEl.classList.add('is-center-docked');
+        studyStageEl.classList.remove('is-popout-docked');
+      }
+    } else {
+      if (mediaCardEl && playerBarEl.parentElement !== mediaCardEl) {
         mediaCardEl.appendChild(playerBarEl);
       }
+      if (studyStageEl) {
+        if (actionStripEl && actionStripEl.parentElement !== studyStageEl) {
+          studyStageEl.appendChild(actionStripEl);
+        }
+        if (quickNoteRowEl && quickNoteRowEl.parentElement !== studyStageEl) {
+          studyStageEl.appendChild(quickNoteRowEl);
+        }
+        studyStageEl.classList.remove('is-center-docked');
+        studyStageEl.classList.toggle('is-popout-docked', !!popoutMode);
+      }
       if (centerStageEl) centerStageEl.classList.remove('has-player-bar');
+    }
+    if (popoutBarEl) {
+      popoutBarEl.classList.toggle('hidden', !popoutMode);
     }
   }
 
@@ -3458,10 +3784,8 @@ const StudyPanel = (() => {
       playlistAddBtn.classList.toggle('active', addBarOpen && state.subView === 'videos');
       playlistAddBtn.setAttribute('aria-expanded', String(addBarOpen && state.subView === 'videos'));
     }
-    if (playlistAddBarEl) {
-      const open = state.subView === 'videos' && addBarOpen;
-      playlistAddBarEl.classList.toggle('is-open', open);
-      playlistAddBarEl.setAttribute('aria-hidden', String(!open));
+    if (playlistNewFolderBtn) {
+      playlistNewFolderBtn.classList.toggle('hidden', state.subView !== 'videos');
     }
     if (outlineRefreshBtn) outlineRefreshBtn.classList.toggle('hidden', state.subView !== 'outline');
     if (fileBarEl) {
@@ -3624,8 +3948,8 @@ const StudyPanel = (() => {
     return rel ? `位置：${rel}/` : '位置：根目录';
   }
 
-  function studyFileIcon(item) {
-    if (item.type === 'dir') return SVG.folder;
+  function studyFileIcon(item, expanded = false) {
+    if (item.type === 'dir') return expanded ? SVG.folderOpen : SVG.folder;
     if (typeof window.App?.ftIcon === 'function') return window.App.ftIcon(item.name || '');
     const lower = String(item.name || '').toLowerCase();
     if (/\.(md|markdown|txt)$/i.test(lower)) return SVG.note;
@@ -4200,7 +4524,7 @@ const StudyPanel = (() => {
         row.setAttribute('role', 'treeitem');
         if (isDir) row.setAttribute('aria-expanded', String(isExpanded));
         row.tabIndex = 0;
-        row.style.paddingLeft = `${8 + depth * 14}px`;
+        row.style.paddingLeft = `${8 + depth * 16}px`;
         row.title = toRelPath(item.path) || item.path;
         row.draggable = true;
         row.ondragstart = (e) => {
@@ -4235,13 +4559,9 @@ const StudyPanel = (() => {
           };
         }
 
-        const caret = document.createElement('span');
-        caret.className = 'study-file-caret' + (isDir ? '' : ' is-leaf');
-        if (isDir) caret.innerHTML = SVG.chevronRight;
-
         const icon = document.createElement('span');
         icon.className = 'study-file-ic';
-        icon.innerHTML = studyFileIcon(item);
+        icon.innerHTML = studyFileIcon(item, isExpanded);
 
         const name = document.createElement('span');
         name.className = 'study-file-name';
@@ -4285,9 +4605,9 @@ const StudyPanel = (() => {
             void createStudyDir(item.path);
           };
 
-          row.append(caret, icon, name, addFileBtn, addDirBtn, more);
+          row.append(icon, name, addFileBtn, addDirBtn, more);
         } else {
-          row.append(caret, icon, name, more);
+          row.append(icon, name, more);
         }
         row.onclick = () => {
           fileTreeSelectedPath = item.path;
@@ -4419,8 +4739,44 @@ const StudyPanel = (() => {
     return hits;
   }
 
+  function openStudyCtxAtPos(posOrAnchor, items) {
+    if (posOrAnchor && typeof posOrAnchor.getBoundingClientRect === 'function') {
+      showCtxMenuAt(posOrAnchor, items);
+      return;
+    }
+    const menu = window.App?.resetCtxMenu?.('') || document.getElementById('ctx-menu');
+    if (!menu) return;
+    menu.innerHTML = '';
+    for (const it of items) {
+      if (it.sep) {
+        const sepEl = document.createElement('div');
+        sepEl.className = 'ctx-sep';
+        menu.appendChild(sepEl);
+        continue;
+      }
+      const btn = document.createElement('div');
+      btn.className = 'ctx-item with-icon' + (it.danger ? ' danger' : '');
+      btn.setAttribute('role', 'menuitem');
+      btn.innerHTML = studyCtxIcon(it.icon) + '<span class="ctx-label"></span>';
+      btn.querySelector('.ctx-label').textContent = it.label;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        menu.classList.add('hidden');
+        void it.act?.();
+      };
+      menu.appendChild(btn);
+    }
+    menu.classList.remove('hidden');
+    const x = Number(posOrAnchor?.clientX) || 20;
+    const y = Number(posOrAnchor?.clientY) || 20;
+    const w = menu.offsetWidth || 184;
+    const h = menu.offsetHeight || 160;
+    menu.style.left = Math.max(8, Math.min(x, window.innerWidth - w - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(y, window.innerHeight - h - 8)) + 'px';
+  }
+
   function renderPlaylistList() {
-    if (!playlist.videos.length) {
+    if (!playlist.videos.length && !playlist.folders.length) {
       const empty = document.createElement('div');
       empty.className = 'study-sub-empty';
       const iconWrap = document.createElement('span');
@@ -4433,7 +4789,7 @@ const StudyPanel = (() => {
 
       const desc = document.createElement('div');
       desc.className = 'study-sub-empty-desc';
-      desc.textContent = '在上方视频框或右上角 + 号添加课程即可开始';
+      desc.textContent = '点击右上角 + 添加视频，或点文件夹图标新建分组';
 
       empty.append(title, desc);
       subListEl.appendChild(empty);
@@ -4441,17 +4797,65 @@ const StudyPanel = (() => {
     }
 
     const curId = activeVideoId();
-    for (const v of playlist.videos) {
+    const folderIds = new Set(playlist.folders.map((f) => f.id));
+
+    const openVideoMenu = (v, anchorOrEvent) => {
+      const items = [
+        { icon: 'rename', label: '重命名', act: () => { editingVideoId = v.id; renderSubList(); } },
+      ];
+      if (playlist.folders.length) {
+        items.push({ sep: true });
+        if (v.folderId) {
+          items.push({ icon: 'folder', label: '移出到根目录', act: () => { void moveVideoToFolder(v.id, ''); } });
+        }
+        for (const f of playlist.folders) {
+          if (v.folderId === f.id) continue;
+          items.push({ icon: 'folder', label: `移至「${f.name}」`, act: () => { void moveVideoToFolder(v.id, f.id); } });
+        }
+      }
+      items.push({ sep: true });
+      items.push({ icon: 'trash', label: '从清单移除', danger: true, act: () => { void removeVideo(v.id); } });
+      openStudyCtxAtPos(anchorOrEvent, items);
+    };
+
+    const openFolderMenu = (f, anchorOrEvent) => {
+      const items = [
+        { icon: 'file', label: '添加视频到此文件夹', act: () => { openAddVideoModal({ folderId: f.id }); } },
+        { icon: 'rename', label: '重命名文件夹', act: () => { editingFolderId = f.id; renderSubList(); } },
+        { sep: true },
+        { icon: 'trash', label: '删除文件夹（保留视频）', danger: true, act: () => { void deleteVideoFolder(f.id); } },
+      ];
+      openStudyCtxAtPos(anchorOrEvent, items);
+    };
+
+    const createVideoRow = (v, nested = false) => {
       const isAct = v.id === curId;
       const row = document.createElement('div');
-      row.className = 'study-pl-item' + (isAct ? ' active' : '');
+      row.className = 'study-pl-item' + (isAct ? ' active' : '') + (nested ? ' is-nested' : '');
       row.dataset.videoId = v.id;
       row.setAttribute('role', 'button');
       row.tabIndex = 0;
+      row.draggable = editingVideoId !== v.id;
 
-      const num = document.createElement('span');
-      num.className = 'study-pl-num';
-      num.textContent = v.id.toUpperCase();
+      row.ondragstart = (e) => {
+        e.dataTransfer?.setData?.('application/x-myide-study-video-id', v.id);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+      };
+
+      const curSec = isAct ? Math.round(state.currentTime || 0) : Math.round(v.lastTime || 0);
+      const durSec = isAct && state.duration > 0 ? Math.round(state.duration) : Math.round(v.duration || 0);
+      const cueCnt = isAct ? state.cues.length : (v.cueCount || 0);
+      const outCnt = isAct ? state.outline.length : (v.outlineCount || 0);
+
+      const tooltipParts = [v.title || v.url || v.path || '未命名视频', v.mode === 'bilibili' ? 'B站' : '本地'];
+      if (durSec > 0) tooltipParts.push(`${formatTime(curSec)} / ${formatTime(durSec)}`);
+      if (cueCnt > 0) tooltipParts.push(`${cueCnt} 字幕`);
+      if (outCnt > 0) tooltipParts.push(`${outCnt} 章`);
+      row.title = tooltipParts.join(' · ');
+
+      const ic = document.createElement('span');
+      ic.className = 'study-pl-ic';
+      ic.innerHTML = isAct ? SVG.play : SVG.video;
 
       const main = document.createElement('div');
       main.className = 'study-pl-main';
@@ -4489,37 +4893,23 @@ const StudyPanel = (() => {
         main.appendChild(input);
         setTimeout(() => { try { input.focus(); input.select(); } catch {} }, 0);
       } else {
-        const title = document.createElement('div');
+        const title = document.createElement('span');
         title.className = 'study-pl-title';
         title.textContent = v.title || v.url || v.path || '未命名视频';
-        title.title = v.title || v.url || v.path || '';
         main.appendChild(title);
       }
 
-      const curSec = isAct ? Math.round(state.currentTime || 0) : Math.round(v.lastTime || 0);
-      const durSec = isAct && state.duration > 0 ? Math.round(state.duration) : Math.round(v.duration || 0);
-      const cueCnt = isAct ? state.cues.length : (v.cueCount || 0);
-      const outCnt = isAct ? state.outline.length : (v.outlineCount || 0);
+      const right = document.createElement('div');
+      right.className = 'study-pl-right';
 
-      const parts = [v.mode === 'bilibili' ? 'B站' : '本地'];
-      if (durSec > 0) parts.push(`${formatTime(curSec)} / ${formatTime(durSec)}`);
-      else if (curSec > 0) parts.push(formatTime(curSec));
-      if (cueCnt > 0) parts.push(`${cueCnt} 字幕`);
-      if (outCnt > 0) parts.push(`${outCnt} 章`);
-
-      const meta = document.createElement('div');
-      meta.className = 'study-pl-meta';
-      meta.textContent = parts.join(' · ');
-      main.appendChild(meta);
-
-      if (durSec > 0 && curSec > 0) {
-        const pct = Math.max(2, Math.min(100, Math.round((curSec / durSec) * 100)));
-        const bar = document.createElement('div');
-        bar.className = 'study-pl-progress';
-        const fill = document.createElement('span');
-        fill.style.width = `${pct}%`;
-        bar.appendChild(fill);
-        main.appendChild(bar);
+      const timeLabel = durSec > 0
+        ? (curSec > 0 && curSec < durSec ? `${formatTime(curSec)} / ${formatTime(durSec)}` : formatTime(durSec))
+        : (curSec > 0 ? formatTime(curSec) : '');
+      if (timeLabel) {
+        const timeEl = document.createElement('span');
+        timeEl.className = 'study-pl-time';
+        timeEl.textContent = timeLabel;
+        right.appendChild(timeEl);
       }
 
       const acts = document.createElement('div');
@@ -4527,28 +4917,61 @@ const StudyPanel = (() => {
       const renBtn = document.createElement('button');
       renBtn.type = 'button';
       renBtn.className = 'study-pl-act';
-      renBtn.title = `重命名 ${v.id.toUpperCase()}`;
-      renBtn.setAttribute('aria-label', `重命名 ${v.id.toUpperCase()}`);
+      renBtn.title = '重命名';
+      renBtn.setAttribute('aria-label', `重命名 ${v.title || v.id.toUpperCase()}`);
       renBtn.innerHTML = SVG.edit;
       renBtn.onclick = (e) => {
         e.stopPropagation();
         editingVideoId = v.id;
         renderSubList();
       };
+      acts.appendChild(renBtn);
+
+      if (playlist.folders.length) {
+        const moveBtn = document.createElement('button');
+        moveBtn.type = 'button';
+        moveBtn.className = 'study-pl-act';
+        moveBtn.title = '移至文件夹';
+        moveBtn.setAttribute('aria-label', '移至文件夹');
+        moveBtn.innerHTML = SVG.folder;
+        moveBtn.onclick = (e) => {
+          e.stopPropagation();
+          const items = [];
+          if (v.folderId) items.push({ icon: 'folder', label: '移出到根目录', act: () => { void moveVideoToFolder(v.id, ''); } });
+          for (const f of playlist.folders) {
+            if (v.folderId === f.id) continue;
+            items.push({ icon: 'folder', label: f.name, act: () => { void moveVideoToFolder(v.id, f.id); } });
+          }
+          if (items.length) showCtxMenuAt(e.currentTarget, items);
+        };
+        acts.appendChild(moveBtn);
+      }
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'study-pl-act is-del';
-      delBtn.title = `从清单移除 ${v.id.toUpperCase()}`;
-      delBtn.setAttribute('aria-label', `移除 ${v.id.toUpperCase()}`);
+      delBtn.title = '从清单移除';
+      delBtn.setAttribute('aria-label', `移除 ${v.title || v.id.toUpperCase()}`);
       delBtn.innerHTML = SVG.clear;
       delBtn.onclick = (e) => {
         e.stopPropagation();
         void removeVideo(v.id);
       };
-      acts.append(renBtn, delBtn);
+      acts.appendChild(delBtn);
+      right.appendChild(acts);
 
-      row.append(num, main, acts);
+      row.append(ic, main, right);
+
+      if (durSec > 0 && curSec > 0 && curSec < durSec) {
+        const pct = Math.max(2, Math.min(100, Math.round((curSec / durSec) * 100)));
+        const bar = document.createElement('div');
+        bar.className = 'study-pl-progress';
+        const fill = document.createElement('span');
+        fill.style.width = `${pct}%`;
+        bar.appendChild(fill);
+        row.appendChild(bar);
+      }
+
       row.onclick = () => {
         if (editingVideoId === v.id) return;
         if (activeVideoId() !== v.id) {
@@ -4562,8 +4985,185 @@ const StudyPanel = (() => {
           if (activeVideoId() !== v.id) void switchVideo(v.id);
         }
       };
-      subListEl.appendChild(row);
+      row.oncontextmenu = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openVideoMenu(v, e);
+      };
+      return row;
+    };
+
+    const wrap = document.createElement('div');
+    wrap.className = 'study-pl-tree';
+    wrap.ondragover = (e) => {
+      if (e.target.closest?.('.study-pl-folder')) return;
+      if (e.dataTransfer?.types?.includes('application/x-myide-study-video-id')) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        wrap.classList.add('is-root-drop');
+      }
+    };
+    wrap.ondragleave = (e) => {
+      if (e.target === wrap) wrap.classList.remove('is-root-drop');
+    };
+    wrap.ondrop = (e) => {
+      wrap.classList.remove('is-root-drop');
+      if (e.target.closest?.('.study-pl-folder')) return;
+      const vid = e.dataTransfer?.getData?.('application/x-myide-study-video-id') || '';
+      if (vid) {
+        e.preventDefault();
+        void moveVideoToFolder(vid, '');
+      }
+    };
+
+    for (const f of playlist.folders) {
+      const members = playlist.videos.filter((v) => v.folderId === f.id);
+      const isExpanded = !f.collapsed;
+      const folderRow = document.createElement('div');
+      folderRow.className = 'study-pl-folder' + (isExpanded ? ' is-expanded' : '');
+      folderRow.dataset.folderId = f.id;
+      folderRow.setAttribute('role', 'button');
+      folderRow.setAttribute('aria-expanded', String(isExpanded));
+      folderRow.tabIndex = 0;
+
+      folderRow.ondragover = (e) => {
+        if (e.dataTransfer?.types?.includes('application/x-myide-study-video-id')) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          folderRow.classList.add('drop-target');
+        }
+      };
+      folderRow.ondragleave = () => { folderRow.classList.remove('drop-target'); };
+      folderRow.ondrop = (e) => {
+        folderRow.classList.remove('drop-target');
+        const vid = e.dataTransfer?.getData?.('application/x-myide-study-video-id') || '';
+        if (vid) {
+          e.preventDefault();
+          e.stopPropagation();
+          void moveVideoToFolder(vid, f.id);
+        }
+      };
+
+      const ic = document.createElement('span');
+      ic.className = 'study-pl-folder-ic';
+      ic.innerHTML = isExpanded ? SVG.folderOpen : SVG.folder;
+
+      const nameWrap = document.createElement('div');
+      nameWrap.className = 'study-pl-main';
+      if (editingFolderId === f.id) {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'study-pl-rename-input';
+        input.value = f.name || '';
+        input.setAttribute('aria-label', '重命名文件夹');
+        let settled = false;
+        const commit = () => {
+          if (settled) return;
+          settled = true;
+          void renameVideoFolder(f.id, input.value);
+        };
+        const cancel = () => {
+          if (settled) return;
+          settled = true;
+          editingFolderId = '';
+          renderSubList();
+        };
+        input.onclick = (e) => e.stopPropagation();
+        input.onkeydown = (e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            commit();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancel();
+          }
+        };
+        input.onblur = commit;
+        nameWrap.appendChild(input);
+        setTimeout(() => { try { input.focus(); input.select(); } catch {} }, 0);
+      } else {
+        const nameEl = document.createElement('span');
+        nameEl.className = 'study-pl-folder-name';
+        nameEl.textContent = f.name;
+        nameWrap.appendChild(nameEl);
+      }
+
+      const right = document.createElement('div');
+      right.className = 'study-pl-right';
+      const cntEl = document.createElement('span');
+      cntEl.className = 'study-pl-folder-cnt';
+      cntEl.textContent = String(members.length);
+      right.appendChild(cntEl);
+
+      const acts = document.createElement('div');
+      acts.className = 'study-pl-acts';
+      const addInBtn = document.createElement('button');
+      addInBtn.type = 'button';
+      addInBtn.className = 'study-pl-act';
+      addInBtn.title = `添加视频到「${f.name}」`;
+      addInBtn.setAttribute('aria-label', `添加视频到 ${f.name}`);
+      addInBtn.innerHTML = SVG.plus;
+      addInBtn.onclick = (e) => { e.stopPropagation(); openAddVideoModal({ folderId: f.id }); };
+
+      const renFBtn = document.createElement('button');
+      renFBtn.type = 'button';
+      renFBtn.className = 'study-pl-act';
+      renFBtn.title = '重命名文件夹';
+      renFBtn.setAttribute('aria-label', `重命名文件夹 ${f.name}`);
+      renFBtn.innerHTML = SVG.edit;
+      renFBtn.onclick = (e) => { e.stopPropagation(); editingFolderId = f.id; renderSubList(); };
+
+      const delFBtn = document.createElement('button');
+      delFBtn.type = 'button';
+      delFBtn.className = 'study-pl-act is-del';
+      delFBtn.title = '删除文件夹（保留视频）';
+      delFBtn.setAttribute('aria-label', `删除文件夹 ${f.name}`);
+      delFBtn.innerHTML = SVG.clear;
+      delFBtn.onclick = (e) => { e.stopPropagation(); void deleteVideoFolder(f.id); };
+
+      acts.append(addInBtn, renFBtn, delFBtn);
+      right.appendChild(acts);
+
+      folderRow.append(ic, nameWrap, right);
+      folderRow.onclick = () => {
+        if (editingFolderId === f.id) return;
+        void toggleVideoFolder(f.id);
+      };
+      folderRow.onkeydown = (e) => {
+        if (editingFolderId === f.id) return;
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          void toggleVideoFolder(f.id);
+        }
+      };
+      folderRow.oncontextmenu = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openFolderMenu(f, e);
+      };
+      wrap.appendChild(folderRow);
+
+      if (isExpanded) {
+        if (members.length) {
+          for (const mv of members) {
+            wrap.appendChild(createVideoRow(mv, true));
+          }
+        } else {
+          const emptyHint = document.createElement('div');
+          emptyHint.className = 'study-pl-folder-empty';
+          emptyHint.textContent = '拖入视频或点右侧 + 添加';
+          wrap.appendChild(emptyHint);
+        }
+      }
     }
+
+    const rootVideos = playlist.videos.filter((v) => !v.folderId || !folderIds.has(v.folderId));
+    for (const v of rootVideos) {
+      wrap.appendChild(createVideoRow(v, false));
+    }
+    subListEl.appendChild(wrap);
   }
 
   function renderSubtitleEmptyState(kw) {
@@ -5534,7 +6134,7 @@ const StudyPanel = (() => {
   }
 
   /* ---------- 视频 / 字幕 / 链接导入 ---------- */
-  async function importLocalVideo(filePathOrPaths) {
+  async function importLocalVideo(filePathOrPaths, { folderId = '' } = {}) {
     let paths = [];
     if (Array.isArray(filePathOrPaths)) {
       paths = filePathOrPaths.map((p) => String(p || '').trim()).filter(Boolean);
@@ -5558,7 +6158,7 @@ const StudyPanel = (() => {
       title: fileStem(p) || '本地视频',
     }));
 
-    const res = await addVideosToPlaylist(items, { activateMode: 'auto' });
+    const res = await addVideosToPlaylist(items, { activateMode: 'auto', folderId });
     if (!res.ok) return res;
     if (sorted.length === 1) {
       return {
@@ -5617,7 +6217,7 @@ const StudyPanel = (() => {
     return { ok: true, count: cues.length };
   }
 
-  async function syncFromBilibili({ silent = false } = {}) {
+  async function syncFromBilibili({ silent = false, folderId = '' } = {}) {
     if (!window.myIDE?.study?.biliState) {
       if (!silent) MI.toast('B 站同步接口未就绪', 'err');
       return { ok: false, error: 'B 站同步接口未就绪' };
@@ -5663,7 +6263,7 @@ const StudyPanel = (() => {
           title: cleanTitle || newKey || res.url,
           duration: res.duration || 0,
           lastTime: res.currentTime || 0,
-        }], { activateMode: 'first' });
+        }], { activateMode: 'first', folderId });
       }
     }
 
@@ -6066,7 +6666,7 @@ const StudyPanel = (() => {
     return { ok: true };
   }
 
-  async function openBilibiliUrl(rawUrl, { inBrowser = false } = {}) {
+  async function openBilibiliUrl(rawUrl, { inBrowser = false, folderId = '' } = {}) {
     const u = String(rawUrl || state.biliUrl || '').trim();
     if (!u) return { ok: false, error: '请输入 B 站视频地址' };
     const fullUrl = normalizeBiliInput(u);
@@ -6078,7 +6678,7 @@ const StudyPanel = (() => {
       mode: 'bilibili',
       url: fullUrl,
       title: biliVideoKey(fullUrl) || fullUrl,
-    }], { activateMode: 'first' });
+    }], { activateMode: 'first', folderId });
     if (inBrowser) {
       openBuiltinBrowser(fullUrl);
     }
@@ -6139,7 +6739,7 @@ const StudyPanel = (() => {
     return { kind: 'search', value: val };
   }
 
-  async function openVideoInput(rawInput) {
+  async function openVideoInput(rawInput, { folderId = '' } = {}) {
     const detected = detectVideoInputKind(rawInput);
     if (detected.kind === 'empty') {
       setStatus('请输入 B 站链接 / BV 号、关键词，或本地视频路径');
@@ -6147,21 +6747,21 @@ const StudyPanel = (() => {
     }
     if (emptyInputEl && emptyInputEl.value) emptyInputEl.value = '';
     if (addInputEl && addInputEl.value) addInputEl.value = '';
-    if (addBarOpen) toggleAddBar(false);
+    if (addBarOpen) closeAddVideoModal();
 
     if (detected.kind === 'search') {
       const res = await browseBilibiliToPick(detected.value);
       return { ...res, detectedKind: 'search', mode: state.mode };
     }
     if (detected.kind === 'bilibili') {
-      const res = await openBilibiliUrl(detected.value);
+      const res = await openBilibiliUrl(detected.value, { folderId });
       return { ...res, detectedKind: 'bilibili', mode: state.mode };
     }
     if (detected.kind === 'subtitle') {
       const res = await importSubtitleFile(resolvePathInProject(detected.value));
       return { ...res, detectedKind: 'subtitle', mode: state.mode };
     }
-    const res = await importLocalVideo(resolvePathInProject(detected.value));
+    const res = await importLocalVideo(resolvePathInProject(detected.value), { folderId });
     return { ...res, detectedKind: 'local', mode: state.mode };
   }
 
@@ -7067,7 +7667,11 @@ const StudyPanel = (() => {
         <div class="study-center-bar" id="study-center-bar">
           <span class="study-center-title" id="study-center-title">视频播放</span>
           <div class="study-center-acts">
-            <button type="button" class="study-ic-btn" id="study-center-popout-btn" title="独立置顶窗口" aria-label="独立窗口">${SVG.popout}</button>
+            <div class="study-place-seg" id="study-center-place-seg" role="radiogroup" aria-label="视频画面位置">
+              <button type="button" class="study-place-btn" id="study-center-mini-btn" data-place="mini" role="radio" aria-checked="false" title="缩回左侧小窗">小窗</button>
+              <button type="button" class="study-place-btn active" id="study-center-center-btn" data-place="center" role="radio" aria-checked="true" title="中栏分屏播放">中栏</button>
+              <button type="button" class="study-place-btn" id="study-center-popout-btn" data-place="popout" role="radio" aria-checked="false" title="独立置顶窗口">浮窗</button>
+            </div>
             <button type="button" class="study-ic-btn" id="study-center-exit-btn" title="缩回小窗 (Esc)" aria-label="缩回小窗">${SVG.shrink}</button>
           </div>
         </div>
@@ -7094,6 +7698,7 @@ const StudyPanel = (() => {
     }
 
     centerTitleEl = centerStageEl.querySelector('#study-center-title');
+    centerMiniBtn = centerStageEl.querySelector('#study-center-mini-btn');
     centerPopoutBtn = centerStageEl.querySelector('#study-center-popout-btn');
     centerExitBtn = centerStageEl.querySelector('#study-center-exit-btn');
     centerSlotEl = centerStageEl.querySelector('#study-center-slot');
@@ -7104,6 +7709,7 @@ const StudyPanel = (() => {
 
     if (centerStageEl.dataset.studyBound !== '1') {
       centerStageEl.dataset.studyBound = '1';
+      if (centerMiniBtn) centerMiniBtn.onclick = () => { void setCenterStageMode(false); };
       centerPopoutBtn.onclick = () => { void setPopoutMode(true); };
       centerExitBtn.onclick = () => { void setCenterStageMode(false); };
       centerSlotEl.addEventListener('dblclick', (e) => {
@@ -7111,13 +7717,13 @@ const StudyPanel = (() => {
       });
       centerStageEl.addEventListener('keydown', (e) => {
         if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (isTextEditingTarget(e.target)) return;
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
           void setCenterStageMode(false);
           return;
         }
-        if (isTextEditingTarget(e.target)) return;
         if (e.key === 'f' || e.key === 'F') {
           e.preventDefault();
           e.stopPropagation();
@@ -7322,6 +7928,13 @@ const StudyPanel = (() => {
         <div class="rs-lib-menu" id="study-dir-menu" data-study-dir-menu role="menu" aria-label="切换学习目录" hidden></div>
       </div>
       <div class="study-stage">
+        <div class="study-popout-bar hidden" id="study-popout-bar">
+          <span class="study-popout-label">${SVG.popout}<span>浮窗播放中</span></span>
+          <div class="study-place-seg" role="group" aria-label="切换视频位置">
+            <button type="button" class="study-place-btn" id="study-popout-to-mini" title="回到左侧小窗">小窗</button>
+            <button type="button" class="study-place-btn" id="study-popout-to-center" title="移至中栏分屏">中栏</button>
+          </div>
+        </div>
         <div class="study-media-card" id="study-media-card">
           <div class="study-video-empty" id="study-video-empty">
             <div class="study-empty-prompt">
@@ -7424,6 +8037,7 @@ const StudyPanel = (() => {
             <button type="button" class="study-sub-tab" data-sub-view="cues" role="tab" aria-selected="false">字幕<span class="study-sub-tab-cnt" id="study-sub-cues-count" data-zero="1">0</span></button>
           </div>
           <div class="study-sub-head-acts">
+            <button type="button" class="study-ic-btn" id="study-playlist-new-folder-btn" title="新建视频文件夹" aria-label="新建视频文件夹">${SVG.folderPlus}</button>
             <button type="button" class="study-ic-btn" id="study-playlist-add-btn" title="添加视频到专题清单" aria-label="添加视频" aria-expanded="false">${SVG.plus}</button>
             <button type="button" class="study-ic-btn hidden" id="study-outline-refresh" title="刷新大纲（重新读取缓存）" aria-label="刷新大纲">${SVG.sync}</button>
           </div>
@@ -7438,20 +8052,6 @@ const StudyPanel = (() => {
             <button type="button" class="study-ic-btn" id="study-file-sort" data-study-file-sort="1" title="切换排序（名称 / 修改时间）" aria-label="切换排序">${SVG.sort}</button>
             <button type="button" class="study-ic-btn" id="study-file-refresh" title="刷新目录" aria-label="刷新目录">${SVG.sync}</button>
             <button type="button" class="study-ic-btn" id="study-file-reveal" title="在资源管理器中打开目录" aria-label="在资源管理器中打开目录">${SVG.external}</button>
-          </div>
-        </div>
-
-        <div class="study-playlist-add-bar" id="study-playlist-add-bar" aria-hidden="true">
-          <div class="study-add-bar-inner">
-            <div class="study-add-input-row">
-              <input type="text" class="study-url-input" id="study-add-input" spellcheck="false" autocomplete="off" placeholder="粘贴 B 站链接 / BV 号，或输关键词找视频…" aria-label="添加视频链接、关键词或本地路径">
-              <button type="button" class="study-mini-btn" id="study-add-go" title="添加或搜索 (Enter)">添加</button>
-            </div>
-            <div class="study-add-acts">
-              <button type="button" class="study-mini-btn" id="study-add-local">${SVG.folder}<span>本地视频</span></button>
-              <button type="button" class="study-mini-btn" id="study-add-browse" title="主动打开浏览器去 B 站搜索并挑选视频">${SVG.search}<span>去 B 站找</span></button>
-              <button type="button" class="study-mini-btn" id="study-add-bili-sync">${SVG.sync}<span>同步 B 站</span></button>
-            </div>
           </div>
         </div>
 
@@ -7506,6 +8106,14 @@ const StudyPanel = (() => {
     ensureCenterStageDom();
     wireStudyDirCard();
 
+    studyStageEl = rootEl.querySelector('.study-stage');
+    popoutBarEl = rootEl.querySelector('#study-popout-bar');
+    actionStripEl = rootEl.querySelector('.study-action-strip');
+    quickNoteRowEl = rootEl.querySelector('#study-quick-note-row');
+    const popToMini = rootEl.querySelector('#study-popout-to-mini');
+    const popToCenter = rootEl.querySelector('#study-popout-to-center');
+    if (popToMini) popToMini.onclick = () => { void setPopoutMode(false, { reason: 'dock' }); };
+    if (popToCenter) popToCenter.onclick = () => { void setCenterStageMode(true); };
     videoEl = rootEl.querySelector('#study-video');
     mediaCardEl = rootEl.querySelector('#study-media-card');
     emptyVideoEl = rootEl.querySelector('#study-video-empty');
@@ -7566,11 +8174,12 @@ const StudyPanel = (() => {
     subOutlineCountEl = rootEl.querySelector('#study-sub-outline-count');
     subFilesCountEl = rootEl.querySelector('#study-sub-files-count');
     playlistAddBtn = rootEl.querySelector('#study-playlist-add-btn');
-    playlistAddBarEl = rootEl.querySelector('#study-playlist-add-bar');
-    addInputEl = rootEl.querySelector('#study-add-input');
-    addGoBtn = rootEl.querySelector('#study-add-go');
-    addLocalBtn = rootEl.querySelector('#study-add-local');
-    addBiliSyncBtn = rootEl.querySelector('#study-add-bili-sync');
+    playlistNewFolderBtn = rootEl.querySelector('#study-playlist-new-folder-btn');
+    playlistAddBarEl = null;
+    addInputEl = null;
+    addGoBtn = null;
+    addLocalBtn = null;
+    addBiliSyncBtn = null;
     subSearchRowEl = rootEl.querySelector('#study-sub-search-row');
     subSearchEl = rootEl.querySelector('#study-sub-search');
     subClearEl = rootEl.querySelector('#study-sub-clear');
@@ -7599,6 +8208,7 @@ const StudyPanel = (() => {
     biliLangSelectEl = rootEl.querySelector('#study-bili-lang');
     subListEl = rootEl.querySelector('#study-sub-list');
     followPillEl = rootEl.querySelector('#study-follow-back');
+    statusBarEl = rootEl.querySelector('.study-status-bar');
     statusEl = rootEl.querySelector('#study-status');
     undoBtnEl = rootEl.querySelector('#study-status-undo');
 
@@ -7607,8 +8217,6 @@ const StudyPanel = (() => {
     emptyBiliSyncBtn.onclick = () => { void syncFromBilibili(); };
     const emptyBrowseBtn = rootEl.querySelector('#study-empty-browse');
     if (emptyBrowseBtn) emptyBrowseBtn.onclick = () => { void browseBilibiliToPick(emptyInputEl?.value || ''); };
-    const addBrowseBtn = rootEl.querySelector('#study-add-browse');
-    if (addBrowseBtn) addBrowseBtn.onclick = () => { void browseBilibiliToPick(addInputEl?.value || ''); };
     emptyInputEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
@@ -7735,21 +8343,8 @@ const StudyPanel = (() => {
     rootEl.querySelectorAll('.study-sub-tab').forEach((btn) => {
       btn.onclick = () => setSubView(btn.dataset.subView);
     });
-    playlistAddBtn.onclick = () => { toggleAddBar(); };
-    const submitAddInput = () => { void openVideoInput(addInputEl?.value || ''); };
-    addGoBtn.onclick = submitAddInput;
-    addInputEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault();
-        submitAddInput();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleAddBar(false);
-      }
-    });
-    addLocalBtn.onclick = () => { toggleAddBar(false); void importLocalVideo(); };
-    addBiliSyncBtn.onclick = () => { toggleAddBar(false); void syncFromBilibili(); };
+    playlistAddBtn.onclick = () => { openAddVideoModal(); };
+    if (playlistNewFolderBtn) playlistNewFolderBtn.onclick = () => { void createVideoFolder(); };
 
     outlineRefreshBtn.onclick = () => { void refreshOutlineNow({ silent: false }); };
     fileNewNoteBtn.onclick = () => { void createStudyFile(); };
@@ -8245,10 +8840,18 @@ const StudyPanel = (() => {
       filter: docOutlineState.filter,
     }),
     toggleAddBar,
+    openAddVideoModal,
+    closeAddVideoModal,
+    createVideoFolder,
+    renameVideoFolder,
+    deleteVideoFolder,
+    moveVideoToFolder,
+    toggleVideoFolder,
     getPlaylist: () => ({
       scopeId: cacheScopeInfo.scopeId,
       scopeDir: cacheScopeInfo.scopeDir,
       activeId: activeVideoId(),
+      folders: playlist.folders.map((f) => ({ ...f })),
       videos: playlist.videos.map((v) => ({ ...v })),
     }),
     addVideosToPlaylist,

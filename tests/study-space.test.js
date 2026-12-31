@@ -427,6 +427,14 @@ function createSpaceFixture() {
     w.BrowserService = {
       async open(url, opts) { browseCalls.push({ url, opts }); return { ok: true, url }; },
     };
+    if (!w.Modal?.show) {
+      w.Modal = {
+        stack: [],
+        show(box) { this.stack.push(box); (d.getElementById('modal-mask') || d.body).appendChild(box); },
+        hide() { const box = this.stack.pop(); box?.remove?.(); box?.onModalHide?.(); },
+      };
+    }
+    d.getElementById('study-playlist-add-btn').click();
     d.getElementById('study-add-browse').click();
     await tick(10);
     assert.equal(browseCalls[0]?.url, 'https://www.bilibili.com');

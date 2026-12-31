@@ -124,6 +124,18 @@ function createFixture(options = {}) {
   w.MI = { toast: (...args) => toasts.push(args) };
   w.Modal = {
     stack: [],
+    show(box) {
+      this.stack.push(box);
+      const host = d.getElementById('modal-mask') || d.body;
+      host.classList?.remove?.('hidden');
+      host.appendChild(box);
+    },
+    hide() {
+      const box = this.stack.pop();
+      box?.remove?.();
+      box?.onModalHide?.();
+      if (!this.stack.length) d.getElementById('modal-mask')?.classList?.add?.('hidden');
+    },
     prompt: async (title, label, val, opts) => {
       promptCalls.push({ title, label, val, opts });
       if (promptQueue.length) return promptQueue.shift();
@@ -583,18 +595,18 @@ async function runTest(name, fn, options) {
     frameBtn.click();
     assert.equal(w.StudyPanel.getState().withFrame, false);
 
-    // 第 3 段：文件(0) | 视频(0) | 大纲(0) | 字幕(0) 四 Tab + 原位展开添加条
+    // 第 3 段：文件(0) | 视频(0) | 大纲(0) | 字幕(0) 四 Tab + 独立添加弹窗 + 底部撤销条默认隐藏
     const tabs = [...d.querySelectorAll('.study-sub-tab')].map((el) => el.dataset.subView);
     assert.deepEqual(tabs, ['files', 'videos', 'outline', 'cues']);
     assert(d.getElementById('study-file-new-note').textContent.includes('文件'), '文件栏新建按钮文案为「+ 文件」');
-    const addBar = d.getElementById('study-playlist-add-bar');
-    assert(!addBar.classList.contains('is-open'));
-    assert.equal(addBar.getAttribute('aria-hidden'), 'true');
+    assert.equal(d.getElementById('study-playlist-add-bar'), null, '已移除旧内联展开添加条');
+    assert(!d.querySelector('.study-status-bar').classList.contains('has-undo'), '默认态底部状态条隐藏不占位');
     d.getElementById('study-playlist-add-btn').click();
-    assert(addBar.classList.contains('is-open'), '点击 + 号在列表顶部原位展开添加条');
-    assert.equal(addBar.getAttribute('aria-hidden'), 'false');
-    d.getElementById('study-playlist-add-btn').click();
-    assert(!addBar.classList.contains('is-open'), '再次点击收起添加条');
+    const addModal = d.getElementById('study-add-modal');
+    assert(addModal, '点击 + 号打开独立添加视频弹窗 #study-add-modal');
+    assert(addModal.querySelector('#study-add-folder'), '添加弹窗支持选择目标视频文件夹');
+    w.StudyPanel.closeAddVideoModal();
+    assert.equal(d.getElementById('study-add-modal'), null, '关闭后移除添加弹窗');
 
     // 在空态框输入 BV 号回车直接加入清单并激活
     emptyInput.value = 'BV1Test123456';
@@ -1569,14 +1581,21 @@ async function runTest(name, fn, options) {
       await tick(15);
       assert(centerStage.contains(playerBar), '本地视频进入中栏后播控栏迁入 #study-center-stage');
       assert.equal(playerBar.previousElementSibling, centerSlot, '播控栏紧贴在 #study-center-slot 正下方');
+      assert(centerStage.contains(d.querySelector('.study-action-strip')), 'AI 伴学操作条随视频迁入 #study-center-stage');
+      assert(centerStage.contains(d.getElementById('study-quick-note-row')), '速记框随视频迁入 #study-center-stage');
+      assert(d.querySelector('.study-stage').classList.contains('is-center-docked'), '中栏播放时左侧 .study-stage 收起避免双处残留');
       assert.equal(d.getElementById('study-video').controls, false, '中栏统一使用下方 KiraKira 播控栏，避免双进度条');
 
       d.getElementById('study-local-popout-btn').click();
       await tick(20);
       assert(mediaCard.contains(playerBar), '切换浮窗后播控栏归位左侧 #study-media-card');
+      assert(d.querySelector('.study-stage').classList.contains('is-popout-docked'), '浮窗态标记 is-popout-docked');
+      assert(!d.getElementById('study-popout-bar').classList.contains('hidden'), '浮窗态展示精简回停条');
       d.getElementById('study-local-mini-btn').click();
       await tick(20);
       assert(mediaCard.contains(playerBar), '回到小窗后播控栏保持在 #study-media-card 下方');
+      assert(!d.querySelector('.study-stage').classList.contains('is-center-docked'));
+      assert(!d.querySelector('.study-stage').classList.contains('is-popout-docked'));
 
       // 2) B 站视频进入中栏 -> 播控栏紧跟中栏视频正下方；退出后归位
       w.StudyPanel.syncVisible(true);
@@ -1755,7 +1774,81 @@ async function runTest(name, fn, options) {
     assert.equal(w.StudyPanel.getPlaylist().videos[0].title, '项目A专属视频');
   });
 
-  console.log(`\n全部通过 (${passed}/18)`);
+  await runTest('19. 学习空间五项升级：文件树去重箭头、底部撤销条按需显隐、独立添加弹窗、精简视频行与视频文件夹 CRUD', async ({ w, d, files, cacheStore, getScopeInfo }) => {
+    // 1) 文件树只留文件夹图标（无 .study-file-caret 重复箭头）
+    const root = 'D:\\study_proj';
+    files.set((root + '\\dirA\\note.md').toLowerCase(), '# note');
+    const origReadDir = w.myIDE.fs.readDir;
+    w.myIDE.fs.readDir = async (dir) => {
+      if (dir.toLowerCase().includes('dira')) return [{ name: 'note.md', type: 'file', path: root + '\\dirA\\note.md' }];
+      return [{ name: 'dirA', type: 'dir', path: root + '\\dirA' }];
+    };
+    try {
+      await w.StudyPanel.refreshFileTree();
+      d.querySelector('.study-sub-tab[data-sub-view="files"]').click();
+      await tick(20);
+      assert.equal(d.querySelectorAll('.study-file-caret').length, 0, '文件树不再渲染重复折叠箭头');
+      assert.equal(d.querySelectorAll('.study-file-row.is-dir .study-file-ic svg').length, 1, '目录行仅保留文件夹图标');
+    } finally {
+      w.myIDE.fs.readDir = origReadDir;
+    }
+
+    // 2) 精简视频行 + 视频文件夹 CRUD + 独立添加弹窗指定文件夹 + 持久化 + 撤销条显隐
+    d.querySelector('.study-sub-tab[data-sub-view="videos"]').click();
+    await tick(10);
+    const fRes = await w.StudyPanel.createVideoFolder('AI 专题');
+    assert.equal(fRes.ok, true);
+    const folderId = fRes.folder.id;
+    assert.equal(d.querySelectorAll('.study-pl-folder').length, 1, '渲染新建的视频文件夹');
+    assert.equal(d.querySelector('.study-pl-folder').textContent.includes('AI 专题'), true);
+
+    d.getElementById('study-playlist-add-btn').click();
+    const modal = d.getElementById('study-add-modal');
+    assert(modal, '弹出独立添加视频弹窗');
+    const folderSel = modal.querySelector('#study-add-folder');
+    folderSel.value = folderId;
+    modal.querySelector('#study-add-input').value = 'BV1FolderVid01';
+    modal.querySelector('#study-add-go').click();
+    await tick(30);
+    assert.equal(d.getElementById('study-add-modal'), null, '提交后自动关闭添加弹窗');
+
+    const addedVid = w.StudyPanel.getPlaylist().videos[0];
+    assert.equal(addedVid.folderId, folderId, '新视频保存到选定文件夹');
+    assert.equal(d.querySelectorAll('.study-pl-num').length, 0, '精简视频行移除 V1/V2 编号徽标');
+    assert.equal(d.querySelector('.study-pl-meta'), null, '精简视频行移除冗长副文本行');
+    assert.equal(d.querySelector('.study-pl-item.is-nested') !== null, true, '文件夹内视频缩进展示');
+
+    // 折叠/展开文件夹 + 重命名 + 删除文件夹（保留视频）
+    await w.StudyPanel.toggleVideoFolder(folderId, true);
+    assert.equal(d.querySelectorAll('.study-pl-item').length, 0, '折叠文件夹隐藏内部视频');
+    await w.StudyPanel.toggleVideoFolder(folderId, false);
+    assert.equal(d.querySelectorAll('.study-pl-item').length, 1, '展开文件夹恢复显示内部视频');
+
+    await w.StudyPanel.renameVideoFolder(folderId, '大模型课程');
+    assert.equal(w.StudyPanel.getPlaylist().folders[0].name, '大模型课程');
+
+    const { scopeDir } = getScopeInfo(root);
+    const persisted = JSON.parse(cacheStore.get((scopeDir + '\\playlist.json').toLowerCase()));
+    assert.equal(persisted.folders[0].name, '大模型课程', '文件夹结构持久化到 playlist.json');
+    assert.equal(persisted.videos[0].folderId, folderId);
+
+    const delF = await w.StudyPanel.deleteVideoFolder(folderId, { skipConfirm: true });
+    assert.equal(delF.ok, true);
+    assert.equal(w.StudyPanel.getPlaylist().folders.length, 0);
+    assert.equal(w.StudyPanel.getPlaylist().videos[0].folderId, '', '删除文件夹仅移回根目录不删除视频');
+
+    // 3) 底部状态条仅在撤销窗口显现
+    const statusBar = d.querySelector('.study-status-bar');
+    assert.equal(statusBar.classList.contains('has-undo'), false, '普通状态下底部文字条隐藏');
+    await w.StudyPanel.removeVideo(addedVid.id);
+    await tick(10);
+    assert.equal(statusBar.classList.contains('has-undo'), true, '移除视频后底部撤销条显现');
+    await w.StudyPanel.undoRemoveVideo();
+    await tick(10);
+    assert.equal(statusBar.classList.contains('has-undo'), false, '撤销后底部撤销条立即隐藏');
+  });
+
+  console.log(`\n全部通过 (${passed}/19)`);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
