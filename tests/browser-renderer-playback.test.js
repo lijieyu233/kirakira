@@ -418,6 +418,12 @@ function extractFunctionSource(src, name) {
     assert.ok(miniCss.includes('z-index: 9000 !important;'), '#bilibili-player z-index 必须降至 9000');
     assert.ok(!miniCss.includes('bili-mini-mask'), '不得用 CSS 隐藏 .bili-mini-mask');
     assert.ok(miniCss.includes('.unlogin-popover') && miniCss.includes('.vip-login-tip'), '应继续隐藏非登录推广浮条');
+    assert.ok(!miniCss.includes('.video-toolbar-container') && !miniCss.includes('.video-info-container') && !miniCss.includes('.left-container-under-player'),
+      'STUDY_BILI_MINI_CSS 不得隐藏页面布局锚点以免触发 B 站 data-screen="mini"');
+    assert.ok(miniCss.includes('#bilibili-player .bpx-player-container[data-screen]'),
+      'STUDY_BILI_MINI_CSS 需提升选择器优先级压过 data-screen z-index');
+    assert.ok(miniCss.includes('#bilibili-player .bpx-player-control-wrap') && miniCss.includes('#bilibili-player .bpx-player-control-entity'),
+      'STUDY_BILI_MINI_CSS 需保底保持控制条容器 display: block');
 
     // 4) loadStudyBiliUrl 用原生 ?t= 续播且不污染 biliVideoKeyMain，支持显式一次性 seek 兜底
     const loadBody = extractFunctionSource(mainSrc, 'loadStudyBiliUrl');

@@ -3487,13 +3487,14 @@ html, body {
   height: 100% !important;
 }
 #biliMainHeader, .bili-header, .bili-header__bar, .right-container, .bpx-player-sending-area,
-#comment, #commentapp, .video-toolbar-container, .video-info-container,
-.left-container-under-player, .ad-report, .pop-live-small-mode,
+#comment, #commentapp, .ad-report, .pop-live-small-mode,
 .bpx-player-auxiliary-area, .bpx-player-mini-warp, .fixed-sidenav-storage,
 .login-tip, .unlogin-popover, .vip-login-tip, .bili-mini-login-popover,
 .login-panel-popover, .popover-video-card, .palette-button-wrap,
 .bpx-player-follow-guide, .bpx-player-toast-wrap { display: none !important; }
-#bilibili-player, .bpx-player-container {
+#bilibili-player,
+#bilibili-player .bpx-player-container,
+#bilibili-player .bpx-player-container[data-screen] {
   position: fixed !important; inset: 0 !important;
   width: 100vw !important; height: 100vh !important;
   min-width: 100vw !important; min-height: 100vh !important;
@@ -3502,6 +3503,10 @@ html, body {
   z-index: 9000 !important;
   background: #000 !important;
   visibility: visible !important; opacity: 1 !important;
+}
+#bilibili-player .bpx-player-control-wrap,
+#bilibili-player .bpx-player-control-entity {
+  display: block !important;
 }
 .bpx-player-primary-area, .bpx-player-video-area,
 .bpx-player-video-perch, .bpx-player-video-wrap {
