@@ -301,19 +301,28 @@ async function test(name, fn) {
     });
     try {
       f.w.Settings.open('ai');
-      // 1) 首屏仅 2 组（引擎 / 常规），空闲态底部保存条 #ai-cfg-foot 彻底隐藏
+      // 1) 首屏 3 组（当前使用 / 各助手配置 / 常规），空闲态底部保存条 #ai-cfg-foot 彻底隐藏
       const homeGroups = [...f.doc.querySelectorAll('#ai-home-view > .set-group .set-group-title')].map(el => el.textContent.trim());
-      assert.deepEqual(homeGroups, ['引擎', '常规'], 'AI 助手首屏应仅保留「引擎」「常规」2 组');
+      assert.deepEqual(homeGroups, ['当前使用', '各助手配置', '常规'], 'AI 助手首屏应保留「当前使用」「各助手配置」「常规」3 组');
       assert.equal(f.q('#ai-cfg-foot').hidden, true, '空闲态底部保存条必须彻底隐藏');
       assert(f.q('#ai-engine-dot').classList.contains('muted'), 'Codex 未探测前引擎圆点应为 .muted');
       assert(f.q('#ai-codex-dot').classList.contains('muted'), 'Codex 状态栏未探测前圆点应为 .muted');
+      assert.equal(f.q('[data-eng-group="codex"] .set-eng-current-badge').hidden, false, 'Codex 应显示「当前」徽标');
+      assert.equal(f.q('[data-eng-group="standard"] .set-eng-current-badge').hidden, true, '非当前引擎不应显示「当前」徽标');
 
-      // 点击「引擎与快捷栏」进入带面包屑的二级下钻子页，探测成功后圆点切绿
+      // 点击「快捷栏与进程回收」进入二级下钻子页
       f.q('#ai-open-engines').click();
       assert.equal(f.q('#ai-home-view').hidden, true);
       assert.equal(f.q('.set-ai-subpage[data-subpage="engines"]').hidden, false);
       assert.equal(f.q('#set-crumb-back').hidden, false);
-      assert.equal(f.q('#set-title').textContent, '引擎与快捷栏');
+      assert.equal(f.q('#set-title').textContent, '快捷栏与进程回收');
+      f.q('#set-crumb-back').click();
+      assert.equal(f.q('#ai-home-view').hidden, false);
+
+      // 点击「Codex」进入独立配置子页，探测成功后圆点切绿且不切换当前引擎
+      f.q('#ai-open-eng-codex').click();
+      assert.equal(f.q('.set-ai-subpage[data-subpage="eng-codex"]').hidden, false);
+      assert.equal(f.q('#set-title').textContent, 'Codex');
       f.q('#ai-codex-detect').click();
       await tick();
       assert(!f.q('#ai-codex-dot').classList.contains('muted'), '探测成功后状态栏圆点应切绿');
@@ -330,15 +339,17 @@ async function test(name, fn) {
       assert(f.q('#set-saved-dot').classList.contains('show'), '即时生效后右上角轻闪「已保存」');
       assert.equal(f.q('#ai-cfg-foot').hidden, true, '即时生效开关不应弹出底部脏保存条');
 
-      // 2) 切到普通助手：即时生效引擎切换，表单条件显现，未改文本前 #ai-cfg-foot 仍隐藏
-      const engSel = f.q('#ai-cfg-engine');
-      engSel.value = 'standard';
-      engSel.dispatchEvent(new f.w.Event('change'));
-      await tick();
-      assert.equal(config.engine, 'standard', '切换执行引擎应即时生效');
-      assert(!f.q('#ai-cfg-standard-wrap').classList.contains('hidden'), '选中普通助手应显现 API 表单');
-      assert(f.q('#ai-engine-dot').classList.contains('muted'), '普通助手未配置 URL/模型时圆点应为 .muted');
-      assert.equal(f.q('#ai-cfg-foot').hidden, true, '切引擎未改文本时底部保存条仍隐藏');
+      // 2) 不切换当前引擎（仍为 codex），直接下钻查看/编辑普通助手 API 表单与「更多能力」返回路径
+      f.q('#ai-open-eng-standard').click();
+      assert.equal(config.engine, 'codex', '打开普通助手配置子页不得切换当前执行引擎');
+      assert.equal(f.q('.set-ai-subpage[data-subpage="eng-standard"]').hidden, false);
+      assert(!f.q('#ai-cfg-standard-wrap').classList.contains('hidden'), '普通助手子页应直接展开 API 表单');
+      assert.equal(f.q('#ai-cfg-foot').hidden, true, '未改文本时底部保存条仍隐藏');
+      f.q('#ai-open-std-more').click();
+      assert.equal(f.q('.set-ai-subpage[data-subpage="std-more"]').hidden, false);
+      assert.equal(f.q('#set-crumb-parent').textContent, '普通助手（API）');
+      f.q('#set-crumb-back').click();
+      assert.equal(f.q('.set-ai-subpage[data-subpage="eng-standard"]').hidden, false, '更多能力返回应回到 eng-standard');
 
       // 3) 改动 Base URL 显露底部脏保存条，支持「放弃更改」回滚；慢回包不得反写 Base URL
       const urlInput = f.q('#ai-cfg-url');
@@ -359,15 +370,27 @@ async function test(name, fn) {
       await tick();
       assert.equal(urlInput.value, 'http://new-gateway.invalid/v1', '过期慢回包不得覆写用户新输入的 Base URL');
 
-      // 4) 连接成功仅更新行内状态，不再重复弹 ok Toast
+      // 4) 连接成功仅更新行内状态（即使当前执行引擎仍为 codex，也可直接测试普通助手连接）
       f.q('#ai-cfg-model').value = 'gpt-4o';
       f.q('#ai-cfg-model').dispatchEvent(new f.w.Event('input', { bubbles: true }));
       const toastBefore = f.state.toasts.length;
       f.q('#ai-cfg-test').click();
       await tick();
+      assert.equal(config.engine, 'codex', '测试普通助手连接不得切换当前执行引擎');
       assert(f.q('#ai-cfg-conn-status').classList.contains('is-ok'));
       assert.equal(f.state.toasts.filter(t => t.type === 'ok').length, 0, '已有行内绿态提示时不再重复弹成功 Toast');
       assert.equal(f.state.toasts.length, toastBefore);
+
+      // 切回首页并切换执行引擎至 standard，校验「当前」徽标随之迁移
+      f.q('#set-crumb-back').click();
+      const engSel = f.q('#ai-cfg-engine');
+      engSel.value = 'standard';
+      engSel.dispatchEvent(new f.w.Event('change'));
+      await tick();
+      assert.equal(config.engine, 'standard', '切换执行引擎应即时生效');
+      assert.equal(f.q('[data-eng-group="standard"] .set-eng-current-badge').hidden, false, '切换后普通助手应显示「当前」徽标');
+      assert.equal(f.q('[data-eng-group="codex"] .set-eng-current-badge').hidden, true, '切换后 Codex 应隐藏「当前」徽标');
+      f.q('#ai-open-eng-standard').click();
 
       // 5) 越界 maxRounds / ctxWindow 保存时自动调整并明确提示，保存后清除脏标记
       f.q('#ai-cfg-standard-maxrounds').value = '999';

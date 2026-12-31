@@ -6430,6 +6430,14 @@ button.set-row-link:active,
   display: inline-flex; align-items: center; gap: 8px; min-width: 0;
   font-size: 13px; font-weight: 450; color: var(--text-bright);
 }
+.set-eng-current-badge {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
+  border-radius: 999px; font-size: 10.5px; font-weight: 500; line-height: 1;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  white-space: nowrap; flex-shrink: 0;
+}
+.set-eng-current-badge[hidden] { display: none !important; }
 .set-ai-std-form { display: block; }
 .set-eng-list { display: flex; flex-direction: column; }
 .set-eng-list > .set-eng-row + .set-eng-row { border-top: 1px solid var(--set-line); }

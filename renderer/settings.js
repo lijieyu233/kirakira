@@ -35,9 +35,14 @@ const Settings = (() => {
     { cat: 'font', title: '窗口背景图与渐变', kw: '背景 壁纸 渐变 wallpaper bg', fold: 'set-bg-fold' },
     { cat: 'editor', title: '预览标签', kw: '编辑器 tab 预览 preview' },
     { cat: 'editor', title: 'Markdown 粘贴图片', kw: 'markdown 图片 paste cos 腾讯云 assets 目录' },
-    { cat: 'ai', title: '执行引擎', kw: 'ai engine harness dsh codex antigravity trae traecli workbuddy codebuddy 普通助手 standard api base url key 模型' },
-    { cat: 'ai', sub: 'engines', title: '引擎与快捷栏', kw: '快捷栏 顶栏 引擎 显示 启动器 路径 代理 proxy agy codex dsh trae traecli workbuddy codebuddy' },
-    { cat: 'ai', sub: 'engines', title: '后台进程空闲自动回收', kw: '空闲 超时 回收 内存 进程 cli idle timeout' },
+    { cat: 'ai', title: '执行引擎', kw: 'ai engine harness dsh codex antigravity trae traecli workbuddy codebuddy 普通助手 standard' },
+    { cat: 'ai', sub: 'engines', title: '快捷栏与进程回收', kw: '快捷栏 顶栏 引擎 显示 空闲 超时 回收 内存 进程 cli idle timeout' },
+    { cat: 'ai', sub: 'eng-standard', title: '普通助手（API）', kw: 'standard api base url key 模型 服务商 协议' },
+    { cat: 'ai', sub: 'eng-dsh', title: 'DeepSeek Harness 配置', kw: 'dsh dsh-cli 启动器 dsh.cmd 路径' },
+    { cat: 'ai', sub: 'eng-codex', title: 'Codex 配置', kw: 'codex codex-cli 桌面端 启动器 路径' },
+    { cat: 'ai', sub: 'eng-antigravity', title: 'Antigravity 配置', kw: 'antigravity agy agy.exe mcp 只读项目树 代理 proxy 路径' },
+    { cat: 'ai', sub: 'eng-trae', title: 'Trae CLI 配置', kw: 'trae traecli traex 代理 proxy 沙箱 终端登录 路径' },
+    { cat: 'ai', sub: 'eng-workbuddy', title: 'WorkBuddy CLI 配置', kw: 'workbuddy codebuddy 站点环境 代理 proxy 终端登录 路径' },
     { cat: 'ai', title: '访问权限', kw: '权限 permission ask auto full 确认 自动 完全' },
     { cat: 'ai', title: '自动附带当前文件 / 附加项目规范', kw: '上下文 context rules 规范 规则' },
     { cat: 'ai', sub: 'toolkits', title: '扩展工具', kw: '工具 toolkit 浏览器 browser 数据库 database 远程 ssh 服务 进程 launch 学习 study 阅读器 reader 编辑器 大纲 editor mcp' },
@@ -299,10 +304,18 @@ const Settings = (() => {
       else if (cat.dataset.cat === 'translate') renderTranslate();
       else if (cat.dataset.cat === 'asr') renderAsr();
       else if (cat.dataset.cat === 'ai') {
-        renderAi(navOpts?.sub || null);
+        const LEGACY_FOLD_TO_SUB = {
+          'ai-cfg-dsh-wrap': 'eng-dsh',
+          'ai-cfg-codex-wrap': 'eng-codex',
+          'ai-cfg-antigravity-wrap': 'eng-antigravity',
+          'ai-cfg-trae-wrap': 'eng-trae',
+          'ai-cfg-workbuddy-wrap': 'eng-workbuddy',
+        };
+        const targetSub = navOpts?.sub || (navOpts?.fold && LEGACY_FOLD_TO_SUB[navOpts.fold]) || null;
+        renderAi(targetSub);
         if (navOpts?.fold) {
           const foldEl = box.querySelector('#' + navOpts.fold);
-          if (foldEl) { foldEl.open = true; scrollToSettingsTarget(foldEl, box); }
+          if (foldEl) { if ('open' in foldEl) foldEl.open = true; scrollToSettingsTarget(foldEl, box); }
         }
       }
       else if (cat.dataset.cat === 'dsh') renderDsh(navOpts?.dshSection || null);
@@ -2309,7 +2322,7 @@ const Settings = (() => {
 
       <div class="set-ai-home" id="ai-home-view">
         <div class="set-group">
-          <div class="set-group-head"><h3 class="set-group-title">引擎</h3></div>
+          <div class="set-group-head"><h3 class="set-group-title">当前使用</h3></div>
           <div class="set-card">
             <div class="set-item">
               <span class="set-toggle-title set-engine-label" id="ai-engine-label" title="${esc(initMeta.desc)}">执行引擎 <span class="set-dot muted" id="ai-engine-dot" aria-hidden="true"></span></span>
@@ -2317,8 +2330,107 @@ const Settings = (() => {
                 ${AI_ENGINES.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}
               </select>
             </div>
+            <button type="button" class="set-item set-row-link" id="ai-open-engines" data-open-sub="engines">
+              <span class="set-toggle-title">快捷栏与进程回收</span>
+              <span class="set-row-right"><span class="set-row-val set-tabular" id="ai-engines-count"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+          </div>
+        </div>
 
-            <div id="ai-cfg-standard-wrap" class="set-ai-std-block hidden">
+        <div class="set-group" id="ai-cfg-assistants-group">
+          <div class="set-group-head"><h3 class="set-group-title">各助手配置</h3></div>
+          <div class="set-card">
+            <button type="button" class="set-item set-row-link" id="ai-open-eng-standard" data-open-sub="eng-standard" data-eng-group="standard">
+              <span class="set-eng-row-name"><span class="set-dot muted" data-eng-dot="standard" aria-hidden="true"></span><span>普通助手（API）</span><span class="set-eng-current-badge" hidden>当前</span></span>
+              <span class="set-row-right"><span class="set-row-val" id="ai-summary-standard"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+            <button type="button" class="set-item set-row-link" id="ai-open-eng-dsh" data-open-sub="eng-dsh" data-eng-group="dsh">
+              <span class="set-eng-row-name"><span class="set-dot muted" data-eng-dot="dsh" aria-hidden="true"></span><span>DeepSeek Harness</span><span class="set-eng-current-badge" hidden>当前</span></span>
+              <span class="set-row-right"><span class="set-row-val" id="ai-summary-dsh"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+            <button type="button" class="set-item set-row-link" id="ai-open-eng-codex" data-open-sub="eng-codex" data-eng-group="codex">
+              <span class="set-eng-row-name"><span class="set-dot muted" data-eng-dot="codex" aria-hidden="true"></span><span>Codex</span><span class="set-eng-current-badge" hidden>当前</span></span>
+              <span class="set-row-right"><span class="set-row-val" id="ai-summary-codex"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+            <button type="button" class="set-item set-row-link" id="ai-open-eng-antigravity" data-open-sub="eng-antigravity" data-eng-group="antigravity">
+              <span class="set-eng-row-name"><span class="set-dot muted" data-eng-dot="antigravity" aria-hidden="true"></span><span>Antigravity</span><span class="set-eng-current-badge" hidden>当前</span></span>
+              <span class="set-row-right"><span class="set-row-val" id="ai-summary-antigravity"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+            <button type="button" class="set-item set-row-link" id="ai-open-eng-trae" data-open-sub="eng-trae" data-eng-group="trae-cli">
+              <span class="set-eng-row-name"><span class="set-dot muted" data-eng-dot="trae-cli" aria-hidden="true"></span><span>Trae CLI</span><span class="set-eng-current-badge" hidden>当前</span></span>
+              <span class="set-row-right"><span class="set-row-val" id="ai-summary-trae"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+            <button type="button" class="set-item set-row-link" id="ai-open-eng-workbuddy" data-open-sub="eng-workbuddy" data-eng-group="workbuddy-cli">
+              <span class="set-eng-row-name"><span class="set-dot muted" data-eng-dot="workbuddy-cli" aria-hidden="true"></span><span>WorkBuddy CLI</span><span class="set-eng-current-badge" hidden>当前</span></span>
+              <span class="set-row-right"><span class="set-row-val" id="ai-summary-workbuddy"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="set-group" id="ai-cfg-general-group">
+          <div class="set-group-head"><h3 class="set-group-title">常规</h3></div>
+          <div class="set-card">
+            <div class="set-item" id="ai-cfg-perms-wrap">
+              <span class="set-toggle-title">访问权限</span>
+              <div class="set-item-ctrl">
+                <div class="set-seg set-perm-seg" id="ai-cfg-perm-seg" role="radiogroup" aria-label="访问权限">
+                  <button type="button" class="set-seg-btn" data-perm-tier="ask" role="radio" aria-checked="false">确认</button>
+                  <button type="button" class="set-seg-btn" data-perm-tier="auto" role="radio" aria-checked="false">自动</button>
+                  <button type="button" class="set-seg-btn" data-perm-tier="full" role="radio" aria-checked="false">完全</button>
+                </div>
+                <select id="ai-cfg-perm-unified" class="sr-only" tabindex="-1" aria-hidden="true">
+                  <option value="ask">确认</option>
+                  <option value="auto">自动</option>
+                  <option value="full">完全</option>
+                  <option value="custom" hidden>自定义（保留当前）</option>
+                </select>
+              </div>
+            </div>
+            <div id="ai-cfg-context-wrap">
+              ${switchRowHtml('ai-cfg-auto-context', cfg.autoIdeContext === true, '自动附带当前文件', '')}
+              ${switchRowHtml('ai-cfg-inject-rules', cfg.injectMyideRules !== false, '附加项目规范', '')}
+            </div>
+            <button type="button" class="set-item set-row-link" id="ai-cfg-toolkits-wrap" data-open-sub="toolkits">
+              <span class="set-toggle-title">扩展工具</span>
+              <span class="set-row-right"><span class="set-row-val set-tabular" id="ai-toolkits-count"></span>${CHEV_RIGHT_SVG}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-ai-subpage" data-subpage="engines" hidden>
+        <div class="set-group">
+          <div class="set-group-head">
+            <h3 class="set-group-title">快捷栏显示</h3>
+            <span class="set-group-note" id="ai-cfg-visible-meta"></span>
+          </div>
+          <div class="set-card">
+            <div id="ai-cfg-visible-chips" class="set-eng-list" role="group" aria-label="顶部快捷栏显示的执行模式"></div>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">后台进程</h3></div>
+          <div class="set-card">
+            <div class="set-item">
+              <label class="set-toggle-title" for="ai-cfg-cli-idle">空闲自动回收</label>
+              <select id="ai-cfg-cli-idle" class="set-select-compact" aria-label="空闲自动回收">
+                <option value="15"${Number(cfg.cliIdleMinutes ?? 30) === 15 ? ' selected' : ''}>15 分钟</option>
+                <option value="30"${Number(cfg.cliIdleMinutes ?? 30) === 30 ? ' selected' : ''}>30 分钟</option>
+                <option value="60"${Number(cfg.cliIdleMinutes ?? 30) === 60 ? ' selected' : ''}>60 分钟</option>
+                <option value="120"${Number(cfg.cliIdleMinutes ?? 30) === 120 ? ' selected' : ''}>2 小时</option>
+                <option value="0"${Number(cfg.cliIdleMinutes ?? 30) === 0 ? ' selected' : ''}>不自动回收</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-ai-subpage" data-subpage="eng-standard" hidden>
+        <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">接口与模型</h3></div>
+          <div class="set-card">
+            <div id="ai-cfg-standard-wrap" class="set-ai-std-block">
               <div class="set-card-pad set-ai-std-form">
                 <div class="set-grid-2" style="margin-bottom:12px">
                   <div class="set-field">
@@ -2386,220 +2498,165 @@ const Settings = (() => {
                 <span class="set-row-right"><span class="set-row-val set-tabular" id="ai-std-more-val">${esc((Number(cfg.maxRounds) || 30) + ' 轮')}</span>${CHEV_RIGHT_SVG}</span>
               </button>
             </div>
+          </div>
+        </div>
+      </div>
 
-            <div id="ai-cfg-antigravity-home-row" class="hidden">
-              ${switchRowHtml('ai-cfg-antigravity-project-mcp', cfg.antigravityProjectMcpEnabled === true, '只读项目树（MCP）', '')}
+      <div class="set-ai-subpage" data-subpage="eng-dsh" hidden>
+        <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">连接与启动器</h3></div>
+          <div class="set-card">
+            <div class="set-card-pad" id="ai-cfg-dsh-wrap">
+              <div class="set-inline-status" style="margin-bottom:10px">
+                <span class="set-dot muted" id="ai-dsh-dot"></span>
+                <span id="ai-dsh-status" role="status">未检查本机安装</span>
+                <button type="button" id="ai-dsh-detect" class="tb-btn set-ghost-btn set-btn-sm" style="margin-left:auto">检查安装</button>
+              </div>
+              <div class="set-field" style="margin:0">
+                <label class="m-label" for="ai-cfg-dsh">DSH 启动器（dsh.cmd）</label>
+                <div class="set-input-row">
+                  <input id="ai-cfg-dsh" type="text" value="${esc(cfg.dshPath || '')}" placeholder="DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd" spellcheck="false">
+                  <button type="button" id="ai-dsh-pick" class="tb-btn">浏览…</button>
+                </div>
+              </div>
             </div>
-
-            <div id="ai-cfg-antigravity-desktop-note" class="set-item hidden">
-              <span class="set-toggle-title">桌面端跟看模式</span>
-              <span class="set-row-val">自动同步本地会话，无需配置</span>
-            </div>
-
-            <button type="button" class="set-item set-row-link" id="ai-open-engines" data-open-sub="engines">
-              <span class="set-toggle-title">引擎与快捷栏</span>
-              <span class="set-row-right"><span class="set-row-val set-tabular" id="ai-engines-count"></span>${CHEV_RIGHT_SVG}</span>
-            </button>
-
-            <button type="button" class="set-item set-row-link hidden" id="ai-jump-dsh" data-jump-cat="dsh">
+            <button type="button" class="set-item set-row-link" id="ai-jump-dsh" data-jump-cat="dsh">
               <span class="set-toggle-title">DSH 详细配置</span>
               <span class="set-row-right">${CHEV_RIGHT_SVG}</span>
             </button>
           </div>
         </div>
+      </div>
 
-        <div class="set-group" id="ai-cfg-general-group">
-          <div class="set-group-head"><h3 class="set-group-title">常规</h3></div>
+      <div class="set-ai-subpage" data-subpage="eng-codex" hidden>
+        <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">连接与启动器</h3></div>
           <div class="set-card">
-            <div class="set-item" id="ai-cfg-perms-wrap">
-              <span class="set-toggle-title">访问权限</span>
-              <div class="set-item-ctrl">
-                <div class="set-seg set-perm-seg" id="ai-cfg-perm-seg" role="radiogroup" aria-label="访问权限">
-                  <button type="button" class="set-seg-btn" data-perm-tier="ask" role="radio" aria-checked="false">确认</button>
-                  <button type="button" class="set-seg-btn" data-perm-tier="auto" role="radio" aria-checked="false">自动</button>
-                  <button type="button" class="set-seg-btn" data-perm-tier="full" role="radio" aria-checked="false">完全</button>
+            <div class="set-card-pad" id="ai-cfg-codex-wrap">
+              <div class="set-inline-status" style="margin-bottom:10px">
+                <span class="set-dot muted" id="ai-codex-dot"></span>
+                <span id="ai-codex-status" role="status">使用本机 Codex 已有登录态</span>
+                <button type="button" id="ai-codex-detect" class="tb-btn set-ghost-btn set-btn-sm" style="margin-left:auto">检查安装</button>
+              </div>
+              <div class="set-field">
+                <label class="m-label" for="ai-cfg-codex">Codex CLI 启动器 <span class="set-field-hint">留空自动查找</span></label>
+                <div class="set-input-row">
+                  <input id="ai-cfg-codex" type="text" value="${esc(cfg.codexPath || '')}" placeholder="codex.cmd / codex.exe" spellcheck="false">
+                  <button type="button" id="ai-codex-pick" class="tb-btn">浏览…</button>
                 </div>
-                <select id="ai-cfg-perm-unified" class="sr-only" tabindex="-1" aria-hidden="true">
-                  <option value="ask">确认</option>
-                  <option value="auto">自动</option>
-                  <option value="full">完全</option>
-                  <option value="custom" hidden>自定义（保留当前）</option>
-                </select>
+              </div>
+              <div class="set-field" style="margin:0">
+                <label class="m-label" for="ai-cfg-codex-desktop">Codex 桌面端路径（Windows）</label>
+                <div class="set-input-row">
+                  <input id="ai-cfg-codex-desktop" type="text" value="${esc(cfg.codexDesktopPath || '')}" placeholder="桌面应用的 .exe 绝对路径" spellcheck="false">
+                  <button type="button" id="ai-codex-desktop-pick" class="tb-btn">浏览…</button>
+                </div>
               </div>
             </div>
-            <div id="ai-cfg-context-wrap">
-              ${switchRowHtml('ai-cfg-auto-context', cfg.autoIdeContext === true, '自动附带当前文件', '')}
-              ${switchRowHtml('ai-cfg-inject-rules', cfg.injectMyideRules !== false, '附加项目规范', '')}
-            </div>
-            <button type="button" class="set-item set-row-link" id="ai-cfg-toolkits-wrap" data-open-sub="toolkits">
-              <span class="set-toggle-title">扩展工具</span>
-              <span class="set-row-right"><span class="set-row-val set-tabular" id="ai-toolkits-count"></span>${CHEV_RIGHT_SVG}</span>
-            </button>
           </div>
         </div>
       </div>
 
-      <div class="set-ai-subpage" data-subpage="engines" hidden>
+      <div class="set-ai-subpage" data-subpage="eng-antigravity" hidden>
         <div class="set-group">
-          <div class="set-group-head">
-            <h3 class="set-group-title">快捷栏显示</h3>
-            <span class="set-group-note" id="ai-cfg-visible-meta"></span>
-          </div>
+          <div class="set-group-head"><h3 class="set-group-title">连接与启动器</h3></div>
           <div class="set-card">
-            <div id="ai-cfg-visible-chips" class="set-eng-list" role="group" aria-label="顶部快捷栏显示的执行模式"></div>
-          </div>
-        </div>
-
-        <div class="set-group">
-          <div class="set-group-head"><h3 class="set-group-title">后台进程</h3></div>
-          <div class="set-card">
-            <div class="set-item">
-              <label class="set-toggle-title" for="ai-cfg-cli-idle">空闲自动回收</label>
-              <select id="ai-cfg-cli-idle" class="set-select-compact" aria-label="空闲自动回收">
-                <option value="15"${Number(cfg.cliIdleMinutes ?? 30) === 15 ? ' selected' : ''}>15 分钟</option>
-                <option value="30"${Number(cfg.cliIdleMinutes ?? 30) === 30 ? ' selected' : ''}>30 分钟</option>
-                <option value="60"${Number(cfg.cliIdleMinutes ?? 30) === 60 ? ' selected' : ''}>60 分钟</option>
-                <option value="120"${Number(cfg.cliIdleMinutes ?? 30) === 120 ? ' selected' : ''}>2 小时</option>
-                <option value="0"${Number(cfg.cliIdleMinutes ?? 30) === 0 ? ' selected' : ''}>不自动回收</option>
-              </select>
+            <div class="set-card-pad" id="ai-cfg-antigravity-wrap">
+              <div class="set-inline-status" style="margin-bottom:10px">
+                <span class="set-dot muted" id="ai-antigravity-dot"></span>
+                <span id="ai-antigravity-status" role="status">连接本机 Antigravity CLI</span>
+                <div class="set-item-ctrl" style="margin-left:auto">
+                  <button type="button" id="ai-antigravity-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
+                  <button type="button" id="ai-antigravity-connect" class="tb-btn set-btn-sm">连接</button>
+                  <button type="button" id="ai-antigravity-open-app" class="tb-btn set-btn-sm hidden">打开 Antigravity</button>
+                </div>
+              </div>
+              <div class="set-field">
+                <label class="m-label" for="ai-cfg-antigravity">Antigravity 启动器 <span class="set-field-hint">留空自动查找 agy.exe</span></label>
+                <div class="set-input-row">
+                  <input id="ai-cfg-antigravity" type="text" value="${esc(cfg.antigravityPath || '')}" placeholder="agy.exe 的绝对路径" spellcheck="false">
+                  <button type="button" id="ai-antigravity-pick" class="tb-btn">浏览…</button>
+                </div>
+              </div>
+              <div class="set-field" style="margin:0">
+                <label class="m-label" for="ai-cfg-antigravity-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
+                <input id="ai-cfg-antigravity-proxy" type="text" value="${esc(cfg.antigravityProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
+              </div>
+            </div>
+            <div id="ai-cfg-antigravity-home-row">
+              ${switchRowHtml('ai-cfg-antigravity-project-mcp', cfg.antigravityProjectMcpEnabled === true, '只读项目树（MCP）', '')}
             </div>
           </div>
         </div>
+      </div>
 
+      <div class="set-ai-subpage" data-subpage="eng-trae" hidden>
         <div class="set-group">
-          <div class="set-group-head"><h3 class="set-group-title">启动器路径与代理</h3></div>
+          <div class="set-group-head"><h3 class="set-group-title">连接与启动器</h3></div>
           <div class="set-card">
-            <details class="set-fold set-fold-first" id="ai-cfg-dsh-wrap" ${cfg.dshPath ? 'open' : ''}>
-              <summary>${CHEV_SVG} <span>DeepSeek Harness</span> <span class="set-fold-meta">${cfg.dshPath ? '已自定义' : '自动查找'}</span></summary>
-              <div class="set-fold-body">
-                <div class="set-inline-status" style="margin-bottom:10px">
-                  <span class="set-dot muted" id="ai-dsh-dot"></span>
-                  <span id="ai-dsh-status" role="status">未检查本机安装</span>
-                  <button type="button" id="ai-dsh-detect" class="tb-btn set-ghost-btn set-btn-sm" style="margin-left:auto">检查安装</button>
-                </div>
-                <div class="set-field" style="margin:0">
-                  <label class="m-label" for="ai-cfg-dsh">DSH 启动器（dsh.cmd）</label>
-                  <div class="set-input-row">
-                    <input id="ai-cfg-dsh" type="text" value="${esc(cfg.dshPath || '')}" placeholder="DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd" spellcheck="false">
-                    <button type="button" id="ai-dsh-pick" class="tb-btn">浏览…</button>
-                  </div>
+            <div class="set-card-pad" id="ai-cfg-trae-wrap">
+              <div class="set-inline-status" style="margin-bottom:10px">
+                <span class="set-dot muted" id="ai-trae-dot"></span>
+                <span id="ai-trae-status" role="status">连接本机 Trae CLI</span>
+                <div class="set-item-ctrl" style="margin-left:auto">
+                  <button type="button" id="ai-trae-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
+                  <button type="button" id="ai-trae-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录</button>
+                  <button type="button" id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">打开 CLI 终端</button>
+                  <button type="button" id="ai-trae-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
                 </div>
               </div>
-            </details>
+              <div class="set-field">
+                <label class="m-label" for="ai-cfg-trae">Trae CLI 启动器 <span class="set-field-hint">留空自动查找 traex.exe</span></label>
+                <div class="set-input-row">
+                  <input id="ai-cfg-trae" type="text" value="${esc(cfg.traePath || '')}" placeholder="traex.exe / traecli.cmd 绝对路径" spellcheck="false">
+                  <button type="button" id="ai-trae-pick" class="tb-btn">浏览…</button>
+                </div>
+              </div>
+              <div class="set-field" style="margin:0">
+                <label class="m-label" for="ai-cfg-trae-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
+                <input id="ai-cfg-trae-proxy" type="text" value="${esc(cfg.traeProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
-            <details class="set-fold" id="ai-cfg-codex-wrap" ${(cfg.codexPath || cfg.codexDesktopPath) ? 'open' : ''}>
-              <summary>${CHEV_SVG} <span>Codex</span> <span class="set-fold-meta">${(cfg.codexPath || cfg.codexDesktopPath) ? '已自定义' : '自动查找'}</span></summary>
-              <div class="set-fold-body">
-                <div class="set-inline-status" style="margin-bottom:10px">
-                  <span class="set-dot muted" id="ai-codex-dot"></span>
-                  <span id="ai-codex-status" role="status">使用本机 Codex 已有登录态</span>
-                  <button type="button" id="ai-codex-detect" class="tb-btn set-ghost-btn set-btn-sm" style="margin-left:auto">检查安装</button>
-                </div>
-                <div class="set-field">
-                  <label class="m-label" for="ai-cfg-codex">Codex CLI 启动器 <span class="set-field-hint">留空自动查找</span></label>
-                  <div class="set-input-row">
-                    <input id="ai-cfg-codex" type="text" value="${esc(cfg.codexPath || '')}" placeholder="codex.cmd / codex.exe" spellcheck="false">
-                    <button type="button" id="ai-codex-pick" class="tb-btn">浏览…</button>
-                  </div>
-                </div>
-                <div class="set-field" style="margin:0">
-                  <label class="m-label" for="ai-cfg-codex-desktop">Codex 桌面端路径（Windows）</label>
-                  <div class="set-input-row">
-                    <input id="ai-cfg-codex-desktop" type="text" value="${esc(cfg.codexDesktopPath || '')}" placeholder="桌面应用的 .exe 绝对路径" spellcheck="false">
-                    <button type="button" id="ai-codex-desktop-pick" class="tb-btn">浏览…</button>
-                  </div>
+      <div class="set-ai-subpage" data-subpage="eng-workbuddy" hidden>
+        <div class="set-group">
+          <div class="set-group-head"><h3 class="set-group-title">连接与启动器</h3></div>
+          <div class="set-card">
+            <div class="set-card-pad" id="ai-cfg-workbuddy-wrap">
+              <div class="set-inline-status" style="margin-bottom:10px">
+                <span class="set-dot muted" id="ai-workbuddy-dot"></span>
+                <span id="ai-workbuddy-status" role="status">连接本机 WorkBuddy Code CLI</span>
+                <div class="set-item-ctrl" style="margin-left:auto">
+                  <button type="button" id="ai-workbuddy-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
+                  <button type="button" id="ai-workbuddy-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录</button>
+                  <button type="button" id="ai-workbuddy-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
                 </div>
               </div>
-            </details>
-
-            <details class="set-fold" id="ai-cfg-antigravity-wrap" ${(cfg.antigravityPath || cfg.antigravityProxy) ? 'open' : ''}>
-              <summary>${CHEV_SVG} <span>Antigravity</span> <span class="set-fold-meta">${cfg.antigravityProxy ? esc(cfg.antigravityProxy) : (cfg.antigravityPath ? '已自定义' : '自动查找')}</span></summary>
-              <div class="set-fold-body">
-                <div class="set-inline-status" style="margin-bottom:10px">
-                  <span class="set-dot muted" id="ai-antigravity-dot"></span>
-                  <span id="ai-antigravity-status" role="status">连接本机 Antigravity CLI</span>
-                  <div class="set-item-ctrl" style="margin-left:auto">
-                    <button type="button" id="ai-antigravity-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
-                    <button type="button" id="ai-antigravity-connect" class="tb-btn set-btn-sm">连接</button>
-                    <button type="button" id="ai-antigravity-open-app" class="tb-btn set-btn-sm hidden">打开 Antigravity</button>
-                  </div>
-                </div>
-                <div class="set-field">
-                  <label class="m-label" for="ai-cfg-antigravity">Antigravity 启动器 <span class="set-field-hint">留空自动查找 agy.exe</span></label>
-                  <div class="set-input-row">
-                    <input id="ai-cfg-antigravity" type="text" value="${esc(cfg.antigravityPath || '')}" placeholder="agy.exe 的绝对路径" spellcheck="false">
-                    <button type="button" id="ai-antigravity-pick" class="tb-btn">浏览…</button>
-                  </div>
-                </div>
-                <div class="set-field" style="margin:0">
-                  <label class="m-label" for="ai-cfg-antigravity-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
-                  <input id="ai-cfg-antigravity-proxy" type="text" value="${esc(cfg.antigravityProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
+              <div class="set-field">
+                <label class="m-label" for="ai-cfg-workbuddy">CodeBuddy 启动器 <span class="set-field-hint">留空自动查找 codebuddy.exe</span></label>
+                <div class="set-input-row">
+                  <input id="ai-cfg-workbuddy" type="text" value="${esc(cfg.workbuddyPath || '')}" placeholder="codebuddy.exe / codebuddy.cmd 绝对路径" spellcheck="false">
+                  <button type="button" id="ai-workbuddy-pick" class="tb-btn">浏览…</button>
                 </div>
               </div>
-            </details>
-
-            <details class="set-fold" id="ai-cfg-trae-wrap" ${(cfg.traePath || cfg.traeProxy) ? 'open' : ''}>
-              <summary>${CHEV_SVG} <span>Trae CLI</span> <span class="set-fold-meta" id="ai-trae-fold-meta">${cfg.traeProxy ? esc(cfg.traeProxy) : (cfg.traePath ? '已自定义' : '自动查找')}</span></summary>
-              <div class="set-fold-body">
-                <div class="set-inline-status" style="margin-bottom:10px">
-                  <span class="set-dot muted" id="ai-trae-dot"></span>
-                  <span id="ai-trae-status" role="status">连接本机 Trae CLI</span>
-                  <div class="set-item-ctrl" style="margin-left:auto">
-                    <button type="button" id="ai-trae-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
-                    <button type="button" id="ai-trae-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录</button>
-                    <button type="button" id="ai-trae-sandbox" class="tb-btn set-ghost-btn set-btn-sm">打开 CLI 终端</button>
-                    <button type="button" id="ai-trae-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
-                  </div>
-                </div>
-                <div class="set-field">
-                  <label class="m-label" for="ai-cfg-trae">Trae CLI 启动器 <span class="set-field-hint">留空自动查找 traex.exe</span></label>
-                  <div class="set-input-row">
-                    <input id="ai-cfg-trae" type="text" value="${esc(cfg.traePath || '')}" placeholder="traex.exe / traecli.cmd 绝对路径" spellcheck="false">
-                    <button type="button" id="ai-trae-pick" class="tb-btn">浏览…</button>
-                  </div>
-                </div>
-                <div class="set-field" style="margin:0">
-                  <label class="m-label" for="ai-cfg-trae-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
-                  <input id="ai-cfg-trae-proxy" type="text" value="${esc(cfg.traeProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
-                </div>
+              <div class="set-field">
+                <label class="m-label" for="ai-cfg-workbuddy-env">站点环境</label>
+                <select id="ai-cfg-workbuddy-env">
+                  <option value="">自动</option>
+                  <option value="internal"${cfg.workbuddyEnv === 'internal' ? ' selected' : ''}>国内站</option>
+                  <option value="external"${cfg.workbuddyEnv === 'external' ? ' selected' : ''}>国际站</option>
+                  <option value="selfhosted"${cfg.workbuddyEnv === 'selfhosted' ? ' selected' : ''}>企业版</option>
+                  <option value="iOA"${cfg.workbuddyEnv === 'iOA' ? ' selected' : ''}>iOA</option>
+                </select>
               </div>
-            </details>
-
-            <details class="set-fold" id="ai-cfg-workbuddy-wrap" ${(cfg.workbuddyPath || cfg.workbuddyProxy || cfg.workbuddyEnv) ? 'open' : ''}>
-              <summary>${CHEV_SVG} <span>WorkBuddy CLI</span> <span class="set-fold-meta" id="ai-workbuddy-fold-meta">${cfg.workbuddyEnv ? esc(({ internal: '国内站', external: '国际站', iOA: 'iOA', selfhosted: '企业版' })[cfg.workbuddyEnv] || cfg.workbuddyEnv) : (cfg.workbuddyProxy ? esc(cfg.workbuddyProxy) : (cfg.workbuddyPath ? '已自定义' : '自动查找'))}</span></summary>
-              <div class="set-fold-body">
-                <div class="set-inline-status" style="margin-bottom:10px">
-                  <span class="set-dot muted" id="ai-workbuddy-dot"></span>
-                  <span id="ai-workbuddy-status" role="status">连接本机 WorkBuddy Code CLI</span>
-                  <div class="set-item-ctrl" style="margin-left:auto">
-                    <button type="button" id="ai-workbuddy-copy-install" class="tb-btn set-btn-sm hidden">复制安装命令</button>
-                    <button type="button" id="ai-workbuddy-login" class="tb-btn set-ghost-btn set-btn-sm">终端登录</button>
-                    <button type="button" id="ai-workbuddy-detect" class="tb-btn set-ghost-btn set-btn-sm">检查安装</button>
-                  </div>
-                </div>
-                <div class="set-field">
-                  <label class="m-label" for="ai-cfg-workbuddy">CodeBuddy 启动器 <span class="set-field-hint">留空自动查找 codebuddy.exe</span></label>
-                  <div class="set-input-row">
-                    <input id="ai-cfg-workbuddy" type="text" value="${esc(cfg.workbuddyPath || '')}" placeholder="codebuddy.exe / codebuddy.cmd 绝对路径" spellcheck="false">
-                    <button type="button" id="ai-workbuddy-pick" class="tb-btn">浏览…</button>
-                  </div>
-                </div>
-                <div class="set-field">
-                  <label class="m-label" for="ai-cfg-workbuddy-env">站点环境</label>
-                  <select id="ai-cfg-workbuddy-env">
-                    <option value="">自动</option>
-                    <option value="internal"${cfg.workbuddyEnv === 'internal' ? ' selected' : ''}>国内站</option>
-                    <option value="external"${cfg.workbuddyEnv === 'external' ? ' selected' : ''}>国际站</option>
-                    <option value="selfhosted"${cfg.workbuddyEnv === 'selfhosted' ? ' selected' : ''}>企业版</option>
-                    <option value="iOA"${cfg.workbuddyEnv === 'iOA' ? ' selected' : ''}>iOA</option>
-                  </select>
-                </div>
-                <div class="set-field" style="margin:0">
-                  <label class="m-label" for="ai-cfg-workbuddy-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
-                  <input id="ai-cfg-workbuddy-proxy" type="text" value="${esc(cfg.workbuddyProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
-                </div>
+              <div class="set-field" style="margin:0">
+                <label class="m-label" for="ai-cfg-workbuddy-proxy">代理地址 <span class="set-field-hint">留空跟随系统代理，仅作用于 CLI</span></label>
+                <input id="ai-cfg-workbuddy-proxy" type="text" value="${esc(cfg.workbuddyProxy || '')}" placeholder="例如 http://127.0.0.1:10808" spellcheck="false">
               </div>
-            </details>
+            </div>
           </div>
         </div>
       </div>
@@ -2730,17 +2787,28 @@ const Settings = (() => {
     engineSel.value = initEngine;
 
     // 二级下钻子页切换（面包屑 ‹ AI 助手 / 子页名）
-    const SUB_TITLES = { engines: '引擎与快捷栏', toolkits: '扩展工具', 'std-more': '更多能力' };
+    const SUB_META = {
+      engines: { title: '快捷栏与进程回收', parent: 'AI 助手', back: null },
+      'eng-standard': { title: '普通助手（API）', parent: 'AI 助手', back: null },
+      'eng-dsh': { title: 'DeepSeek Harness', parent: 'AI 助手', back: null },
+      'eng-codex': { title: 'Codex', parent: 'AI 助手', back: null },
+      'eng-antigravity': { title: 'Antigravity', parent: 'AI 助手', back: null },
+      'eng-trae': { title: 'Trae CLI', parent: 'AI 助手', back: null },
+      'eng-workbuddy': { title: 'WorkBuddy CLI', parent: 'AI 助手', back: null },
+      toolkits: { title: '扩展工具', parent: 'AI 助手', back: null },
+      'std-more': { title: '更多能力', parent: '普通助手（API）', back: 'eng-standard' },
+    };
     let activeSub = null;
     const setSubPage = (sub) => {
-      activeSub = sub && SUB_TITLES[sub] ? sub : null;
+      activeSub = sub && SUB_META[sub] ? sub : null;
       const home = list.querySelector('#ai-home-view');
       if (home) home.hidden = !!activeSub;
       list.querySelectorAll('.set-ai-subpage').forEach(el => {
         el.hidden = el.dataset.subpage !== activeSub;
       });
       if (activeSub) {
-        setBreadcrumb('AI 助手', SUB_TITLES[activeSub], () => setSubPage(null));
+        const meta = SUB_META[activeSub];
+        setBreadcrumb(meta.parent, meta.title, () => setSubPage(meta.back));
       } else {
         setBreadcrumb();
         const titleEl = document.getElementById('set-title');
@@ -2805,6 +2873,44 @@ const Settings = (() => {
       if (v === 'antigravity-desktop') return '';
       return probeState[v] === 'ok' ? '' : (probeState[v] === 'err' ? 'err' : 'muted');
     };
+    const engineGroupOf = (eng) => {
+      if (eng === 'dsh' || eng === 'dsh-cli') return 'dsh';
+      if (eng === 'codex' || eng === 'codex-cli') return 'codex';
+      if (eng === 'antigravity' || eng === 'antigravity-desktop') return 'antigravity';
+      if (eng === 'trae-cli') return 'trae-cli';
+      if (eng === 'workbuddy-cli') return 'workbuddy-cli';
+      return 'standard';
+    };
+    const syncCurrentEngineBadges = () => {
+      const curGroup = engineGroupOf(engineSel.value);
+      list.querySelectorAll('[data-eng-group]').forEach(row => {
+        const isCur = row.dataset.engGroup === curGroup;
+        row.classList.toggle('is-current', isCur);
+        const badge = row.querySelector('.set-eng-current-badge');
+        if (badge) badge.hidden = !isCur;
+      });
+    };
+    const syncEngineSummaries = () => {
+      const envLabels = { internal: '国内站', external: '国际站', iOA: 'iOA', selfhosted: '企业版' };
+      const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+      const stdModel = document.getElementById('ai-cfg-model')?.value.trim() || cfg.model || '';
+      setText('ai-summary-standard', stdModel || '未配置');
+      const dshPathVal = document.getElementById('ai-cfg-dsh')?.value.trim() ?? (cfg.dshPath || '');
+      setText('ai-summary-dsh', dshPathVal ? '已自定义' : '自动查找');
+      const codexP = document.getElementById('ai-cfg-codex')?.value.trim() ?? (cfg.codexPath || '');
+      const codexDp = document.getElementById('ai-cfg-codex-desktop')?.value.trim() ?? (cfg.codexDesktopPath || '');
+      setText('ai-summary-codex', (codexP || codexDp) ? '已自定义' : '自动查找');
+      const agyP = document.getElementById('ai-cfg-antigravity')?.value.trim() ?? (cfg.antigravityPath || '');
+      const agyPx = document.getElementById('ai-cfg-antigravity-proxy')?.value.trim() ?? (cfg.antigravityProxy || '');
+      setText('ai-summary-antigravity', agyPx || (agyP ? '已自定义' : '自动查找'));
+      const traeP = document.getElementById('ai-cfg-trae')?.value.trim() ?? (cfg.traePath || '');
+      const traePx = document.getElementById('ai-cfg-trae-proxy')?.value.trim() ?? (cfg.traeProxy || '');
+      setText('ai-summary-trae', traePx || (traeP ? '已自定义' : '自动查找'));
+      const wbEnv = document.getElementById('ai-cfg-workbuddy-env')?.value ?? (cfg.workbuddyEnv || '');
+      const wbP = document.getElementById('ai-cfg-workbuddy')?.value.trim() ?? (cfg.workbuddyPath || '');
+      const wbPx = document.getElementById('ai-cfg-workbuddy-proxy')?.value.trim() ?? (cfg.workbuddyProxy || '');
+      setText('ai-summary-workbuddy', wbEnv ? (envLabels[wbEnv] || wbEnv) : (wbPx || (wbP ? '已自定义' : '自动查找')));
+    };
     const syncHeroBadge = () => {
       const v = engineSel.value;
       const meta = AI_ENGINES.find(e => e.id === v) || AI_ENGINES[0];
@@ -2819,6 +2925,8 @@ const Settings = (() => {
       list.querySelectorAll('[data-eng-dot]').forEach(el => {
         setDotTone(el, dotToneForEngine(el.dataset.engDot));
       });
+      syncCurrentEngineBadges();
+      syncEngineSummaries();
     };
 
     const TOOLKIT_META_FALLBACK = [
@@ -2990,15 +3098,6 @@ const Settings = (() => {
         btn.classList.toggle('active', on);
         btn.setAttribute('aria-pressed', String(on));
       });
-      document.getElementById('ai-cfg-standard-wrap')?.classList.toggle('hidden', v !== 'standard');
-      document.getElementById('ai-cfg-antigravity-home-row')?.classList.toggle('hidden', v !== 'antigravity');
-      document.getElementById('ai-cfg-antigravity-desktop-note')?.classList.toggle('hidden', v !== 'antigravity-desktop');
-      document.getElementById('ai-jump-dsh')?.classList.toggle('hidden', !(v === 'dsh' || v === 'dsh-cli'));
-      document.getElementById('ai-cfg-general-group')?.classList.toggle('hidden', v === 'antigravity-desktop');
-      document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
-      document.getElementById('ai-cfg-toolkits-wrap')?.classList.toggle('hidden', ['antigravity', 'antigravity-desktop', 'trae-cli'].includes(v));
-      document.getElementById('ai-cfg-context-wrap')?.classList.toggle('hidden', ['antigravity-desktop', 'trae-cli', 'workbuddy-cli'].includes(v));
-      document.getElementById('ai-cfg-perms-wrap')?.classList.toggle('hidden', v === 'antigravity-desktop');
       syncPermDropdownForEngine(v, permUnifiedSel?.value === permBaselineTier);
       syncHeroBadge();
       if (shouldInstantSave) queueInstantSave({ engine: v });
@@ -3055,26 +3154,22 @@ const Settings = (() => {
         btn.onclick = () => {
           const id = btn.dataset.engProbe;
           if (id === 'dsh' || id === 'dsh-cli') {
-            const fold = document.getElementById('ai-cfg-dsh-wrap'); if (fold) fold.open = true;
+            setSubPage('eng-dsh');
             void checkDsh(id);
           } else if (id === 'codex' || id === 'codex-cli') {
-            const fold = document.getElementById('ai-cfg-codex-wrap'); if (fold) fold.open = true;
+            setSubPage('eng-codex');
             void checkCodex();
           } else if (id === 'antigravity') {
-            const fold = document.getElementById('ai-cfg-antigravity-wrap'); if (fold) fold.open = true;
+            setSubPage('eng-antigravity');
             void checkAntigravity(true);
           } else if (id === 'trae-cli') {
-            const fold = document.getElementById('ai-cfg-trae-wrap'); if (fold) fold.open = true;
+            setSubPage('eng-trae');
             document.getElementById('ai-trae-detect')?.click();
           } else if (id === 'workbuddy-cli') {
-            const fold = document.getElementById('ai-cfg-workbuddy-wrap'); if (fold) fold.open = true;
+            setSubPage('eng-workbuddy');
             document.getElementById('ai-workbuddy-detect')?.click();
           } else if (id === 'standard') {
-            setSubPage(null);
-            if (engineSel.value !== 'standard') {
-              engineSel.value = 'standard';
-              engineSel.dispatchEvent(new Event('change'));
-            }
+            setSubPage('eng-standard');
             document.getElementById('ai-cfg-test')?.click();
           }
         };
@@ -3140,12 +3235,12 @@ const Settings = (() => {
       const pickBtn = document.getElementById('ai-' + prefix + '-pick');
       const foldMeta = document.getElementById('ai-' + prefix + '-fold-meta');
       const updateMeta = () => {
-        if (!foldMeta) return;
         const envLabels = { internal: '国内站', external: '国际站', iOA: 'iOA', selfhosted: '企业版' };
         const ev = envEl?.value || '';
         const pv = proxyEl?.value.trim() || '';
         const fp = pathEl?.value.trim() || '';
-        foldMeta.textContent = ev ? (envLabels[ev] || ev) : (pv || (fp ? '已自定义' : '自动查找'));
+        if (foldMeta) foldMeta.textContent = ev ? (envLabels[ev] || ev) : (pv || (fp ? '已自定义' : '自动查找'));
+        syncEngineSummaries();
       };
       pathEl?.addEventListener('input', () => { updateMeta(); syncDirty(); });
       proxyEl?.addEventListener('input', () => { updateMeta(); syncDirty(); });
@@ -4576,9 +4671,6 @@ const Settings = (() => {
     };
 
     document.getElementById('ai-cfg-test').onclick = async (event) => {
-      if (engineSel.value === 'antigravity') { await checkAntigravity(true); return; }
-      if (engineSel.value === 'codex' || engineSel.value === 'codex-cli') { await checkCodex(); return; }
-      if (engineSel.value === 'dsh' || engineSel.value === 'dsh-cli') { await checkDsh(); return; }
       const testBtn = event?.currentTarget || document.getElementById('ai-cfg-test');
       const draft = readStandardDraft();
       if (!draft.baseUrl) {

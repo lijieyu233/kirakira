@@ -16,9 +16,11 @@ const source=fs.readFileSync(path.join(__dirname,'../renderer/settings.js'),'utf
  }};
  try{
   w.eval(source);w.Settings.open('ai');const q=selector=>w.document.querySelector(selector),engine=q('#ai-cfg-engine');
-  engine.value='antigravity';engine.dispatchEvent(new w.Event('change'));await tick();
-  assert(!q('#ai-cfg-antigravity-home-row').classList.contains('hidden'));assert.equal(config.engine,'antigravity');assert.equal(q('#ai-cfg-antigravity-enabled'),null);assert.equal(q('#ai-antigravity-pilot'),null);assert.equal(q('#ai-cfg-antigravity-project-mcp').checked,false);
-  q('#ai-open-engines').click();assert.equal(q('.set-ai-subpage[data-subpage="engines"]').hidden,false);
+  // 解耦验证：当前引擎为 standard 时，直接进入 Antigravity 配置子页并可查看/修改/检测/连接，不切换当前引擎
+  q('#ai-open-eng-antigravity').click();assert.equal(q('.set-ai-subpage[data-subpage="eng-antigravity"]').hidden,false);
+  assert(!q('#ai-cfg-antigravity-home-row').classList.contains('hidden'));
+  assert.equal(config.engine,'standard','打开 Antigravity 配置子页不得切换当前引擎');
+  assert.equal(q('#ai-cfg-antigravity-enabled'),null);assert.equal(q('#ai-antigravity-pilot'),null);assert.equal(q('#ai-cfg-antigravity-project-mcp').checked,false);
   q('#ai-antigravity-pick').click();await tick();assert.equal(q('#ai-cfg-antigravity').value,'C:/官方目录/agy.exe');assert.equal(calls.at(-1).filters[0].extensions.join(','),'exe');
   q('#ai-antigravity-detect').click();await tick();assert.match(q('#ai-antigravity-status').textContent,/official-version/);assert.equal(calls.at(-1).kind,'status');
   assert.equal(q('#ai-antigravity-open-app').classList.contains('hidden'),false);q('#ai-antigravity-open-app').click();await tick();assert.equal(calls.at(-1).kind,'openApp');
@@ -26,10 +28,14 @@ const source=fs.readFileSync(path.join(__dirname,'../renderer/settings.js'),'utf
   q('#ai-antigravity-connect').click();await tick();assert.equal(calls.at(-1).target.reconnect,true);
   q('#ai-cfg-antigravity-proxy').value='http://127.0.0.1:10808';
   q('#ai-cfg-antigravity-project-mcp').checked=true;
-  const before=calls.length;q('#ai-cfg-save').click();await tick();
-  assert.deepEqual(calls.slice(before).map(call=>call.kind),['save']);
-  assert.equal(config.engine,'antigravity');assert.equal(config.antigravityProxy,'http://127.0.0.1:10808');assert.equal(config.antigravityProjectMcpEnabled,true);assert.equal(w.App.root,'C:/业务项目');
-  assert.equal(config.antigravityPath,'C:/官方目录/agy.exe');assert.equal(config.codexModel,'codex-model');assert.equal(config.dshModel,'dsh-model');assert.equal(config.model,'ordinary-model');
-  console.log('Antigravity 设置：模式选择、当前工程连接、重连和旧配置保留通过');
+  const beforeNoSwitch=calls.length;q('#ai-cfg-save').click();await tick();
+  assert.deepEqual(calls.slice(beforeNoSwitch).map(call=>call.kind),['save']);
+  assert.equal(config.engine,'standard','保存 Antigravity 配置不得改变当前引擎');
+  assert.equal(config.antigravityProxy,'http://127.0.0.1:10808');assert.equal(config.antigravityProjectMcpEnabled,true);assert.equal(config.antigravityPath,'C:/官方目录/agy.exe');
+  // 切换执行引擎至 antigravity
+  engine.value='antigravity';engine.dispatchEvent(new w.Event('change'));await tick();
+  assert.equal(config.engine,'antigravity');assert.equal(w.App.root,'C:/业务项目');
+  assert.equal(config.codexModel,'codex-model');assert.equal(config.dshModel,'dsh-model');assert.equal(config.model,'ordinary-model');
+  console.log('Antigravity 设置：解耦下钻、模式选择、当前工程连接、重连和旧配置保留通过');
  }finally{w.close();}
 })().catch(error=>{console.error(error.stack);process.exitCode=1;});

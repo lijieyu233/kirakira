@@ -16672,7 +16672,7 @@ const AiPanel = (() => {
       }
       if(isAgyDesktop()){void refreshDshOptions(false,true);return;}
       if(getConfig().engine==='antigravity'){void reconnectAntigravity();return;}
-      if(isAcpCli()){if(acpNeedsSettings()){const eng=getConfig().engine;Settings.open('ai',{sub:'engines',fold:eng==='trae-cli'?'ai-cfg-trae-wrap':'ai-cfg-workbuddy-wrap'});}else void refreshAcpOptions(false);return;}
+      if(isAcpCli()){if(acpNeedsSettings()){const eng=getConfig().engine;Settings.open('ai',{sub:eng==='trae-cli'?'eng-trae':'eng-workbuddy'});}else void refreshAcpOptions(false);return;}
       syncAiLifecycle(true);
       if (isCodex() && dshSessionAccess?.restoreTarget) {
         restoreCodexModeSelection(dshSessionAccess.restoreTarget);

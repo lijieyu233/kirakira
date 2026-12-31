@@ -16,26 +16,36 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   w.eval(source);const q=selector=>w.document.querySelector(selector);
   const select=engine=>{q('#ai-cfg-engine').value=engine;q('#ai-cfg-engine').dispatchEvent(new w.Event('change'));};
   try{
-    w.Settings.open('ai');assert.equal(q('#ai-cfg-engine').value,'codex');assert(q('#ai-jump-dsh').classList.contains('hidden'));assert(q('#ai-cfg-standard-wrap').classList.contains('hidden'));
-    q('#ai-open-engines').click();assert.equal(q('.set-ai-subpage[data-subpage="engines"]').hidden,false);
+    w.Settings.open('ai');assert.equal(q('#ai-cfg-engine').value,'codex');
+    // 解耦验证：不切换当前引擎（保持 codex）也可直接进入 DSH / 普通助手 / Codex 详情页查看与编辑
+    q('#ai-open-eng-dsh').click();assert.equal(q('.set-ai-subpage[data-subpage="eng-dsh"]').hidden,false);
+    assert(!q('#ai-jump-dsh').classList.contains('hidden'),'eng-dsh 内 DSH 详细配置入口始终可见');
+    q('#ai-dsh-detect').click();await tick();assert.match(q('#ai-dsh-status').textContent,/DSH/);
+    assert.equal(q('#ai-cfg-engine').value,'codex','查看/检测 DSH 不得切换当前引擎');
+
+    q('#ai-open-eng-codex').click();assert.equal(q('.set-ai-subpage[data-subpage="eng-codex"]').hidden,false);
     assert.match(q('#ai-cfg-codex-wrap').textContent,/已有登录态/);
     assert.equal(q('#ai-cfg-url').value,config.baseUrl,'原生模式不得覆写普通助手服务地址');
     q('#ai-codex-pick').click();await tick();assert.equal(q('#ai-cfg-codex').value,'selected-codex.cmd');assert.equal(calls.at(-1).kind,'pick');assert.equal(calls.at(-1).filters[0].extensions.join(','),'cmd,exe,ps1');
     assert.equal(q('#ai-cfg-codex-desktop').value,'');
     q('#ai-codex-desktop-pick').click();await tick();assert.equal(q('#ai-cfg-codex-desktop').value,desktopPath);assert.equal(calls.at(-1).filters[0].extensions.join(','),'exe');
     q('#ai-codex-detect').click();await tick();assert.match(q('#ai-codex-status').textContent,/fixture-version/);assert.equal(calls.at(-1).launcher,'selected-codex.cmd');
-    statusResult={ok:false,error:'fixture unavailable'};q('#ai-cfg-test').click();await tick();assert.equal(q('#ai-codex-status').textContent,'fixture unavailable');assert.equal(calls.at(-1).kind,'status');
+    statusResult={ok:false,error:'fixture unavailable'};q('#ai-codex-detect').click();await tick();assert.equal(q('#ai-codex-status').textContent,'fixture unavailable');assert.equal(calls.at(-1).kind,'status');
     q('#ai-cfg-save').click();await tick();assert.equal(config.codexPath,'selected-codex.cmd');assert.equal(config.codexModel,'native-model');assert.equal(config.codexReasoning,'high');assert.equal(config.dshModel,'harness-model');assert.equal(config.apiKey,'fixture-only');assert.equal(config.baseUrl,'https://gateway.invalid/v1');
     assert.equal(config.codexDesktopPath,desktopPath);
-    select('codex-cli');await tick();assert(q('#ai-jump-dsh').classList.contains('hidden'));statusResult={ok:true,version:'cli-fixture'};q('#ai-cfg-test').click();await tick();assert.equal(calls.at(-1).kind,'status');assert.match(q('#ai-codex-status').textContent,/cli-fixture/);
-    select('dsh');await tick();assert(!q('#ai-jump-dsh').classList.contains('hidden'));q('#ai-cfg-test').click();await tick();assert.equal(calls.at(-1).kind,'dsh');assert.equal(calls.at(-1).engine,'dsh');
-    select('dsh-cli');await tick();assert(!q('#ai-jump-dsh').classList.contains('hidden'));q('#ai-cfg-test').click();await tick();assert.equal(calls.at(-1).kind,'dsh');assert.equal(calls.at(-1).engine,'dsh-cli');assert.match(q('#ai-dsh-status').textContent,/DSH CLI/);
-    select('standard');await tick();assert(q('#ai-jump-dsh').classList.contains('hidden'));assert(!q('#ai-cfg-standard-wrap').classList.contains('hidden'));
+
+    select('codex-cli');await tick();statusResult={ok:true,version:'cli-fixture'};q('#ai-codex-detect').click();await tick();assert.equal(calls.at(-1).kind,'status');assert.match(q('#ai-codex-status').textContent,/cli-fixture/);
+    select('dsh');await tick();q('#ai-dsh-detect').click();await tick();assert.equal(calls.at(-1).kind,'dsh');assert.equal(calls.at(-1).engine,'dsh');
+    select('dsh-cli');await tick();q('#ai-dsh-detect').click();await tick();assert.equal(calls.at(-1).kind,'dsh');assert.equal(calls.at(-1).engine,'dsh-cli');assert.match(q('#ai-dsh-status').textContent,/DSH CLI/);
+    q('#ai-open-eng-standard').click();assert.equal(q('.set-ai-subpage[data-subpage="eng-standard"]').hidden,false);
+    assert(!q('#ai-cfg-standard-wrap').classList.contains('hidden'));
+    assert.equal(config.engine,'dsh-cli','打开普通助手详情页不得切换当前引擎');
+    select('standard');await tick();
     q('#ai-cfg-save').click();await tick();assert.equal(config.engine,'standard');assert.equal(config.codexModel,'native-model');assert.equal(config.codexReasoning,'high');assert.equal(config.codexPath,'selected-codex.cmd');
     w.Modal.hide();w.Settings.open('ai');assert.equal(q('#ai-cfg-engine').value,'standard');assert.equal(q('#ai-cfg-codex').value,'selected-codex.cmd');assert.equal(q('#ai-cfg-url').value,'https://gateway.invalid/v1');
     assert.equal(q('#ai-cfg-codex-desktop').value,desktopPath);
     q('#ai-cfg-codex-desktop').value='';q('#ai-cfg-save').click();await tick();assert.equal(config.codexDesktopPath,'');assert.equal(config.codexPath,'selected-codex.cmd');
-    console.log('Codex设置：三模式、启动器、无模型安装检查、独立字段无损保存通过');
+    console.log('Codex设置：解耦下钻、启动器、无模型安装检查、独立字段无损保存通过');
   }finally{w.close();}
   const ipc=new EventEmitter(),invoked=[];ipc.invoke=(...args)=>{invoked.push(args);return Promise.resolve({ok:true});};let api;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../preload.js'),'utf8'),{require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>{api=value;}},ipcRenderer:ipc,webUtils:{}}),process:{argv:[]}});
