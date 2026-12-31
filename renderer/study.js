@@ -7028,7 +7028,9 @@ const StudyPanel = (() => {
       }
       if (res && !res.ok) {
         if (res.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
-        setStatus(res.error || 'B 站跳转失败');
+        const errMsg = res.error || 'B 站跳转失败';
+        setStatus(errMsg);
+        MI.toast?.(errMsg, 'err');
         syncUi();
         notify();
         return res;
@@ -7107,7 +7109,9 @@ const StudyPanel = (() => {
         biliConnState = res.loading ? 'idle' : (state.paused ? 'paused' : 'linked');
       } else {
         if (res?.errorCode === 'BILI_NOT_OPEN') biliConnState = 'no-video';
-        setStatus(res?.error || '当前视频页面无法播放');
+        const errMsg = res?.error || '当前视频页面无法播放';
+        setStatus(errMsg);
+        MI.toast?.(errMsg, 'err');
       }
       syncUi();
       saveLocalMeta();

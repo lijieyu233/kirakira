@@ -4844,6 +4844,13 @@ async function controlBiliPlayer(event, { seconds, delta, pause, rate, volume, m
       if (mut !== null) {
         try { v.muted = mut; } catch {}
       }
+      const isCurrentlyPaused = () => {
+        try {
+          if (pApi && typeof pApi.isPaused === 'function') return !!pApi.isPaused();
+        } catch {}
+        if (typeof v.paused === 'boolean') return !!v.paused;
+        return !!document.querySelector('.bpx-player-container.bpx-state-paused');
+      };
       if (p === true) {
         try { if (pApi && typeof pApi.pause === 'function') pApi.pause(); } catch {}
         try { if (!v.paused) v.pause(); } catch {}
@@ -4852,9 +4859,20 @@ async function controlBiliPlayer(event, { seconds, delta, pause, rate, volume, m
           window.__kirakiraAutoPauseLock = false;
           window.__kirakiraCleanupAutoPauseGuard?.();
         } catch {}
-        try { if (pApi && typeof pApi.play === 'function') pApi.play(); } catch {}
-        try { await Promise.resolve(v.play?.()); } catch {}
-        if (v.paused) {
+        let triedDirectPlay = false;
+        if (pApi && typeof pApi.play === 'function') {
+          try { await Promise.resolve(pApi.play()); } catch {}
+        } else {
+          triedDirectPlay = true;
+          try { await Promise.resolve(v.play?.()); } catch {}
+        }
+        if (isCurrentlyPaused()) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+        if (isCurrentlyPaused() && !triedDirectPlay) {
+          try { await Promise.resolve(v.play?.()); } catch {}
+        }
+        if (isCurrentlyPaused() && (v.paused === true || !!document.querySelector('.bpx-player-container.bpx-state-paused'))) {
           try {
             const btn = document.querySelector('.bpx-player-ctrl-play, .bpx-player-state-play');
             if (btn) btn.click();
@@ -4868,7 +4886,7 @@ async function controlBiliPlayer(event, { seconds, delta, pause, rate, volume, m
         ok: true,
         currentTime: nextCur,
         duration: nextDur,
-        paused: !!v.paused,
+        paused: isCurrentlyPaused(),
         playbackRate: Number.isFinite(v.playbackRate) ? v.playbackRate : 1,
         volume: Number.isFinite(v.volume) ? Math.max(0, Math.min(1, v.volume)) : 1,
         muted: !!v.muted,
@@ -4888,22 +4906,24 @@ function scheduleBiliInitialSeek(view, targetUrl, seekSec, revision) {
   let tries = 0;
   const attempt = async () => {
     if (wc.isDestroyed() || studyBiliView !== view || studyBiliNavRevision !== revision) return;
-    if (!studyBiliAutoPauseLock && sec <= 0) return;
+    const shouldPause = !!studyBiliAutoPauseLock;
+    if (!shouldPause && sec <= 0) return;
     const curUrl = wc.getURL() || studyBiliPendingUrl || '';
     if (targetKey && biliVideoKeyMain(curUrl) && biliVideoKeyMain(curUrl) !== targetKey) return;
-    installStudyAutoPauseGuard(view, sec);
+    if (shouldPause) installStudyAutoPauseGuard(view, sec);
     try {
-      const res = await wc.executeJavaScript(`((s) => {
+      const res = await wc.executeJavaScript(`((s, pauseAfterSeek) => {
         const v = document.querySelector(${JSON.stringify(BILI_MEDIA_SELECTOR)});
         if (!v || v.readyState < 1) return { ready: false };
+        if (s > 0 && window.__kirakiraInitialSeekDone && !pauseAfterSeek) return { ready: true };
         if (s > 0 && !window.__kirakiraInitialSeekDone) {
           const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : s;
           v.currentTime = Math.max(0, Math.min(dur, s));
           window.__kirakiraInitialSeekDone = true;
         }
-        v.pause();
+        if (pauseAfterSeek) v.pause();
         return { ready: true };
-      })(${JSON.stringify(sec)})`, false);
+      })(${JSON.stringify(sec)}, ${JSON.stringify(shouldPause)})`, false);
       if (res?.ready) {
         wakeStudyMiniView(view);
         return;

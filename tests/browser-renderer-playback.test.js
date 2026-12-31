@@ -436,13 +436,14 @@ function extractFunctionSource(src, name) {
     assert.ok(studySrc.includes('[a-z]{2}(?:-[a-z]{2,4})?'), 'study.js biliVideoKey 应同步兼容地区前缀');
     const schedBody = extractFunctionSource(mainSrc, 'scheduleBiliInitialSeek');
     assert.ok(schedBody.includes('studyInitialSeekStopHandlers') && schedBody.includes("removeListener('did-stop-loading'"), 'scheduleBiliInitialSeek 应先摘除旧 did-stop-loading 监听避免上限告警');
+    assert.ok(schedBody.includes('shouldPause') && schedBody.includes('if (pauseAfterSeek) v.pause();'), 'scheduleBiliInitialSeek 仅应在自动暂停锁开启时才暂停，不得误停用户已起播的视频');
 
     // 7) 播放控制/切视频/BV 大小写保真/元数据封面 IPC/侧栏收起标题栏避让静态契约
     const readerCss = read('renderer/reader-plus.css');
     const keyMainBody = extractFunctionSource(mainSrc, 'biliVideoKeyMain');
     assert.ok(keyMainBody.includes("'BV' + m[1].slice(2)") && !keyMainBody.includes('m[1].toUpperCase()'), 'biliVideoKeyMain 应保留 Base58 BV 大小写');
     const ctrlBody = extractFunctionSource(mainSrc, 'controlBiliPlayer');
-    assert.ok(ctrlBody.includes('deltaSec') && ctrlBody.includes('.bpx-player-ctrl-play') && ctrlBody.includes('pApi.play()') && ctrlBody.includes('await Promise.resolve(v.play?.())'), 'controlBiliPlayer 应支持 delta、window.player 与 .bpx-player-ctrl-play 兜底');
+    assert.ok(ctrlBody.includes('deltaSec') && ctrlBody.includes('isCurrentlyPaused') && ctrlBody.includes('.bpx-player-ctrl-play') && ctrlBody.includes('pApi.play()') && ctrlBody.includes('await Promise.resolve(v.play?.())'), 'controlBiliPlayer 应支持 delta、isCurrentlyPaused 防双切、window.player 与 .bpx-player-ctrl-play 兜底');
     assert.ok(ctrlBody.includes('pauseArg === false && userInitiated !== false && targetUrl && isSafeBiliNavUrl(targetUrl)'), 'controlBiliPlayer 仅在用户主动起播且视图失配时才自动重导航');
     assert.ok(ctrlBody.includes("loadStudyBiliUrl(view, String(targetUrl).trim(), target ?? 0, { autoPause: false })"), '用户点播时若视图失配应自动重导航目标视频');
     assert.ok(mainSrc.includes("ipcMain.handle('study:bili-meta'") && mainSrc.includes('MAX_META_BYTES') && preloadSrc.includes("biliMeta: (url) => ipcRenderer.invoke('study:bili-meta', url)"), '应暴露带域名与响应体上限校验的 study:bili-meta 封面元数据接口');
