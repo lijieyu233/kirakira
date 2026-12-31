@@ -3341,9 +3341,6 @@ const StudyPanel = (() => {
       if (state.mode === 'bilibili' && isBrowserMainActive()) {
         if (window.App?.backToEditor) window.App.backToEditor();
       }
-      if (state.mode === 'bilibili') {
-        biliActivated = true;
-      }
       if (state.mode === 'bilibili' && state.biliDock === 'hidden') {
         state.biliDock = 'mini';
         try { localStorage.setItem(DOCK_LS_KEY, 'mini'); } catch {}

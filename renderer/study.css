@@ -606,7 +606,7 @@
   padding: 0;
   border: 0;
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 18%, var(--bg-title)) 0%, var(--bg-title) 65%);
-  color: var(--on-accent);
+  color: #ffffff;
   cursor: pointer;
   overflow: hidden;
   display: flex;
@@ -670,7 +670,7 @@
   background: rgba(0, 0, 0, 0.56);
   border: 1.5px solid rgba(255, 255, 255, 0.85);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
-  color: var(--on-accent);
+  color: #ffffff;
   transition: transform .16s ease, background-color .16s ease, border-color .16s ease;
 }
 
@@ -694,6 +694,7 @@
   transform: scale(1.08);
   background: var(--accent);
   border-color: var(--accent);
+  color: var(--on-accent);
 }
 
 .study-bili-poster-label {
@@ -703,7 +704,7 @@
   padding: 3px 10px;
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.62);
-  color: var(--on-accent);
+  color: #ffffff;
 }
 
 /* 细进度条 + 1 行紧凑播控 */

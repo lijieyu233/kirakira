@@ -1669,6 +1669,18 @@ async function runTest(name, fn, options) {
         assert(miniPoster.textContent.includes('04:05'), '封面按钮展示续播时间点 04:05');
         assert.equal(d.getElementById('study-bili-source-tag').textContent, 'B站 · 待播放');
 
+        // 2b) 未激活封面态切到「中栏」仅放大显示 #study-center-poster，绝不激活/挂载/轮询
+        biliDockCalls.length = 0;
+        await w.StudyPanel.setCenterStageMode(true);
+        await tick(20);
+        assert.equal(w.StudyPanel.getState().biliActivated, false, '未激活态切中栏不得置 biliActivated=true');
+        assert.equal(biliDockCalls.filter((c) => c.op === 'mount').length, 0, '未激活态切中栏不得挂载 B 站视图');
+        assert.equal(w.StudyPanel.getState().biliPolling, false, '未激活态中栏封面零轮询');
+        const centerPoster = d.getElementById('study-center-poster');
+        assert(centerPoster && !centerPoster.classList.contains('hidden'), '未激活态切中栏应展示 #study-center-poster');
+        await w.StudyPanel.setCenterStageMode(false);
+        await tick(20);
+
         // 3) 显式点击封面占位按钮后才挂载 dock 并透传上次断点 seekSec
         miniPoster.click();
         await tick(30);
