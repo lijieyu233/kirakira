@@ -1937,8 +1937,14 @@ async function runTest(name, fn, options) {
       return { ok: false };
     };
 
-    // 1) BV Base58 大小写保真
-    assert.equal(w.StudyPanel.biliVideoKey?.('https://www.bilibili.com/video/BV1uv411q7Mv/') || 'BV1uv411q7Mv?p=1', 'BV1uv411q7Mv?p=1');
+    // 1) BV Base58 大小写区分行为验证（非重言式：仅大小写不同的两支 BV 必须作为独立条目并存）
+    await w.StudyPanel.addVideosToPlaylist([
+      { mode: 'bilibili', url: 'https://www.bilibili.com/video/BV1AaBbCcDdE/', title: '大写测试' },
+      { mode: 'bilibili', url: 'https://www.bilibili.com/video/BV1aabbccdde/', title: '小写测试' },
+    ], { activateMode: 'none' });
+    assert.equal(w.StudyPanel.getPlaylist().videos.length, 2, '仅大小写不同的 Base58 BV 不得被误判为同一视频');
+    const caseIds = w.StudyPanel.getPlaylist().videos.map((v) => v.id);
+    for (const cid of caseIds) await w.StudyPanel.removeVideo(cid);
 
     // 2) 添加两支 B 站视频并验证 biliMeta 回填封面与标题、拦截不安全 cover 协议
     d.querySelector('.study-sub-tab[data-sub-view="videos"]').click();

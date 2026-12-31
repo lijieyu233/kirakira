@@ -443,8 +443,9 @@ function extractFunctionSource(src, name) {
     assert.ok(keyMainBody.includes("'BV' + m[1].slice(2)") && !keyMainBody.includes('m[1].toUpperCase()'), 'biliVideoKeyMain 应保留 Base58 BV 大小写');
     const ctrlBody = extractFunctionSource(mainSrc, 'controlBiliPlayer');
     assert.ok(ctrlBody.includes('deltaSec') && ctrlBody.includes('.bpx-player-ctrl-play') && ctrlBody.includes('pApi.play()') && ctrlBody.includes('await Promise.resolve(v.play?.())'), 'controlBiliPlayer 应支持 delta、window.player 与 .bpx-player-ctrl-play 兜底');
+    assert.ok(ctrlBody.includes('pauseArg === false && userInitiated !== false && targetUrl && isSafeBiliNavUrl(targetUrl)'), 'controlBiliPlayer 仅在用户主动起播且视图失配时才自动重导航');
     assert.ok(ctrlBody.includes("loadStudyBiliUrl(view, String(targetUrl).trim(), target ?? 0, { autoPause: false })"), '用户点播时若视图失配应自动重导航目标视频');
-    assert.ok(mainSrc.includes("ipcMain.handle('study:bili-meta'") && preloadSrc.includes("biliMeta: (url) => ipcRenderer.invoke('study:bili-meta', url)"), '应暴露 study:bili-meta 封面元数据接口');
+    assert.ok(mainSrc.includes("ipcMain.handle('study:bili-meta'") && mainSrc.includes('MAX_META_BYTES') && preloadSrc.includes("biliMeta: (url) => ipcRenderer.invoke('study:bili-meta', url)"), '应暴露带域名与响应体上限校验的 study:bili-meta 封面元数据接口');
     assert.ok(mainSrc.includes('normalizeBiliCoverUrl') && mainSrc.includes('studyBiliPendingRevision'), '应包含封面 URL 安全归一与 pendingRevision 防串扰');
     assert.ok(readerCss.includes('body[data-app-space="study"].sidebar-collapsed #study-center-bar') && readerCss.includes('padding-left: 40px'), '侧栏收起时中栏标题栏应左留白避让展开按钮');
   });

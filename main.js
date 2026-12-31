@@ -4781,7 +4781,7 @@ async function controlBiliPlayer(event, { seconds, delta, pause, rate, volume, m
     || (!isBiliWebContents(wc) && !isSafeBiliNavUrl(studyBiliPendingUrl))
     || (targetUrl && !isStudyViewMatchingUrl(view, targetUrl));
   if (viewMissingOrMismatch) {
-    if (pauseArg === false && targetUrl && isSafeBiliNavUrl(targetUrl)) {
+    if (pauseArg === false && userInitiated !== false && targetUrl && isSafeBiliNavUrl(targetUrl)) {
       if ((activeAppSpace === 'bookshelf' || activeAppSpace === 'browser') && !(view && studyPopout.isHostingView(view))) {
         return { ok: false, blockedBySpace: true, error: '当前空间禁止后台播放学习视频' };
       }
@@ -5052,12 +5052,20 @@ ipcMain.handle('study:bili-meta', async (event, rawUrl) => {
   const s = String(rawUrl || '').trim();
   if (!s) return { ok: false, error: '链接为空' };
   let bvid = '';
-  try {
-    const u = new URL(/^https?:\/\//i.test(s) ? s : (/^BV[0-9A-Za-z]{8,14}/i.test(s) ? `https://www.bilibili.com/video/${s}` : `https://${s}`));
-    const m = /^\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?video\/(BV[0-9A-Za-z]{8,14})(?:\/|$)/i.exec(u.pathname);
-    if (m) bvid = 'BV' + m[1].slice(2);
-  } catch {}
+  if (/^BV[0-9A-Za-z]{8,14}(?:[/?#]|$)/i.test(s)) {
+    const bm = /^(BV[0-9A-Za-z]{8,14})/i.exec(s);
+    if (bm) bvid = 'BV' + bm[1].slice(2);
+  } else {
+    try {
+      const u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+      if (!u.username && !u.password && !u.port && ['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(u.hostname)) {
+        const m = /^\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?video\/(BV[0-9A-Za-z]{8,14})(?:\/|$)/i.exec(u.pathname);
+        if (m) bvid = 'BV' + m[1].slice(2);
+      }
+    } catch {}
+  }
   if (!bvid) return { ok: false, error: '非 BV 视频链接' };
+  const MAX_META_BYTES = 256 * 1024;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
@@ -5072,7 +5080,11 @@ ipcMain.handle('study:bili-meta', async (event, rawUrl) => {
       headers: { 'Cache-Control': 'no-cache' },
     });
     if (!resp || !resp.ok) return { ok: false, status: resp?.status || 0 };
-    const info = await resp.json();
+    const cl = Number(resp.headers?.get?.('content-length') || 0);
+    if (Number.isFinite(cl) && cl > MAX_META_BYTES) return { ok: false, error: '响应体过大' };
+    const text = await resp.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_META_BYTES) return { ok: false, error: '响应体过大' };
+    const info = JSON.parse(text);
     if (!info || info.code !== 0 || !info.data) return { ok: false, code: info?.code };
     return {
       ok: true,
