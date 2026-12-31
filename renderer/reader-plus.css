@@ -1066,9 +1066,19 @@ body[data-app-space="study"] #main{
   display: none !important;
   top: 3px;
   left: 8px;
+  -webkit-app-region: no-drag;
 }
 body[data-app-space="study"].sidebar-collapsed .study-rail-expand{
   display: inline-flex !important;
+  top: 3px;
+  left: 8px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
 }
 body[data-app-space="bookshelf"].sidebar-collapsed .rs-rail-expand{
   display: inline-flex !important;
@@ -1097,6 +1107,9 @@ body[data-app-space="study"].sidebar-collapsed #tabbar{
 body[data-app-space="bookshelf"].sidebar-collapsed #tabbar,
 body[data-app-space="bookshelf"].sidebar-collapsed #editor-panes > .editor-pane:first-child > .editor-pane-head{
   padding-left: 36px;
+}
+body[data-app-space="bookshelf"].sidebar-collapsed #bookshelf-main .shelf-header{
+  padding-left: 50px;
 }
 body[data-app-space="study"].sidebar-collapsed #content,
 body[data-app-space="bookshelf"].sidebar-collapsed #content{
@@ -1762,6 +1775,7 @@ body[data-app-space="bookshelf"] #bookshelf-main .shelf-continue{
   justify-content: center;
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(0, 0, 0, .18);
+  -webkit-app-region: no-drag;
 }
 #reading-space.is-book-mode .rs-floating-expand{
   top: 5px;

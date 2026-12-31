@@ -21,7 +21,7 @@ const THEMES = [
   'renderer/themes/family-artistic.css',
   'renderer/themes/family-scifi.css',
 ];
-const ALL_CSS = [STYLES, ...THEMES];
+const ALL_CSS = [STYLES, 'renderer/reader-plus.css', ...THEMES];
 
 let passed = 0;
 function test(name, fn) {
@@ -286,6 +286,36 @@ test('9. styles.css 非开发空间具备 1px 栏间分割线与居中拖拽热�
   assert(aiResizeRule, '非开发空间应将 #ai-resize 居中骑跨在 1px 分割线上');
   assert.equal(decl(aiResizeRule.body, 'left'), '-4px');
   assert.equal(decl(aiResizeRule.body, 'width'), '8px');
+});
+
+test('10. 折叠侧栏展开按钮声明 no-drag 且书架顶栏预留左内边距防遮挡', () => {
+  const rpBlocks = ruleBlocks(read('renderer/reader-plus.css'));
+  const styleBlocks = ruleBlocks(read(STYLES));
+
+  const railExpandRule = rpBlocks.find((b) =>
+    b.selector.includes('.study-rail-expand') && b.selector.includes('.rs-rail-expand') && !b.selector.includes('data-app-space')
+  );
+  assert(railExpandRule, 'reader-plus.css 应定义 .study-rail-expand / .rs-rail-expand 基础规则');
+  assert.equal(decl(railExpandRule.body, '-webkit-app-region'), 'no-drag');
+
+  const floatingExpandRule = rpBlocks.find((b) => b.selector === '.rs-floating-expand');
+  assert(floatingExpandRule, 'reader-plus.css 应定义 .rs-floating-expand');
+  assert.equal(decl(floatingExpandRule.body, '-webkit-app-region'), 'no-drag');
+
+  const shelfPadRule = rpBlocks.find((b) =>
+    b.selector.includes('[data-app-space="bookshelf"].sidebar-collapsed') && b.selector.includes('.shelf-header')
+  );
+  assert(shelfPadRule, 'reader-plus.css 应在书架侧栏折叠时给 .shelf-header 留出左内边距');
+  const padLeft = parseFloat(decl(shelfPadRule.body, 'padding-left') || '0');
+  assert(padLeft >= 48, `.shelf-header 折叠侧栏 padding-left 应 >= 48px，实际 ${padLeft}px`);
+
+  const noDragBlock = styleBlocks.find((b) =>
+    decl(b.body, '-webkit-app-region') === 'no-drag' && b.selector.includes('#bookshelf-main .shelf-header .shelf-actions')
+  );
+  assert(noDragBlock, 'styles.css 应包含非开发空间 no-drag 列表');
+  for (const sel of ['.rs-rail-expand', '.study-rail-expand', '.shelf-settings-pop', '.rs-lib-menu']) {
+    assert(noDragBlock.selector.includes(sel), `styles.css no-drag 列表应包含 ${sel}`);
+  }
 });
 
 console.log(`\n${passed} 项全部通过`);
